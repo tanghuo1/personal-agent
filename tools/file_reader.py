@@ -16,8 +16,8 @@ def read_text_file(params: dict) -> dict:
           越界、路径穿越、文件不存在时返回 ok: false。
     """
     checked, error = validate_params(params)
-    if error:
-        return fail(error)
+    if error or checked is None:
+        return fail(error or "params 必须是 dict 类型")
 
     raw_path = checked.get("path")
     if not isinstance(raw_path, str) or not raw_path.strip():

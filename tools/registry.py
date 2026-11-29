@@ -18,7 +18,11 @@ from .todo_tools import add_todo, complete_todo, list_todos
 
 @dataclass(frozen=True)
 class ToolSpec:
-    """单个工具的注册信息。"""
+    """单个工具的注册信息。
+
+    字段：name 为工具名，description 为供模型选择工具的用途说明，
+    parameters 为参数 JSON Schema，handler 为 func(params: dict) -> dict 执行函数。
+    """
 
     name: str
     description: str
@@ -27,7 +31,11 @@ class ToolSpec:
 
 
 def _object_schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
-    """构造标准的 object 类型 JSON Schema，默认禁止额外字段。"""
+    """构造标准的 object 类型 JSON Schema，默认禁止额外字段。
+
+    参数：properties 为属性 schema 字典，required 为必填属性名列表。
+    返回：type 为 object 的 JSON Schema 字典。
+    """
     return {
         "type": "object",
         "properties": properties,
@@ -49,7 +57,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
                 "items": {
                     "type": "array",
                     "description": "需要汇总的文本条目列表，至少一条非空字符串",
-                    "items": {"type": "string"},
+                    "items": {"type": "string", "minLength": 1},
                     "minItems": 1,
                 }
             },
@@ -64,7 +72,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             "当用户说记一下、保存笔记、记个备忘时使用。"
         ),
         parameters=_object_schema(
-            {"text": {"type": "string", "description": "要保存的笔记正文，不能为空"}},
+            {"text": {"type": "string", "minLength": 1, "description": "要保存的笔记正文，不能为空"}},
             ["text"],
         ),
         handler=save_note,
@@ -73,7 +81,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         name="add_todo",
         description="新增一条待办事项并持久化。当用户要求添加待办、记住要做的事时使用。",
         parameters=_object_schema(
-            {"text": {"type": "string", "description": "待办内容，不能为空"}},
+            {"text": {"type": "string", "minLength": 1, "description": "待办内容，不能为空"}},
             ["text"],
         ),
         handler=add_todo,
@@ -97,7 +105,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         name="complete_todo",
         description="将指定 id 的待办标记为已完成。当用户要求完成或勾销某条待办时使用。",
         parameters=_object_schema(
-            {"id": {"type": "string", "description": "待办 id，例如 todo_001"}},
+            {"id": {"type": "string", "minLength": 1, "description": "待办 id，例如 todo_001"}},
             ["id"],
         ),
         handler=complete_todo,
@@ -112,7 +120,8 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             {
                 "path": {
                     "type": "string",
-                    "description": "相对项目根目录的文件路径，不允许 ../ 越界",
+                    "minLength": 1,
+                    "description": "项目根目录内的文件路径（相对路径或根内绝对路径），不允许 ../ 越界",
                 }
             },
             ["path"],
@@ -138,9 +147,11 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
 
 
 def get_tool_schemas() -> list[dict[str, Any]]:
-    """输出 OpenAI chat.completions 的 tools 参数格式列表。
+    """输出 OpenAI chat.completions 所需的 tools 参数。
 
-    每次返回深拷贝，避免调用方修改 schema 污染注册表。
+    参数：无。
+    返回：列表，每项为 {"type": "function", "function": {"name",
+          "description", "parameters"}}；每次深拷贝，避免调用方污染注册表。
     """
     return [
         {
@@ -156,7 +167,11 @@ def get_tool_schemas() -> list[dict[str, Any]]:
 
 
 def get_handler(name: str) -> Callable[[dict], dict] | None:
-    """按工具名取执行函数；未知工具名或非字符串输入返回 None。"""
+    """按工具名取执行函数。
+
+    参数：name 为注册表中的工具名。
+    返回：对应的 func(params: dict) -> dict 执行函数；未知工具名返回 None。
+    """
     spec = TOOL_REGISTRY.get(name) if isinstance(name, str) else None
     return spec.handler if spec is not None else None
 
