@@ -52,17 +52,30 @@ class ConfigTests(unittest.TestCase):
 
     def test_defaults_match_spec(self) -> None:
         """覆盖规格 3.1.1、4.1：配置缺省值和项目数据目录。"""
-        self.assertEqual(self.config.OPENAI_BASE_URL, "https://api.openai.com/v1")
-        self.assertEqual(self.config.AGENT_MODEL, "gpt-4o-mini")
-        self.assertEqual(self.config.AGENT_TEMPERATURE, 0.7)
-        self.assertEqual(self.config.AGENT_MAX_TOKENS, 1024)
-        self.assertEqual(self.config.HISTORY_LIMIT, 10)
-        self.assertEqual(self.config.TOOL_CALL_LIMIT, 3)
-        self.assertEqual(self.config.REQUEST_TIMEOUT, 30)
-        self.assertIsInstance(self.config.DATA_DIR, Path)
+        settings = self.config.get_settings()
+        self.assertIsInstance(settings, self.config.Settings)
+        self.assertEqual(settings.api_key, "")
+        self.assertEqual(settings.base_url, self.config.DEFAULT_BASE_URL)
+        self.assertEqual(settings.base_url, "https://api.openai.com/v1")
+        self.assertEqual(settings.model, self.config.DEFAULT_MODEL)
+        self.assertEqual(settings.model, "gpt-4o-mini")
+        self.assertEqual(settings.temperature, self.config.DEFAULT_TEMPERATURE)
+        self.assertEqual(settings.temperature, 0.7)
+        self.assertEqual(settings.max_tokens, self.config.DEFAULT_MAX_TOKENS)
+        self.assertEqual(settings.max_tokens, 1024)
+        self.assertEqual(settings.history_limit, self.config.DEFAULT_HISTORY_LIMIT)
+        self.assertEqual(settings.history_limit, 10)
+        self.assertEqual(settings.tool_call_limit, self.config.DEFAULT_TOOL_CALL_LIMIT)
+        self.assertEqual(settings.tool_call_limit, 3)
         self.assertEqual(
-            self.config.DATA_DIR, Path(__file__).resolve().parents[1] / "data"
+            settings.request_timeout, self.config.DEFAULT_REQUEST_TIMEOUT
         )
+        self.assertEqual(settings.request_timeout, 30.0)
+        self.assertIsInstance(settings.data_dir, Path)
+        self.assertEqual(
+            settings.data_dir, Path(__file__).resolve().parents[1] / "data"
+        )
+        self.assertFalse(settings.is_configured)
 
     def test_environment_variables_override_defaults(self) -> None:
         """覆盖规格 3.1.1、3.4.4 第 1 条：环境变量生效。"""
@@ -80,20 +93,23 @@ class ConfigTests(unittest.TestCase):
                 "DATA_DIR": "custom-test-data",
             },
         ):
-            importlib.reload(self.config)
+            settings = self.config.get_settings()
+            self.assertEqual(settings.api_key, os.environ["OPENAI_API_KEY"])
+            self.assertEqual(settings.base_url, "https://example.invalid/v1")
+            self.assertEqual(settings.model, "test-model")
+            self.assertEqual(settings.temperature, 0.25)
+            self.assertEqual(settings.max_tokens, 222)
+            self.assertEqual(settings.history_limit, 4)
+            self.assertEqual(settings.tool_call_limit, 7)
+            self.assertEqual(settings.request_timeout, 12.0)
             self.assertEqual(
-                self.config.OPENAI_API_KEY, os.environ["OPENAI_API_KEY"]
+                settings.data_dir,
+                (Path(__file__).resolve().parents[1] / "custom-test-data").resolve(),
             )
-            self.assertEqual(self.config.OPENAI_BASE_URL, "https://example.invalid/v1")
-            self.assertEqual(self.config.AGENT_MODEL, "test-model")
-            self.assertEqual(self.config.AGENT_TEMPERATURE, 0.25)
-            self.assertEqual(self.config.AGENT_MAX_TOKENS, 222)
-            self.assertEqual(self.config.HISTORY_LIMIT, 4)
-            self.assertEqual(self.config.TOOL_CALL_LIMIT, 7)
-            self.assertEqual(self.config.REQUEST_TIMEOUT, 12)
-            self.assertEqual(
-                Path(self.config.DATA_DIR).resolve(), Path("custom-test-data").resolve()
-            )
+            self.assertTrue(settings.is_configured)
+            self.assertEqual(settings.preferences_file, settings.data_dir / "preferences.json")
+            self.assertEqual(settings.todos_file, settings.data_dir / "todos.json")
+            self.assertEqual(settings.history_file, settings.data_dir / "history.json")
 
 
 if __name__ == "__main__":
