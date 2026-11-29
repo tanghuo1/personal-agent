@@ -19,6 +19,7 @@ CONFIG_ENV_VARS = (
     "HISTORY_LIMIT",
     "TOOL_CALL_LIMIT",
     "REQUEST_TIMEOUT",
+    "LOG_LEVEL",
     "DATA_DIR",
 )
 
@@ -71,6 +72,8 @@ class ConfigTests(unittest.TestCase):
             settings.request_timeout, self.config.DEFAULT_REQUEST_TIMEOUT
         )
         self.assertEqual(settings.request_timeout, 30.0)
+        self.assertEqual(settings.log_level, self.config.DEFAULT_LOG_LEVEL)
+        self.assertEqual(settings.log_level, "INFO")
         self.assertIsInstance(settings.data_dir, Path)
         self.assertEqual(
             settings.data_dir, Path(__file__).resolve().parents[1] / "data"
@@ -90,6 +93,7 @@ class ConfigTests(unittest.TestCase):
                 "HISTORY_LIMIT": "4",
                 "TOOL_CALL_LIMIT": "7",
                 "REQUEST_TIMEOUT": "12",
+                "LOG_LEVEL": "DEBUG",
                 "DATA_DIR": "custom-test-data",
             },
         ):
@@ -102,6 +106,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(settings.history_limit, 4)
             self.assertEqual(settings.tool_call_limit, 7)
             self.assertEqual(settings.request_timeout, 12.0)
+            self.assertEqual(settings.log_level, "DEBUG")
             self.assertEqual(
                 settings.data_dir,
                 (Path(__file__).resolve().parents[1] / "custom-test-data").resolve(),
