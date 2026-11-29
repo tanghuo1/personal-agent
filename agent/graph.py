@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from typing import Any, Callable
 
 from langgraph.graph import END, StateGraph
@@ -177,6 +178,19 @@ def _resolve_handler(name: str) -> Callable[[dict], dict] | None:
         return None
 
 
+def _call_model(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> Any:
+    """调用模型并兜底：``llm.chat`` 若意外抛出异常，转为可读错误消息。
+
+    正常情况下异常已由 :mod:`agent.llm` 内部转换为 ``ChatMessage``；
+    这里再加一层保护，保证模型层故障不会中断命令行主循环。
+    """
+    try:
+        return llm.chat(messages, tools=tools)
+    except Exception as exc:
+        logger.error("模型调用异常（已兜底）：%s", exc, exc_info=True)
+        return llm.ChatMessage(content="模型服务暂时不可用，请稍后重试。")
+
+
 def _get_field(obj: Any, *names: str, default: Any = None) -> Any:
     """从 dict 或对象中按多个候选字段名取值。"""
     if isinstance(obj, dict):
@@ -265,21 +279,35 @@ def _execute_tool(name: str, params: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(params, dict):
         return {"ok": False, "data": {}, "message": "工具参数格式错误，应为对象"}
 
-    logger.info("执行工具 name=%s params=%s", name, _summarize_params(params))
+    started = time.perf_counter()
+    logger.info("工具执行开始 name=%s params=%s", name, _summarize_params(params))
     handler = _resolve_handler(name)
     if handler is None:
-        logger.warning("未知或未注册的工具：%s", name)
+        logger.warning(
+            "未知或未注册的工具：%s duration=%.3fs",
+            name,
+            time.perf_counter() - started,
+        )
         return {"ok": False, "data": {}, "message": f"未知工具：{name}"}
 
     try:
         result = handler(params)
     except Exception as exc:  # 工具内部异常不得中断主循环
-        logger.error("工具执行异常 name=%s：%s", name, exc, exc_info=True)
+        logger.error(
+            "工具执行异常 name=%s duration=%.3fs：%s",
+            name,
+            time.perf_counter() - started,
+            exc,
+            exc_info=True,
+        )
         return {"ok": False, "data": {}, "message": f"工具执行失败：{exc}"}
 
+    elapsed = time.perf_counter() - started
     if not isinstance(result, dict) or "ok" not in result:
-        logger.error("工具返回结构异常 name=%s：%r", name, result)
+        logger.error("工具返回结构异常 name=%s duration=%.3fs：%r", name, elapsed, result)
         return {"ok": False, "data": {}, "message": "工具返回结构异常"}
+
+    logger.info("工具执行完成 name=%s ok=%s duration=%.3fs", name, result.get("ok"), elapsed)
     return result
 
 
@@ -328,7 +356,7 @@ def model_node(state: AgentState) -> dict[str, Any]:
     else:
         call_messages = messages
 
-    message = llm.chat(call_messages, tools=schemas)
+    message = _call_model(call_messages, schemas)
     new_calls = _parse_tool_calls(message)
 
     if new_calls:

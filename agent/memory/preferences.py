@@ -27,6 +27,7 @@ def load_preferences() -> dict:
     merged.update(raw)
     if not isinstance(merged.get("extra"), dict):
         merged["extra"] = {}
+    logger.info("读取偏好：name=%s", merged.get("name"))
     return merged
 
 
@@ -36,3 +37,4 @@ def save_preferences(prefs: dict) -> None:
         logger.warning("偏好必须为 dict，已忽略本次保存")
         return
     write_json_atomic(preferences_path(), prefs)
+    logger.info("保存偏好：name=%s", prefs.get("name"))

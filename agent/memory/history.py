@@ -22,7 +22,9 @@ def load_history(limit: int) -> list[dict]:
     """返回最近 ``limit`` 条对话历史；``limit <= 0`` 返回空列表。"""
     if not isinstance(limit, int) or limit <= 0:
         return []
-    return _load_all_history()[-limit:]
+    entries = _load_all_history()[-limit:]
+    logger.info("读取历史：最近 %d 条（limit=%d）", len(entries), limit)
+    return entries
 
 
 def append_history(entry: dict) -> None:
@@ -35,3 +37,4 @@ def append_history(entry: dict) -> None:
     history = _load_all_history()
     history.append(record)
     write_json_atomic(history_path(), history)
+    logger.info("追加历史：role=%s 共 %d 条", record.get("role"), len(history))

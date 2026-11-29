@@ -18,7 +18,9 @@ def load_todos() -> list[dict]:
     if not isinstance(raw, list):
         logger.warning("待办文件结构异常，按空列表处理")
         return []
-    return [item for item in raw if isinstance(item, dict)]
+    todos = [item for item in raw if isinstance(item, dict)]
+    logger.info("读取待办：%d 条", len(todos))
+    return todos
 
 
 def save_todos(todos: list[dict]) -> None:
@@ -27,6 +29,7 @@ def save_todos(todos: list[dict]) -> None:
         logger.warning("待办必须为 list，已忽略本次保存")
         return
     write_json_atomic(todos_path(), list(todos))
+    logger.info("保存待办：%d 条", len(todos))
 
 
 def _next_todo_id(todos: list[dict]) -> str:

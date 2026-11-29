@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -97,30 +98,57 @@ def chat(
     if tool_choice is not None:
         kwargs["tool_choice"] = tool_choice
 
+    started = time.perf_counter()
     try:
         client = get_client()
+        # 只记录模型名、消息条数与工具数量，不记录消息正文或 Key。
         logger.info(
-            "模型调用开始 model=%s messages=%d tools=%d",
+            "模型请求开始 model=%s messages=%d tools=%d",
             use_model,
             len(messages),
             len(tools or []),
         )
         response = client.chat.completions.create(**kwargs)
+        elapsed = time.perf_counter() - started
         if not response.choices:
-            logger.warning("模型返回空 choices")
+            logger.warning("模型返回空 choices duration=%.3fs", elapsed)
             return ChatMessage(content=GENERIC_ERROR_MESSAGE)
         choice = response.choices[0]
-        logger.info("模型调用完成 finish_reason=%s", getattr(choice, "finish_reason", None))
-        return choice.message
+        message = choice.message
+        tool_calls = getattr(message, "tool_calls", None) or []
+        logger.info(
+            "模型请求完成 model=%s duration=%.3fs finish_reason=%s "
+            "has_tool_calls=%s tool_calls=%d",
+            use_model,
+            elapsed,
+            getattr(choice, "finish_reason", None),
+            bool(tool_calls),
+            len(tool_calls),
+        )
+        return message
     except (AuthenticationError, PermissionDeniedError) as exc:
-        logger.warning("模型鉴权失败：%s", exc)
+        logger.warning("模型鉴权失败 duration=%.3fs：%s", time.perf_counter() - started, exc)
         return ChatMessage(content=AUTH_ERROR_MESSAGE)
     except (APITimeoutError, APIConnectionError) as exc:
-        logger.warning("模型请求超时或网络异常：%s", exc)
+        logger.warning(
+            "模型请求超时或网络异常 duration=%.3fs：%s",
+            time.perf_counter() - started,
+            exc,
+        )
         return ChatMessage(content=TIMEOUT_ERROR_MESSAGE)
     except OpenAIError as exc:
-        logger.error("模型服务异常：%s", exc, exc_info=True)
+        logger.error(
+            "模型服务异常 duration=%.3fs：%s",
+            time.perf_counter() - started,
+            exc,
+            exc_info=True,
+        )
         return ChatMessage(content=GENERIC_ERROR_MESSAGE)
     except Exception as exc:  # 兜底：任何意外异常都不得冒泡到主循环
-        logger.error("模型调用未知异常：%s", exc, exc_info=True)
+        logger.error(
+            "模型调用未知异常 duration=%.3fs：%s",
+            time.perf_counter() - started,
+            exc,
+            exc_info=True,
+        )
         return ChatMessage(content=GENERIC_ERROR_MESSAGE)
