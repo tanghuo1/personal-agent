@@ -1,4 +1,4 @@
-"""集中配置模块（规格 3.1.1）。
+"""集中配置模块（规格 3.1.1 / 3.4.1）。
 
 所有可调项均可通过环境变量覆盖，默认值统一在本模块维护；
 其他模块只从本模块读取配置，不直接散落读取 ``os.environ``。
@@ -6,9 +6,12 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 # 项目根目录：本文件位于 <root>/agent/config.py
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -20,6 +23,7 @@ DEFAULT_REQUEST_TIMEOUT = 30.0
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_MAX_TOKENS = 1024
 DEFAULT_TOOL_CALL_LIMIT = 3
+DEFAULT_LOG_LEVEL = "INFO"
 
 # 缺少 Key 时入口打印的配置说明，集中在此避免多处硬编码。
 CONFIG_HELP = """\
@@ -29,7 +33,7 @@ CONFIG_HELP = """\
   2. 在 .env 中填入 OPENAI_API_KEY（必填）；
   3. 如使用 OpenAI 兼容网关，可同时设置 OPENAI_BASE_URL；
   4. 可选：AGENT_MODEL、AGENT_TEMPERATURE、AGENT_MAX_TOKENS、
-     DATA_DIR、HISTORY_LIMIT、TOOL_CALL_LIMIT、REQUEST_TIMEOUT。
+     DATA_DIR、HISTORY_LIMIT、TOOL_CALL_LIMIT、REQUEST_TIMEOUT、LOG_LEVEL。
 程序已安全退出，不会发起任何模型请求。
 """
 
@@ -43,11 +47,12 @@ def _load_dotenv_safe() -> None:
     try:
         from dotenv import load_dotenv
     except ImportError:  # 依赖尚未安装时不影响导入
+        logger.warning("未安装 python-dotenv，已跳过 .env 加载")
         return
     try:
         load_dotenv(PROJECT_ROOT / ".env")
-    except Exception:  # .env 损坏或读取失败不应影响启动
-        return
+    except Exception as exc:  # .env 损坏或读取失败不应影响启动
+        logger.warning("加载 .env 失败，已忽略：%s", exc)
 
 
 _load_dotenv_safe()
@@ -97,6 +102,7 @@ AGENT_MAX_TOKENS = _env_int("AGENT_MAX_TOKENS", DEFAULT_MAX_TOKENS)
 HISTORY_LIMIT = _env_int("HISTORY_LIMIT", DEFAULT_HISTORY_LIMIT)
 TOOL_CALL_LIMIT = _env_int("TOOL_CALL_LIMIT", DEFAULT_TOOL_CALL_LIMIT)
 REQUEST_TIMEOUT = _env_float("REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT)
+LOG_LEVEL = _env_str("LOG_LEVEL", DEFAULT_LOG_LEVEL)
 DATA_DIR = _resolve_data_dir(_env_str("DATA_DIR", str(PROJECT_ROOT / "data")))
 
 
@@ -112,6 +118,7 @@ class Settings:
     history_limit: int
     tool_call_limit: int
     request_timeout: float
+    log_level: str
     data_dir: Path
 
     @property
@@ -155,5 +162,6 @@ def get_settings() -> Settings:
         history_limit=_env_int("HISTORY_LIMIT", DEFAULT_HISTORY_LIMIT),
         tool_call_limit=_env_int("TOOL_CALL_LIMIT", DEFAULT_TOOL_CALL_LIMIT),
         request_timeout=_env_float("REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT),
+        log_level=_env_str("LOG_LEVEL", DEFAULT_LOG_LEVEL),
         data_dir=data_dir,
     )
