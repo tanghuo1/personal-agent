@@ -1,0 +1,68 @@
+"""本地文本文件读取工具：仅允许读取项目根目录内的文件，防止路径穿越。"""
+from pathlib import Path
+
+from . import fail, ok, validate_params
+
+# 单次返回的最大字符数，超出部分截断并标注
+MAX_CHARS = 8000
+
+
+def read_text_file(params: dict) -> dict:
+    """读取项目工作目录内的文本文件。
+
+    参数：params = {"path": str}，相对路径以当前工作目录（Path.cwd()）为根。
+    返回：成功时 data = {"path": str, "content": str, "truncated": bool,
+                          "total_chars": int, "max_chars": int}；
+          越界、路径穿越、文件不存在时返回 ok: false。
+    """
+    checked, error = validate_params(params)
+    if error:
+        return fail(error)
+
+    raw_path = checked.get("path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return fail("path 必须是非空字符串")
+    raw_path = raw_path.strip()
+
+    # 显式拒绝 .. 路径穿越
+    if ".." in Path(raw_path).parts:
+        return fail("检测到路径穿越（..），拒绝读取")
+
+    root = Path.cwd().resolve()
+    try:
+        target = (root / raw_path).resolve()
+    except (OSError, RuntimeError) as exc:
+        return fail(f"路径解析失败：{exc}")
+    if not target.is_relative_to(root):
+        return fail("目标路径超出项目根目录，拒绝读取")
+
+    if not target.exists():
+        return fail(f"文件不存在：{raw_path}")
+    if not target.is_file():
+        return fail(f"路径不是文件：{raw_path}")
+
+    try:
+        # 用 errors="replace" 兜底，避免非法编码导致工具抛出异常
+        content = target.read_text(encoding="utf-8", errors="replace")
+    except Exception as exc:
+        return fail(f"读取文件失败：{exc}")
+
+    total = len(content)
+    truncated = total > MAX_CHARS
+    shown = content[:MAX_CHARS]
+    if truncated:
+        shown += f"\n\n[内容已截断：仅显示前 {MAX_CHARS} 个字符，总计 {total} 个字符]"
+
+    data = {
+        "path": target.relative_to(root).as_posix(),
+        "content": shown,
+        "truncated": truncated,
+        "total_chars": total,
+        "max_chars": MAX_CHARS,
+    }
+    message = (
+        f"已读取文件（共 {total} 字符，已截断至 {MAX_CHARS} 字符）"
+        if truncated
+        else f"已读取文件（共 {total} 字符）"
+    )
+    return ok(data, message)
