@@ -82,11 +82,22 @@ def _env_float(name: str, default: float) -> float:
 
 
 def _resolve_data_dir(raw: str) -> Path:
-    """解析数据目录；相对路径按项目根目录解析，便于从任意位置启动。"""
+    """解析数据目录：绝对路径原样使用，相对路径按当前工作目录解析。"""
     path = Path(raw).expanduser()
-    if not path.is_absolute():
-        path = (PROJECT_ROOT / path).resolve()
-    return path
+    return path if path.is_absolute() else path.resolve()
+
+
+# 模块级配置快照（导入时计算一次），便于按 ``config.OPENAI_BASE_URL`` 读取；
+# 运行期需要最新值（例如测试中动态修改 DATA_DIR）时请使用 get_settings()。
+OPENAI_API_KEY = _env_str("OPENAI_API_KEY", "")
+OPENAI_BASE_URL = _env_str("OPENAI_BASE_URL", DEFAULT_BASE_URL)
+AGENT_MODEL = _env_str("AGENT_MODEL", DEFAULT_MODEL)
+AGENT_TEMPERATURE = _env_float("AGENT_TEMPERATURE", DEFAULT_TEMPERATURE)
+AGENT_MAX_TOKENS = _env_int("AGENT_MAX_TOKENS", DEFAULT_MAX_TOKENS)
+HISTORY_LIMIT = _env_int("HISTORY_LIMIT", DEFAULT_HISTORY_LIMIT)
+TOOL_CALL_LIMIT = _env_int("TOOL_CALL_LIMIT", DEFAULT_TOOL_CALL_LIMIT)
+REQUEST_TIMEOUT = _env_float("REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT)
+DATA_DIR = _resolve_data_dir(_env_str("DATA_DIR", str(PROJECT_ROOT / "data")))
 
 
 @dataclass(frozen=True)
