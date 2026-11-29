@@ -1,0 +1,40 @@
+"""AgentState 类型定义（规格 2.2 数据流、3.1.5）。
+
+只依赖标准库 ``TypedDict``，不引入 LangGraph，避免内核状态定义与框架绑死。
+字段均为可选（``total=False``），节点返回局部更新即可。
+"""
+
+from __future__ import annotations
+
+from typing import Any, TypedDict
+
+
+class AgentState(TypedDict, total=False):
+    """单次对话运行期间在 LangGraph 节点间流转的状态。"""
+
+    messages: list[dict[str, Any]]
+    """发给模型的完整消息列表（system / user / assistant）。"""
+
+    preferences: dict[str, Any]
+    """用户偏好：称呼、语气、额外说明。"""
+
+    todos: list[dict[str, Any]]
+    """待办条目列表（用于组装系统提示）。"""
+
+    history: list[dict[str, Any]]
+    """最近若干条对话历史（已按 HISTORY_LIMIT 截断）。"""
+
+    user_input: str
+    """本轮用户输入。"""
+
+    pending_tool_calls: list[dict[str, Any]]
+    """待执行的工具调用：[{"name": str, "params": dict}]。"""
+
+    tool_results: list[dict[str, Any]]
+    """工具执行结果：[{"tool": str, "params": dict, "result": dict}]。"""
+
+    error: str | None
+    """本轮可读错误信息；正常为 None。"""
+
+    reply: str
+    """最终要展示给用户的回复文本。"""
