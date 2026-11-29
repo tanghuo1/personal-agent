@@ -28,7 +28,8 @@
 ├── data/                   # preferences.json、todos.json、history.json、agent.log
 ├── docs/
 │   ├── acceptance-phase1.md
-│   └── acceptance-phase2.md
+│   ├── acceptance-phase2.md
+│   └── acceptance-phase3.md
 ├── scripts/
 │   ├── dry_run.py          # 本地汇总与笔记干跑
 │   └── e2e_offline.py      # 模拟模型回复的图端到端测试
@@ -36,6 +37,7 @@
 ├── tools/
 │   ├── __init__.py         # 统一工具返回结构和校验
 │   ├── registry.py         # 工具 schema 与 handler 注册表
+│   ├── example_tool.py     # echo_params 示例工具
 │   ├── summarize.py
 │   ├── notes.py
 │   ├── todo_tools.py
@@ -111,19 +113,21 @@ python -m compileall -q agent tools scripts tests main.py
 
 当前工具：
 
-| 工具 | 用途 |
-| --- | --- |
-| `summarize_items` | 汇总多条文本，返回主题、关键点、跟进项与条目数 |
-| `save_note` | 保存笔记为待办 |
-| `add_todo` | 新增待办 |
-| `list_todos` | 列出全部待办或按状态筛选 |
-| `complete_todo` | 按 ID 完成待办 |
-| `read_text_file` | 读取项目工作目录内的文本文件，拒绝路径穿越 |
+| 工具名 | 用途 | 参数 | 返回 |
+| --- | --- | --- | --- |
+| `summarize_items` | 汇总多条文本，返回主题、关键点、跟进项与条目数 | `{"items": [str, ...]}` | `{ok, data: {topic, key_points, follow_ups, count}, message}` |
+| `save_note` | 保存笔记为本地待办 | `{"text": str}` | `{ok, data: todo, message}` |
+| `add_todo` | 新增待办 | `{"text": str}` | `{ok, data: todo, message}` |
+| `list_todos` | 列出全部待办或按状态筛选 | `{"status": "pending"|"done"}`，可省略 | `{ok, data: {todos, count}, message}` |
+| `complete_todo` | 按 ID 完成待办 | `{"id": str}` | `{ok, data: todo, message}` |
+| `read_text_file` | 读取项目内相对路径文本，拒绝绝对路径/越界并截断超长内容 | `{"path": str}` | `{ok, data: {path, content, truncated, total_chars, max_chars}, message}` |
+| `echo_params` | 示例工具，原样回显参数以验证注册表插拔 | 任意 JSON 对象 | `{ok, data: params, message}` |
 
 ## 验收记录
 
 - [阶段 1 验收说明](docs/acceptance-phase1.md)
 - [阶段 2 验收说明](docs/acceptance-phase2.md)
+- [阶段 3 验收说明](docs/acceptance-phase3.md)
 
 阶段 2 的注册表、Function Calling 和拆分记忆已由 `tests/test_registry.py`、`tests/test_function_calling.py` 与 `tests/test_memory.py` 验收通过；详细覆盖条件和证据见阶段 2 验收说明。
 
