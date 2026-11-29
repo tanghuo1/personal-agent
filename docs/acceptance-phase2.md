@@ -23,4 +23,8 @@ python -m unittest discover -s tests -v
 python -m compileall -q agent tools scripts tests main.py
 ```
 
-当前分支起始于阶段 1 验收通过点；阶段 2 的 `tools/registry.py` 与 `agent/memory/` 拆包尚未合并，因此本说明列出的是所需测试契约，不是阶段 2 已验收结论。registry / memory 用例会在实现未合并时失败，不应通过 skip 掩盖缺失；待实现方合并后运行以上命令，记录真实通过/失败/跳过统计，并对照 `AGENT_SPEC.md` 第 3.2.5 节更新验收状态。在线模型自主选工具行为仍需另外使用兼容 API 联调；离线 mock 只验证内核处理模型 tool call 的功能路径。
+## 阶段 2 验收结果
+
+实现与测试已合入当前 master。修复子进程编码后，`D:\私人agent\.venv\Scripts\python.exe -m unittest discover -s tests -v` 全量运行 23 项，23 项通过、0 项失败、0 项跳过；`test_three_json_files_survive_process_restart` 通过 `PYTHONIOENCODING=utf-8`、`encoding="utf-8"` 和 `errors="replace"` 确保 Windows 控制台编码不影响 JSON 验证。
+
+阶段 2 的 registry、Function Calling、关键词路由移除、记忆拆包兼容、跨进程持久化和提示词偏好测试均已包含在套件中。离线 mock 覆盖内核处理 tool call 的路径，但不代替使用有效 Key 对真实兼容模型进行在线联调。

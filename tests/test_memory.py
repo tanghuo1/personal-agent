@@ -143,6 +143,7 @@ class MemoryTests(IsolatedMemoryCase):
         env = os.environ.copy()
         env["DATA_DIR"] = str(self.data_dir)
         env["OPENAI_API_KEY"] = ""
+        env["PYTHONIOENCODING"] = "utf-8"
         reader = "\n".join(
             (
                 "import json",
@@ -161,6 +162,7 @@ class MemoryTests(IsolatedMemoryCase):
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             check=False,
         )
         self.assertEqual(
