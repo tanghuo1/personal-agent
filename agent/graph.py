@@ -1,14 +1,15 @@
-"""LangGraph Agent 内核（规格 3.1.5，阶段 1）。
+"""LangGraph Agent 内核（规格 3.2.2，阶段 2）。
 
 图结构：
     load_state → model_node ──(条件)──> tool_node → model_node
                           └──────────> reply_node → END
 
-设计说明：
-- 阶段 1 允许保留关键词路由作为过渡；工具调用统一经过 :func:`_execute_tool`，
-  阶段 2 只需把该函数替换为工具注册表查找即可，无需改动节点逻辑。
-- 模型调用统一走 :func:`agent.llm.chat`，已支持 ``tools`` / ``tool_choice``。
-- 工具执行使用延迟导入：``tools/`` 由其他协作者并行开发，缺失时降级为工具错误。
+阶段 2 要点：
+- 工具选择完全交给模型的 function calling，已删除关键词路由。
+- ``model_node`` 通过 ``tools.registry`` 的 ``get_tool_schemas()`` 提供工具 schema；
+  ``tool_node`` 通过 ``get_handler(name)`` 取执行函数，未知工具返回错误结果。
+- 工具结果按 OpenAI function calling 协议以 ``role: "tool"`` 消息回传，再调模型。
+- 单轮工具调用次数受 ``TOOL_CALL_LIMIT`` 限制，达到上限后让模型基于已有结果回复。
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any
+from typing import Any, Callable
 
 from langgraph.graph import END, StateGraph
 
@@ -25,11 +26,17 @@ from .state import AgentState
 
 logger = logging.getLogger(__name__)
 
-# 阶段 1 的关键词过渡路由；阶段 2 由 function calling 取代。
-_SUMMARIZE_KEYWORDS = ("汇总", "总结", "归纳", "整理要点")
-_NOTE_KEYWORDS = ("记一下", "记录", "保存", "待办", "提醒我")
+# 工具注册表由 tools/ 并行开发；尚未合入时降级为“工具不可用”，不影响纯对话。
+try:
+    from tools.registry import get_handler, get_tool_schemas
+except Exception:  # noqa: BLE001 - 注册表缺失属于并行开发期的预期状态
+    get_handler = None  # type: ignore[assignment]
+    get_tool_schemas = None  # type: ignore[assignment]
+    _REGISTRY_AVAILABLE = False
+else:
+    _REGISTRY_AVAILABLE = True
 
-# 昵称设定识别（“叫我XX”“以后叫我XX”“称呼我为XX”）。
+# 昵称设定识别（“叫我XX”“以后叫我XX”“称呼我为XX”），仅用于偏好更新。
 _NICKNAME_PATTERN = re.compile(
     r"(?:以后叫我|称呼我为|叫我|你可以叫我)\s*([^\s，。,\.！!？?、]{1,20})"
 )
@@ -39,17 +46,21 @@ _PARAM_LOG_LIMIT = 200
 
 
 # ---------------------------------------------------------------------------
-# 消息与提示词组装
+# 消息与系统提示词组装（规格 3.2.4）
 # ---------------------------------------------------------------------------
 def _build_system_prompt(preferences: dict[str, Any], todos: list[dict[str, Any]]) -> str:
-    """组装系统提示：助理定位 + 称呼 + 语气 + 待办摘要 + 额外偏好。"""
+    """组装系统提示：助理定位 + 称呼来源 + 语气注入 + 待办摘要 + 额外偏好。
+
+    提示词只使用本地偏好内容，绝不写入任何 API Key 或鉴权信息。
+    """
     name = preferences.get("name") or "你"
     tone = preferences.get("tone") or "简洁直接，像私人助理一样回应"
     lines = [
         "你是一个完全属于用户本人的私人 AI 助理，兼顾工作协助与日常聊天陪伴。",
-        f"用户的称呼是「{name}」，可以自然地用这个称呼回应。",
+        f"用户的称呼是「{name}」（来自本地偏好 preferences.name），请自然地用这个称呼回应。",
         f"回复风格要求：{tone}。",
         "回答使用简体中文，信息准确、可执行；不确定时如实说明。",
+        "需要汇总信息、记录笔记或管理待办时，可以调用已注册的工具；不需要时直接自然对话。",
     ]
 
     pending_todos = [
@@ -90,54 +101,35 @@ def _build_messages(state: AgentState) -> list[dict[str, Any]]:
     return messages
 
 
-def _tool_results_to_message(tool_results: list[dict[str, Any]]) -> dict[str, Any]:
-    """把工具结果整理成一条消息，供模型据此生成自然语言回复（阶段 1）。"""
-    lines = ["以下是本轮工具执行结果，请据此用自然语言回复用户："]
-    for item in tool_results:
-        result = item.get("result") or {}
-        if result.get("ok"):
-            lines.append(
-                f"- 工具 {item.get('tool')} 成功：{result.get('message', '')} "
-                f"数据：{result.get('data')}"
-            )
-        else:
-            lines.append(
-                f"- 工具 {item.get('tool')} 失败：{result.get('message', '')}"
-            )
-    return {"role": "user", "content": "\n".join(lines)}
-
-
 def _tool_results_to_messages(tool_results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """把工具结果转为模型消息列表。
+    """把工具结果转为 function calling 协议消息。
 
-    有 ``tool_call_id`` 时按 function calling 协议追加 assistant(tool_calls) + tool 消息；
-    否则（关键词过渡路径）退化为一条汇总说明消息。
+    生成一条 ``assistant`` 消息（携带本轮全部 ``tool_calls``）与对应的
+    ``role: "tool"`` 消息（``tool_call_id`` 一一匹配），供模型据此生成回复。
     """
-    if all(item.get("id") for item in tool_results):
-        assistant_calls = [
+    assistant_calls = [
+        {
+            "id": item.get("id"),
+            "type": "function",
+            "function": {
+                "name": item.get("tool", ""),
+                "arguments": item.get("raw_arguments") or "{}",
+            },
+        }
+        for item in tool_results
+    ]
+    messages: list[dict[str, Any]] = [
+        {"role": "assistant", "content": None, "tool_calls": assistant_calls}
+    ]
+    for item in tool_results:
+        messages.append(
             {
-                "id": item.get("id"),
-                "type": "function",
-                "function": {
-                    "name": item.get("tool", ""),
-                    "arguments": item.get("raw_arguments") or "{}",
-                },
+                "role": "tool",
+                "tool_call_id": item.get("id"),
+                "content": json.dumps(item.get("result") or {}, ensure_ascii=False),
             }
-            for item in tool_results
-        ]
-        messages: list[dict[str, Any]] = [
-            {"role": "assistant", "content": "", "tool_calls": assistant_calls}
-        ]
-        for item in tool_results:
-            messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": item.get("id"),
-                    "content": json.dumps(item.get("result") or {}, ensure_ascii=False),
-                }
-            )
-        return messages
-    return [_tool_results_to_message(tool_results)]
+        )
+    return messages
 
 
 def _extract_content(message: Any, fallback: str = "模型未返回内容。") -> str:
@@ -157,20 +149,31 @@ def _extract_content(message: Any, fallback: str = "模型未返回内容。") -
     return fallback
 
 
-def _load_tool_schemas() -> list[dict[str, Any]] | None:
-    """若阶段 2 的 ``tools.registry`` 已就绪，返回 OpenAI tools schema。
-
-    阶段 1 尚未合并注册表时返回 ``None``，模型调用退化为普通对话。
-    """
-    try:
-        from tools.registry import get_tool_schemas
-    except Exception:  # 注册表尚未提供，属预期状态
+# ---------------------------------------------------------------------------
+# 工具注册表访问与 tool_calls 解析
+# ---------------------------------------------------------------------------
+def _tool_schemas() -> list[dict[str, Any]] | None:
+    """返回 OpenAI tools schema；注册表不可用时返回 ``None``。"""
+    if get_tool_schemas is None:
+        logger.warning("工具注册表不可用，本轮不向模型提供工具")
         return None
     try:
         schemas = get_tool_schemas()
-        return schemas or None
-    except Exception:
-        logger.warning("读取工具 schema 失败", exc_info=True)
+    except Exception as exc:  # 注册表异常不应中断对话
+        logger.error("读取工具 schema 失败：%s", exc, exc_info=True)
+        return None
+    return schemas or None
+
+
+def _resolve_handler(name: str) -> Callable[[dict], dict] | None:
+    """按名取工具执行函数；未注册或注册表不可用时返回 ``None``。"""
+    if get_handler is None:
+        logger.warning("工具注册表不可用，无法解析工具：%s", name)
+        return None
+    try:
+        return get_handler(name)
+    except Exception as exc:
+        logger.error("读取工具处理器失败 name=%s：%s", name, exc, exc_info=True)
         return None
 
 
@@ -244,37 +247,7 @@ def _parse_tool_calls(message: Any) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
-# 关键词过渡路由（阶段 2 删除）
-# ---------------------------------------------------------------------------
-def _split_items(text: str) -> list[str]:
-    """把用户输入按换行/分句符拆成条目，供汇总工具使用。"""
-    normalized = text
-    for keyword in _SUMMARIZE_KEYWORDS:
-        normalized = normalized.replace(keyword, "\n")
-    parts = re.split(r"[\n；;。]+", normalized)
-    items: list[str] = []
-    for part in parts:
-        cleaned = part.strip(" \t-—*•、,，:：")
-        if cleaned:
-            items.append(cleaned)
-    return items
-
-
-def _detect_intent(user_input: str) -> dict[str, Any] | None:
-    """关键词识别工具意图；返回 ``{"name", "params"}`` 或 ``None``。"""
-    text = (user_input or "").strip()
-    if not text:
-        return None
-    if any(keyword in text for keyword in _SUMMARIZE_KEYWORDS):
-        items = _split_items(text)
-        return {"name": "summarize_items", "params": {"items": items}}
-    if any(keyword in text for keyword in _NOTE_KEYWORDS):
-        return {"name": "save_note", "params": {"text": text}}
-    return None
-
-
-# ---------------------------------------------------------------------------
-# 工具执行（阶段 2 替换为注册表查找）
+# 工具执行（统一入口）
 # ---------------------------------------------------------------------------
 def _summarize_params(params: dict[str, Any]) -> str:
     text = repr(params)
@@ -284,32 +257,30 @@ def _summarize_params(params: dict[str, Any]) -> str:
 
 
 def _execute_tool(name: str, params: dict[str, Any]) -> dict[str, Any]:
-    """统一工具执行入口。
+    """统一工具执行入口：按注册表取 handler，异常转为工具错误结构。
 
-    返回固定结构 ``{"ok": bool, "data": dict, "message": str}``；
-    未知工具、模块缺失、工具内部异常都转换为 ``ok=False`` 的结果，不向上抛出。
+    返回固定结构 ``{"ok": bool, "data": dict, "message": str}``。
+    未知工具、未注册 handler、handler 异常、返回结构异常都不向上抛出。
     """
     if not isinstance(params, dict):
         return {"ok": False, "data": {}, "message": "工具参数格式错误，应为对象"}
 
     logger.info("执行工具 name=%s params=%s", name, _summarize_params(params))
-    try:
-        if name == "summarize_items":
-            from tools.summarize import summarize_items
-
-            return summarize_items(params)
-        if name == "save_note":
-            from tools.notes import save_note
-
-            return save_note(params)
-        logger.warning("未知工具名：%s", name)
+    handler = _resolve_handler(name)
+    if handler is None:
+        logger.warning("未知或未注册的工具：%s", name)
         return {"ok": False, "data": {}, "message": f"未知工具：{name}"}
-    except ImportError as exc:
-        logger.warning("工具模块尚未就绪（%s）：%s", name, exc)
-        return {"ok": False, "data": {}, "message": "该工具暂不可用（模块未安装）"}
-    except Exception as exc:  # 工具异常不得中断主循环
+
+    try:
+        result = handler(params)
+    except Exception as exc:  # 工具内部异常不得中断主循环
         logger.error("工具执行异常 name=%s：%s", name, exc, exc_info=True)
         return {"ok": False, "data": {}, "message": f"工具执行失败：{exc}"}
+
+    if not isinstance(result, dict) or "ok" not in result:
+        logger.error("工具返回结构异常 name=%s：%r", name, result)
+        return {"ok": False, "data": {}, "message": "工具返回结构异常"}
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -340,66 +311,56 @@ def load_state(state: AgentState) -> dict[str, Any]:
 
 
 def model_node(state: AgentState) -> dict[str, Any]:
-    """组装消息并调用模型；决定直接回复还是先走工具。
+    """组装消息并调用模型，决定直接回复还是执行模型请求的工具。
 
-    - 若已有工具结果：基于结果再次调用模型生成自然语言回复。
-    - 否则先做关键词过渡路由；命中则把工具调用放入 ``pending_tool_calls``。
-    - 未命中则直接调用模型得到回复。
+    - 无 ``tool_calls``：取 ``content`` 作为最终回复。
+    - 有 ``tool_calls`` 且未超过 ``TOOL_CALL_LIMIT``：放入 ``pending_tool_calls``。
+    - 已有工具结果：按协议追加 tool 消息后再次调用模型，最多进行到调用上限。
     """
     messages = _build_messages(state)
     tool_results = state.get("tool_results") or []
     settings = config.get_settings()
     limit = max(0, settings.tool_call_limit)
-    tool_schemas = _load_tool_schemas()
+    schemas = _tool_schemas()
 
-    # 已有工具结果：按 function calling 协议追加结果后再次调用模型。
     if tool_results:
-        tool_messages = _tool_results_to_messages(tool_results)
-        call_messages = messages + tool_messages
-        message = llm.chat(call_messages, tools=tool_schemas)
-        new_calls = _parse_tool_calls(message)
+        call_messages = messages + _tool_results_to_messages(tool_results)
+    else:
+        call_messages = messages
 
-        if new_calls and len(tool_results) < limit:
-            logger.info("模型在工具结果基础上继续请求工具：%d 个", len(new_calls))
+    message = llm.chat(call_messages, tools=schemas)
+    new_calls = _parse_tool_calls(message)
+
+    if new_calls:
+        if limit > 0 and len(tool_results) < limit:
+            logger.info(
+                "模型请求调用工具：%d 个（已执行 %d/%d）",
+                len(new_calls),
+                len(tool_results),
+                limit,
+            )
             return {"pending_tool_calls": new_calls, "messages": call_messages}
-        if new_calls:
-            logger.warning("单轮工具调用达到上限 %d，忽略后续工具调用", limit)
-
+        logger.warning("单轮工具调用达到上限 %d，忽略后续工具调用", limit)
         reply = _extract_content(
             message, fallback="已达到单轮工具调用上限，未能继续执行工具。"
         )
-        logger.info("已基于工具结果生成回复")
-        return {
-            "reply": reply,
-            "messages": call_messages + [{"role": "assistant", "content": reply}],
-        }
-
-    # 阶段 1 过渡：关键词命中且仍有工具额度时，直接进入工具节点。
-    intent = _detect_intent(state.get("user_input") or "")
-    if intent and limit > 0:
-        logger.info("关键词过渡路由命中工具：%s", intent.get("name"))
-        return {"pending_tool_calls": [intent], "messages": messages}
-
-    message = llm.chat(messages, tools=tool_schemas)
-    new_calls = _parse_tool_calls(message)
-    if new_calls:
-        if limit > 0:
-            logger.info("模型请求调用工具：%d 个", len(new_calls))
-            return {"pending_tool_calls": new_calls, "messages": messages}
-        logger.warning("TOOL_CALL_LIMIT=0，忽略模型的工具调用")
-        reply = _extract_content(message, fallback="当前配置禁止调用工具。")
     else:
-        reply = _extract_content(message)
+        reply = _extract_content(
+            message,
+            fallback="工具已执行，但未能生成回复。" if tool_results else "模型未返回内容。",
+        )
+
     return {
         "reply": reply,
-        "messages": messages + [{"role": "assistant", "content": reply}],
+        "messages": call_messages + [{"role": "assistant", "content": reply}],
     }
 
 
 def tool_node(state: AgentState) -> dict[str, Any]:
-    """按工具名执行待处理工具调用，并把结果写入状态。
+    """执行待处理工具调用，把结果写入状态，供下一轮模型生成回复。
 
-    单轮工具调用次数受 ``TOOL_CALL_LIMIT`` 限制，超出则停止继续调用。
+    未知工具名、参数 JSON 解析失败、handler 异常均转为 ``ok: false`` 的工具结果；
+    单轮执行次数受 ``TOOL_CALL_LIMIT`` 限制。
     """
     pending = state.get("pending_tool_calls") or []
     results: list[dict[str, Any]] = list(state.get("tool_results") or [])
@@ -414,10 +375,12 @@ def tool_node(state: AgentState) -> dict[str, Any]:
         if len(results) >= limit:
             logger.warning("单轮工具调用达到上限 %d，停止继续调用", limit)
             break
+
         name = str(call.get("name") or "")
         params = call.get("params") or {}
 
         if call.get("parse_error"):
+            logger.warning("工具参数无效 name=%s：%s", name, call["parse_error"])
             result = {"ok": False, "data": {}, "message": call["parse_error"]}
         elif not name:
             result = {"ok": False, "data": {}, "message": "工具名缺失"}
