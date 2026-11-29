@@ -1,47 +1,52 @@
 # 私人助理 Agent
 
-一个在本机运行的命令行私人助理项目。项目规格目标是通过可配置的 OpenAI 兼容接口进行对话，由 LangGraph 编排模型与工具，并将偏好、待办和对话历史保存在本地 JSON 文件中。
+运行于本机命令行的私人助理，使用 LangGraph 编排对话与工具，并通过 OpenAI 兼容 `chat.completions` API 连接云端模型。偏好、待办与对话历史以 UTF-8 JSON 文件保存在本地 `data/` 目录。
 
-> **当前状态：** 此验收工作区未包含 `main.py`、`agent/` 或 `tools/` 源码。为避免将规划功能误报为已实现，以下架构、运行入口和工具均按规格列示，并非已在此工作区验证的交付能力。源码合并后需复核 README、重新运行测试及干跑。
+## 功能
 
-## 目标功能范围
-
-规格中的第一版包含命令行对话、汇总文本、保存笔记为待办、偏好与对话历史记忆，以及模型或工具失败时的错误兜底。工具调用计划使用 OpenAI function calling；本地记忆使用 JSON 文件，不要求本地模型或向量数据库。
-
-第一版不包含图形界面、多 Agent 编排、任意 shell 执行、付费账号体系或重型 RAG。联网搜索等网页能力仅列为后续评估项，不作为当前工具承诺。
+- 命令行 REPL，支持自然对话和 OpenAI function calling 工具流程。
+- 汇总文本、保存笔记／待办、待办管理、读取项目内文本文件。
+- 将偏好、待办和最近对话作为本地记忆持久化；JSON 文件损坏时降级。
+- 没有 API Key 时入口显示配置提示并退出；本地工具与离线测试无需真实 Key。
 
 ## 目录结构
 
 ```text
 .
 ├── agent/
-│   ├── config.py
-│   ├── graph.py
-│   ├── llm.py
-│   ├── logging_setup.py
-│   ├── state.py
-│   └── memory/
-│       ├── __init__.py
-│       ├── history.py
-│       ├── paths.py
-│       ├── preferences.py
-│       └── todos.py
-├── data/                 # 运行时本地 JSON 与日志；不提交
+│   ├── config.py           # 环境配置与默认值
+│   ├── graph.py            # LangGraph 对话、function calling 与工具调度
+│   ├── llm.py              # OpenAI 兼容 API
+│   ├── logging_setup.py    # 文件与控制台日志
+│   ├── state.py            # 图状态类型
+│   ├── memory.py           # 阶段 1 JSON 记忆实现
+│   └── memory/             # 阶段 2 记忆拆分目标结构
+│       ├── __init__.py     # 兼容导出既有记忆 API
+│       ├── paths.py        # JSON 文件路径
+│       ├── preferences.py  # 偏好读写
+│       ├── todos.py        # 待办读写
+│       └── history.py      # 对话历史读写
+├── data/                   # preferences.json、todos.json、history.json、agent.log
+├── docs/
+│   ├── acceptance-phase1.md
+│   └── acceptance-phase2.md
 ├── scripts/
-│   └── dry_run.py        # 无网络、无 Key 的工具和记忆干跑
-├── tests/                # 标准库 unittest
+│   ├── dry_run.py          # 本地汇总与笔记干跑
+│   └── e2e_offline.py      # 模拟模型回复的图端到端测试
+├── tests/                  # 标准库 unittest 验收套件
 ├── tools/
-│   ├── file_reader.py
-│   ├── notes.py
-│   ├── registry.py
+│   ├── __init__.py         # 统一工具返回结构和校验
+│   ├── registry.py         # 工具 schema 与 handler 注册表
 │   ├── summarize.py
-│   └── todo_tools.py
+│   ├── notes.py
+│   ├── todo_tools.py
+│   └── file_reader.py
 ├── main.py
 ├── requirements.txt
 └── .env.example
 ```
 
-这是 `AGENT_SPEC.md` 描述的目标结构；模块和文件尚未出现在当前工作区。
+阶段 1 的实现将记忆放在 `agent/memory.py`；阶段 2 按 `agent/memory/` 包拆分为偏好、待办、历史和路径模块。拆分后由包的 `__init__.py` 重新导出既有 API，例如 `load_preferences()`、`save_preferences()`、`load_todos()`、`save_todos()`、`add_todo()`、`load_history(limit)` 与 `append_history(entry)`，避免调用方依赖内部拆分文件。
 
 ## 安装
 
@@ -54,79 +59,84 @@ python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-macOS 或 Linux 可用 `python3 -m venv .venv`、`source .venv/bin/activate` 和 `cp .env.example .env`。编辑 `.env`，填写 `OPENAI_API_KEY`。不要把真实密钥写入示例文件或提交到版本库。
+macOS 或 Linux：
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+cp .env.example .env
+```
+
+编辑 `.env` 并设置有效的 `OPENAI_API_KEY`。不要将真实密钥写入 `.env.example` 或提交到版本库。
 
 ## 配置
 
-配置项及默认值遵循 `AGENT_SPEC.md` 第 4.1 节。必填密钥没有示例值；可选项在缺省时使用默认值。
-
 | 环境变量 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `OPENAI_API_KEY` | 是 | 无 | OpenAI 兼容模型接口密钥 |
+| `OPENAI_API_KEY` | 是 | 无 | 模型接口密钥 |
 | `OPENAI_BASE_URL` | 否 | `https://api.openai.com/v1` | OpenAI 兼容网关地址 |
 | `AGENT_MODEL` | 否 | `gpt-4o-mini` | 调用的模型名 |
 | `AGENT_TEMPERATURE` | 否 | `0.7` | 模型温度 |
 | `AGENT_MAX_TOKENS` | 否 | `1024` | 单次回复最大 token 数 |
+| `DATA_DIR` | 否 | 项目根目录 `data/` | 本地 JSON 与日志数据目录 |
 | `HISTORY_LIMIT` | 否 | `10` | 带入上下文的最近历史条数 |
 | `TOOL_CALL_LIMIT` | 否 | `3` | 单轮最大工具调用次数 |
-| `REQUEST_TIMEOUT` | 否 | `30` | 模型请求超时时间（秒） |
+| `REQUEST_TIMEOUT` | 否 | `30` 秒 | 模型请求超时时间 |
 
-数据目录默认为项目根目录的 `data/`，可以用 `DATA_DIR` 环境变量覆盖。`DATA_DIR` 是附加路径配置，不属于上面 4.1 表格中的八个模型配置变量。
-
-## 目标运行方式
+## 运行
 
 ```powershell
 python main.py
 ```
 
-按规格，在入口完成实现后，可在提示符中输入内容开始对话；输入 `exit`、`quit` 或 `退出` 结束。没有配置 `OPENAI_API_KEY` 时，联网对话入口应提示补充密钥并停止。验收代码提供不调用模型的本地干跑入口：
+输入内容开始对话；输入 `exit`、`quit` 或 `退出` 结束。没有配置 Key 时，程序提示如何配置并正常退出。可在无 Key、无网络条件下运行本地工具干跑与端到端测试：
 
 ```powershell
 python scripts/dry_run.py
-```
-
-干跑会把记忆数据放在临时目录中，不读取真实密钥、不发起网络请求，也不写入项目的 `data/`。
-
-## 工具清单
-
-| 工具 | 用途 |
-| --- | --- |
-| `summarize_items` | 汇总多条文本，返回主题、关键要点和跟进项 |
-| `save_note` | 保存笔记为本地待办 |
-| `add_todo` | 新增待办 |
-| `list_todos` | 列出待办，可按状态筛选 |
-| `complete_todo` | 将指定待办标记完成 |
-| `read_text_file` | 读取项目目录内的文本文件，并限制路径范围 |
-
-以下清单是规格中的目标工具，并非此源码未合并工作区内已经验证的实现。工具使用统一的 `{ok, data, message}` 返回结构；实际注册工具和参数 schema 需以合并后的 `tools/registry.py` 为准。可选网页工具未列入本清单。
-
-## 测试
-
-验收测试使用 Python 标准库 `unittest`，不引入 pytest；测试记忆使用临时目录，不写入项目 `data/`。
-
-```powershell
+python scripts/e2e_offline.py
 python -m unittest discover -s tests -v
-```
-
-不含真实 Key 的本地语法检查：
-
-```powershell
 python -m compileall -q agent tools scripts tests main.py
 ```
 
-尚未合并应用实现时，导入应用模块的测试会因为模块缺失而失败；这不代表验收通过。实现合并后需要再运行完整测试。
+测试使用标准库 `unittest`，记忆验收以 `tempfile` 隔离 `DATA_DIR`，不会写入项目的 `data/`。
+
+## Function Calling 与工具注册
+
+阶段 2 function calling 目标流程为：模型请求附带 `tools/registry.py` 提供的 OpenAI tools schema。模型返回 `tool_calls` 后，内核解析参数 JSON、取得注册 handler、执行并将 JSON 可序列化结果以 `role: "tool"` 消息回传模型，再生成自然语言回复；坏 JSON、未知工具或无效参数走结构化错误结果。`TOOL_CALL_LIMIT` 限制每轮工具执行，防止循环。当前阶段 1 内核仍包含关键词过渡路由，待阶段 2 实现合入后通过验收用例验证替换情况。
+
+新增一个工具分两步完成：
+
+1. 在 `tools/` 中实现 `handler(params: dict) -> dict`，校验输入并返回 `{ok, data, message}`。
+2. 在 `tools/registry.py` 登记工具名、描述、JSON Schema 和 handler；schema 通过 `get_tool_schemas()` 暴露。正常新增无需为该工具修改图节点调度代码。
+
+当前工具：
+
+| 工具 | 用途 |
+| --- | --- |
+| `summarize_items` | 汇总多条文本，返回主题、关键点、跟进项与条目数 |
+| `save_note` | 保存笔记为待办 |
+| `add_todo` | 新增待办 |
+| `list_todos` | 列出全部待办或按状态筛选 |
+| `complete_todo` | 按 ID 完成待办 |
+| `read_text_file` | 读取项目工作目录内的文本文件，拒绝路径穿越 |
+
+## 验收记录
+
+- [阶段 1 验收说明](docs/acceptance-phase1.md)
+- [阶段 2 验收说明](docs/acceptance-phase2.md)
+
+阶段 2 的注册表和拆分记忆需在相应实现合并后以 `tests/test_registry.py`、`tests/test_function_calling.py` 与 `tests/test_memory.py` 复验；详细覆盖条件见阶段 2 验收说明。
 
 ## 常见问题
 
-- **提示 API Key 缺失：** 在本机 `.env` 中设置 `OPENAI_API_KEY`，并确认启动目录是项目根目录。
-- **模型请求失败或超时：** 检查密钥、`OPENAI_BASE_URL`、模型名和网络连接；可以通过 `REQUEST_TIMEOUT` 调整等待时间。
-- **提示找不到依赖：** 激活虚拟环境后重新运行 `python -m pip install -r requirements.txt`。
-- **本地记忆文件损坏：** 按规格，读取损坏文件时记录日志并降级到空结构或默认偏好；需要保留的数据应从备份恢复。
-- **文件工具拒绝路径：** 文件读取范围限定在项目根目录，越界路径不会读取。
+- **提示缺少 API Key：** 在项目根目录的 `.env` 中设置 `OPENAI_API_KEY`。
+- **请求超时或鉴权失败：** 检查 Key、`OPENAI_BASE_URL` 和模型名，必要时调整 `REQUEST_TIMEOUT`。
+- **JSON 记忆损坏：** 读取时会记录警告并降级为默认偏好或空列表；重要数据建议备份。
+- **文件工具拒绝路径：** 工具只允许读取项目根目录内文本，不会读取 `../` 越界路径。
 
 ## 已知限制
 
-- 正常对话依赖可用的 OpenAI 兼容服务和有效 API Key。
-- 偏好、待办和历史以本地 JSON 文件保存，不提供加密或跨设备同步。
-- 网页访问、图形界面、定时任务、多 Agent 和向量检索不属于当前承诺范围。
-- 该验收分支起始时没有应用源码；本 README 的实现描述须在其他实现分支合并后复核。
+- 在线对话需要有效的 API Key、兼容服务和网络连接；阶段验收的离线模拟不代表已对真实服务完成联调。
+- 记忆是本地 JSON，不提供加密、跨设备同步或并发写入协调。
+- 不含网页抓取、图形界面、定时任务、多 Agent 或向量检索。
