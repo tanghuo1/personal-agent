@@ -1,0 +1,184 @@
+"""阶段 3 工具验收：待办、文件读取、可插拔注册和异常边界。"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from agent.graph import run_agent
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Phase3ToolTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.data_dir = tempfile.TemporaryDirectory(prefix="personal-agent-phase3-")
+        self.addCleanup(self.data_dir.cleanup)
+        self.environment = patch.dict(
+            os.environ,
+            {"DATA_DIR": self.data_dir.name, "OPENAI_API_KEY": ""},
+        )
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+
+    def assert_tool_result(self, result: object, expected_ok: bool) -> None:
+        """校验工具固定返回结构。"""
+        self.assertIsInstance(result, dict)
+        self.assertEqual(set(result), {"ok", "data", "message"})
+        self.assertIs(type(result["ok"]), bool)
+        self.assertIsInstance(result["data"], dict)
+        self.assertIsInstance(result["message"], str)
+        self.assertEqual(result["ok"], expected_ok)
+
+    def test_todo_lifecycle_filters_completes_and_persists(self) -> None:
+        """覆盖规格 3.3.1 第 1 项、3.3.3 第 1 条：待办全流程和状态持久化。"""
+        from agent.memory import load_todos
+        from tools.todo_tools import add_todo, complete_todo, list_todos
+
+        added = add_todo({"text": "阶段 3 待办生命周期"})
+        self.assert_tool_result(added, True)
+        todo = added["data"]
+        self.assertEqual(todo["status"], "pending")
+
+        pending = list_todos({"status": "pending"})
+        self.assert_tool_result(pending, True)
+        self.assertEqual(pending["data"]["todos"], [todo])
+        self.assertEqual(pending["data"]["count"], 1)
+        self.assertEqual(list_todos({"status": "done"})["data"]["todos"], [])
+
+        completed = complete_todo({"id": todo["id"]})
+        self.assert_tool_result(completed, True)
+        self.assertEqual(completed["data"]["status"], "done")
+        done = list_todos({"status": "done"})
+        self.assertEqual(done["data"]["todos"], [completed["data"]])
+
+        persisted = load_todos()
+        self.assertEqual(persisted, [completed["data"]])
+        self.assertEqual(
+            json.loads((Path(self.data_dir.name) / "todos.json").read_text(encoding="utf-8")),
+            persisted,
+        )
+
+        missing = complete_todo({"id": "todo_does_not_exist"})
+        self.assert_tool_result(missing, False)
+
+    def test_file_reader_accepts_project_file_and_rejects_boundaries(self) -> None:
+        """覆盖规格 3.3.1 第 2 项、3.3.3 第 2 条：文件读取路径安全边界。"""
+        from tools.file_reader import read_text_file
+
+        inside = read_text_file({"path": "README.md"})
+        self.assert_tool_result(inside, True)
+        self.assertEqual(inside["data"]["path"], "README.md")
+        self.assertIn("私人助理 Agent", inside["data"]["content"])
+
+        parent = read_text_file({"path": "../AGENT_SPEC.md"})
+        self.assert_tool_result(parent, False)
+
+        absolute_inside = read_text_file({"path": str((ROOT / "README.md").resolve())})
+        self.assert_tool_result(absolute_inside, False)
+
+        with tempfile.TemporaryDirectory(prefix="personal-agent-outside-") as outside:
+            outside_file = Path(outside) / "outside.txt"
+            outside_file.write_text("项目外文件", encoding="utf-8")
+            outside_result = read_text_file({"path": str(outside_file.resolve())})
+        self.assert_tool_result(outside_result, False)
+
+    def test_file_reader_truncates_long_content_with_marker(self) -> None:
+        """覆盖规格 3.3.1 第 2 项：超长文本截断并标注。"""
+        from tools.file_reader import MAX_CHARS, read_text_file
+
+        with tempfile.TemporaryDirectory(
+            prefix="personal-agent-long-file-", dir=ROOT
+        ) as temp_root:
+            long_file = Path(temp_root) / "long.txt"
+            content = "长文本" * (MAX_CHARS // 2 + 100)
+            long_file.write_text(content, encoding="utf-8")
+            result = read_text_file(
+                {"path": long_file.relative_to(ROOT).as_posix()}
+            )
+
+        self.assert_tool_result(result, True)
+        self.assertTrue(result["data"]["truncated"])
+        self.assertEqual(result["data"]["total_chars"], len(content))
+        self.assertEqual(result["data"]["max_chars"], MAX_CHARS)
+        self.assertIn("[内容已截断", result["data"]["content"])
+
+    def test_registry_exposes_registered_and_example_handlers(self) -> None:
+        """覆盖规格 3.3.3 第 3 条：注册工具可插拔且 echo 示例无需改 graph。"""
+        from tools.example_tool import echo_params
+        from tools.registry import get_handler, get_tool_schemas
+
+        self.assertIs(get_handler("echo_params"), echo_params)
+        self.assertIsNone(get_handler("unregistered_phase3_tool"))
+        names = {schema["function"]["name"] for schema in get_tool_schemas()}
+        self.assertIn("echo_params", names)
+        echoed = get_handler("echo_params")({"phase": 3, "text": "可插拔"})
+        self.assert_tool_result(echoed, True)
+        self.assertEqual(echoed["data"], {"phase": 3, "text": "可插拔"})
+
+    def test_handler_exception_does_not_escape_run_agent(self) -> None:
+        """覆盖规格 3.3.3 第 4 条：工具异常不使主循环崩溃。"""
+        tool_call = {
+            "id": "phase3-error-call",
+            "type": "function",
+            "function": {
+                "name": "echo_params",
+                "arguments": json.dumps({"text": "触发异常"}, ensure_ascii=False),
+            },
+        }
+
+        def failing_handler(params: dict) -> dict:
+            raise RuntimeError("阶段 3 模拟工具异常")
+
+        with patch(
+            "agent.graph.get_handler", return_value=failing_handler
+        ), patch(
+            "agent.llm.chat",
+            side_effect=[
+                SimpleNamespace(content=None, tool_calls=[tool_call]),
+                SimpleNamespace(content="工具异常已被安全处理。", tool_calls=None),
+            ],
+        ):
+            result = run_agent("请执行一个会失败的工具")
+
+        self.assertIsInstance(result, str)
+        self.assertEqual(result, "工具异常已被安全处理。")
+
+    def test_all_registered_tools_return_json_serializable_values(self) -> None:
+        """覆盖规格 3.3.2、3.3.3 第 4 条：所有登记工具结果可 JSON 序列化。"""
+        from tools.registry import get_handler
+
+        add_todo = get_handler("add_todo")
+        self.assertIsNotNone(add_todo)
+        added = add_todo({"text": "序列化验收待办"})
+        params_by_name = {
+            "summarize_items": {"items": ["一条", "二条"]},
+            "save_note": {"text": "序列化验收笔记"},
+            "add_todo": {"text": "序列化验收待办 2"},
+            "list_todos": {},
+            "complete_todo": {"id": added["data"]["id"]},
+            "read_text_file": {"path": "README.md"},
+            "echo_params": {"text": "序列化"},
+        }
+
+        from tools.registry import get_tool_schemas
+
+        names = [schema["function"]["name"] for schema in get_tool_schemas()]
+        self.assertEqual(len(names), 7)
+        for name in names:
+            handler = get_handler(name)
+            self.assertIsNotNone(handler)
+            with self.subTest(tool=name):
+                result = handler(params_by_name[name])
+                self.assert_tool_result(result, True)
+                json.dumps(result, ensure_ascii=False)
+
+
+if __name__ == "__main__":
+    unittest.main()
