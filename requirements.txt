@@ -1,0 +1,6 @@
+# OpenAI 兼容 chat.completions 客户端。
+openai>=1.40,<3.0
+# 状态图与 Agent 对话流程编排。
+langgraph>=0.2,<2.0
+# 从 .env 文件加载本地环境变量。
+python-dotenv>=1.0,<2.0
