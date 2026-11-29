@@ -19,8 +19,7 @@
 │   ├── llm.py              # OpenAI 兼容 API
 │   ├── logging_setup.py    # 文件与控制台日志
 │   ├── state.py            # 图状态类型
-│   ├── memory.py           # 阶段 1 JSON 记忆实现
-│   └── memory/             # 阶段 2 记忆拆分目标结构
+│   └── memory/             # 偏好、待办、历史与路径
 │       ├── __init__.py     # 兼容导出既有记忆 API
 │       ├── paths.py        # JSON 文件路径
 │       ├── preferences.py  # 偏好读写
@@ -46,7 +45,7 @@
 └── .env.example
 ```
 
-阶段 1 的实现将记忆放在 `agent/memory.py`；阶段 2 按 `agent/memory/` 包拆分为偏好、待办、历史和路径模块。拆分后由包的 `__init__.py` 重新导出既有 API，例如 `load_preferences()`、`save_preferences()`、`load_todos()`、`save_todos()`、`add_todo()`、`load_history(limit)` 与 `append_history(entry)`，避免调用方依赖内部拆分文件。
+记忆模块位于 `agent/memory/` 包，按偏好、待办、历史和路径拆分。包的 `__init__.py` 重新导出公共 API，例如 `load_preferences()`、`save_preferences()`、`load_todos()`、`save_todos()`、`add_todo()`、`load_history(limit)` 与 `append_history(entry)`，调用方不需要依赖内部拆分文件。
 
 ## 安装
 
@@ -103,7 +102,7 @@ python -m compileall -q agent tools scripts tests main.py
 
 ## Function Calling 与工具注册
 
-阶段 2 function calling 目标流程为：模型请求附带 `tools/registry.py` 提供的 OpenAI tools schema。模型返回 `tool_calls` 后，内核解析参数 JSON、取得注册 handler、执行并将 JSON 可序列化结果以 `role: "tool"` 消息回传模型，再生成自然语言回复；坏 JSON、未知工具或无效参数走结构化错误结果。`TOOL_CALL_LIMIT` 限制每轮工具执行，防止循环。当前阶段 1 内核仍包含关键词过渡路由，待阶段 2 实现合入后通过验收用例验证替换情况。
+模型请求附带 `tools/registry.py` 提供的 OpenAI tools schema。内核根据模型返回的 `tool_calls` 选择并执行工具，将工具结果以 `role: "tool"` 消息回传模型，再生成自然语言回复；坏 JSON、未知工具或无效参数走结构化错误结果。工具选择不再依赖关键词路由；`TOOL_CALL_LIMIT` 限制每轮执行次数，防止循环。
 
 新增一个工具分两步完成：
 
@@ -126,7 +125,7 @@ python -m compileall -q agent tools scripts tests main.py
 - [阶段 1 验收说明](docs/acceptance-phase1.md)
 - [阶段 2 验收说明](docs/acceptance-phase2.md)
 
-阶段 2 的注册表和拆分记忆需在相应实现合并后以 `tests/test_registry.py`、`tests/test_function_calling.py` 与 `tests/test_memory.py` 复验；详细覆盖条件见阶段 2 验收说明。
+阶段 2 的注册表、Function Calling 和拆分记忆已由 `tests/test_registry.py`、`tests/test_function_calling.py` 与 `tests/test_memory.py` 验收通过；详细覆盖条件和证据见阶段 2 验收说明。
 
 ## 常见问题
 
@@ -134,6 +133,7 @@ python -m compileall -q agent tools scripts tests main.py
 - **请求超时或鉴权失败：** 检查 Key、`OPENAI_BASE_URL` 和模型名，必要时调整 `REQUEST_TIMEOUT`。
 - **JSON 记忆损坏：** 读取时会记录警告并降级为默认偏好或空列表；重要数据建议备份。
 - **文件工具拒绝路径：** 工具只允许读取项目根目录内文本，不会读取 `../` 越界路径。
+- **Windows 控制台中文乱码：** 设置环境变量 `PYTHONUTF8=1` 后重开终端，或在命令提示符中运行 `chcp 65001`，再启动程序。
 
 ## 已知限制
 
