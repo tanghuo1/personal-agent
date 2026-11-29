@@ -81,7 +81,8 @@ class Phase3ToolTests(unittest.TestCase):
         self.assert_tool_result(parent, False)
 
         absolute_inside = read_text_file({"path": str((ROOT / "README.md").resolve())})
-        self.assert_tool_result(absolute_inside, False)
+        self.assert_tool_result(absolute_inside, True)
+        self.assertEqual(absolute_inside["data"]["path"], "README.md")
 
         with tempfile.TemporaryDirectory(prefix="personal-agent-outside-") as outside:
             outside_file = Path(outside) / "outside.txt"
