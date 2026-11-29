@@ -12,15 +12,19 @@ from . import fail, is_serializable, ok, validate_params
 _VALID_STATUS = ("pending", "done")
 
 
-def _load_todo_list() -> tuple[list[dict] | None, str | None]:
-    """读取记忆层待办列表，返回 (待办列表, 错误信息) 二元组。"""
+def _load_todo_list() -> tuple[list[dict], str | None]:
+    """读取记忆层待办列表，返回 (待办列表, 错误信息) 二元组。
+
+    失败时返回空列表与错误说明，调用方只需检查错误信息。
+    """
     try:
         todos = _memory_load_todos()
     except Exception as exc:
-        return None, f"读取待办失败：{exc}"
+        return [], f"读取待办失败：{exc}"
     if not isinstance(todos, list):
-        return None, "记忆层返回的待办列表格式无效"
-    return todos, None
+        return [], "记忆层返回的待办列表格式无效"
+    # 只保留字典条目，保证后续返回的 data 中不会出现不可预期类型
+    return [item for item in todos if isinstance(item, dict)], None
 
 
 def add_todo(params: dict) -> dict:
@@ -30,8 +34,8 @@ def add_todo(params: dict) -> dict:
     返回：成功时 data 为新增的待办条目，失败时 data 为空字典。
     """
     checked, error = validate_params(params)
-    if error:
-        return fail(error)
+    if error or checked is None:
+        return fail(error or "params 必须是 dict 类型")
 
     text = checked.get("text")
     if not isinstance(text, str) or not text.strip():
@@ -54,8 +58,8 @@ def list_todos(params: dict) -> dict:
     返回：成功时 data = {"todos": [dict, ...], "count": int}。
     """
     checked, error = validate_params(params)
-    if error:
-        return fail(error)
+    if error or checked is None:
+        return fail(error or "params 必须是 dict 类型")
 
     status = checked.get("status")
     if status is None or status == "":
@@ -68,7 +72,7 @@ def list_todos(params: dict) -> dict:
         return fail(error)
 
     if status is not None:
-        todos = [item for item in todos if isinstance(item, dict) and item.get("status") == status]
+        todos = [item for item in todos if item.get("status") == status]
     if not is_serializable(todos):
         return fail("待办数据不可序列化")
 
@@ -82,8 +86,8 @@ def complete_todo(params: dict) -> dict:
     返回：成功时 data 为更新后的待办条目。
     """
     checked, error = validate_params(params)
-    if error:
-        return fail(error)
+    if error or checked is None:
+        return fail(error or "params 必须是 dict 类型")
 
     todo_id = checked.get("id")
     if not isinstance(todo_id, str) or not todo_id.strip():
@@ -96,7 +100,7 @@ def complete_todo(params: dict) -> dict:
 
     target = None
     for item in todos:
-        if isinstance(item, dict) and item.get("id") == todo_id:
+        if item.get("id") == todo_id:
             target = item
             break
     if target is None:

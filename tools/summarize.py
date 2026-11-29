@@ -21,8 +21,8 @@ def summarize_items(params: dict) -> dict:
                           "follow_ups": [str], "count": int}。
     """
     checked, error = validate_params(params)
-    if error:
-        return fail(error)
+    if error or checked is None:
+        return fail(error or "params 必须是 dict 类型")
 
     items = checked.get("items")
     if not isinstance(items, list):

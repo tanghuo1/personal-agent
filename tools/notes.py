@@ -12,8 +12,8 @@ def save_note(params: dict) -> dict:
           成功时 data 为保存后的待办条目（id / text / created_at / status）。
     """
     checked, error = validate_params(params)
-    if error:
-        return fail(error)
+    if error or checked is None:
+        return fail(error or "params 必须是 dict 类型")
 
     text = checked.get("text")
     if not isinstance(text, str) or not text.strip():
