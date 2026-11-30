@@ -146,18 +146,17 @@ def _status_line(style: Style) -> str:
 
 
 def _is_configured() -> bool:
-    """判断是否具备可用的模型配置。
+    """判断是否具备可用配置（规格 CLI v3 P2-4）。
 
-    判定规则（规格 3.1.2 / 4.2）：
-    - 设置了 ``OPENAI_API_KEY``：已配置（公网 OpenAI 场景）；
-    - 设置了 ``DEFAULT_MODEL``：已配置（本地网关场景的正常路径）；
-    - ``AGENT_MODEL`` 被显式改成非兼容默认值：已配置；
-    - 会话内通过 ``/model`` 切换过模型：已配置。
-
-    其余情况视为未配置：此时没有可用的模型 id，不发起任何请求，
-    只打印配置说明后正常退出。
+    优先使用 ``Settings.is_configured``（合并后为“base_url + api_key 齐备即 true”）；
+    该方法缺失或返回旧版结果时，回退现有判断逻辑（OPENAI_API_KEY / DEFAULT_MODEL /
+    AGENT_MODEL 显式改动 / 会话内 /model），保证合并前行为不回归。
     """
     settings = config.get_settings()
+    is_configured = getattr(settings, "is_configured", None)
+    if is_configured:
+        return True
+
     if settings.api_key:
         return True
     if settings.default_model:
@@ -243,7 +242,7 @@ def _is_failure_reply(reply: str) -> bool:
 def _run_once(text: str, style: Style) -> int:
     """一次性命令模式：处理单条输入，打印回复后退出。"""
     if not _is_configured():
-        print(CONFIG_HELP)
+        print(command_module.first_run_hint() or CONFIG_HELP)
         return 0
 
     session = Session(config.get_settings().history_limit)
@@ -270,7 +269,7 @@ def _run_once(text: str, style: Style) -> int:
 def _run_repl(style: Style) -> int:
     """交互模式（REPL）。"""
     if not _is_configured():
-        print(CONFIG_HELP)
+        print(command_module.first_run_hint() or CONFIG_HELP)
         return 0
 
     session = Session(config.get_settings().history_limit)

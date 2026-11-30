@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from agent import config
+from agent.logging_setup import debug_enabled
 
 # ---------------------------------------------------------------------------
 # 颜色开关（规格 3.5）
@@ -84,19 +85,6 @@ class Style:
 
     def cyan(self, text: str) -> str:
         return self._wrap(text, _ANSI_CODES["cyan"])
-
-
-def debug_enabled() -> bool:
-    """判断是否开启调试输出（调试时输出工具原始 JSON）。
-
-    开关来源：环境变量 ``PERSONAL_AGENT_DEBUG``（规格 CLI v2 3.4 / 5.6）；
-    另兼容 ``AGENT_DEBUG`` / ``DEBUG``。未开启时为 False。
-    """
-    for name in ("PERSONAL_AGENT_DEBUG", "AGENT_DEBUG", "DEBUG"):
-        value = os.environ.get(name, "").strip()
-        if value and value.lower() not in _FALSE_VALUES:
-            return True
-    return False
 
 
 # ---------------------------------------------------------------------------
