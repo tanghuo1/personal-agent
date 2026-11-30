@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from typing import Any
@@ -31,7 +32,7 @@ COMMAND_HELP: list[tuple[str, str]] = [
     ("help", "显示本帮助与全部命令列表"),
     ("models", "拉取并列出网关当前可用的模型 id"),
     ("model", "不带参数显示当前模型；带参数切换当前会话模型"),
-    ("usage", "查看 token 用量汇总（G2 数据层接入后可用）"),
+    ("usage", "查看 token 用量汇总；/usage requests [n] 查看最近请求"),
     ("todos", "列出待办条目（id、内容、状态）"),
     ("memory", "显示当前偏好与记忆文件条目计数"),
     ("config", "展示网关、模型、日志级别、数据目录等运行配置"),
@@ -215,6 +216,147 @@ def cmd_config(ctx: CommandContext, args: str = "") -> CommandOutcome:
     return CommandOutcome(output="\n".join(lines))
 
 
+def _flatten(text: object) -> str:
+    """把异常/多行文本压成单行，保证错误提示一行可读。"""
+    return " ".join(str(text).split())
+
+
+def _fmt_count(value: object) -> str:
+    """整数千分位；None 或非数值返回 ``-``（不编造数字）。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "-"
+    if isinstance(value, float) and not math.isfinite(value):
+        return "-"
+    return f"{int(value):,}"
+
+
+def _fmt_cost(value: object) -> str:
+    """费用格式化：去除多余零；无法解析返回空串（调用方据此省略）。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return ""
+    number = float(value)
+    if number != number or number in (float("inf"), float("-inf")):
+        return ""
+    text = f"{number:.6f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _fmt_time(value: object) -> str:
+    """ISO 时间 → ``YYYY-MM-DD HH:MM:SS``；缺失返回 ``-``。"""
+    text = str(value or "").strip()
+    if not text:
+        return "-"
+    if "T" in text:
+        date, _, rest = text.partition("T")
+        return f"{date} {rest[:8]}".strip()
+    return text
+
+
+def _fmt_duration(value: object) -> str:
+    """耗时毫秒 → ``x.xs`` / ``Nms``；缺失返回 ``-``。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "-"
+    if isinstance(value, float) and not math.isfinite(value):
+        return "-"
+    ms = int(value)
+    return f"{ms / 1000:.1f}s" if ms >= 1000 else f"{ms}ms"
+
+
+def _usage_summary(period: str) -> CommandOutcome:
+    """拉取并格式化用量汇总（费用有值才显示，None 省略）。"""
+    if provider is None:
+        return CommandOutcome(output=PROVIDER_UNAVAILABLE_MESSAGE)
+    try:
+        summary = provider.get_usage_summary(period)
+    except Exception as exc:  # noqa: BLE001 - 网关异常转单行提示
+        return CommandOutcome(output=f"/usage 失败：{_flatten(_error_text(exc))}")
+
+    agent = summary.get("agent") or "(未配置)"
+    used_period = summary.get("period") or period
+    header = f"用量汇总（period={used_period} · agent={agent}）："
+
+    fields = ("calls", "input", "output", "cache_read", "cache_write", "cost", "errors")
+    if not any(summary.get(name) is not None for name in fields):
+        return CommandOutcome(output=f"{header}\n  暂无用量数据（网关未返回数值）。")
+
+    lines = [header]
+    field_lines = (
+        ("请求次数", "calls"),
+        ("输入 token", "input"),
+        ("输出 token", "output"),
+        ("缓存读 token", "cache_read"),
+        ("缓存写 token", "cache_write"),
+        ("错误", "errors"),
+    )
+    for label, key in field_lines:
+        value = summary.get(key)
+        if value is not None:
+            lines.append(f"  {label}：{_fmt_count(value)}")
+    cost = _fmt_cost(summary.get("cost"))
+    if cost:
+        lines.append(f"  费用：{cost}")
+    if summary.get("since"):
+        lines.append(f"  统计起点：{_fmt_time(summary['since'])}")
+    if summary.get("scope") == "gateway":
+        lines.append("  注意：网关未提供按 Agent 分项，以上为全网关汇总。")
+    return CommandOutcome(output="\n".join(lines))
+
+
+def _usage_requests(tokens_list: list[str]) -> CommandOutcome:
+    """拉取并格式化最近 n 条请求记录（默认 5，上限 200）。"""
+    if provider is None:
+        return CommandOutcome(output=PROVIDER_UNAVAILABLE_MESSAGE)
+    limit = 5
+    if tokens_list:
+        raw = tokens_list[0]
+        try:
+            limit = int(raw)
+        except (TypeError, ValueError):
+            return CommandOutcome(output=f"/usage requests 的参数必须是数字：{raw}")
+        limit = max(1, min(200, limit))
+
+    try:
+        data = provider.get_usage_requests(limit=limit)
+    except Exception as exc:  # noqa: BLE001 - 网关异常转单行提示
+        return CommandOutcome(output=f"/usage requests 失败：{_flatten(_error_text(exc))}")
+
+    records = data.get("records") or []
+    agent = data.get("agent") or "(未配置)"
+    used_period = data.get("period") or "30d"
+    total = data.get("total")
+    if not records:
+        return CommandOutcome(
+            output=f"最近请求（period={used_period} · agent={agent}）：暂无记录。"
+        )
+
+    total_text = _fmt_count(total) if total is not None else "?"
+    lines = [
+        f"最近请求（period={used_period} · agent={agent} · 共 {total_text} 条）：",
+        "  时间                模型                            状态  输入/输出      耗时",
+    ]
+    for row in records:
+        ts = _fmt_time(row.get("time"))
+        model = str(row.get("model") or "-")[:30]
+        status = row.get("status")
+        status_text = str(status) if status is not None else "-"
+        io_text = f"{_fmt_count(row.get('input'))}/{_fmt_count(row.get('output'))}"
+        duration = _fmt_duration(row.get("duration_ms"))
+        lines.append(f"  {ts:<19} {model:<30} {status_text:<5} {io_text:<13} {duration}")
+    return CommandOutcome(output="\n".join(lines))
+
+
+def cmd_usage(ctx: CommandContext, args: str = "") -> CommandOutcome:
+    """`/usage [period]` 或 `/usage requests [n]`：读取本 Agent 的用量。"""
+    if provider is None:
+        return CommandOutcome(output=PROVIDER_UNAVAILABLE_MESSAGE)
+    parts = (args or "").split()
+    if parts and parts[0].lower() == "requests":
+        return _usage_requests(parts[1:])
+    default_period = getattr(provider, "DEFAULT_USAGE_PERIOD", "30d")
+    period = parts[0] if parts else default_period
+    return _usage_summary(period)
+
+
 def cmd_todos(ctx: CommandContext, args: str = "") -> CommandOutcome:
     """/todos：列出待办条目（id、内容、状态）。"""
     from agent import memory
@@ -279,6 +421,13 @@ def cmd_clear(ctx: CommandContext, args: str = "") -> CommandOutcome:
     if ctx.session is None or not hasattr(ctx.session, "clear"):
         return CommandOutcome(output="当前没有可清空的会话上下文。")
     ctx.session.clear()
+    # F4：/clear 同时重置会话累计用量（不影响持久化文件）。
+    try:
+        from agent import llm
+
+        llm.reset_usage()
+    except Exception:  # noqa: BLE001 - 用量模块不可用不影响清空会话
+        pass
     return CommandOutcome(
         output="已清空当前会话上下文（data/history.json 保留，未删除）。",
         session_cleared=True,
@@ -295,6 +444,7 @@ _HANDLERS = {
     "help": cmd_help,
     "models": cmd_models,
     "model": cmd_model,
+    "usage": cmd_usage,
     "config": cmd_config,
     "todos": cmd_todos,
     "memory": cmd_memory,
@@ -308,17 +458,9 @@ def dispatch(name: str, args: str, ctx: CommandContext) -> CommandOutcome:
 
     参数：name 为命令名（已小写），args 为参数文本，ctx 为执行上下文。
     返回：:class:`CommandOutcome`；未知命令返回可读提示。
-
-    已登记在 ``COMMAND_HELP`` 但尚未实现处理函数的命令（例如 G2 正在接入的
-    ``/usage``）返回“暂未接入”的可读提示，而不是“未识别”，保证 ``/help``、
-    启动页命令速览与命令面板三者同源且不出现死命令。
     """
     handler = _HANDLERS.get(name)
     if handler is None:
-        if name and name in {item[0] for item in COMMAND_HELP}:
-            return CommandOutcome(
-                output=f"命令 /{name} 暂未接入（等待后续版本），当前可用 /help 查看列表。"
-            )
         return CommandOutcome(output=UNKNOWN_COMMAND_MESSAGE)
     try:
         return handler(ctx, args)
@@ -350,6 +492,7 @@ __all__ = [
     "cmd_memory",
     "cmd_model",
     "cmd_config",
+    "cmd_usage",
     "cmd_models",
     "cmd_todos",
     "dispatch",

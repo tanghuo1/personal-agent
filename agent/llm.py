@@ -12,6 +12,7 @@ from __future__ import annotations
 import atexit
 import importlib
 import logging
+import math
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -46,6 +47,80 @@ class ChatMessage:
     content: str
     role: str = "assistant"
     tool_calls: list[Any] | None = None
+
+
+# ---------------------------------------------------------------------------
+# F4：最近一次用量的进程内快照（不改变 chat() 返回结构）
+# - ``_last_usage``：最近一次成功响应的 usage（input/output/total）。
+# - ``_session_usage``：本进程累计，供 /clear 重置与状态栏会话 token 展示。
+# 网关没给 usage 时不写快照、不编造数字。
+# ---------------------------------------------------------------------------
+_last_usage: dict[str, int | None] | None = None
+_session_usage: dict[str, int] = {"input": 0, "output": 0, "total": 0}
+
+
+def _usage_number(usage: Any, *names: str) -> int | None:
+    """从 usage 对象/字典中取第一个可用的非负整数；缺失返回 None。"""
+    for name in names:
+        value = getattr(usage, name, None)
+        if value is None and isinstance(usage, dict):
+            value = usage.get(name)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, float) and not math.isfinite(value):
+            continue
+        if isinstance(value, (int, float)):
+            return int(value)
+    return None
+
+
+def _extract_usage(response: Any) -> dict[str, int | None] | None:
+    """从模型响应中提取 usage；网关未返回任何 token 字段时返回 None。"""
+    usage = getattr(response, "usage", None)
+    if usage is None and isinstance(response, dict):
+        usage = response.get("usage")
+    if usage is None:
+        return None
+    input_tokens = _usage_number(usage, "prompt_tokens", "input_tokens")
+    output_tokens = _usage_number(usage, "completion_tokens", "output_tokens")
+    total = _usage_number(usage, "total_tokens")
+    # total 缺失且输入/输出都齐备时才补算，避免用半个数据拼出假总数。
+    if total is None and input_tokens is not None and output_tokens is not None:
+        total = input_tokens + output_tokens
+    if input_tokens is None and output_tokens is None and total is None:
+        return None
+    return {"input": input_tokens, "output": output_tokens, "total": total}
+
+
+def _record_usage(response: Any) -> None:
+    """记录一次成功响应的 usage（覆盖“最近一次”，并累加到会话）。"""
+    global _last_usage
+    usage = _extract_usage(response)
+    if usage is None:
+        return
+    _last_usage = usage
+    for key in ("input", "output", "total"):
+        value = usage.get(key)
+        if value is not None:
+            _session_usage[key] += value
+
+
+def get_last_usage() -> dict[str, int | None] | None:
+    """返回最近一次成功响应的 usage 副本；无数据返回 None。"""
+    return dict(_last_usage) if _last_usage is not None else None
+
+
+def get_session_usage() -> dict[str, int]:
+    """返回本进程累计 usage 副本（input/output/total）。"""
+    return dict(_session_usage)
+
+
+def reset_usage() -> None:
+    """清空最近一次与累计 usage（``/clear`` 调用）。"""
+    global _last_usage
+    _last_usage = None
+    for key in _session_usage:
+        _session_usage[key] = 0
 
 
 def _connection_settings() -> tuple[str, str, bool, str]:
@@ -204,6 +279,8 @@ def chat(
             return ChatMessage(content=GENERIC_ERROR_MESSAGE)
         choice = response.choices[0]
         message = choice.message
+        # F4：记录 usage（不改变返回值），供 CLI 底部状态栏展示。
+        _record_usage(response)
         tool_calls = getattr(message, "tool_calls", None) or []
         logger.info(
             "模型请求完成 model=%s duration=%.3fs finish_reason=%s "

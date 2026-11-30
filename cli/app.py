@@ -147,18 +147,43 @@ def _pending_todo_count() -> int:
         return 0
 
 
-def _status_line(style: Style) -> str:
+def _usage_snapshot() -> dict[str, int]:
+    """读取 llm 的会话累计 usage 快照；不可用时返回空 dict。"""
+    try:
+        from agent import llm
+
+        return dict(llm.get_session_usage() or {})
+    except Exception:  # noqa: BLE001 - 用量不可用不影响对话
+        return {}
+
+
+def _usage_delta(before: dict[str, int], after: dict[str, int]) -> int | None:
+    """本轮 token = 会话累计差值；无非零差值返回 ``None``（不展示）。"""
+    try:
+        delta = int(after.get("total") or 0) - int(before.get("total") or 0)
+    except (TypeError, ValueError):
+        return None
+    return delta if delta > 0 else None
+
+
+def _status_line(
+    style: Style,
+    *,
+    round_tokens: int | None = None,
+    session_tokens: int | None = None,
+) -> str:
     """生成底部状态栏文本。
 
-    token 字段本轮暂无数据源（G2 用量层下轮接线），传 ``None`` 即自动省略，
-    不伪造数字；git 分支由 :func:`cli.render.render_status_bar` 自动探测。
+    本轮/会话 token 来自 :func:`agent.llm.get_session_usage`（网关返回 usage 后
+    才有数据），无数据时传 ``None`` 自动省略，不伪造数字；git 分支由状态栏自动探测。
     """
     return render_status_bar(
         _current_model(),
         Path.cwd(),
         _pending_todo_count(),
         style,
-        tokens=None,
+        tokens=round_tokens,
+        session_tokens=session_tokens,
     )
 
 
@@ -362,8 +387,16 @@ def _run_repl(style: Style) -> int:
         )
     )
 
+    round_tokens: int | None = None
+    session_tokens: int | None = None
     while True:
-        print(_status_line(style))
+        print(
+            _status_line(
+                style,
+                round_tokens=round_tokens,
+                session_tokens=session_tokens,
+            )
+        )
         try:
             raw = input("你：")
         except EOFError:  # Ctrl+D
@@ -391,10 +424,15 @@ def _run_repl(style: Style) -> int:
             outcome = command_module.dispatch(name, args, ctx)
             if outcome.output:
                 print(outcome.output)
+            if outcome.session_cleared:
+                # /clear 已重置 llm 累计；同步清空本地展示变量。
+                round_tokens = None
+                session_tokens = None
             if outcome.exit_requested:
                 return 0
             continue
 
+        before = _usage_snapshot()
         try:
             reply = _run_round(text, session, style)
         except ImportError as exc:
@@ -409,6 +447,9 @@ def _run_repl(style: Style) -> int:
             print(error_line("这一轮处理失败，已跳过，可以继续输入。"))
             continue
 
+        after = _usage_snapshot()
+        round_tokens = _usage_delta(before, after)
+        session_tokens = int(after.get("total") or 0) or None
         print(reply_line(reply, style))
 
 
