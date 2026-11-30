@@ -14,8 +14,11 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any
+
+from agent import config
 
 try:  # provider 由 pi 并行提供；缺失时降级为可读提示，不崩溃。
     from agent import provider
@@ -30,6 +33,7 @@ COMMAND_HELP: list[tuple[str, str]] = [
     ("model", "不带参数显示当前模型；带参数切换当前会话模型"),
     ("todos", "列出待办条目（id、内容、状态）"),
     ("memory", "显示当前偏好与记忆文件条目计数"),
+    ("config", "展示网关、模型、日志级别、数据目录等运行配置"),
     ("clear", "清空当前会话上下文（保留 data/history.json）"),
     ("exit", "退出 CLI"),
 ]
@@ -83,6 +87,38 @@ def _error_text(exc: Exception) -> str:
     """把异常转换为可读中文提示。"""
     text = str(exc).strip()
     return text if text else exc.__class__.__name__
+
+
+def mask_key(value: str | None) -> str:
+    """掩码展示密钥，敏感值不全文出现（/config 用）。
+
+    规则：首 4 位 + ``****`` + 末 6 位；过短时只显示 ``***``。
+    """
+    if not value:
+        return "<未配置>"
+    if len(value) <= 10:
+        return "***"
+    return f"{value[:4]}****{value[-6:]}"
+
+
+def first_run_hint() -> str | None:
+    """首启检测：缺配置时返回一行引导，配置齐备返回 ``None``。
+
+    判定：``.env`` 不存在，或环境中缺少 ``MAGPIE_BASE_URL`` /
+    ``DEFAULT_MODEL`` 时视为首次启动。命令行参数与环境变量优先——
+    只要二者已通过环境变量提供（含 .env 加载后的值），就不再提示。
+    """
+    env_file = config.PROJECT_ROOT / ".env"
+    base_url = os.environ.get("MAGPIE_BASE_URL", "").strip()
+    default_model = os.environ.get("DEFAULT_MODEL", "").strip()
+    if base_url and default_model:
+        return None
+    if not env_file.exists():
+        return (
+            "提示：未检测到 .env，请复制 .env.example 并填写 "
+            "MAGPIE_BASE_URL 与 DEFAULT_MODEL，或通过环境变量启动。"
+        )
+    return "提示：.env 缺少 MAGPIE_BASE_URL 或 DEFAULT_MODEL，请补全后重启。"
 
 
 # ---------------------------------------------------------------------------
@@ -143,6 +179,39 @@ def cmd_model(ctx: CommandContext, args: str = "") -> CommandOutcome:
         hint = "\n提示：该模型名未出现在当前列表中，仍已切换；网关若不支持会返回错误。"
 
     return CommandOutcome(output=f"已切换当前会话模型为：{args}{hint}")
+
+
+def cmd_config(ctx: CommandContext, args: str = "") -> CommandOutcome:
+    """/config：展示运行配置（敏感值掩码）。"""
+    settings = config.get_settings()
+
+    active = None
+    if provider is not None:
+        try:
+            active = provider.get_active_model()
+        except Exception:  # noqa: BLE001 - 读取失败按未切换处理
+            active = None
+
+    default_model = settings.default_model or settings.model or "未配置"
+    if active:
+        session_model = f"{active}（会话切换）"
+    else:
+        session_model = f"{default_model}（默认）"
+
+    lines = [
+        "运行配置：",
+        f"  网关地址：{settings.magpie_base_url}",
+        f"  API Key：{mask_key(settings.magpie_api_key)}",
+        f"  当前会话模型：{session_model}",
+        f"  默认模型：{default_model}",
+        f"  日志级别：{settings.log_level}",
+        f"  数据目录：{settings.data_dir}",
+        f"  历史上限：{settings.history_limit}",
+    ]
+    hint = first_run_hint()
+    if hint:
+        lines.append(hint)
+    return CommandOutcome(output="\n".join(lines))
 
 
 def cmd_todos(ctx: CommandContext, args: str = "") -> CommandOutcome:
@@ -225,6 +294,7 @@ _HANDLERS = {
     "help": cmd_help,
     "models": cmd_models,
     "model": cmd_model,
+    "config": cmd_config,
     "todos": cmd_todos,
     "memory": cmd_memory,
     "clear": cmd_clear,
@@ -270,9 +340,12 @@ __all__ = [
     "cmd_help",
     "cmd_memory",
     "cmd_model",
+    "cmd_config",
     "cmd_models",
     "cmd_todos",
     "dispatch",
     "dispatch_command",
+    "first_run_hint",
+    "mask_key",
     "parse_command",
 ]
