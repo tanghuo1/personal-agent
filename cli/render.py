@@ -178,6 +178,7 @@ def render_status_bar(
     *,
     git_branch: str | None = None,
     tokens: int | None = None,
+    session_tokens: int | None = None,
 ) -> str:
     """生成每轮对话前的一行底部状态栏（Spec v3 4.4）。
 
@@ -187,9 +188,10 @@ def render_status_bar(
     参数：
         model 为当前模型名；cwd 为当前工作目录；pending_todos 为待办数；
         git_branch 为已知分支名（``None`` 时自动探测，不可用则省略）；
-        tokens 为本轮/会话 token 数；``None`` 时不展示该字段。
+        tokens 为本轮 token 数；``None`` 时不展示该字段；
+        session_tokens 为会话累计 token，仅在与本轮不同时附加展示。
     返回：形如
-        ``🤖 私人助理 | 模型: gpt-4o-mini | 目录: /path (main) | 待办: 3`` 的一行文本。
+        ``🤖 私人助理 | 模型: gpt-4o-mini | 目录: /path (main) | 待办: 3 | tokens: 128``。
     """
     st = style or Style()
     model_text = model or "未配置"
@@ -205,7 +207,10 @@ def render_status_bar(
         f"待办: {max(0, int(pending_todos))}",
     ]
     if tokens is not None:
-        parts.append(f"tokens: {max(0, int(tokens))}")
+        token_text = f"tokens: {max(0, int(tokens))}"
+        if session_tokens is not None and max(0, int(session_tokens)) != max(0, int(tokens)):
+            token_text += f"（会话 {max(0, int(session_tokens))}）"
+        parts.append(token_text)
     return st.dim(" | ".join(parts))
 
 
