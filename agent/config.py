@@ -17,7 +17,12 @@ logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
+# 兼容常量：AGENT_MODEL 的历史缺省值（不是 CLI v2 的 DEFAULT_MODEL 环境变量）。
 DEFAULT_MODEL = "gpt-4o-mini"
+
+# Magpie 本地网关缺省配置（CLI v2 4.2）。
+DEFAULT_MAGPIE_BASE_URL = "http://127.0.0.1:3425/v1"
+DEFAULT_MAGPIE_API_KEY = "magpie-local-placeholder"
 DEFAULT_HISTORY_LIMIT = 10
 DEFAULT_REQUEST_TIMEOUT = 30.0
 DEFAULT_TEMPERATURE = 0.7
@@ -45,7 +50,7 @@ def _load_dotenv_safe() -> None:
     保证无第三方依赖时配置模块仍可导入。
     """
     try:
-        from dotenv import load_dotenv
+        from dotenv import load_dotenv  # pyright: ignore[reportMissingImports]
     except ImportError:  # 依赖尚未安装时不影响导入
         logger.warning("未安装 python-dotenv，已跳过 .env 加载")
         return
@@ -105,6 +110,12 @@ REQUEST_TIMEOUT = _env_float("REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT)
 LOG_LEVEL = _env_str("LOG_LEVEL", DEFAULT_LOG_LEVEL)
 DATA_DIR = _resolve_data_dir(_env_str("DATA_DIR", str(PROJECT_ROOT / "data")))
 
+# Magpie 网关配置。DEFAULT_MODEL 环境变量暴露为 MAGPIE_DEFAULT_MODEL /
+# Settings.default_model，避免覆盖上面的兼容常量 DEFAULT_MODEL。
+MAGPIE_BASE_URL = _env_str("MAGPIE_BASE_URL", DEFAULT_MAGPIE_BASE_URL)
+MAGPIE_API_KEY = _env_str("MAGPIE_API_KEY", DEFAULT_MAGPIE_API_KEY)
+MAGPIE_DEFAULT_MODEL = _env_str("DEFAULT_MODEL", "")
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -120,6 +131,10 @@ class Settings:
     request_timeout: float
     log_level: str
     data_dir: Path
+    # Magpie 网关配置；放在末尾并给出默认值，兼容既有位置构造调用。
+    magpie_base_url: str = DEFAULT_MAGPIE_BASE_URL
+    magpie_api_key: str = DEFAULT_MAGPIE_API_KEY
+    default_model: str = ""
 
     @property
     def preferences_file(self) -> Path:
@@ -164,4 +179,7 @@ def get_settings() -> Settings:
         request_timeout=_env_float("REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT),
         log_level=_env_str("LOG_LEVEL", DEFAULT_LOG_LEVEL),
         data_dir=data_dir,
+        magpie_base_url=_env_str("MAGPIE_BASE_URL", DEFAULT_MAGPIE_BASE_URL),
+        magpie_api_key=_env_str("MAGPIE_API_KEY", DEFAULT_MAGPIE_API_KEY),
+        default_model=_env_str("DEFAULT_MODEL", ""),
     )

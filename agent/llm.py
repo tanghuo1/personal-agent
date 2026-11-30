@@ -9,12 +9,13 @@
 
 from __future__ import annotations
 
+import importlib
 import logging
 import time
 from dataclasses import dataclass
 from typing import Any
 
-from openai import (
+from openai import (  # pyright: ignore[reportMissingImports]
     APIConnectionError,
     APITimeoutError,
     AuthenticationError,
@@ -23,12 +24,17 @@ from openai import (
     PermissionDeniedError,
 )
 
-from . import config
+from . import config, provider
 
 logger = logging.getLogger(__name__)
 
-AUTH_ERROR_MESSAGE = "API Key 或接口鉴权无效，请检查 OPENAI_API_KEY 与 OPENAI_BASE_URL 配置。"
+# httpx 为 openai 的传递依赖，未直接声明在 requirements.txt，故动态导入；
+# 本机网关构造客户端时使用 trust_env=False 绕过系统代理。
+_httpx = importlib.import_module("httpx")
+
+AUTH_ERROR_MESSAGE = "API Key 或接口鉴权无效，请检查网关密钥与 OPENAI_API_KEY 配置。"
 TIMEOUT_ERROR_MESSAGE = "模型请求超时或网络异常，请稍后重试。"
+GATEWAY_ERROR_MESSAGE = "模型网关暂不可用，请确认 Magpie 网关已启动并检查 MAGPIE_BASE_URL。"
 GENERIC_ERROR_MESSAGE = "模型服务暂时不可用，请稍后重试。"
 
 
@@ -41,26 +47,61 @@ class ChatMessage:
     tool_calls: list[Any] | None = None
 
 
-_client_cache: tuple[tuple[str, str], OpenAI] | None = None
+def _connection_settings() -> tuple[str, str, bool]:
+    """解析连接配置：优先 Magpie 网关，取不到再回退 OPENAI_*。
+
+    参数：无。
+    返回：(base_url, api_key, 是否为本机网关) 三元组。
+    """
+    try:
+        gateway = provider.get_gateway_settings()
+        if gateway.base_url and gateway.api_key:
+            return (
+                gateway.base_url,
+                gateway.api_key,
+                provider.is_local_base_url(gateway.base_url),
+            )
+    except Exception as exc:  # 网关配置读取失败不能中断对话
+        logger.warning("读取 Magpie 网关配置失败，回退 OPENAI_*：%s", exc)
+    settings = config.get_settings()
+    return settings.base_url, settings.api_key, False
 
 
-def get_client() -> OpenAI:
+_client_cache: tuple[tuple[str, str, bool], Any] | None = None
+
+
+def get_client() -> Any:
     """按当前配置构造（并复用）OpenAI 客户端。
 
-    密钥或 base_url 变化时自动重建。
+    网关地址优先；本机地址使用 trust_env=False 的 httpx 客户端绕过系统代理。
+    连接配置变化时自动重建客户端。
     """
-    settings = config.get_settings()
-    if not settings.api_key:
-        raise ValueError("缺少 OPENAI_API_KEY")
+    base_url, api_key, is_local = _connection_settings()
+    if not api_key:
+        raise ValueError("缺少 API Key：请配置 MAGPIE_API_KEY 或 OPENAI_API_KEY")
 
     global _client_cache
-    cache_key = (settings.api_key, settings.base_url)
+    cache_key = (base_url, api_key, is_local)
     if _client_cache is None or _client_cache[0] != cache_key:
-        _client_cache = (
-            cache_key,
-            OpenAI(api_key=settings.api_key, base_url=settings.base_url),
-        )
+        kwargs: dict[str, Any] = {"api_key": api_key, "base_url": base_url}
+        if is_local:
+            kwargs["http_client"] = _httpx.Client(trust_env=False)
+        _client_cache = (cache_key, OpenAI(**kwargs))
     return _client_cache[1]
+
+
+def _request_model(model: str | None) -> tuple[str | None, str | None]:
+    """确定本轮模型名，返回 (模型名, 错误信息)。
+
+    参数：model 为调用方显式指定的模型名，可为 None。
+    返回：成功时 (模型名, None)；解析失败时 (None, 可读错误)。
+    """
+    if model is not None and model.strip():
+        return model.strip(), None
+    try:
+        return provider.resolve_model(), None
+    except provider.ProviderError as exc:
+        return None, str(exc)
 
 
 def chat(
@@ -82,10 +123,15 @@ def chat(
         失败时为 :class:`ChatMessage` 兜底对象，``content`` 为可读提示。
     """
     settings = config.get_settings()
-    if not settings.api_key:
+    base_url, api_key, is_local = _connection_settings()
+    if not api_key:
         return ChatMessage(content=AUTH_ERROR_MESSAGE)
 
-    use_model = model or settings.model
+    # 未显式指定模型时按 provider 优先级解析（会话模型 → 默认模型）。
+    use_model, model_error = _request_model(model)
+    if model_error:
+        return ChatMessage(content=model_error)
+
     kwargs: dict[str, Any] = {
         "model": use_model,
         "messages": messages,
@@ -129,13 +175,16 @@ def chat(
     except (AuthenticationError, PermissionDeniedError) as exc:
         logger.warning("模型鉴权失败 duration=%.3fs：%s", time.perf_counter() - started, exc)
         return ChatMessage(content=AUTH_ERROR_MESSAGE)
-    except (APITimeoutError, APIConnectionError) as exc:
+    except (APITimeoutError, APIConnectionError, _httpx.HTTPError) as exc:
         logger.warning(
             "模型请求超时或网络异常 duration=%.3fs：%s",
             time.perf_counter() - started,
             exc,
         )
-        return ChatMessage(content=TIMEOUT_ERROR_MESSAGE)
+        # 本机网关不可达时给出针对性的可读提示。
+        return ChatMessage(
+            content=GATEWAY_ERROR_MESSAGE if is_local else TIMEOUT_ERROR_MESSAGE
+        )
     except OpenAIError as exc:
         logger.error(
             "模型服务异常 duration=%.3fs：%s",
