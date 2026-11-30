@@ -1,0 +1,23 @@
+{
+  "name": "magpie-agent-personal-agent",
+  "version": "0.1.0",
+  "description": "私人助理（personal-agent）作为 magpie 的 Agent：在 Agents 页给它选一个 magpie 的模型，写入 data/config.json 的 default_model，重启 CLI 后生效",
+  "type": "module",
+  "files": [
+    "personal-agent.agent.js",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-agent",
+    "personal-agent",
+    "llm-gateway"
+  ],
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test personal-agent.test.mjs"
+  },
+  "magpie": {
+    "agent": "./personal-agent.agent.js"
+  }
+}

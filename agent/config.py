@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sys
@@ -38,6 +39,10 @@ DEFAULT_TEMPERATURE = 0.7
 DEFAULT_MAX_TOKENS = 1024
 DEFAULT_TOOL_CALL_LIMIT = 3
 DEFAULT_LOG_LEVEL = "INFO"
+# G3：Magpie 插件（magpie-plugin/）写入的数据目录配置文件。
+# 插件只声明路径与字段，实际写入由 Magpie 完成，例如 {"default_model": "<模型 id>"}。
+PERSISTED_CONFIG_FILENAME = "config.json"
+PERSISTED_MODEL_KEY = "default_model"
 
 
 # ---------------------------------------------------------------------------
@@ -220,6 +225,80 @@ def _resolve_data_dir(raw: str) -> Path:
     return path if path.is_absolute() else path.resolve()
 
 
+def persisted_config_file(data_dir: Path | None = None) -> Path:
+    """返回持久化配置文件路径：``<data_dir>/config.json``。
+
+    参数：data_dir 为数据目录，省略时用当前配置的数据目录。
+    返回：配置文件 Path（文件可能不存在）。
+    """
+    base = data_dir if data_dir is not None else get_settings().data_dir
+    return Path(base) / PERSISTED_CONFIG_FILENAME
+
+
+def read_persisted_config(data_dir: Path | None = None) -> dict[str, object]:
+    """读取 ``data/config.json``（Magpie 插件写入的持久化配置）。
+
+    参数：data_dir 为数据目录，省略时用当前配置的数据目录。
+    返回：解析后的 dict；文件不存在、不是合法 JSON 对象或读失败时返回空 dict
+          （只记警告，不抛异常——配置文件损坏不应阻止 CLI 启动）。
+    """
+    path = persisted_config_file(data_dir)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        logger.warning("读取持久化配置失败（%s）：%s", path, exc)
+        return {}
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
+        logger.warning("持久化配置不是合法 JSON（%s）：%s", path, exc)
+        return {}
+    if not isinstance(payload, dict):
+        logger.warning("持久化配置结构异常（应为 JSON 对象）：%s", path)
+        return {}
+    return payload
+
+
+def read_persisted_model(data_dir: Path | None = None) -> str:
+    """返回 Magpie 插件写入的默认模型 id；没有或无效时返回空字符串。
+
+    只读 ``data/config.json`` 的 ``default_model``，**不看**环境变量：
+    优先级（``DEFAULT_MODEL`` 优先）由 :func:`_resolve_persisted_model` 处理。
+
+    参数：data_dir 为数据目录，省略时用当前配置的数据目录。
+    返回：去掉首尾空白的模型 id；字段缺失、非字符串或空白时为 ``""``。
+    """
+    value = read_persisted_config(data_dir).get(PERSISTED_MODEL_KEY)
+    if isinstance(value, str):
+        return value.strip()
+    return ""
+
+
+def _resolve_persisted_model(data_dir: Path) -> tuple[str, str]:
+    """按规格 CLI v3 5.3 解析持久化默认模型及其来源。
+
+    顺序：``DEFAULT_MODEL``（.env / 环境变量）→ ``data/config.json`` 的
+    ``default_model``（Magpie 插件写入）→ 空字符串（调用方回退 ``AGENT_MODEL``）。
+
+    参数：data_dir 为已解析的数据目录。
+    返回：(模型 id, 来源)，来源为 ``env`` / ``config`` / ``""``。
+    """
+    env_model = _env_str("DEFAULT_MODEL", "")
+    if env_model:
+        return env_model, "env"
+    config_model = read_persisted_model(data_dir)
+    if config_model:
+        logger.info(
+            "使用持久化默认模型（来自 %s）：%s",
+            persisted_config_file(data_dir),
+            config_model,
+        )
+        return config_model, "config"
+    return "", ""
+
+
 # P2-5：不再保留模块级环境快照，运行期配置统一通过 get_settings() 读取，
 # 避免导入时刻快照与后续环境变量变化不一致。上方 DEFAULT_* 仅作为默认值常量保留。
 
@@ -243,6 +322,14 @@ class Settings:
     magpie_api_key: str = DEFAULT_MAGPIE_API_KEY
     default_model: str = ""
     magpie_caller_id: str = DEFAULT_MAGPIE_CALLER_ID
+    # G3：持久化默认模型的来源（``env`` = .env/环境变量，``config`` = data/config.json，
+    # 空字符串 = 没有持久化模型）。仅供展示与排查，不影响解析结果。
+    default_model_source: str = ""
+
+    @property
+    def persisted_config_file(self) -> Path:
+        """Magpie 插件写入的持久化配置文件（``data/config.json``）。"""
+        return self.data_dir / PERSISTED_CONFIG_FILENAME
 
     @property
     def preferences_file(self) -> Path:
@@ -283,9 +370,14 @@ def get_settings() -> Settings:
     """读取当前环境变量并返回配置快照。
 
     每次调用都重新读取环境变量，便于测试时通过 ``DATA_DIR`` 等变量切换目录。
+
+    持久化默认模型的优先级（规格 CLI v3 5.3）：``DEFAULT_MODEL``（.env 或环境变量）
+    → ``data/config.json`` 的 ``default_model``（Magpie 插件写入）→ 空字符串，
+    由调用方回退到 ``AGENT_MODEL``。
     """
     ensure_app_files()
     data_dir = _resolve_data_dir(_env_str("DATA_DIR", str(default_data_dir())))
+    default_model, model_source = _resolve_persisted_model(data_dir)
     return Settings(
         api_key=_env_str("OPENAI_API_KEY", ""),
         base_url=_env_str("OPENAI_BASE_URL", DEFAULT_BASE_URL),
@@ -299,8 +391,9 @@ def get_settings() -> Settings:
         data_dir=data_dir,
         magpie_base_url=_env_str("MAGPIE_BASE_URL", DEFAULT_MAGPIE_BASE_URL),
         magpie_api_key=_env_str("MAGPIE_API_KEY", DEFAULT_MAGPIE_API_KEY),
-        default_model=_env_str("DEFAULT_MODEL", ""),
+        default_model=default_model,
         magpie_caller_id=_env_str("MAGPIE_CALLER_ID", DEFAULT_MAGPIE_CALLER_ID),
+        default_model_source=model_source,
     )
 
 
