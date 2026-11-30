@@ -32,6 +32,7 @@ CLI v2 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先
 | --- | --- | --- | --- |
 | `MAGPIE_BASE_URL` | 否 | `http://127.0.0.1:3425/v1` | Magpie 本机网关；使用网关提供的 HTTP 明文地址 |
 | `MAGPIE_API_KEY` | 否 | `magpie-local-placeholder` | 本机网关占位 Key；不代表可提交真实密钥 |
+| `MAGPIE_CALLER_ID` | 否 | `personal-agent` | 调用方标识；Magpie 用量页按它归类统计 |
 | `DEFAULT_MODEL` | 否 | 空 | CLI/provider 默认模型；为空时回退到 `AGENT_MODEL` |
 | `AGENT_MODEL` | 否 | `gpt-4o-mini` | 兼容保留的默认模型名 |
 | `AGENT_TEMPERATURE` | 否 | `0.7` | 模型温度 |
@@ -43,9 +44,14 @@ CLI v2 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先
 | `REQUEST_TIMEOUT` | 否 | `30` 秒 | 模型/网关请求超时 |
 | `DATA_DIR` | 否 | 项目根目录 `data/` | 本地记忆及日志目录 |
 | `LOG_LEVEL` | 否 | `INFO` | `DEBUG`、`INFO`、`WARNING` 或 `ERROR` 日志级别 |
+| `HISTORY_MAX_ENTRIES` | 否 | `500` | 历史 JSON 保留的最大条数，超出裁剪最旧记录；`<= 0` 表示不限制 |
 | `PERSONAL_AGENT_DEBUG` | 否 | `0` | 设为 `1` 时显示工具原始结果调试信息 |
+| `NO_COLOR` | 否 | 空 | 非空时关闭全部 ANSI 颜色 |
+| `COLOR` | 否 | 空 | 显式开关颜色；`NO_COLOR` 优先 |
 
-以上共 14 个变量；Magpie 三项用于网关配置，`PERSONAL_AGENT_DEBUG` 控制原始工具结果调试输出。
+以上共 18 个变量，与 `agent/config.py`、`agent/memory/history.py`、`cli/render.py` 实际读取的环境变量一致；Magpie 四项用于网关配置。
+
+`MAGPIE_CALLER_ID` 目前只登记在配置样例与本文档：CLI 还没有把它随请求发给网关，设置它暂时不改变运行时行为（代码待办见 `docs/acceptance-phaseB.md` 的缺口一节）。
 
 ## 使用
 
@@ -73,7 +79,7 @@ personal-agent "把这段内容总结成要点"
 
 ### 工具
 
-CLI 使用六个已登记工具：`summarize_items`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file` 和示例 `echo_params`。待办写入统一走 `add_todo`；工具通过 `tools/registry.py` schema 供模型选择，并返回 `{ok, data, message}`。
+CLI 使用六个已登记工具：`summarize_items`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file` 和示例工具 `echo_params`。待办写入统一走 `add_todo`；工具通过 `tools/registry.py` schema 供模型选择，并统一返回 `{ok, data, message}`。
 
 | 工具 | 用途 | 参数 | 结果重点 |
 | --- | --- | --- | --- |
@@ -82,9 +88,11 @@ CLI 使用六个已登记工具：`summarize_items`、`add_todo`、`list_todos`�
 | `list_todos` | 列出或按状态筛选待办 | `status?: pending/done` | todos 与 count |
 | `complete_todo` | 将指定待办标为完成 | `id: str` | 更新后 todo |
 | `read_text_file` | 按固定项目根读取文本，拒绝越界 | `path: str` | 文本与截断信息 |
-| `echo_params` | 注册表插拔示例 | JSON object | 回显的 data |
+| `echo_params` | 注册表插拔示例，仅用于测试/演示 | JSON object | 回显的 data |
 
-工具参数由 registry schema 在 handler 前校验。新增工具须新增 handler 并登记 `ToolSpec`，不需要改 graph 节点。`save_note` 与待办写入重叠，已移除，由 `add_todo` 统一处理。
+工具参数由 registry schema 在 handler 前校验，非法参数不会进入 handler。新增工具须新增 handler 并登记 `ToolSpec`，不需要改 graph 节点。`save_note` 与待办写入重叠，已移除，由 `add_todo` 统一处理。
+
+`echo_params` 是插拔验证用的示例工具，不属于面向用户的业务能力；当前实现里它仍随 `get_tool_schemas()` 一起下发给模型（请求日志里的 `tools=6` 即含它），若要彻底对模型隐藏需在注册表层加过滤（代码待办）。
 
 ## Magpie 网关与代理
 
@@ -105,10 +113,6 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 网关关闭或模型列表请求失败时，CLI 应显示可读提示，不输出未捕获异常堆栈。
 
-## 工具
-
-工具统一返回 `{ok, data, message}`，通过 `tools/registry.py` 的 JSON Schema 和 handler 注册。上方工具表列出当前六个工具及其参数和结果重点。
-
 ## 本地验证
 
 ```powershell
@@ -125,9 +129,10 @@ CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本
 - **本机网关连不上：** 确认 Magpie 正在监听 `127.0.0.1:3425`，`MAGPIE_BASE_URL` 包含 `/v1`，并检查 `NO_PROXY` 是否包含 `127.0.0.1,localhost`。
 - **模型列表为空或请求失败：** 检查 `/models` 响应；兼容数据字段包括 `id`、`name`、`model`。请求失败会提示网关不可用，模型名可按 `DEFAULT_MODEL`/`AGENT_MODEL` 回退。
 - **Windows 控制台中文乱码：** 设置 `PYTHONUTF8=1`，或在命令提示符运行 `chcp 65001` 后重启 CLI。
+- **必须填 OpenAI Key 吗：** 不需要。Magpie 网关模式下只需要 `MAGPIE_BASE_URL` 和一个模型 id（`DEFAULT_MODEL`，或用 `/model` 现场切换）；`MAGPIE_API_KEY` 填占位值即可，网关不校验。`OPENAI_API_KEY` 只是旧 OpenAI 兼容配置的遗留项，留空也能正常启动。
 - **不希望泄露密钥：** 真实密钥只放在本机 `.env` 或安全环境变量中，不提交 `.env`；Magpie 占位 Key 不需要换成个人密钥。
 - **本机服务要求 HTTP：** 不要为 Magpie 强制设置 HTTPS；协议按配置地址原样使用。
-- **查看原始工具结果：** CLI renderer 尚未合入；renderer 支持后才由 `PERSONAL_AGENT_DEBUG=1` 开启详情，默认应显示摘要。
+- **查看原始工具结果：** `cli/render.py` 已合入，默认只显示工具调用与业务摘要；需要看原始 JSON 时设 `PERSONAL_AGENT_DEBUG=1`（兼容 `AGENT_DEBUG`、`DEBUG`）再启动。
 
 ## 验收记录
 
