@@ -80,7 +80,9 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(
             settings.data_dir, Path(__file__).resolve().parents[1] / "data"
         )
-        self.assertFalse(settings.is_configured)
+        # G1/P2-4：Magpie 地址与占位 Key 都有默认值，默认配置即视为已配置；
+        # 未配置态的判定见 test_g1_provider.IsConfiguredTests（显式空快照）。
+        self.assertTrue(settings.is_configured)
 
     def test_environment_variables_override_defaults(self) -> None:
         """覆盖规格 3.1.1、3.4.4 第 1 条：环境变量生效。"""

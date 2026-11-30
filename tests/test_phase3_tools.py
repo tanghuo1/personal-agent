@@ -30,6 +30,7 @@ class Phase3ToolTests(unittest.TestCase):
     def assert_tool_result(self, result: object, expected_ok: bool) -> None:
         """校验工具固定返回结构。"""
         self.assertIsInstance(result, dict)
+        assert isinstance(result, dict)  # 收窄类型供静态检查
         self.assertEqual(set(result), {"ok", "data", "message"})
         self.assertIs(type(result["ok"]), bool)
         self.assertIsInstance(result["data"], dict)
@@ -118,8 +119,15 @@ class Phase3ToolTests(unittest.TestCase):
         self.assertIs(get_handler("echo_params"), echo_params)
         self.assertIsNone(get_handler("unregistered_phase3_tool"))
         names = {schema["function"]["name"] for schema in get_tool_schemas()}
-        self.assertIn("echo_params", names)
-        echoed = get_handler("echo_params")({"phase": 3, "text": "可插拔"})
+        # P3-12：echo_params 只保留注册与直接调用能力，不再下发给模型。
+        self.assertNotIn("echo_params", names, "echo_params 不应出现在模型可见 schema")
+        self.assertEqual(
+            len(names), 5, f"模型可见工具应为 5 个业务工具：{sorted(names)}"
+        )
+        echoed_handler = get_handler("echo_params")
+        if echoed_handler is None:
+            self.fail("get_handler('echo_params') 返回 None")
+        echoed = echoed_handler({"phase": 3, "text": "可插拔"})
         self.assert_tool_result(echoed, True)
         self.assertEqual(echoed["data"], {"phase": 3, "text": "可插拔"})
 
@@ -156,7 +164,8 @@ class Phase3ToolTests(unittest.TestCase):
         from tools.registry import get_handler
 
         add_todo = get_handler("add_todo")
-        self.assertIsNotNone(add_todo)
+        if add_todo is None:
+            self.fail("get_handler('add_todo') 返回 None")
         added = add_todo({"text": "序列化验收待办"})
         params_by_name = {
             "summarize_items": {"items": ["一条", "二条"]},
@@ -170,14 +179,23 @@ class Phase3ToolTests(unittest.TestCase):
         from tools.registry import get_tool_schemas
 
         names = [schema["function"]["name"] for schema in get_tool_schemas()]
-        self.assertEqual(len(names), 6)
+        self.assertEqual(len(names), 5, f"模型可见工具应为 5 个：{sorted(names)}")
         for name in names:
             handler = get_handler(name)
-            self.assertIsNotNone(handler)
+            if handler is None:
+                self.fail(f"工具 {name} 未解析到 handler")
             with self.subTest(tool=name):
                 result = handler(params_by_name[name])
                 self.assert_tool_result(result, True)
                 json.dumps(result, ensure_ascii=False)
+
+        # P3-12：echo_params 虽不下发给模型，handler 仍可直接调用且结果可序列化。
+        echo_handler = get_handler("echo_params")
+        if echo_handler is None:
+            self.fail("get_handler('echo_params') 返回 None")
+        echoed = echo_handler(params_by_name["echo_params"])
+        self.assert_tool_result(echoed, True)
+        json.dumps(echoed, ensure_ascii=False)
 
     def test_summarize_enhanced_links_actions_and_legacy_fields(self) -> None:
         """覆盖阶段 D 汇总增强：新增 links/actions 且保留原有输出字段。"""

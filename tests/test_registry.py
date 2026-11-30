@@ -30,7 +30,9 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(function["parameters"].get("type"), "object")
         names = {schema["function"]["name"] for schema in schemas}
         self.assertTrue({"summarize_items", "add_todo"} <= names)
-        self.assertEqual(len(names), 6)
+        # P3-12：模型可见工具为 5 个业务工具，echo_params 已标记 hidden。
+        self.assertNotIn("echo_params", names)
+        self.assertEqual(len(names), 5)
         from tools.registry import get_handler
 
         self.assertIsNone(get_handler("save_note"))

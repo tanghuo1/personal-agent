@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import importlib.util
 import os
@@ -157,30 +158,62 @@ class _MockTransportCase(unittest.TestCase):
 
 class AuthorizationHeaderTests(_MockTransportCase):
     def test_list_models_sends_bearer_authorization_header(self) -> None:
-        """G1：list_models 请求头带 ``Authorization: Bearer <key>``。"""
+        """G1：caller_id 非空时鉴权头为 ``Bearer magpie-<caller_id>``。
+
+        Magpie 实测（本机 3425 网关）只按该形态归属 Agent：默认 caller_id
+        为 ``personal-agent``，显式 ``MAGPIE_CALLER_ID`` 覆盖后同步生效。
+        """
         os.environ["MAGPIE_API_KEY"] = TEST_API_KEY
         os.environ["OPENAI_API_KEY"] = TEST_API_KEY
 
-        models = self.run_list_models()
+        for env_value, expected_token in (
+            (None, "magpie-personal-agent"),
+            ("ci-runner-7", "magpie-ci-runner-7"),
+        ):
+            with self.subTest(caller_id=expected_token):
+                if env_value is None:
+                    os.environ.pop("MAGPIE_CALLER_ID", None)
+                else:
+                    os.environ["MAGPIE_CALLER_ID"] = env_value
+                self.requests.clear()
 
-        self.assertEqual(models, ["m1"])
-        self.assertEqual(len(self.requests), 1, "list_models 应恰好发出一次请求")
-        header = self.requests[0].headers.get("authorization")
-        self.assertIsNotNone(header, "请求缺少 Authorization 头：G1 未合并")
-        self.assertEqual(header, f"Bearer {TEST_API_KEY}")
+                models = self.run_list_models()
 
-    def test_authorization_prefers_magpie_key(self) -> None:
-        """G1：未配置 OPENAI_API_KEY 时，鉴权头取 MAGPIE_API_KEY。"""
+                self.assertEqual(models, ["m1"])
+                self.assertEqual(len(self.requests), 1, "list_models 应恰好发出一次请求")
+                header = self.requests[0].headers.get("authorization")
+                self.assertEqual(
+                    header,
+                    f"Bearer {expected_token}",
+                    "鉴权头未使用 magpie-<caller_id> 形态（Magpie 实测归属口径）",
+                )
+
+    def test_authorization_falls_back_to_api_key_when_caller_id_empty(self) -> None:
+        """G1：caller_id 为空时鉴权头回退为 ``Bearer <MAGPIE_API_KEY>``。
+
+        注：环境变量 ``MAGPIE_CALLER_ID=""`` 会回落到默认值 personal-agent，
+        所以这里直接构造空 caller_id 的网关快照，验证令牌回退分支。
+        """
         os.environ["MAGPIE_API_KEY"] = "magpie-only-key-1234"
         os.environ.pop("OPENAI_API_KEY", None)
+        gateway_without_caller = self.provider.GatewaySettings(
+            base_url=TEST_BASE_URL,
+            api_key="magpie-only-key-1234",
+            default_model="",
+            caller_id="",
+        )
 
-        self.run_list_models()
+        with patch.object(
+            self.provider, "get_gateway_settings", return_value=gateway_without_caller
+        ), patch("httpx.Client", new=self.client_factory({"data": [{"id": "m1"}]})):
+            models = self.provider.list_models()
 
+        self.assertEqual(models, ["m1"])
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(
             self.requests[0].headers.get("authorization"),
             "Bearer magpie-only-key-1234",
-            "鉴权头未使用 MAGPIE_API_KEY：G1 未合并",
+            "caller_id 为空时鉴权头未回退到 MAGPIE_API_KEY",
         )
 
     def test_local_gateway_without_explicit_key_still_works(self) -> None:
@@ -272,17 +305,32 @@ class IsConfiguredTests(unittest.TestCase):
         self.assertIs(settings.is_configured, True)
 
     def test_all_empty_is_false(self) -> None:
-        """G1：全部为空时 ``is_configured`` 为 False。"""
-        settings = self.config.get_settings()
-        self.assertIs(settings.is_configured, False)
+        """G1：网关与 OpenAI 两侧地址/Key 都为空时 ``is_configured`` 为 False。
+
+        Magpie 地址/Key 都有文档默认值，环境变量置空会回落到默认值（默认即真），
+        所以这里显式构造空快照验证判定语义。
+        """
+        blank = dataclasses.replace(
+            self.config.get_settings(),
+            base_url="",
+            api_key="",
+            magpie_base_url="",
+            magpie_api_key="",
+        )
+        self.assertIs(blank.is_configured, False)
 
     def test_model_only_is_false(self) -> None:
-        """G1：只配置模型名（无 base_url/key）时 ``is_configured`` 为 False。"""
-        os.environ["DEFAULT_MODEL"] = "only-a-model"
-        os.environ["AGENT_MODEL"] = "only-a-model"
-
-        settings = self.config.get_settings()
-        self.assertIs(settings.is_configured, False)
+        """G1：只有模型名、没有任何地址/Key 时 ``is_configured`` 为 False。"""
+        only_model = dataclasses.replace(
+            self.config.get_settings(),
+            model="only-a-model",
+            default_model="only-a-model",
+            base_url="",
+            api_key="",
+            magpie_base_url="",
+            magpie_api_key="",
+        )
+        self.assertIs(only_model.is_configured, False)
 
     def test_configured_without_model_is_true(self) -> None:
         """G1/P2-4：网关 base_url + key 齐备即可进入，缺 DEFAULT_MODEL 也算已配置。"""
@@ -309,14 +357,15 @@ class IsConfiguredTests(unittest.TestCase):
         self.assertIs(settings.is_configured, True)
 
     def test_base_url_only_is_false(self) -> None:
-        """G1/5.1：只配地址、没有任何 Key 时不算已配置。"""
-        os.environ["MAGPIE_BASE_URL"] = TEST_BASE_URL
-        os.environ["OPENAI_BASE_URL"] = TEST_BASE_URL
-        os.environ.pop("MAGPIE_API_KEY", None)
-        os.environ.pop("OPENAI_API_KEY", None)
-
-        settings = self.config.get_settings()
-        self.assertIs(settings.is_configured, False)
+        """G1/5.1：只有地址、没有任何 Key 时不算已配置。"""
+        base_url_only = dataclasses.replace(
+            self.config.get_settings(),
+            base_url=TEST_BASE_URL,
+            api_key="",
+            magpie_base_url=TEST_BASE_URL,
+            magpie_api_key="",
+        )
+        self.assertIs(base_url_only.is_configured, False)
 
     def test_is_configured_is_strict_bool(self) -> None:
         """G1：``is_configured`` 返回布尔值，而非真值/None 的三态残留。"""
