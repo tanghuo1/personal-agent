@@ -1,16 +1,29 @@
 """本地文本文件读取工具：仅允许读取项目根目录内的文件，防止路径穿越。"""
 from pathlib import Path
 
+from agent import config as _config
+
 from . import fail, ok, validate_params
 
 # 单次返回的最大字符数，超出部分截断并标注
 MAX_CHARS = 8000
 
 
+def _project_root() -> Path:
+    """返回固定项目根：优先 config.PROJECT_ROOT，不可用时回退当前工作目录。"""
+    try:
+        root = _config.PROJECT_ROOT
+        if isinstance(root, Path) and root.is_absolute():
+            return root.resolve()
+    except (AttributeError, OSError, RuntimeError):
+        pass
+    return Path.cwd().resolve()
+
+
 def read_text_file(params: dict) -> dict:
     """读取项目工作目录内的文本文件。
 
-    参数：params = {"path": str}，相对路径以当前工作目录（Path.cwd()）为根。
+    参数：params = {"path": str}，相对路径以 config.PROJECT_ROOT 为根（cwd 仅兜底）。
     返回：成功时 data = {"path": str, "content": str, "truncated": bool,
                           "total_chars": int, "max_chars": int}；
           越界、路径穿越、文件不存在时返回 ok: false。
@@ -28,7 +41,7 @@ def read_text_file(params: dict) -> dict:
     if ".." in Path(raw_path).parts:
         return fail("检测到路径穿越（..），拒绝读取")
 
-    root = Path.cwd().resolve()
+    root = _project_root()
     try:
         target = (root / raw_path).resolve()
     except (OSError, RuntimeError) as exc:
