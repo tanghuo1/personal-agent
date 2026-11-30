@@ -61,12 +61,18 @@ def app_data_dir() -> Path:
     """返回应用数据目录：Windows 为 ``%APPDATA%\\personal-agent``。
 
     参数：无。
-    返回：应用数据目录路径（非 Windows 回退到 ``~/.local/share/personal-agent``）。
+    返回：应用数据目录路径（非 Windows 回退到 ``~/.local/share/personal-agent``；
+          连用户目录都拿不到时退到当前工作目录下的同名目录，保证不抛异常）。
     """
     appdata = os.environ.get("APPDATA", "").strip()
     if appdata:
         return Path(appdata) / APP_NAME
-    return Path.home() / ".local" / "share" / APP_NAME
+    try:
+        home = Path.home()
+    except RuntimeError:
+        # 环境变量被清空（测试里常见）时 Path.home() 会抛错；退化到工作目录。
+        return Path.cwd() / APP_NAME
+    return home / ".local" / "share" / APP_NAME
 
 
 def default_data_dir() -> Path:
@@ -246,14 +252,32 @@ def persisted_config_file(data_dir: Path | None = None) -> Path:
     return Path(base) / PERSISTED_CONFIG_FILENAME
 
 
-def read_persisted_config(data_dir: Path | None = None) -> dict[str, object]:
-    """读取 ``data/config.json``（Magpie 插件写入的持久化配置）。
+def persisted_config_files(data_dir: Path | None = None) -> list[Path]:
+    """返回持久化配置候选路径（按优先级）。
+
+    顺序：``<DATA_DIR>/config.json`` → ``%APPDATA%\\personal-agent\\config.json``。
+
+    - 开发态 ``DATA_DIR`` 是仓库的 ``data/``，打包态是 ``%APPDATA%\\personal-agent``；
+    - 兜底项让 Magpie 插件统一写应用数据目录时，开发态与 exe 都能读到；
+    - 两者指向同一文件时只返回一个，避免重复读取。
 
     参数：data_dir 为数据目录，省略时用当前配置的数据目录。
+    返回：候选路径列表（第一个为最高优先级）。
+    """
+    primary = persisted_config_file(data_dir)
+    fallback = app_data_dir() / PERSISTED_CONFIG_FILENAME
+    if fallback == primary:
+        return [primary]
+    return [primary, fallback]
+
+
+def _load_persisted_config(path: Path) -> dict[str, object]:
+    """读取并解析一个持久化配置文件。
+
+    参数：path 为配置文件路径。
     返回：解析后的 dict；文件不存在、不是合法 JSON 对象或读失败时返回空 dict
           （只记警告，不抛异常——配置文件损坏不应阻止 CLI 启动）。
     """
-    path = persisted_config_file(data_dir)
     try:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -272,41 +296,66 @@ def read_persisted_config(data_dir: Path | None = None) -> dict[str, object]:
     return payload
 
 
+def read_persisted_config(data_dir: Path | None = None) -> dict[str, object]:
+    """读取 ``DATA_DIR/config.json``（Magpie 插件写入的持久化配置）。
+
+    参数：data_dir 为数据目录，省略时用当前配置的数据目录。
+    返回：解析后的 dict；文件不存在或内容异常时返回空 dict。
+    """
+    return _load_persisted_config(persisted_config_file(data_dir))
+
+
+def _persisted_model_of(path: Path) -> str:
+    """从一个持久化配置文件里取 ``default_model``；没有或无效时返回空字符串。"""
+    value = _load_persisted_config(path).get(PERSISTED_MODEL_KEY)
+    if isinstance(value, str):
+        return value.strip()
+    return ""
+
+
 def read_persisted_model(data_dir: Path | None = None) -> str:
     """返回 Magpie 插件写入的默认模型 id；没有或无效时返回空字符串。
 
-    只读 ``data/config.json`` 的 ``default_model``，**不看**环境变量：
+    按 :func:`persisted_config_files` 的顺序读：``<DATA_DIR>/config.json``
+    → ``%APPDATA%\\personal-agent\\config.json``。**不看**环境变量：
     优先级（``DEFAULT_MODEL`` 优先）由 :func:`_resolve_persisted_model` 处理。
 
     参数：data_dir 为数据目录，省略时用当前配置的数据目录。
-    返回：去掉首尾空白的模型 id；字段缺失、非字符串或空白时为 ``""``。
+    返回：去掉首尾空白的模型 id；都取不到时为 ``""``。
     """
-    value = read_persisted_config(data_dir).get(PERSISTED_MODEL_KEY)
-    if isinstance(value, str):
-        return value.strip()
+    for path in persisted_config_files(data_dir):
+        model = _persisted_model_of(path)
+        if model:
+            return model
     return ""
 
 
 def _resolve_persisted_model(data_dir: Path) -> tuple[str, str]:
     """按规格 CLI v3 5.3 解析持久化默认模型及其来源。
 
-    顺序：``DEFAULT_MODEL``（.env / 环境变量）→ ``data/config.json`` 的
-    ``default_model``（Magpie 插件写入）→ 空字符串（调用方回退 ``AGENT_MODEL``）。
+    顺序：``DEFAULT_MODEL``（.env / 环境变量）→ ``<DATA_DIR>/config.json`` 的
+    ``default_model``（Magpie 插件写入）→ ``%APPDATA%\\personal-agent\\config.json``
+    （兜底，同样是插件写入的）→ 空字符串（调用方回退 ``AGENT_MODEL``）。
 
     参数：data_dir 为已解析的数据目录。
-    返回：(模型 id, 来源)，来源为 ``env`` / ``config`` / ``""``。
+    返回：(模型 id, 来源)，来源为 ``env`` / ``config`` / ``config-appdata`` / ``""``。
     """
     env_model = _env_str("DEFAULT_MODEL", "")
     if env_model:
         return env_model, "env"
-    config_model = read_persisted_model(data_dir)
-    if config_model:
+    candidates = persisted_config_files(data_dir)
+    for index, path in enumerate(candidates):
+        model = _persisted_model_of(path)
+        if not model:
+            continue
+        source = "config" if index == 0 else "config-appdata"
         logger.info(
-            "使用持久化默认模型（来自 %s）：%s",
-            persisted_config_file(data_dir),
-            config_model,
+            "使用持久化默认模型（来自 %s，来源 %s）：%s", path, source, model
         )
-        return config_model, "config"
+        logger.debug(
+            "持久化默认模型候选顺序：%s", " → ".join(str(item) for item in candidates)
+        )
+        return model, source
     return "", ""
 
 
