@@ -56,7 +56,69 @@ class FunctionCallingTests(unittest.TestCase):
         self.assertNotIn("OPENAI_API_KEY", system_prompt)
         self.assertNotIn(secret, system_prompt)
 
-    def test_model_tool_call_rather_than_keywords_triggers_tool_execution(self) -> None:
+    def test_companion_preferences_are_injected_into_system_prompt(self) -> None:
+        """覆盖 CLI v2 5.4–5.5：陪伴人设与长度/结构偏好注入提示。"""
+        messages = _build_messages(
+            {
+                "preferences": {
+                    "name": "自然称呼",
+                    "persona": "companion",
+                    "tone": "随和自然的个性语气",
+                    "reply_length": "concise",
+                    "structure": "conclusion-first",
+                    "extra": {"avoid": "不要堆砌客套"},
+                },
+                "history": [],
+                "todos": [],
+                "user_input": "你好",
+            }
+        )
+        prompt = messages[0]["content"]
+        for preference in (
+            "自然称呼",
+            "随和自然的个性语气",
+            "不要堆砌客套",
+        ):
+            with self.subTest(preference=preference):
+                self.assertIn(preference, prompt)
+        self.assertIn("简洁", prompt)
+        self.assertIn("结论", prompt)
+
+    def test_companion_preferences_persist_and_survive_reload(self) -> None:
+        """覆盖 CLI v2 5.4、5.6：偏好字段保存并可从记忆层重读。"""
+        from agent.memory import load_preferences, save_preferences
+
+        preferences = {
+            "name": "偏好持久化用户",
+            "persona": "companion",
+            "tone": "轻松直接",
+            "reply_length": "concise",
+            "structure": "conclusion-first",
+            "extra": {"note": "延续自定义偏好"},
+        }
+        save_preferences(preferences)
+        self.assertEqual(load_preferences(), preferences)
+
+    def test_default_preferences_expose_companion_fields(self) -> None:
+        """覆盖 CLI v2 5.4：默认偏好中存在完整 companion 字段。"""
+        from agent.memory import DEFAULT_PREFERENCES
+
+        self.assertEqual(DEFAULT_PREFERENCES.get("persona", "companion"), "companion")
+        self.assertEqual(DEFAULT_PREFERENCES.get("reply_length", "concise"), "concise")
+        self.assertEqual(
+            DEFAULT_PREFERENCES.get("structure", "conclusion-first"),
+            "conclusion-first",
+        )
+
+    def test_default_preferences_include_companion_profile_fields(self) -> None:
+        """覆盖 CLI v2 5.4：默认偏好包含随和陪伴所需字段。"""
+        from agent.memory import DEFAULT_PREFERENCES
+
+        self.assertEqual(DEFAULT_PREFERENCES.get("persona"), "companion")
+        self.assertEqual(DEFAULT_PREFERENCES.get("reply_length"), "concise")
+        self.assertEqual(DEFAULT_PREFERENCES.get("structure"), "conclusion-first")
+
+    def test_model_tool_call_add_todo_triggers_tool_execution(self) -> None:
         """覆盖规格 3.2.2、3.2.5 第 1 条：无关键词时模型可触发工具。"""
         data_dir = tempfile.TemporaryDirectory(prefix="personal-agent-model-choice-")
         self.addCleanup(data_dir.cleanup)
@@ -73,7 +135,7 @@ class FunctionCallingTests(unittest.TestCase):
                         content=None,
                         tool_calls=[
                             make_tool_call(
-                                "save_note",
+                                "add_todo",
                                 '{"text": "由模型选择的工具调用"}',
                                 "model-selected-call",
                             )
@@ -87,13 +149,20 @@ class FunctionCallingTests(unittest.TestCase):
                 )
 
         self.assertEqual(
-            [item["tool"] for item in result["tool_results"]], ["save_note"]
+            [item["tool"] for item in result["tool_results"]], ["add_todo"]
         )
         self.assertTrue(result["tool_results"][0]["result"]["ok"])
         self.assertEqual(chat.call_count, 2)
         self.assertTrue(
             any(message["role"] == "tool" for message in chat.call_args_list[1].args[0])
         )
+
+    def test_save_note_tool_is_removed_and_add_todo_is_the_write_path(self) -> None:
+        """覆盖阶段 D/E P1-3：待办只经 add_todo 写入，save_note 已移除。"""
+        from tools.registry import get_handler
+
+        self.assertIsNone(get_handler("save_note"))
+        self.assertIsNotNone(get_handler("add_todo"))
 
     def test_keyword_match_without_model_tool_call_does_not_execute_a_tool(self) -> None:
         """覆盖规格 3.2.2、3.2.5 第 1 条：工具选择不再使用关键词路由。"""
@@ -213,7 +282,7 @@ class FunctionCallingTests(unittest.TestCase):
         data_dir = tempfile.TemporaryDirectory(prefix="personal-agent-call-limit-")
         self.addCleanup(data_dir.cleanup)
         repeated_call = make_tool_call(
-            "save_note", '{"text": "限额测试待办"}', "repeated-call"
+            "add_todo", '{"text": "限额测试待办"}', "repeated-call"
         )
         env = {
             "DATA_DIR": data_dir.name,

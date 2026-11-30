@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-REQUIREMENT_TO_IMPORT = {"python-dotenv": "dotenv"}
+REQUIREMENT_TO_IMPORT = {"python-dotenv": "dotenv", "httpx": "httpx"}
 PROJECT_PACKAGES = {"agent", "tools"}
 
 
@@ -75,6 +75,16 @@ class StructureTests(unittest.TestCase):
                     imported_roots.update(alias.name.split(".", 1)[0] for alias in node.names)
                 elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                     imported_roots.add(node.module.split(".", 1)[0])
+                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                    if (
+                        isinstance(node.func.value, ast.Name)
+                        and node.func.value.id == "importlib"
+                        and node.func.attr == "import_module"
+                        and node.args
+                        and isinstance(node.args[0], ast.Constant)
+                        and isinstance(node.args[0].value, str)
+                    ):
+                        imported_roots.add(node.args[0].value.split(".", 1)[0])
 
         external_roots = imported_roots - set(sys.stdlib_module_names) - local_roots
         if not external_roots:

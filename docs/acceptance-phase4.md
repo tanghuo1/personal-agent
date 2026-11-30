@@ -17,7 +17,7 @@ README 与 `.env.example` 列出相同的 10 项环境变量：
 
 `OPENAI_API_KEY`（无默认值）、`OPENAI_BASE_URL`（`https://api.openai.com/v1`）、`AGENT_MODEL`（`gpt-4o-mini`）、`AGENT_TEMPERATURE`（`0.7`）、`AGENT_MAX_TOKENS`（`1024`）、`HISTORY_LIMIT`（`10`）、`TOOL_CALL_LIMIT`（`3`）、`REQUEST_TIMEOUT`（`30`）、`DATA_DIR`（项目根目录 `data/`）、`LOG_LEVEL`（`INFO`；可选 `DEBUG`、`INFO`、`WARNING`、`ERROR`）。其中规格 4.1 明列的 8 项加 `DATA_DIR` 与 `LOG_LEVEL` 两项。
 
-README 工具清单包含注册表 7 个工具（`summarize_items`、`save_note`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file`、`echo_params`），并说明命令行、dry run、离线 E2E、fault injection、unittest 与编译检查命令。文件工具允许项目根目录内的相对/绝对路径，并拒绝越界路径。网页工具仍为未实现的可选项，见阶段 3 验收说明。
+README 工具清单包含注册表 6 个工具（`summarize_items`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file`、`echo_params`），并说明命令行、dry run、离线 E2E、fault injection、unittest 与编译检查命令。文件工具允许项目根目录内的相对/绝对路径，并拒绝越界路径。网页工具仍为未实现的可选项，见阶段 3 验收说明。
 
 ## 复验命令
 

@@ -16,7 +16,6 @@ class ToolTests(unittest.TestCase):
             "agent.config",
             "agent.memory",
             "tools.file_reader",
-            "tools.notes",
             "tools.summarize",
             "tools.todo_tools",
         )
@@ -56,7 +55,7 @@ class ToolTests(unittest.TestCase):
                 importlib.reload(module)
         importlib.reload(memory)
         self.memory = memory
-        for name in ("file_reader", "notes", "registry", "summarize", "todo_tools"):
+        for name in ("file_reader", "registry", "summarize", "todo_tools"):
             try:
                 module = importlib.import_module(f"tools.{name}")
             except ModuleNotFoundError as error:
@@ -76,19 +75,16 @@ class ToolTests(unittest.TestCase):
     def test_tools_use_standard_result_shape(self) -> None:
         """覆盖规格 3.1.4：成功和缺参数工具结果均含统一字段。"""
         from tools.file_reader import read_text_file
-        from tools.notes import save_note
         from tools.summarize import summarize_items
         from tools.todo_tools import add_todo, complete_todo, list_todos
 
         self.assert_tool_result(summarize_items({"items": ["第一条", "第二条"]}), True)
-        self.assert_tool_result(save_note({"text": "隔离目录中的测试笔记"}), True)
         self.assert_tool_result(add_todo({"text": "隔离目录中的另一条待办"}), True)
         self.assert_tool_result(list_todos({}), True)
         todo = self.memory.add_todo("供完成工具测试的待办")
         self.assert_tool_result(complete_todo({"id": todo["id"]}), True)
         self.assert_tool_result(read_text_file({"path": "README.md"}), True)
         self.assert_tool_result(summarize_items({}), False)
-        self.assert_tool_result(save_note({}), False)
         self.assert_tool_result(add_todo({}), False)
         self.assert_tool_result(complete_todo({}), False)
         self.assert_tool_result(read_text_file({}), False)

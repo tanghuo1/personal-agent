@@ -4,7 +4,7 @@
 
 | 条目 | 用例 | 通过条件 |
 | --- | --- | --- |
-| 3.2.1 注册表 schema | `tests.test_registry.RegistryTests.test_schemas_use_openai_function_format` | 每项包含 `type: "function"` 与函数名、描述、对象参数 schema，并包含 `summarize_items`、`save_note`。 |
+| 3.2.1 注册表 schema | `tests.test_registry.RegistryTests.test_schemas_use_openai_function_format` | 每项包含 `type: "function"` 与函数名、描述、对象参数 schema，并包含 `summarize_items`、`add_todo`。 |
 | 3.2.1 handler 查询 | `test_unknown_handler_returns_none`、`test_registered_functions_resolve_to_handlers` | 未知名称返回 `None`，已导出的函数名返回可调用 handler。 |
 | 3.2.1 可插拔分派 | `test_new_registered_handler_is_dispatchable_without_graph_changes` | 测试临时添加一个注册项后，schema 与通用内核分派入口可使用新增 handler。 |
 | 3.2.2 模型工具选择和结果回传 | `tests.test_function_calling.FunctionCallingTests.test_model_tool_call_rather_than_keywords_triggers_tool_execution`、`test_tool_calls_send_registry_schemas_to_model` | 无关键词时使用模型返回的 `tool_calls` 执行工具；模型请求带注册表 schema，工具结果以关联 `tool_call_id` 的 `role: "tool"` 消息回传。 |

@@ -17,7 +17,7 @@ def main() -> int:
         if project_root not in sys.path:
             sys.path.insert(0, project_root)
 
-        if not (Path(project_root) / "tools" / "notes.py").is_file():
+        if not (Path(project_root) / "tools" / "todo_tools.py").is_file():
             print(json.dumps(
                 {
                     "ok": False,
@@ -32,15 +32,15 @@ def main() -> int:
             os.environ,
             {"DATA_DIR": temp_dir, "OPENAI_API_KEY": ""},
         ):
-            from tools.notes import save_note
             from tools.summarize import summarize_items
+            from tools.todo_tools import add_todo
 
             results = {
                 "data_dir": str(Path(temp_dir)),
                 "summary": summarize_items(
                     {"items": ["按时完成接口验收", "补充自动化回归测试"]}
                 ),
-                "saved_note": save_note(
+                "saved_todo": add_todo(
                     {"text": "检查私人助理 Agent 的本地干跑结果"}
                 )
             }
