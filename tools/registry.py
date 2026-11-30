@@ -20,13 +20,15 @@ class ToolSpec:
     """单个工具的注册信息。
 
     字段：name 为工具名，description 为供模型选择工具的用途说明，
-    parameters 为参数 JSON Schema，handler 为 func(params: dict) -> dict 执行函数。
+    parameters 为参数 JSON Schema，handler 为 func(params: dict) -> dict 执行函数，
+    hidden 为 True 时不应下发给模型（P3-12：仅保留注册与直接调用能力）。
     """
 
     name: str
     description: str
     parameters: dict[str, Any]
     handler: Callable[[dict], dict]
+    hidden: bool = False
 
 
 def _object_schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -129,6 +131,8 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             "additionalProperties": True,
         },
         handler=echo_params,
+        # P3-12：示例工具不下发给模型，但保留注册表与 get_handler 直接调用。
+        hidden=True,
     ),
 }
 
@@ -236,6 +240,7 @@ def get_tool_schemas() -> list[dict[str, Any]]:
     参数：无。
     返回：列表，每项为 {"type": "function", "function": {"name",
           "description", "parameters"}}；每次深拷贝，避免调用方污染注册表。
+          ``hidden`` 工具（如 echo_params）不下发。
     """
     return [
         {
@@ -247,6 +252,7 @@ def get_tool_schemas() -> list[dict[str, Any]]:
             },
         }
         for spec in TOOL_REGISTRY.values()
+        if not spec.hidden
     ]
 
 

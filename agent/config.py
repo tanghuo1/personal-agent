@@ -17,12 +17,18 @@ logger = logging.getLogger(__name__)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
-# 兼容常量：AGENT_MODEL 的历史缺省值（不是 CLI v2 的 DEFAULT_MODEL 环境变量）。
+# 兼容常量：AGENT_MODEL 的历史缺省值。
+# 注意它与环境变量 DEFAULT_MODEL 同名但含义不同：
+#   - 本常量 = AGENT_MODEL 的默认模型名；
+#   - 环境变量 DEFAULT_MODEL = 网关模型 id（写入 Settings.default_model）。
+# P3-9：配置命名统一为 DEFAULT_MODEL，不再保留 MAGPIE_DEFAULT_MODEL 别名。
 DEFAULT_MODEL = "gpt-4o-mini"
 
 # Magpie 本地网关缺省配置（CLI v2 4.2）。
 DEFAULT_MAGPIE_BASE_URL = "http://127.0.0.1:3425/v1"
 DEFAULT_MAGPIE_API_KEY = "magpie-local-placeholder"
+# G1：调用方标识。Magpie 用量页按该标识归类本 Agent 的请求。
+DEFAULT_MAGPIE_CALLER_ID = "personal-agent"
 DEFAULT_HISTORY_LIMIT = 10
 DEFAULT_REQUEST_TIMEOUT = 30.0
 DEFAULT_TEMPERATURE = 0.7
@@ -30,15 +36,19 @@ DEFAULT_MAX_TOKENS = 1024
 DEFAULT_TOOL_CALL_LIMIT = 3
 DEFAULT_LOG_LEVEL = "INFO"
 
-# 缺少 Key 时入口打印的配置说明，集中在此避免多处硬编码。
+# 缺少可用网关配置时入口打印的配置说明，集中在此避免多处硬编码。
+# P3-11：改为 Magpie 网关口径——本机 Magpie 网关免 Key，OPENAI_API_KEY 不再是必填项。
 CONFIG_HELP = """\
-未检测到 OPENAI_API_KEY，程序无法调用模型。
-请按以下步骤配置后重试：
-  1. 在项目根目录复制 .env.example 为 .env；
-  2. 在 .env 中填入 OPENAI_API_KEY（必填）；
-  3. 如使用 OpenAI 兼容网关，可同时设置 OPENAI_BASE_URL；
-  4. 可选：AGENT_MODEL、AGENT_TEMPERATURE、AGENT_MAX_TOKENS、
-     DATA_DIR、HISTORY_LIMIT、TOOL_CALL_LIMIT、REQUEST_TIMEOUT、LOG_LEVEL。
+未检测到可用的模型网关配置，程序无法调用模型。
+本 CLI 默认接入本机 Magpie 网关（免 Key），请按以下步骤检查后重试：
+  1. 先启动 Magpie 网关（默认地址 http://127.0.0.1:3425/v1）；
+  2. 网关地址不同时，在项目根目录 .env 中设置 MAGPIE_BASE_URL；
+  3. 可选：MAGPIE_API_KEY（占位 Key，本机网关不校验）、
+     MAGPIE_CALLER_ID（调用方标识，默认 personal-agent，用于用量归类）；
+  4. 可选：DEFAULT_MODEL（网关模型 id，省略时首轮对话自动解析）、
+     AGENT_TEMPERATURE、AGENT_MAX_TOKENS、DATA_DIR、HISTORY_LIMIT、
+     TOOL_CALL_LIMIT、REQUEST_TIMEOUT、LOG_LEVEL。
+OPENAI_API_KEY 仅在直连 OpenAI 兼容服务时需要，不是必填项。
 程序已安全退出，不会发起任何模型请求。
 """
 
@@ -119,6 +129,7 @@ class Settings:
     magpie_base_url: str = DEFAULT_MAGPIE_BASE_URL
     magpie_api_key: str = DEFAULT_MAGPIE_API_KEY
     default_model: str = ""
+    magpie_caller_id: str = DEFAULT_MAGPIE_CALLER_ID
 
     @property
     def preferences_file(self) -> Path:
@@ -142,8 +153,17 @@ class Settings:
 
     @property
     def is_configured(self) -> bool:
-        """是否已配置 API Key。"""
-        return bool(self.api_key)
+        """是否具备可发起请求的网关配置（P2-4）。
+
+        判定规则：``base_url`` 与 ``api_key`` 齐备即可，不再要求模型名——
+        模型解析推迟到首轮对话（参见 :func:`agent.provider.resolve_model`）。
+
+        参数：无。
+        返回：Magpie 网关就绪、或 OpenAI 兼容连接就绪时返回 True。
+        """
+        if self.magpie_base_url and self.magpie_api_key:
+            return True
+        return bool(self.base_url and self.api_key)
 
 
 def get_settings() -> Settings:
@@ -166,4 +186,14 @@ def get_settings() -> Settings:
         magpie_base_url=_env_str("MAGPIE_BASE_URL", DEFAULT_MAGPIE_BASE_URL),
         magpie_api_key=_env_str("MAGPIE_API_KEY", DEFAULT_MAGPIE_API_KEY),
         default_model=_env_str("DEFAULT_MODEL", ""),
+        magpie_caller_id=_env_str("MAGPIE_CALLER_ID", DEFAULT_MAGPIE_CALLER_ID),
     )
+
+
+def is_configured() -> bool:
+    """入口判断的模块级便捷封装（P2-4），供 CLI 直接调用。
+
+    参数：无。
+    返回：当前配置快照的 :attr:`Settings.is_configured`。
+    """
+    return get_settings().is_configured
