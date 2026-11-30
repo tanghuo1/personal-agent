@@ -24,7 +24,7 @@ D:\私人agent\.venv\Scripts\python.exe main.py "你好"   # 之后再查一次 
 | 本地地址判定与代理绕过 | 通过 | `LocalBaseUrlTests.test_local_forms_detected`、`test_local_forms_case_and_scheme_variants`、`test_lookalike_host_is_not_local`、`test_local_gateway_bypasses_proxy`。 |
 | 网关异常可读、不泄漏 Key | 通过 | `GatewayErrorTests.test_connection_refused_becomes_readable_gateway_error`、`test_http_error_status_becomes_readable_error`、`test_non_json_body_becomes_readable_error`、`test_connection_error_message_does_not_leak_api_key`。 |
 
-## G2 用量数据层（数据层通过，CLI 命令未接线）
+## G2 用量数据层与 `/usage` 命令（通过）
 
 `agent/provider.py` 已提供 `get_usage_summary(period="30d")` 与 `get_usage_requests(limit=20, offset=0, period="30d", agent=None)`，两者都走 `GET {base_url}/magpie/usage[...]`，带 `Authorization: Bearer magpie-<caller_id>`，默认 `agent` 取 `MAGPIE_CALLER_ID`。
 
@@ -37,7 +37,7 @@ D:\私人agent\.venv\Scripts\python.exe main.py "你好"   # 之后再查一次 
 | 网关不可达 | 通过（实测） | `MAGPIE_BASE_URL=http://127.0.0.1:3426/v1` → 两函数均抛 `GatewayUnavailableError`：“用量网关暂不可用，无法连接 …：目标计算机积极拒绝”。 |
 | 非 200 / 坏 JSON | 通过（实测） | 本地 stub 验到 `GatewayResponseError`：`用量接口返回异常状态码 404：…`、`用量接口返回内容不是合法 JSON：…`。 |
 | 参数非法 | 通过（实测） | `limit=0`/`abc`/`201`、`offset=-1` 抛 `ProviderConfigError`（如 `limit 不能大于 200：201`）。 |
-| CLI `/usage` 命令 | 未接线 | `cli/commands.py` 已登记 `usage` 命令与说明，但未绑定 handler，实测输入 `/usage` 返回“命令 /usage 暂未接入（等待后续版本），当前可用 /help 查看列表。”；`/usage requests n` 形式同样未接线。数据层已就绪，接线是下一轮工作。 |
+| CLI `/usage` 命令 | 通过（已接线） | `cli/commands.py: cmd_usage` 已绑定 handler，实测 `/usage` 输出「用量汇总（period=30d · agent=personal-agent）」+ 请求次数 26 / 输入 12,445 / 输出 468 / 缓存读 9,344 / 费用 0.001628，`/usage requests 2` 输出最近两条记录（时间 / 模型 / 状态 / 输入输出 / 耗时），不带参数时默认 5 条（上限 200）；网关异常时输出`/usage 失败：…`可读提示，不中断 REPL。 |
 
 ## G3 Magpie 界面模型选择对接（本版未实现，待能力探测）
 
@@ -51,4 +51,4 @@ D:\私人agent\.venv\Scripts\python.exe main.py "你好"   # 之后再查一次 
 
 - `tests.test_g1_provider`（28 项）与 `tests.test_provider_v2`（7 项）全绿；全量 `unittest discover -s tests` 当前 120 项全部通过。
 - G2 的实测数字随真实使用变化，引用时请连同观测时间一起写；本文数字来自 2026-11-30 16:36 的一次观测。
-- 状态栏 token 字段与 `/usage` 命令共用这套数据层，接线完成前 CLI 不展示用量（见 `docs/acceptance-phaseF.md` 的 F4 说明）。
+- 状态栏 token 字段与 `/usage` 命令共用这套数据层，两者均已接通（见 `docs/acceptance-phaseF.md` 的 F4 与 `docs/acceptance-phaseH.md`）。

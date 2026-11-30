@@ -93,7 +93,7 @@ personal-agent "把这段内容总结成要点"
 
 - 有 Rich、是 TTY 且未关颜色时，面板走 Rich `Panel` + `Table`；管道/重定向、未装 Rich 或 `NO_COLOR=1` 时自动降级为上面这种纯文本分区。
 - 终端过窄（如 `COLUMNS=46`）时启动页精简为两行：`🤖 私人助理 · 模型: … · 待办: 2` 与标语 + `/help` 提示。
-- 状态栏字段顺序固定：助理标识 → 模型 → 工作目录（自动附 git 分支，非仓库时省略）→ 待办数 → token。`token` 只在拿到网关用量后展示，当前版本尚未接线，因此默认不出现——不显示假数字；渲染器本身支持，传入 `tokens` 后会输出 `| tokens: 1234`。
+- 状态栏字段顺序固定：助理标识 → 模型 → 工作目录（自动附 git 分支，非仓库时省略）→ 待办数 → token。`token` 已接通：拿到网关用量后显示本轮 token，会话有多轮时再带会话累计。实测单轮形如 `🤖 私人助理 | 模型: … | 目录: D:\私人agent (main) | 待办: 0 | tokens: 1186`，两轮后会话累计为 2374（形如 `tokens: 1117（会话 2223）`）；网关未返回用量时该字段自动省略，不显示假数字。
 - INFO 级日志只写 `data/agent.log`，控制台只出现启动页/面板/状态栏/工具摘要/回复/可读错误；看详情用 `PERSONAL_AGENT_DEBUG=1`。
 
 ### 命令
@@ -104,15 +104,15 @@ personal-agent "把这段内容总结成要点"
 | `/models` | 从网关刷新并列出可用模型 |
 | `/model` | 显示当前模型 |
 | `/model <模型名>` | 切换当前进程会话模型；重启后不保留 |
-| `/usage` | 查看 token 用量汇总（数据层已就绪，CLI 命令待接线；未接线时提示“暂未接入”） |
-| `/usage requests <n>` | 查看最近 n 条请求记录（同上，待接线） |
+| `/usage` | 查看 token 用量汇总（请求次数、输入/输出/缓存 token、费用） |
+| `/usage requests <n>` | 查看最近 n 条请求记录（时间、模型、状态、输入/输出、耗时） |
 | `/config` | 展示网关地址（Key 掩码）、当前/默认模型、日志级别、数据目录、历史上限 |
 | `/todos` | 查看待办及状态 |
 | `/memory` | 查看偏好和记忆条目数 |
 | `/clear` | 清空当前会话上下文，不删除持久化历史 |
 | `/exit`、`exit`、`quit`、`退出` | 退出交互模式 |
 
-命令名忽略大小写；命令参数会 trim 首尾空白。未知命令显示提示并引导输入 `/help`；已登记但尚未接入的命令（如当前的 `/usage`）会明确提示“暂未接入”，不会被当成错误命令。
+命令名忽略大小写；命令参数会 trim 首尾空白。未知命令显示提示并引导输入 `/help`。
 
 ### `/config`
 
@@ -134,33 +134,41 @@ personal-agent "把这段内容总结成要点"
 
 ### `/usage` 用量查看
 
-命令形态：`/usage` 看汇总，`/usage requests <n>` 看最近 n 条记录；数据只读本机网关，且只取 `MAGPIE_CALLER_ID` 对应的记录，不展示其他应用的请求。
+命令形态：`/usage` 看汇总，`/usage requests <n>` 看最近 n 条记录（`n` 省略时默认 5，上限 200）；数据只读本机网关，且只取 `MAGPIE_CALLER_ID` 对应的记录，不展示其他应用的请求。
 
-数据层（`agent/provider.py: get_usage_summary / get_usage_requests`）已可用；CLI 命令接线前，可以先这样查：
+实测 `/usage` 输出（2026-11-30，本机 Magpie）：
+
+```text
+用量汇总（period=30d · agent=personal-agent）：
+  请求次数：26
+  输入 token：12,445
+  输出 token：468
+  缓存读 token：9,344
+  缓存写 token：0
+  错误：0
+  费用：0.001628
+  统计起点：2026-11-01 00:00:00
+```
+
+实测 `/usage requests 2` 输出：
+
+```text
+最近请求（period=30d · agent=personal-agent · 共 26 条）：
+  时间                模型                            状态  输入/输出      耗时
+  2026-11-30 17:01:38 sn-deepseek-v4-1-flash-1017    200   44/28         1.9s
+  2026-11-30 17:00:20 sn-deepseek-v4-1-flash-1017    200   67/26         3.8s
+```
+
+- 汇总区会先标 `period` 与 `agent`；逐条表字段为时间 / 模型 / 状态 / 输入输出 token / 耗时。
+- 费用只在网关返回 cost 时展示；字段缺失（如未返回 `session`）不补 0。
+- 网关的 `/magpie/usage` 忽略 `agent=` 参数，汇总取的是响应里 `agents[]` 的 `personal-agent` 分项（`scope=agent`）；查不到该 Agent 时字段为 `None`。
+- 网关不可达/非 200/坏 JSON 时返回可读中文提示（`/usage 失败：…`），不中断 REPL、不打印堆栈。
+
+需要直查数据层时也可以用：
 
 ```powershell
 python -c "from agent import provider; print(provider.get_usage_summary())"
-python -c "from agent import provider; print(provider.get_usage_requests(limit=3))"
 ```
-
-实测输出（2026-11-30 16:36，本机 Magpie）：
-
-```text
-{'period': '30d', 'since': '2026-11-01T00:00:00+08:00', 'agent': 'personal-agent', 'scope': 'agent',
- 'calls': 20, 'input': 10416, 'output': 403, 'cache_read': 4480, 'cache_write': 0,
- 'cost': 0.001270032, 'errors': 0}
-```
-
-```text
-total=20 count=3
-2026-11-30T16:36:42  deepseek-v4.1-flash-1017  status=200  in=64  out=92  cache_read=1024  cost=6.8e-05  ms=7956
-2026-11-30T16:36:30  deepseek-v4.1-flash-1017  status=200  in=1399  out=45  cache_read=0  cost=2.4e-04  ms=4712
-2026-11-30T16:30:05  deepseek-v4.1-flash-1017  status=200  in=146  out=3  cache_read=1024  cost=2.7e-05  ms=3738
-```
-
-- 字段缺失（例如网关没返回 `session`、`cost`）时为 `None`，不补 0。
-- 网关的 `/magpie/usage` 忽略 `agent=` 参数，汇总取的是响应里 `agents[]` 的 `personal-agent` 分项，`scope` 标为 `agent`；查不到该 Agent 时字段为 `None`。
-- 网关不可达/非 200/坏 JSON 时抛可读中文异常，不打印堆栈。
 
 ### 工具
 
@@ -202,22 +210,29 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## Windows exe 打包
 
-阶段 H（PyInstaller onedir 打包）尚未合入，`scripts/build_exe.py` 还没在仓库里，本节先固定流程与约定，具体体积/启动耗时等数字等阶段 H 完成后再补。
+阶段 H（PyInstaller onedir 打包）已合入，`scripts/build_exe.py` 可从仓库直接重建。
 
 ```powershell
-python scripts/build_exe.py          # 计划入口：读取 pyproject.toml 依赖，产出 onedir 目录
+python scripts/build_exe.py                # 构建（读取 pyproject.toml 的版本与依赖）
+python scripts/build_exe.py --dry-run      # 只打印 PyInstaller 参数，不构建
 .\dist\personal-agent\personal-agent.exe --version
 .\dist\personal-agent\personal-agent.exe "你好"
 ```
 
+本机实测（Windows，2026-11-30）：
+
+- exe 本体 `dist\personal-agent\personal-agent.exe` **13.4 MB**（14,091,969 字节）。
+- 分发目录 `dist\personal-agent\` **41.1 MB**（43,089,237 字节，共 116 个文件，含 `_internal\`）。
+- 构建耗时约 **2.5 分钟**（含隐藏导入收集）。
+- 首启在 `%APPDATA%\personal-agent\` 生成数据：`.env`（默认网关配置）、`agent.log`、`history.json`（用过工具后还会出现 `todos.json`、`preferences.json`）。
+
 约定：
 
 - 形态为 **onedir**（目录分发，启动快），保留控制台窗口（CLI 是终端应用，不打无控制台版本）；onefile 只作备选。
-- 产物路径：`dist\personal-agent\`（打包脚本输出目录），exe 为 `dist\personal-agent\personal-agent.exe`。
-- 数据外置：`.env`、`data\*.json`（偏好/待办/历史）、日志、配置 JSON 不打进 exe；默认放 `%APPDATA%\personal-agent\`，首启自动生成默认 `.env`。
-- 需要覆盖的隐藏导入：`openai`、`httpx`、`python-dotenv`、`langgraph`、`rich` 及其子模块（PyInstaller hook 不足时在脚本里显式列出）。
+- 产物路径：`dist\personal-agent\personal-agent.exe`；中间目录 `build\`；两者已在 `.gitignore` 中，不入库。
+- 数据外置：`.env`、记忆 JSON、日志、配置 JSON 不打进 exe；默认放 `%APPDATA%\personal-agent\`，首启自动生成默认 `.env`。
+- 需要覆盖的隐藏导入：`openai`、`httpx`、`httpcore`、`h11`、`anyio`、`certifi`、`idna`、`sniffio`、`dotenv`、`langgraph`、`langchain_core`、`rich`（脚本已显式声明）。
 - Magpie 网关本体不打包；exe 仍连 `127.0.0.1:3425`，网关未启动时只给可读提示。
-- 体积：依赖包含 langgraph/openai/rich，产物预计几十到上百 MB（确切值待阶段 H 实测）。
 - 杀软误报：PyInstaller 产物可能被 Microsoft Defender 等误报（常见为 generic/heuristic 报毒）；建议自行构建并保留构建来源，必要时只对构建输出目录 `dist\` 做本地排除，不要为此关整机防护或下载来源不明的 exe。
 - exe 只能在 Windows 构建；macOS / Linux 需在各自平台打包。
 
@@ -228,6 +243,8 @@ python -m unittest discover -s tests -v
 python -m compileall -q agent tools cli scripts tests main.py
 python scripts/e2e_offline.py
 python scripts/fault_injection.py
+python scripts/selfcheck_provider.py
+python scripts/build_exe.py --dry-run   # 只看 exe 打包参数，不实际构建
 ```
 
 CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。
@@ -253,3 +270,4 @@ CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本
 - [CLI v2 阶段 E 稳定性验收](docs/acceptance-phaseE.md)
 - [CLI v3 阶段 F CLI 外观验收](docs/acceptance-phaseF.md)
 - [CLI v3 阶段 G Magpie 用量验收](docs/acceptance-phaseG.md)
+- [CLI v3 阶段 H Windows exe 验收](docs/acceptance-phaseH.md)

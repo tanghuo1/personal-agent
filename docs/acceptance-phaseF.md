@@ -28,7 +28,7 @@ D:\私人agent\.venv\Scripts\python.exe main.py "你好"  # 一次性模式：�
 | F3 未解析模型/未配置时给可读提示 | 通过（实测） | 清空 `DEFAULT_MODEL` 后启动，面板追加一行“提示：尚未设置 DEFAULT_MODEL，当前用兼容默认模型；可先 /models 查看，再用 /model <id> 切换。”，不抛栈、不退出。 |
 | F4 状态栏字段顺序 | 通过（实测 + 用例） | 实测 `🤖 私人助理 \| 模型: pdd/deepseek-v4.1-flash-1017 \| 目录: <cwd> (tanghuo1/pi-docs) \| 待办: 0`；顺序用例 `tests.test_cli_v2.StatusBarTests.test_status_bar_contains_fields_in_spec_order`。 |
 | F4 git 分支自动探测、不可用时省略 | 通过（实测） | worktree 内自动带出 `(tanghuo1/pi-docs)`；`detect_git_branch` 异常/非仓库时返回 `None` 并省略分支。 |
-| F4 token 字段 | 渲染器已支持，运行时未接线 | `render_status_bar(..., tokens=1234)` 实测输出末段 `\| tokens: 1234`；但 `cli/app.py:_status_line` 目前仍传 `tokens=None`（G2 用量层已就绪，接线待 CLI 侧），所以真实状态栏当前不显示 token，也不显示假数字。 |
+| F4 token 字段 | 通过（已接通） | `render_status_bar(..., tokens=…)` 输出末段 `\| tokens: <n>`；`cli/app.py` 已将网关用量接到状态栏，实测（exe，2026-11-30 17:02）单轮显示 `\| tokens: 1106`，第二轮为 `\| tokens: 1117（会话 2223）`；构建机同口径实测单轮 `tokens: 1186`、两轮会话累计 2374。网关未返回用量时该字段仍省略，不显示假数字。 |
 | F5 `/config` 展示运行配置并掩码 Key | 通过（实测 + 用例） | 实测 `/config` 输出：网关地址 `http://127.0.0.1:3425/v1`、`API Key：magp****holder`、当前会话模型（默认）、默认模型、日志级别 `INFO`、数据目录、历史上限 `10`；用例 `test_config_shows_gateway_and_masks_key`、`test_config_shows_model_log_level_data_dir_and_history_limit`、`test_config_masks_short_key_entirely`、`test_config_masks_legacy_openai_key_only`、`test_config_without_any_key_is_readable`、`test_config_shows_current_and_default_model`。 |
 | F5 首启提示不强制向导 | 通过（实测） | 缺 `DEFAULT_MODEL` 时只在面板/首启提示里给出引导语，仍进入 REPL；命令行参数与环境变量优先，未插入交互式向导。 |
 
@@ -36,4 +36,4 @@ D:\私人agent\.venv\Scripts\python.exe main.py "你好"  # 一次性模式：�
 
 - `tests.test_f1_logging`（12 项）与 `tests.test_f5_config_command`（7 项）全绿；全量 `unittest discover -s tests` 当前 120 项全部通过。
 - F2/F3/F4 没有独立用例文件，本轮以真实运行输出为证据（上面标“实测”的条目）；后续如需回归保护，建议补 `render_splash` / `render_welcome_panel` / `render_status_bar(tokens=…)` 的快照用例。
-- 状态栏 token 与 `/usage` 命令都依赖 G2 用量数据层（`agent/provider.py` 已就绪），CLI 侧接线完成前不展示用量，属于已知缺口，不在阶段 F 范围。
+- 状态栏 token 已接通，`/usage` 命令也已接线（本轮验收时两者均可用，见 `docs/acceptance-phaseG.md` 的 G2 与 `docs/acceptance-phaseH.md`）。
