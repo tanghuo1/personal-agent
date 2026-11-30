@@ -6,3 +6,5 @@ langgraph>=0.2,<2.0
 python-dotenv>=1.0,<2.0
 # Provider 的 Magpie /models 请求与本地代理绕过。
 httpx>=0.23,<1.0
+# CLI 启动页/命令面板/状态栏富文本展示（失败时纯文本降级）。
+rich>=13,<14

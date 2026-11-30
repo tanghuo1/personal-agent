@@ -31,6 +31,7 @@ COMMAND_HELP: list[tuple[str, str]] = [
     ("help", "显示本帮助与全部命令列表"),
     ("models", "拉取并列出网关当前可用的模型 id"),
     ("model", "不带参数显示当前模型；带参数切换当前会话模型"),
+    ("usage", "查看 token 用量汇总（G2 数据层接入后可用）"),
     ("todos", "列出待办条目（id、内容、状态）"),
     ("memory", "显示当前偏好与记忆文件条目计数"),
     ("config", "展示网关、模型、日志级别、数据目录等运行配置"),
@@ -307,9 +308,17 @@ def dispatch(name: str, args: str, ctx: CommandContext) -> CommandOutcome:
 
     参数：name 为命令名（已小写），args 为参数文本，ctx 为执行上下文。
     返回：:class:`CommandOutcome`；未知命令返回可读提示。
+
+    已登记在 ``COMMAND_HELP`` 但尚未实现处理函数的命令（例如 G2 正在接入的
+    ``/usage``）返回“暂未接入”的可读提示，而不是“未识别”，保证 ``/help``、
+    启动页命令速览与命令面板三者同源且不出现死命令。
     """
     handler = _HANDLERS.get(name)
     if handler is None:
+        if name and name in {item[0] for item in COMMAND_HELP}:
+            return CommandOutcome(
+                output=f"命令 /{name} 暂未接入（等待后续版本），当前可用 /help 查看列表。"
+            )
         return CommandOutcome(output=UNKNOWN_COMMAND_MESSAGE)
     try:
         return handler(ctx, args)
