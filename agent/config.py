@@ -97,24 +97,8 @@ def _resolve_data_dir(raw: str) -> Path:
     return path if path.is_absolute() else path.resolve()
 
 
-# 模块级配置快照（导入时计算一次），便于按 ``config.OPENAI_BASE_URL`` 读取；
-# 运行期需要最新值（例如测试中动态修改 DATA_DIR）时请使用 get_settings()。
-OPENAI_API_KEY = _env_str("OPENAI_API_KEY", "")
-OPENAI_BASE_URL = _env_str("OPENAI_BASE_URL", DEFAULT_BASE_URL)
-AGENT_MODEL = _env_str("AGENT_MODEL", DEFAULT_MODEL)
-AGENT_TEMPERATURE = _env_float("AGENT_TEMPERATURE", DEFAULT_TEMPERATURE)
-AGENT_MAX_TOKENS = _env_int("AGENT_MAX_TOKENS", DEFAULT_MAX_TOKENS)
-HISTORY_LIMIT = _env_int("HISTORY_LIMIT", DEFAULT_HISTORY_LIMIT)
-TOOL_CALL_LIMIT = _env_int("TOOL_CALL_LIMIT", DEFAULT_TOOL_CALL_LIMIT)
-REQUEST_TIMEOUT = _env_float("REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT)
-LOG_LEVEL = _env_str("LOG_LEVEL", DEFAULT_LOG_LEVEL)
-DATA_DIR = _resolve_data_dir(_env_str("DATA_DIR", str(PROJECT_ROOT / "data")))
-
-# Magpie 网关配置。DEFAULT_MODEL 环境变量暴露为 MAGPIE_DEFAULT_MODEL /
-# Settings.default_model，避免覆盖上面的兼容常量 DEFAULT_MODEL。
-MAGPIE_BASE_URL = _env_str("MAGPIE_BASE_URL", DEFAULT_MAGPIE_BASE_URL)
-MAGPIE_API_KEY = _env_str("MAGPIE_API_KEY", DEFAULT_MAGPIE_API_KEY)
-MAGPIE_DEFAULT_MODEL = _env_str("DEFAULT_MODEL", "")
+# P2-5：不再保留模块级环境快照，运行期配置统一通过 get_settings() 读取，
+# 避免导入时刻快照与后续环境变量变化不一致。上方 DEFAULT_* 仅作为默认值常量保留。
 
 
 @dataclass(frozen=True)
