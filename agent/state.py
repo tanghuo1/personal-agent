@@ -38,3 +38,6 @@ class AgentState(TypedDict, total=False):
 
     reply: str
     """最终要展示给用户的回复文本。"""
+
+    active_model: str
+    """当前会话模型；空则由 ``provider.resolve_model()`` 回退默认模型。"""

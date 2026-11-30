@@ -22,10 +22,27 @@ from typing import Any, Callable
 
 from langgraph.graph import END, StateGraph
 
-from . import config, llm, memory
+from . import config, llm, memory, provider
 from .state import AgentState
 
 logger = logging.getLogger(__name__)
+
+# 工具事件观察者：CLI 层用它实时展示“调用前显示工具名、完成后显示摘要”。
+# 默认 None；由 ``run_agent`` 在单次调用期间临时设置。
+_TOOL_OBSERVER: Callable[[str, dict[str, Any]], None] | None = None
+
+
+def set_tool_observer(observer: Callable[[str, dict[str, Any]], None] | None) -> Callable[[str, dict[str, Any]], None] | None:
+    """设置工具事件观察者，返回原观察者（便于调用方复原）。
+
+    观察者签名为 ``observer(event, payload)``，事件名：
+    - ``tool_start``：``{"name": 工具名, "params": 参数}``，执行前触发；
+    - ``tool_end``：``{"name": 工具名, "result": 工具结果}``，执行后触发。
+    """
+    global _TOOL_OBSERVER
+    previous = _TOOL_OBSERVER
+    _TOOL_OBSERVER = observer
+    return previous
 
 # 工具注册表由 tools/ 并行开发；尚未合入时降级为“工具不可用”，不影响纯对话。
 try:
@@ -178,17 +195,37 @@ def _resolve_handler(name: str) -> Callable[[dict], dict] | None:
         return None
 
 
-def _call_model(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> Any:
+def _call_model(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, model: str = "") -> Any:
     """调用模型并兜底：``llm.chat`` 若意外抛出异常，转为可读错误消息。
+
+    ``model`` 由 :func:`_resolve_model` 解析（会话模型 → provider 默认模型）；
+    解析失败时传空串，由 ``llm.chat`` 内部转成可读错误提示。
 
     正常情况下异常已由 :mod:`agent.llm` 内部转换为 ``ChatMessage``；
     这里再加一层保护，保证模型层故障不会中断命令行主循环。
     """
     try:
-        return llm.chat(messages, tools=tools)
+        return llm.chat(messages, model=model or None, tools=tools)
     except Exception as exc:
         logger.error("模型调用异常（已兜底）：%s", exc, exc_info=True)
         return llm.ChatMessage(content="模型服务暂时不可用，请稍后重试。")
+
+
+def _resolve_model(state: AgentState) -> str:
+    """解析本轮使用的模型名（规格 4.3 / 第 7 节）。
+
+    优先使用状态里的 ``active_model``（当前会话模型）；
+    为空时回退 ``provider.resolve_model()``（会话模型 → DEFAULT_MODEL → AGENT_MODEL）。
+    解析失败时返回空串，由 ``llm.chat`` 给出可读错误提示。
+    """
+    active = str(state.get("active_model") or "").strip()
+    if active:
+        return active
+    try:
+        return provider.resolve_model()
+    except provider.ProviderError as exc:
+        logger.warning("解析模型名失败：%s", exc)
+        return ""
 
 
 def _get_field(obj: Any, *names: str, default: Any = None) -> Any:
@@ -288,8 +325,11 @@ def _execute_tool(name: str, params: dict[str, Any]) -> dict[str, Any]:
             name,
             time.perf_counter() - started,
         )
-        return {"ok": False, "data": {}, "message": f"未知工具：{name}"}
+        result: dict[str, Any] = {"ok": False, "data": {}, "message": f"未知工具：{name}"}
+        _notify_tool("tool_end", name, {"result": result})
+        return result
 
+    _notify_tool("tool_start", name, {"params": params})
     try:
         result = handler(params)
     except Exception as exc:  # 工具内部异常不得中断主循环
@@ -300,26 +340,47 @@ def _execute_tool(name: str, params: dict[str, Any]) -> dict[str, Any]:
             exc,
             exc_info=True,
         )
-        return {"ok": False, "data": {}, "message": f"工具执行失败：{exc}"}
+        result = {"ok": False, "data": {}, "message": f"工具执行失败：{exc}"}
+        _notify_tool("tool_end", name, {"result": result})
+        return result
 
     elapsed = time.perf_counter() - started
     if not isinstance(result, dict) or "ok" not in result:
         logger.error("工具返回结构异常 name=%s duration=%.3fs：%r", name, elapsed, result)
-        return {"ok": False, "data": {}, "message": "工具返回结构异常"}
+        result = {"ok": False, "data": {}, "message": "工具返回结构异常"}
 
     logger.info("工具执行完成 name=%s ok=%s duration=%.3fs", name, result.get("ok"), elapsed)
+    _notify_tool("tool_end", name, {"result": result})
     return result
 
+
+def _notify_tool(event: str, name: str, payload: dict[str, Any]) -> None:
+    """向观察者广播工具事件；观察者异常不影响主流程。"""
+    observer = _TOOL_OBSERVER
+    if observer is None:
+        return
+    try:
+        observer(event, {"name": name, **payload})
+    except Exception as exc:  # noqa: BLE001 - 展示层异常不得中断内核
+        logger.warning("工具事件回调异常：%s", exc)
 
 # ---------------------------------------------------------------------------
 # LangGraph 节点
 # ---------------------------------------------------------------------------
 def load_state(state: AgentState) -> dict[str, Any]:
-    """加载偏好、待办、最近历史，组装初始状态。"""
+    """加载偏好、待办、最近历史，组装初始状态。
+
+    ``history`` 允许由调用方覆盖（CLI 的 ``/clear`` 用会话内消息替换文件历史）；
+    未覆盖时按配置从 ``data/history.json`` 读取最近若干条。
+    """
     settings = config.get_settings()
     preferences = memory.load_preferences()
     todos = memory.load_todos()
-    history = memory.load_history(settings.history_limit)
+    override = state.get("history")
+    if isinstance(override, list):
+        history: list[dict[str, Any]] = override
+    else:
+        history = memory.load_history(settings.history_limit)
     logger.info(
         "状态已加载：待办 %d 条，历史 %d 条，称呼=%s",
         len(todos),
@@ -331,6 +392,7 @@ def load_state(state: AgentState) -> dict[str, Any]:
         "preferences": preferences,
         "todos": todos,
         "history": history,
+        "active_model": _active_model(),
         "pending_tool_calls": [],
         "tool_results": [],
         "error": None,
@@ -356,7 +418,7 @@ def model_node(state: AgentState) -> dict[str, Any]:
     else:
         call_messages = messages
 
-    message = _call_model(call_messages, schemas)
+    message = _call_model(call_messages, schemas, _resolve_model(state))
     new_calls = _parse_tool_calls(message)
 
     if new_calls:
@@ -510,8 +572,26 @@ def get_graph() -> Any:
     return _GRAPH
 
 
-def run_agent(user_input: str) -> str:
-    """内核对外唯一入口：处理一轮用户输入，返回最终回复文本。"""
+def _active_model() -> str:
+    """当前会话模型（仅进程内）；未设置返回空串。
+
+    ``/model`` 通过 ``provider.set_active_model`` 写入，本函数只读取。
+    """
+    try:
+        return provider.get_active_model() or ""
+    except Exception as exc:  # noqa: BLE001 - 读取失败按未设置处理
+        logger.warning("读取会话模型失败：%s", exc)
+        return ""
+
+
+def run_agent(user_input: str, history: list[dict[str, Any]] | None = None) -> str:
+    """内核对外唯一入口：处理一轮用户输入，返回最终回复文本。
+
+    参数：
+        user_input 为本轮用户输入。
+        history 为可选的会话上下文覆盖（CLI 的 ``/clear`` 用会话内消息替换文件历史）；
+            为 None 时按配置从 ``data/history.json`` 读取最近若干条。
+    """
     graph = get_graph()
     initial: AgentState = {
         "user_input": user_input,
@@ -519,5 +599,7 @@ def run_agent(user_input: str) -> str:
         "tool_results": [],
         "error": None,
     }
+    if history is not None:
+        initial["history"] = history
     result = graph.invoke(initial)
     return result.get("reply") or ""
