@@ -89,9 +89,10 @@ class Style:
 def debug_enabled() -> bool:
     """判断是否开启调试输出（调试时输出工具原始 JSON）。
 
-    开关来源：环境变量 ``AGENT_DEBUG`` / ``DEBUG``；未开启时为 False。
+    开关来源：环境变量 ``PERSONAL_AGENT_DEBUG``（规格 CLI v2 3.4 / 5.6）；
+    另兼容 ``AGENT_DEBUG`` / ``DEBUG``。未开启时为 False。
     """
-    for name in ("AGENT_DEBUG", "DEBUG"):
+    for name in ("PERSONAL_AGENT_DEBUG", "AGENT_DEBUG", "DEBUG"):
         value = os.environ.get(name, "").strip()
         if value and value.lower() not in _FALSE_VALUES:
             return True
@@ -101,20 +102,30 @@ def debug_enabled() -> bool:
 # ---------------------------------------------------------------------------
 # 状态栏（规格 3.2）
 # ---------------------------------------------------------------------------
-def status_bar(model: str, cwd: Path | str, pending: int, style: Style | None = None) -> str:
+def render_status_bar(
+    model: str,
+    cwd: Path | str,
+    pending_todos: int,
+    style: Style | None = None,
+) -> str:
     """生成每轮对话前显示的状态栏。
 
     参数：
-        model 为当前模型名；cwd 为当前工作目录；pending 为待办中 pending 条数。
+        model 为当前模型名；cwd 为当前工作目录；
+        pending_todos 为待办中 pending 条数。
     返回：形如 ``🤖 私人助理 | 模型: gpt-4o-mini | 目录: /path | 待办: 3`` 的一行文本。
     """
     st = style or Style()
     model_text = model or "未配置"
     line = (
         f"🤖 私人助理 | 模型: {model_text} | "
-        f"目录: {str(cwd)} | 待办: {max(0, int(pending))}"
+        f"目录: {str(cwd)} | 待办: {max(0, int(pending_todos))}"
     )
     return st.dim(line)
+
+
+# 兼容旧名：status_bar 与 render_status_bar 等价。
+status_bar = render_status_bar
 
 
 # ---------------------------------------------------------------------------
@@ -129,19 +140,25 @@ def _shorten(text: str, limit: int = 60) -> str:
 
 
 def _summarize_summarize_items(data: dict[str, Any]) -> str:
-    """summarize_items：展示主题与条目数。"""
+    """summarize_items：展示主题、条目数、待跟进与后续动作等业务字段。"""
     topic = str(data.get("topic") or "").strip()
     count = data.get("count")
+    follow_ups = data.get("follow_ups")
+    actions = data.get("actions")
     parts = []
     if topic:
         parts.append(f"主题：{_shorten(topic)}")
     if isinstance(count, int):
         parts.append(f"条目数：{count}")
+    if isinstance(follow_ups, list) and follow_ups:
+        parts.append(f"待跟进：{_shorten(str(follow_ups[0]))}")
+    if isinstance(actions, list) and actions:
+        parts.append(f"后续动作：{len(actions)} 项")
     return "；".join(parts)
 
 
 def _summarize_todo_entry(data: dict[str, Any]) -> str:
-    """add_todo / save_note / complete_todo：展示待办条目关键字段。"""
+    """add_todo / complete_todo：展示待办条目关键字段。"""
     parts = []
     todo_id = str(data.get("id") or "").strip()
     text = str(data.get("text") or "").strip()
@@ -185,7 +202,6 @@ _TOOL_SUMMARIZERS = {
     "summarize_items": _summarize_summarize_items,
     "list_todos": _summarize_list_todos,
     "add_todo": _summarize_todo_entry,
-    "save_note": _summarize_todo_entry,
     "complete_todo": _summarize_todo_entry,
     "read_text_file": _summarize_read_text_file,
 }

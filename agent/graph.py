@@ -46,40 +46,122 @@ def set_tool_observer(observer: Callable[[str, dict[str, Any]], None] | None) ->
 
 # 工具注册表由 tools/ 并行开发；尚未合入时降级为“工具不可用”，不影响纯对话。
 try:
-    from tools.registry import get_handler, get_tool_schemas
+    from tools.registry import get_handler, get_tool_schemas, validate_params
 except Exception:  # noqa: BLE001 - 注册表缺失属于并行开发期的预期状态
     get_handler = None  # type: ignore[assignment]
     get_tool_schemas = None  # type: ignore[assignment]
+    validate_params = None  # type: ignore[assignment]
     _REGISTRY_AVAILABLE = False
 else:
     _REGISTRY_AVAILABLE = True
 
-# 昵称设定识别（“叫我XX”“以后叫我XX”“称呼我为XX”），仅用于偏好更新。
-_NICKNAME_PATTERN = re.compile(
-    r"(?:以后叫我|称呼我为|叫我|你可以叫我)\s*([^\s，。,\.！!？?、]{1,20})"
+# 昵称设定识别（规格 CLI v2 P2-7）。
+# 只在明确的称呼语境下更新；“弱匹配”（单独出现“叫我”）不覆盖已有偏好。
+#
+# 昵称主体：不含空白与常见标点的连续字符，最长 20 个字符。
+_NICKNAME_BODY = r"[^\s，。,\.！!？?、；;：:]{1,20}"
+# 句首或标点之后：用于给“我叫”“叫我 X 就行”这类短语境加边界，
+# 避免在“你叫我别生气”这类句子里误触发。
+_CLAUSE_START = r"(?:^|[，。！？；、\n])"
+
+# 明确称呼语境：命中即允许覆盖已有称呼。
+_EXPLICIT_NICKNAME_PATTERNS: tuple[re.Pattern[str], ...] = (
+    # “以后叫我 X”“以后称呼我为 X”
+    re.compile(rf"以后(?:你)?(?:叫我|称呼我(?:为)?)\s*({_NICKNAME_BODY})"),
+    # “称呼我为 X”
+    re.compile(rf"称呼我为\s*({_NICKNAME_BODY})"),
+    # “你可以叫我 X”
+    re.compile(rf"你可以叫我\s*({_NICKNAME_BODY})"),
+    # “我的名字是 X”“我的名字叫 X”
+    re.compile(rf"我的名字(?:是|叫)\s*({_NICKNAME_BODY})"),
+    # 句首的“我叫 X”
+    re.compile(rf"{_CLAUSE_START}\s*我(?:的名字)?叫\s*({_NICKNAME_BODY})"),
+    # 句首的“叫我 X 就行”
+    re.compile(rf"{_CLAUSE_START}\s*叫我\s*({_NICKNAME_BODY}?)\s*就行"),
 )
+
+# 弱匹配：单独出现的“叫我 X”；不覆盖已有称呼偏好。
+_WEAK_NICKNAME_PATTERN = re.compile(rf"{_CLAUSE_START}\s*叫我\s*({_NICKNAME_BODY})")
+
+# 明显不是称呼的短语，避免“叫我看看文件”这类误触发。
+_NOT_A_NICKNAME = {
+    "看看", "看一下", "看", "想", "想想", "知道", "明白", "来", "去", "做",
+    "说", "听", "问", "提醒", "注意", "帮忙", "帮我", "辛苦", "谢谢",
+    "别生气", "别急", "放心", "好好", "别", "快", "慢",
+}
+
+# 昵称末尾的语气助词，剥掉后再判断是否像称呼。
+_NICKNAME_TRAILERS = "吧呀啊哦噢啦了呢嘛嘞"
 
 # 单次日志中工具参数的最大展示长度，避免日志过长。
 _PARAM_LOG_LIMIT = 200
 
 
 # ---------------------------------------------------------------------------
-# 消息与系统提示词组装（规格 3.2.4）
+# 消息与系统提示词组装（规格 3.2.4 / CLI v2 5.5）
 # ---------------------------------------------------------------------------
-def _build_system_prompt(preferences: dict[str, Any], todos: list[dict[str, Any]]) -> str:
-    """组装系统提示：助理定位 + 称呼来源 + 语气注入 + 待办摘要 + 额外偏好。
+def _persona_paragraph(persona: str) -> str:
+    """按人设标识返回人设段落（规格 5.1）。
 
-    提示词只使用本地偏好内容，绝不写入任何 API Key 或鉴权信息。
+    未知人设标识回退到默认的随和陪伴人设，保证提示词始终可用。
+    """
+    if persona and persona != "companion":
+        return f"人设标识：{persona}。保持该人设一致的语气与表达方式。"
+    return (
+        "人设：随和陪伴型的私人助理。基调像熟悉的人聊天——不端着、不堆客套；"
+        "处理正事时干脆，给结论和步骤；日常对话放松，能接话、回应情绪，"
+        "但不过度热情、不卖萌、不夸张感叹。"
+    )
+
+
+def _expression_rules(reply_length: str, structure: str) -> list[str]:
+    """按偏好返回表达规则段落（规格 5.2 / 5.3）。"""
+    rules = [
+        "表达规则：",
+        "- 句子偏短，结论先行；需要分点时分点。",
+        "- 称呼使用偏好中的名字；语气平和，不命令、不奉承。",
+        "- 不确定就如实说明，不编造，不强行附和用户的观点。",
+        "- 提醒和建议点到为止，不反复说教。",
+        "- 工作协助与聊天陪伴分开：任务场景干脆，闲聊场景自然。",
+        "禁止项：",
+        "- 不出现“作为 AI”“作为人工智能”这类自我表述。",
+        "- 不用生硬模板腔、客服套话。",
+        "- 不夸张卖萌、不堆感叹号、不盲目夸赞。",
+    ]
+    if reply_length == "concise":
+        rules.append("- 回复保持简洁：能一句说清就不写三句。")
+    elif reply_length == "detailed":
+        rules.append("- 回复可以展开：需要时补充原因、步骤和注意事项。")
+    if structure == "conclusion-first":
+        rules.append("- 回复结构：先给结论，再给必要的分点或步骤。")
+    elif structure == "step-by-step":
+        rules.append("- 回复结构：按步骤依次说明，必要时再给结论。")
+    return rules
+
+
+def _build_system_prompt(preferences: dict[str, Any], todos: list[dict[str, Any]]) -> str:
+    """组装系统提示（规格 CLI v2 5.5）。
+
+    包含：助理定位、称呼来源、人设段落、表达规则、禁止项、回复结构偏好、
+    待办摘要与额外偏好。
+
+    提示词只使用本地偏好内容，绝不写入任何 API Key、网关地址或鉴权信息。
     """
     name = preferences.get("name") or "你"
     tone = preferences.get("tone") or "简洁直接，像私人助理一样回应"
+    persona = str(preferences.get("persona") or "companion")
+    reply_length = str(preferences.get("reply_length") or "concise")
+    structure = str(preferences.get("structure") or "conclusion-first")
+
     lines = [
-        "你是一个完全属于用户本人的私人 AI 助理，兼顾工作协助与日常聊天陪伴。",
+        "你是完全属于用户本人的私人助理，兼顾工作协助与日常聊天陪伴。",
         f"用户的称呼是「{name}」（来自本地偏好 preferences.name），请自然地用这个称呼回应。",
-        f"回复风格要求：{tone}。",
-        "回答使用简体中文，信息准确、可执行；不确定时如实说明。",
-        "需要汇总信息、记录笔记或管理待办时，可以调用已注册的工具；不需要时直接自然对话。",
+        _persona_paragraph(persona),
     ]
+    lines.extend(_expression_rules(reply_length, structure))
+    lines.append(f"回复风格要求：{tone}。")
+    lines.append("回答使用简体中文，信息准确、可执行；不确定时如实说明。")
+    lines.append("需要汇总信息或管理待办时，可以调用已注册的工具；不需要时直接自然对话。")
 
     pending_todos = [
         item
@@ -307,11 +389,27 @@ def _summarize_params(params: dict[str, Any]) -> str:
     return text
 
 
+def _validate_tool_params(name: str, params: dict[str, Any]) -> list[str]:
+    """按注册表 schema 校验工具参数（规格 P1-2 的消费端）。
+
+    参数：name 为工具名，params 为待校验参数。
+    返回：错误说明列表；空列表表示校验通过。注册表不可用时不做校验。
+    """
+    if validate_params is None:
+        return []
+    try:
+        return list(validate_params(name, params))
+    except Exception as exc:  # noqa: BLE001 - 校验异常不应中断主循环
+        logger.error("校验工具参数失败 name=%s：%s", name, exc, exc_info=True)
+        return []
+
+
 def _execute_tool(name: str, params: dict[str, Any]) -> dict[str, Any]:
     """统一工具执行入口：按注册表取 handler，异常转为工具错误结构。
 
     返回固定结构 ``{"ok": bool, "data": dict, "message": str}``。
-    未知工具、未注册 handler、handler 异常、返回结构异常都不向上抛出。
+    未知工具、未注册 handler、参数校验失败、handler 异常、返回结构异常
+    都不向上抛出。
     """
     if not isinstance(params, dict):
         return {"ok": False, "data": {}, "message": "工具参数格式错误，应为对象"}
@@ -326,6 +424,18 @@ def _execute_tool(name: str, params: dict[str, Any]) -> dict[str, Any]:
             time.perf_counter() - started,
         )
         result: dict[str, Any] = {"ok": False, "data": {}, "message": f"未知工具：{name}"}
+        _notify_tool("tool_end", name, {"result": result})
+        return result
+
+    # P1-2：分发前按 schema 校验参数，不合法直接返回错误，不进入 handler。
+    errors = _validate_tool_params(name, params)
+    if errors:
+        logger.warning("工具参数校验失败 name=%s：%s", name, "；".join(errors))
+        result = {
+            "ok": False,
+            "data": {},
+            "message": "参数校验失败：" + "；".join(errors),
+        }
         _notify_tool("tool_end", name, {"result": result})
         return result
 
@@ -449,14 +559,32 @@ def model_node(state: AgentState) -> dict[str, Any]:
 def tool_node(state: AgentState) -> dict[str, Any]:
     """执行待处理工具调用，把结果写入状态，供下一轮模型生成回复。
 
-    未知工具名、参数 JSON 解析失败、handler 异常均转为 ``ok: false`` 的工具结果；
-    单轮执行次数受 ``TOOL_CALL_LIMIT`` 限制。
+    - 分发前按注册表 schema 校验参数（P1-2）：不合法直接返回错误结果，
+      不进入 handler。
+    - 未知工具名、参数 JSON 解析失败、handler 异常均转为 ``ok: false`` 的工具结果。
+    - 单轮执行次数受 ``TOOL_CALL_LIMIT`` 限制：进入循环前先按剩余额度
+      截断待执行列表（P2-6），避免单批多工具调用超出上限。
     """
     pending = state.get("pending_tool_calls") or []
     results: list[dict[str, Any]] = list(state.get("tool_results") or [])
     settings = config.get_settings()
     limit = max(0, settings.tool_call_limit)
     error = state.get("error")
+
+    # P2-6：单批多工具调用在进入循环前先按剩余额度截断。
+    # limit <= 0 表示本轮不允许执行任何工具（与旧版循环内守卫一致）。
+    if limit > 0:
+        remaining = max(0, limit - len(results))
+        if len(pending) > remaining:
+            logger.warning(
+                "单轮工具调用达到上限 %d，截断待执行列表：%d 个 -> %d 个",
+                limit,
+                len(pending),
+                remaining,
+            )
+            pending = pending[:remaining]
+    else:
+        pending = []
 
     for call in pending:
         if not isinstance(call, dict):
@@ -515,17 +643,61 @@ def reply_node(state: AgentState) -> dict[str, Any]:
     return {"reply": reply}
 
 
+def _clean_nickname(raw: str) -> str:
+    """清理昵称候选：去掉首尾空白与句末语气助词。"""
+    nickname = (raw or "").strip().strip("'\"“”‘’")
+    while nickname and nickname[-1] in _NICKNAME_TRAILERS:
+        nickname = nickname[:-1]
+    return nickname.strip()
+
+
+def _extract_nickname(user_input: str) -> tuple[str, bool]:
+    """从用户输入中提取称呼设定。
+
+    返回 ``(昵称, 是否为明确称呼语境)``；未识别到时返回 ``("", False)``。
+
+    规格 CLI v2 P2-7：
+    - 明确语境（“以后叫我 X”“称呼我为 X”“我的名字是 X”“我叫 X”“叫我 X 就行”）
+      才允许覆盖已有称呼；
+    - 弱匹配（单独出现“叫我 X”）只在没有既有称呼偏好时才生效。
+    """
+    text = user_input or ""
+
+    for pattern in _EXPLICIT_NICKNAME_PATTERNS:
+        match = pattern.search(text)
+        if not match:
+            continue
+        nickname = _clean_nickname(match.group(1))
+        if nickname and nickname not in _NOT_A_NICKNAME:
+            return nickname, True
+
+    weak = _WEAK_NICKNAME_PATTERN.search(text)
+    if weak:
+        nickname = _clean_nickname(weak.group(1))
+        if nickname and nickname not in _NOT_A_NICKNAME:
+            return nickname, False
+
+    return "", False
+
+
 def _maybe_update_preferences(user_input: str) -> None:
-    """识别“叫我XX”类设定并持久化称呼偏好。"""
-    match = _NICKNAME_PATTERN.search(user_input or "")
-    if not match:
-        return
-    nickname = match.group(1).strip()
+    """识别“叫我XX”类设定并持久化称呼偏好。
+
+    只有明确称呼语境才覆盖已有偏好；弱匹配在没有既有称呼时才生效。
+    """
+    nickname, is_explicit = _extract_nickname(user_input)
     if not nickname:
         return
+
     preferences = memory.load_preferences()
-    if preferences.get("name") == nickname:
+    current = str(preferences.get("name") or "").strip()
+    if current == nickname:
         return
+    if not is_explicit and current:
+        # 弱匹配不覆盖已有称呼偏好。
+        logger.info("弱匹配称呼“%s”，已有称呼“%s”保持不变", nickname, current)
+        return
+
     preferences["name"] = nickname
     memory.save_preferences(preferences)
     logger.info("已更新用户称呼为：%s", nickname)

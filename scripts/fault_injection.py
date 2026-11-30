@@ -112,13 +112,13 @@ def main() -> int:
             raise RuntimeError("注入的工具异常")
 
         def faulty_handler(name: str) -> Any:
-            if name == "save_note":
+            if name == "add_todo":
                 return _boom
             return real_get_handler(name)
 
         responses = [
             _make_message(
-                tool_calls=[_make_tool_call("save_note", {"text": "故障注入笔记"}, "call_fault")],
+                tool_calls=[_make_tool_call("add_todo", {"text": "故障注入待办"}, "call_fault")],
             ),
             _make_message("工具出错了，我先用文字回复你。"),
         ]
