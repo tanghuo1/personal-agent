@@ -9,9 +9,11 @@
 
 from __future__ import annotations
 
+import socket
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from agent import config
 from agent.logging_setup import get_logger, setup_logging
@@ -21,7 +23,9 @@ from .render import (
     Style,
     debug_enabled,
     error_line,
+    render_splash,
     render_status_bar,
+    render_welcome_panel,
     reply_line,
     tool_call_line,
     tool_debug_json,
@@ -81,6 +85,8 @@ class Session:
         self.history_limit = max(1, int(history_limit))
         self.messages: list[dict[str, Any]] = []
         self.cleared = False
+        # 已完成的对话轮数（F3 面板展示用；不持久化）。
+        self.turns = 0
 
     def clear(self) -> None:
         """清空当前会话上下文（内存中的对话消息）。"""
@@ -95,6 +101,7 @@ class Session:
         """记录一轮对话（用户输入 + 助理回复）。"""
         self.record("user", user_input)
         self.record("assistant", reply)
+        self.turns += 1
 
     def history_override(self) -> list[dict[str, Any]] | None:
         """返回要传给内核的会话消息。
@@ -141,8 +148,70 @@ def _pending_todo_count() -> int:
 
 
 def _status_line(style: Style) -> str:
-    """生成状态栏文本。"""
-    return render_status_bar(_current_model(), Path.cwd(), _pending_todo_count(), style)
+    """生成底部状态栏文本。
+
+    token 字段本轮暂无数据源（G2 用量层下轮接线），传 ``None`` 即自动省略，
+    不伪造数字；git 分支由 :func:`cli.render.render_status_bar` 自动探测。
+    """
+    return render_status_bar(
+        _current_model(),
+        Path.cwd(),
+        _pending_todo_count(),
+        style,
+        tokens=None,
+    )
+
+
+def _gateway_notice(settings: config.Settings) -> str | None:
+    """探测网关是否可连：主动拒绝时返回提示，其余情况不臆断。
+
+    仅做一次瞬时 TCP 连接（0.4s 超时）。超时/未知不报“离线”，
+    交由具体命令在失败时给出可读提示，避免远端网关被误判。
+    未连接时返回可读提示，正常/不确定时返回 ``None``。
+    """
+    base = settings.magpie_base_url
+    try:
+        parsed = urlparse(base)
+        host = parsed.hostname
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except Exception:  # noqa: BLE001 - 地址不合法时交给具体命令处理
+        return None
+    if not host:
+        return None
+    # 本机网关应瞬时连通或被拒绝；Windows 下关闭端口可能抛 TimeoutError，
+    # 因此本机地址的任何连接失败都判为未连接；远端仅在明确拒绝时判为离线。
+    is_local = host.lower() in {"127.0.0.1", "localhost", "::1"}
+    try:
+        with socket.create_connection((host, port), timeout=0.4):
+            return None
+    except OSError as exc:  # 含 ConnectionRefusedError / TimeoutError
+        if is_local or isinstance(exc, ConnectionRefusedError):
+            return f"网关 {base} 未连接，请先启动 Magpie；其余命令仍可使用。"
+        # 远端超时/未知：不臆断离线，交由具体命令在失败时给出可读提示。
+        return None
+
+
+def _startup_notice() -> str | None:
+    """F3：启动面板的可读提示（网关未连接 / 模型未解析）。
+
+    任何异常都转成提示文字，不向上抛堆栈。无问题时返回 ``None``。
+    """
+    settings = config.get_settings()
+    notice = _gateway_notice(settings)
+    if notice:
+        return notice
+    if not settings.default_model:
+        return (
+            "尚未设置 DEFAULT_MODEL，当前用兼容默认模型；"
+            "可先 /models 查看，再用 /model <id> 切换。"
+        )
+    try:
+        from agent import provider
+
+        provider.resolve_model()
+    except Exception as exc:  # noqa: BLE001 - 解析失败以提示展示
+        return f"模型未解析：{exc}"
+    return None
 
 
 def _is_configured() -> bool:
@@ -245,8 +314,8 @@ def _run_once(text: str, style: Style) -> int:
         print(command_module.first_run_hint() or CONFIG_HELP)
         return 0
 
+    # 一次性模式不打印 splash，也不打印 footer：只处理输入并输出回复。
     session = Session(config.get_settings().history_limit)
-    print(_status_line(style))
 
     try:
         reply = _run_round(text, session, style)
@@ -275,8 +344,23 @@ def _run_repl(style: Style) -> int:
     session = Session(config.get_settings().history_limit)
     ctx = command_module.CommandContext(session=session, style=style)
 
-    print(f"私人助理已启动（模型：{_current_model()}）。")
-    print("输入内容开始对话；/help 查看命令；exit / quit / 退出 结束。")
+    # F2/F3：仅在交互模式打印一次启动页与欢迎/命令面板。
+    model = _current_model()
+    cwd = Path.cwd()
+    pending = _pending_todo_count()
+    command_names = [name for name, _ in command_module.COMMAND_HELP]
+    print(render_splash(model, cwd, pending, command_names, style))
+    print(
+        render_welcome_panel(
+            model,
+            cwd,
+            pending,
+            session.turns,
+            command_module.COMMAND_HELP,
+            _startup_notice(),
+            style,
+        )
+    )
 
     while True:
         print(_status_line(style))
