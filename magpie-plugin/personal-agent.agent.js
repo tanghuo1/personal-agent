@@ -12,6 +12,12 @@
 //     default_model（本插件写入）→ AGENT_MODEL（兼容回退）；
 //   - `/model` 只改会话内存，不回写这个文件。
 //
+// 配置文件写在哪：固定写应用数据目录 `%APPDATA%\personal-agent\config.json`
+// （写法 `~/AppData/Roaming/personal-agent/config.json`，与官方插件的 `~` 形式
+// 一致）。这样开发态 CLI（DATA_DIR=仓库 data/）与打包好的 exe（DATA_DIR 就是
+// 应用数据目录）都能读到同一份模型选择；CLI 侧读取顺序是
+// `.env DEFAULT_MODEL` → `DATA_DIR/config.json` → `%APPDATA%/personal-agent/config.json`。
+//
 // 所以这里**不需要** `connect`：magpie 只会写 `model` 指向的 `default_model`
 // 这一个键，而网关地址与调用方标识由 CLI 自己的 .env 提供（GET /models、
 // /usage 都带 Authorization: Bearer magpie-<MAGPIE_CALLER_ID>）。
@@ -24,11 +30,12 @@ export const agent = {
   // Scripts 目录（或直接跑打包好的 personal-agent.exe）。
   bin: "personal-agent",
   dir: "D:/私人agent",
-  // magpie 只改这个文件；开发态数据目录是仓库的 data/。
-  config: "D:/私人agent/data/config.json",
+  // magpie 只改这个文件；用 `~` 形式（官方插件同样用 `~`）指向应用数据目录，
+  // 开发态与 exe 共用同一份模型选择。
+  config: "~/AppData/Roaming/personal-agent/config.json",
   format: "json",
   // 点号路径：写成 "llm.model" 这类嵌套键也可以，本 CLI 读的是顶层键。
   model: "default_model",
   notice:
-    "私人助理在启动时读取 data/config.json 的 default_model：重启 personal-agent 后生效；/model 仍可在会话内临时切换，不回写配置。",
+    "私人助理在启动时读取 %APPDATA%\\personal-agent\\config.json 的 default_model：重启 personal-agent 后生效；/model 仍可在会话内临时切换，不回写配置。",
 }
