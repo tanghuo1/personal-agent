@@ -1,156 +1,132 @@
-# 私人助理 Agent
+# 私人助理 Agent CLI
 
-运行于本机命令行的私人助理，使用 LangGraph 编排对话与工具，并通过 OpenAI 兼容 `chat.completions` API 连接云端模型。偏好、待办与对话历史以 UTF-8 JSON 文件保存在本地 `data/` 目录。
+私人助理 Agent
 
-## 功能
-
-- 命令行 REPL，支持自然对话和 OpenAI function calling 工具流程。
-- 汇总文本、保存笔记／待办、待办管理、读取项目内文本文件。
-- 将偏好、待办和最近对话作为本地记忆持久化；JSON 文件损坏时降级。
-- 没有 API Key 时入口显示配置提示并退出；本地工具与离线测试无需真实 Key。
-
-## 目录结构
-
-```text
-.
-├── agent/
-│   ├── config.py           # 环境配置与默认值
-│   ├── graph.py            # LangGraph 对话、function calling 与工具调度
-│   ├── llm.py              # OpenAI 兼容 API
-│   ├── logging_setup.py    # 文件与控制台日志
-│   ├── state.py            # 图状态类型
-│   └── memory/             # 偏好、待办、历史与路径
-│       ├── __init__.py     # 兼容导出既有记忆 API
-│       ├── paths.py        # JSON 文件路径
-│       ├── preferences.py  # 偏好读写
-│       ├── todos.py        # 待办读写
-│       └── history.py      # 对话历史读写
-├── data/                   # preferences.json、todos.json、history.json、agent.log
-├── docs/
-│   ├── acceptance-phase1.md
-│   ├── acceptance-phase2.md
-│   ├── acceptance-phase3.md
-│   └── acceptance-phase4.md
-├── scripts/
-│   ├── dry_run.py          # 本地汇总与笔记干跑
-│   ├── e2e_offline.py      # 模拟模型回复的图端到端测试
-│   └── fault_injection.py  # 工具、记忆与模型故障注入
-├── tests/                  # 标准库 unittest 验收套件
-├── tools/
-│   ├── __init__.py         # 统一工具返回结构和校验
-│   ├── registry.py         # 工具 schema 与 handler 注册表
-│   ├── example_tool.py     # echo_params 示例工具
-│   ├── summarize.py
-│   ├── notes.py
-│   ├── todo_tools.py
-│   └── file_reader.py
-├── main.py
-├── requirements.txt
-└── .env.example
-```
-
-记忆模块位于 `agent/memory/` 包，按偏好、待办、历史和路径拆分。包的 `__init__.py` 重新导出公共 API，例如 `load_preferences()`、`save_preferences()`、`load_todos()`、`save_todos()`、`add_todo()`、`load_history(limit)` 与 `append_history(entry)`，调用方不需要依赖内部拆分文件。
+本机命令行私人助理：通过 LangGraph 编排对话和工具，通过 OpenAI 兼容接口连接 Magpie 网关；记忆保存在本地 JSON 文件。
 
 ## 安装
 
-需要 Python 3.11 或更高版本。在项目根目录运行：
+需要 Python 3.11 或更高版本。建议创建并激活虚拟环境：
 
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-Copy-Item .env.example .env
+python -m pip install -e .
 ```
 
-macOS 或 Linux：
+开发模式安装后即可在终端运行 `personal-agent`。修改代码后重新执行 `python -m pip install -e .`。如果还要安装/验证项目列出的依赖，也可执行 `python -m pip install -r requirements.txt`；依赖清单与 `pyproject.toml` 一致。
+
+macOS/Linux：
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
-cp .env.example .env
+python -m pip install -e .
 ```
-
-编辑 `.env` 并设置有效的 `OPENAI_API_KEY`。不要将真实密钥写入 `.env.example` 或提交到版本库。
 
 ## 配置
 
+CLI v2 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先使用 `MAGPIE_*`。编辑本机 `.env`，不要提交包含个人密钥的数据。
+
 | 环境变量 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `OPENAI_API_KEY` | 是 | 无 | 模型接口密钥 |
-| `OPENAI_BASE_URL` | 否 | `https://api.openai.com/v1` | OpenAI 兼容网关地址 |
-| `AGENT_MODEL` | 否 | `gpt-4o-mini` | 调用的模型名 |
+| `MAGPIE_BASE_URL` | 否 | `http://127.0.0.1:3425/v1` | Magpie 本机网关；使用网关提供的 HTTP 明文地址 |
+| `MAGPIE_API_KEY` | 否 | `magpie-local-placeholder` | 本机网关占位 Key；不代表可提交真实密钥 |
+| `DEFAULT_MODEL` | 否 | 空 | CLI/provider 默认模型；为空时回退到 `AGENT_MODEL` |
+| `AGENT_MODEL` | 否 | `gpt-4o-mini` | 兼容保留的默认模型名 |
 | `AGENT_TEMPERATURE` | 否 | `0.7` | 模型温度 |
 | `AGENT_MAX_TOKENS` | 否 | `1024` | 单次回复最大 token 数 |
-| `DATA_DIR` | 否 | 项目根目录 `data/` | 本地 JSON 与日志数据目录 |
-| `HISTORY_LIMIT` | 否 | `10` | 带入上下文的最近历史条数 |
+| `OPENAI_BASE_URL` | 否 | `https://api.openai.com/v1` | 旧版 OpenAI 兼容网关地址 |
+| `OPENAI_API_KEY` | 否 | 空 | 旧版 OpenAI 兼容密钥 |
+| `HISTORY_LIMIT` | 否 | `10` | 带入上下文的历史条数 |
 | `TOOL_CALL_LIMIT` | 否 | `3` | 单轮最大工具调用次数 |
-| `REQUEST_TIMEOUT` | 否 | `30` 秒 | 模型请求超时时间 |
-| `LOG_LEVEL` | 否 | `INFO` | 日志级别：`DEBUG`、`INFO`、`WARNING` 或 `ERROR` |
+| `REQUEST_TIMEOUT` | 否 | `30` 秒 | 模型/网关请求超时 |
+| `DATA_DIR` | 否 | 项目根目录 `data/` | 本地记忆及日志目录 |
+| `LOG_LEVEL` | 否 | `INFO` | `DEBUG`、`INFO`、`WARNING` 或 `ERROR` 日志级别 |
 
-配置表共 10 项：规格 4.1 的 8 项，加上 `DATA_DIR` 与 `LOG_LEVEL`。
+以上共 13 个变量；Magpie 三项为 CLI v2 新增，其余包括旧版兼容配置和本地运行项。
 
-## 运行
+## 使用
 
 ```powershell
-python main.py
+personal-agent
+personal-agent "把这段内容总结成要点"
 ```
 
-输入内容开始对话；输入 `exit`、`quit` 或 `退出` 结束。没有配置 Key 时，程序提示如何配置并正常退出。可在无 Key、无网络条件下运行本地工具干跑与端到端测试：
+无参数时进入交互模式；提供一段文本时以一次性模式处理、打印回复并退出。一次性处理成功退出码为 `0`，处理失败为 `1`。输入普通文本交给 Agent；输入斜杠命令执行 CLI 功能。
+
+### 命令
+
+| 命令 | 用途 |
+| --- | --- |
+| `/help` | 列出命令帮助 |
+| `/models` | 从网关刷新并列出可用模型 |
+| `/model` | 显示当前模型 |
+| `/model <模型名>` | 切换当前进程会话模型；重启后不保留 |
+| `/todos` | 查看待办及状态 |
+| `/memory` | 查看偏好和记忆条目数 |
+| `/clear` | 清空当前会话上下文，不删除持久化历史 |
+| `/exit`、`exit`、`quit`、`退出` | 退出交互模式 |
+
+命令名忽略大小写；命令参数会 trim 首尾空白。未知命令显示提示并引导输入 `/help`。
+
+### 工具
+
+CLI 使用七个已登记工具：`summarize_items`、`save_note`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file` 和示例 `echo_params`。每个工具通过 `tools/registry.py` schema 供模型选择，返回统一结构 `{ok, data, message}`。
+
+## Magpie 网关与代理
+
+Magpie 默认监听 `127.0.0.1:3425`，OpenAI 兼容 Base URL 为 `http://127.0.0.1:3425/v1`，协议是本机 HTTP 明文，不要改成 HTTPS。模型列表通过 `{MAGPIE_BASE_URL}/models` 获取；选择优先级是当前会话模型、`DEFAULT_MODEL`、`AGENT_MODEL`。
+
+本地地址应绕过系统代理。在 Bash 中可运行：
+
+```sh
+export NO_PROXY=127.0.0.1,localhost
+export no_proxy=127.0.0.1,localhost
+```
+
+PowerShell 可设置当前会话环境变量：
 
 ```powershell
-python scripts/dry_run.py
+$env:NO_PROXY = "127.0.0.1,localhost"
+```
+
+网关关闭或模型列表请求失败时，CLI 应显示可读提示，不输出未捕获异常堆栈。
+
+## 工具
+
+工具使用统一结果 `{ok, data, message}`，并通过 `tools/registry.py` 的 JSON Schema/handler 注册。
+
+| 工具 | 用途 |
+| --- | --- |
+| `summarize_items` | 汇总多条文本 |
+| `save_note` | 保存笔记为待办 |
+| `add_todo`、`list_todos`、`complete_todo` | 管理待办 |
+| `read_text_file` | 读取项目根目录内文本文件，防止越界 |
+| `echo_params` | 注册表插拔示例 |
+
+## 本地验证
+
+```powershell
+python -m unittest discover -s tests -v
+python -m compileall -q agent tools cli scripts tests main.py
 python scripts/e2e_offline.py
 python scripts/fault_injection.py
-python -m unittest discover -s tests -v
-python -m compileall -q agent tools scripts tests main.py
 ```
 
-测试使用标准库 `unittest`，记忆验收以 `tempfile` 隔离 `DATA_DIR`，不会写入项目的 `data/`。
-
-## Function Calling 与工具注册
-
-模型请求附带 `tools/registry.py` 提供的 OpenAI tools schema。内核根据模型返回的 `tool_calls` 选择并执行工具，将工具结果以 `role: "tool"` 消息回传模型，再生成自然语言回复；坏 JSON、未知工具或无效参数走结构化错误结果。工具选择不再依赖关键词路由；`TOOL_CALL_LIMIT` 限制每轮执行次数，防止循环。
-
-新增一个工具分两步完成：
-
-1. 在 `tools/` 中实现 `handler(params: dict) -> dict`，校验输入并返回 `{ok, data, message}`。
-2. 在 `tools/registry.py` 登记工具名、描述、JSON Schema 和 handler；schema 通过 `get_tool_schemas()` 暴露。正常新增无需为该工具修改图节点调度代码。
-
-当前工具：
-
-| 工具名 | 用途 | 参数 | 返回 |
-| --- | --- | --- | --- |
-| `summarize_items` | 汇总多条文本，返回主题、关键点、跟进项与条目数 | `{"items": [str, ...]}` | `{ok, data: {topic, key_points, follow_ups, count}, message}` |
-| `save_note` | 保存笔记为本地待办 | `{"text": str}` | `{ok, data: todo, message}` |
-| `add_todo` | 新增待办 | `{"text": str}` | `{ok, data: todo, message}` |
-| `list_todos` | 列出全部待办或按状态筛选 | `{"status": "pending"|"done"}`，可省略 | `{ok, data: {todos, count}, message}` |
-| `complete_todo` | 按 ID 完成待办 | `{"id": str}` | `{ok, data: todo, message}` |
-| `read_text_file` | 读取项目根目录内文本；允许根内相对或绝对路径，拒绝 `../` 与目标根外路径，并截断超长内容 | `{"path": str}` | `{ok, data: {path, content, truncated, total_chars, max_chars}, message}` |
-| `echo_params` | 示例工具，原样回显参数以验证注册表插拔 | 任意 JSON 对象 | `{ok, data: params, message}` |
-
-## 验收记录
-
-- [阶段 1 验收说明](docs/acceptance-phase1.md)
-- [阶段 2 验收说明](docs/acceptance-phase2.md)
-- [阶段 3 验收说明](docs/acceptance-phase3.md)
-
-阶段 2 的注册表、Function Calling 和拆分记忆已由 `tests/test_registry.py`、`tests/test_function_calling.py` 与 `tests/test_memory.py` 验收通过；详细覆盖条件和证据见阶段 2 验收说明。
-
-- [阶段 3 验收说明](docs/acceptance-phase3.md)
-- [阶段 4 验收说明](docs/acceptance-phase4.md)
+CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。
 
 ## 常见问题
 
-- **提示缺少 API Key：** 在项目根目录的 `.env` 中设置 `OPENAI_API_KEY`。
-- **请求超时或鉴权失败：** 检查 Key、`OPENAI_BASE_URL` 和模型名，必要时调整 `REQUEST_TIMEOUT`。
-- **JSON 记忆损坏：** 读取时会记录警告并降级为默认偏好或空列表；重要数据建议备份。
-- **文件工具拒绝路径：** 工具只允许读取项目根目录内文本，不会读取 `../` 越界路径。
-- **Windows 控制台中文乱码：** 设置环境变量 `PYTHONUTF8=1` 后重开终端，或在命令提示符中运行 `chcp 65001`，再启动程序。
-- **调整日志详细程度：** 在 `.env` 中将 `LOG_LEVEL` 设为 `DEBUG`、`INFO`、`WARNING` 或 `ERROR`；缺省为 `INFO`。
+- **本机网关连不上：** 确认 Magpie 正在监听 `127.0.0.1:3425`，`MAGPIE_BASE_URL` 包含 `/v1`，并检查 `NO_PROXY` 是否包含 `127.0.0.1,localhost`。
+- **模型列表为空或请求失败：** 检查 `/models` 响应；兼容数据字段包括 `id`、`name`、`model`。请求失败会提示网关不可用，模型名可按 `DEFAULT_MODEL`/`AGENT_MODEL` 回退。
+- **Windows 控制台中文乱码：** 设置 `PYTHONUTF8=1`，或在命令提示符运行 `chcp 65001` 后重启 CLI。
+- **不希望泄露密钥：** 真实密钥只放在本机 `.env` 或安全环境变量中，不提交 `.env`；Magpie 占位 Key 不需要换成个人密钥。
+- **本机服务要求 HTTP：** 不要为 Magpie 强制设置 HTTPS；协议按配置地址原样使用。
 
-## 已知限制
+## 验收记录
 
-- 在线对话需要有效的 API Key、兼容服务和网络连接；阶段验收的离线模拟不代表已对真实服务完成联调。
-- 记忆是本地 JSON，不提供加密、跨设备同步或并发写入协调。
-- 不含网页抓取、图形界面、定时任务、多 Agent 或向量检索。
+- [CLI v2 阶段 A 验收](docs/acceptance-phaseA.md)
+- [CLI v2 阶段 B 验收](docs/acceptance-phaseB.md)
+- [基础工具阶段验收](docs/acceptance-phase3.md)
+- [稳定性阶段验收](docs/acceptance-phase4.md)

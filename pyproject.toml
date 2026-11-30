@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "personal-agent-cli"
+version = "0.1.0"
+description = "Personal CLI assistant with Magpie gateway model switching"
+requires-python = ">=3.11"
+dependencies = [
+    "openai>=1.40,<3.0",
+    "langgraph>=0.2,<2.0",
+    "python-dotenv>=1.0,<2.0",
+]
+
+[project.scripts]
+personal-agent = "main:main"
+
+[tool.setuptools]
+py-modules = ["main"]
+
+[tool.setuptools.packages.find]
+include = ["agent*", "tools*", "cli*"]

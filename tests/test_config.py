@@ -23,6 +23,8 @@ CONFIG_ENV_VARS = (
     "DATA_DIR",
 )
 
+MAGPIE_ENV_VARS = ("MAGPIE_BASE_URL", "MAGPIE_API_KEY", "DEFAULT_MODEL")
+
 
 def load_config(test_case: unittest.TestCase):
     """加载应用配置；骨架尚无配置模块时跳过依赖实现的测试。"""
@@ -115,6 +117,45 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(settings.preferences_file, settings.data_dir / "preferences.json")
             self.assertEqual(settings.todos_file, settings.data_dir / "todos.json")
             self.assertEqual(settings.history_file, settings.data_dir / "history.json")
+
+
+class MagpieConfigTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.config = load_config(self)
+        self.environment = patch.dict(os.environ, {}, clear=False)
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+        self.dotenv = patch("dotenv.load_dotenv")
+        self.dotenv.start()
+        self.addCleanup(self.dotenv.stop)
+        for name in MAGPIE_ENV_VARS:
+            os.environ.pop(name, None)
+        self.config = importlib.reload(self.config)
+        settings = self.config.get_settings()
+        if not all(
+            hasattr(settings, name)
+            for name in ("magpie_base_url", "magpie_api_key", "default_model")
+        ):
+            self.skipTest("CLI v2 Magpie 配置尚未合并")
+
+    def test_magpie_config_defaults_and_environment_overrides(self) -> None:
+        """覆盖规格 4.2：Magpie URL、占位 Key 与 DEFAULT_MODEL 缺省/覆盖。"""
+        settings = self.config.get_settings()
+        self.assertEqual(settings.magpie_base_url, "http://127.0.0.1:3425/v1")
+        self.assertEqual(settings.magpie_api_key, "magpie-local-placeholder")
+        self.assertEqual(settings.default_model, "")
+        with patch.dict(
+            os.environ,
+            {
+                "MAGPIE_BASE_URL": "http://localhost:3425/v1",
+                "MAGPIE_API_KEY": "test-magpie-placeholder",
+                "DEFAULT_MODEL": "configured-model",
+            },
+        ):
+            settings = self.config.get_settings()
+        self.assertEqual(settings.magpie_base_url, "http://localhost:3425/v1")
+        self.assertEqual(settings.magpie_api_key, "test-magpie-placeholder")
+        self.assertEqual(settings.default_model, "configured-model")
 
 
 if __name__ == "__main__":
