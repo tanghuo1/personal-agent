@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import atexit
 import importlib
 import logging
 import time
@@ -47,46 +48,87 @@ class ChatMessage:
     tool_calls: list[Any] | None = None
 
 
-def _connection_settings() -> tuple[str, str, bool]:
+def _connection_settings() -> tuple[str, str, bool, str]:
     """解析连接配置：优先 Magpie 网关，取不到再回退 OPENAI_*。
 
     参数：无。
-    返回：(base_url, api_key, 是否为本机网关) 三元组。
+    返回：(base_url, bearer 令牌, 是否为本机网关, 调用方标识) 四元组。
+          调用方标识在回退 OPENAI_* 时为空串。
     """
     try:
         gateway = provider.get_gateway_settings()
-        if gateway.base_url and gateway.api_key:
+        if gateway.is_ready:
             return (
                 gateway.base_url,
-                gateway.api_key,
+                gateway.auth_token,
                 provider.is_local_base_url(gateway.base_url),
+                gateway.caller_id,
             )
     except Exception as exc:  # 网关配置读取失败不能中断对话
         logger.warning("读取 Magpie 网关配置失败，回退 OPENAI_*：%s", exc)
     settings = config.get_settings()
-    return settings.base_url, settings.api_key, False
+    return settings.base_url, settings.api_key, False, ""
 
 
-_client_cache: tuple[tuple[str, str, bool], Any] | None = None
+_client_cache: tuple[tuple[str, str, bool, str], Any] | None = None
+
+
+def close_client() -> None:
+    """关闭并清除缓存的 OpenAI 客户端（含其 httpx 连接池）。
+
+    P2-1 / P3-6：客户端只复用、不泄漏——进程退出、配置变更或显式调用时
+    关闭底层 httpx 连接，避免连接持续堆积。重复调用是安全的。
+    """
+    global _client_cache
+    if _client_cache is None:
+        return
+    client = _client_cache[1]
+    _client_cache = None
+    try:
+        client.close()
+    except Exception as exc:  # 关闭失败不应影响主流程
+        logger.debug("关闭模型客户端失败，已忽略：%s", exc)
+
+
+atexit.register(close_client)
+
+
+def _build_client(
+    base_url: str, token: str, is_local: bool, caller_id: str
+) -> Any:
+    """构造 OpenAI 客户端；本机网关绕过系统代理并声明调用方标识。
+
+    参数：base_url 为网关地址；token 为 Bearer 令牌；is_local 表示本机地址；
+          caller_id 为调用方标识（G1）。
+    返回：可复用的 OpenAI 客户端实例。
+    """
+    kwargs: dict[str, Any] = {"api_key": token, "base_url": base_url}
+    headers: dict[str, str] = {}
+    if caller_id:
+        # Magpie 未识别令牌时以 User-Agent 回退归类，两处保持同一标识。
+        headers["User-Agent"] = caller_id
+    if headers:
+        kwargs["default_headers"] = headers
+    if is_local:
+        kwargs["http_client"] = _httpx.Client(trust_env=False)
+    return OpenAI(**kwargs)
 
 
 def get_client() -> Any:
     """按当前配置构造（并复用）OpenAI 客户端。
 
     网关地址优先；本机地址使用 trust_env=False 的 httpx 客户端绕过系统代理。
-    连接配置变化时自动重建客户端。
+    连接配置变化时重建客户端，并关闭旧客户端避免连接泄漏。
     """
-    base_url, api_key, is_local = _connection_settings()
-    if not api_key:
+    base_url, token, is_local, caller_id = _connection_settings()
+    if not token:
         raise ValueError("缺少 API Key：请配置 MAGPIE_API_KEY 或 OPENAI_API_KEY")
 
     global _client_cache
-    cache_key = (base_url, api_key, is_local)
+    cache_key = (base_url, token, is_local, caller_id)
     if _client_cache is None or _client_cache[0] != cache_key:
-        kwargs: dict[str, Any] = {"api_key": api_key, "base_url": base_url}
-        if is_local:
-            kwargs["http_client"] = _httpx.Client(trust_env=False)
-        _client_cache = (cache_key, OpenAI(**kwargs))
+        close_client()
+        _client_cache = (cache_key, _build_client(base_url, token, is_local, caller_id))
     return _client_cache[1]
 
 
@@ -123,8 +165,8 @@ def chat(
         失败时为 :class:`ChatMessage` 兜底对象，``content`` 为可读提示。
     """
     settings = config.get_settings()
-    base_url, api_key, is_local = _connection_settings()
-    if not api_key:
+    base_url, token, is_local, caller_id = _connection_settings()
+    if not token:
         return ChatMessage(content=AUTH_ERROR_MESSAGE)
 
     # 未显式指定模型时按 provider 优先级解析（会话模型 → 默认模型）。
@@ -149,10 +191,11 @@ def chat(
         client = get_client()
         # 只记录模型名、消息条数与工具数量，不记录消息正文或 Key。
         logger.info(
-            "模型请求开始 model=%s messages=%d tools=%d",
+            "模型请求开始 model=%s messages=%d tools=%d caller=%s",
             use_model,
             len(messages),
             len(tools or []),
+            caller_id or "(openai)",
         )
         response = client.chat.completions.create(**kwargs)
         elapsed = time.perf_counter() - started

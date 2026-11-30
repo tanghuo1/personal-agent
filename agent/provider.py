@@ -42,6 +42,24 @@ class GatewaySettings:
     base_url: str
     api_key: str
     default_model: str
+    # G1：调用方标识，随每个网关请求声明，Magpie 用量页据此归类本 Agent。
+    caller_id: str = config.DEFAULT_MAGPIE_CALLER_ID
+
+    @property
+    def auth_token(self) -> str:
+        """发往网关的 Authorization Bearer 令牌（见 gateway_auth_token）。"""
+        return gateway_auth_token(self.api_key, self.caller_id)
+
+    @property
+    def is_ready(self) -> bool:
+        """base_url 与可用令牌齐备即可发起请求（P2-4：不要求模型名）。"""
+        return bool(self.base_url and self.auth_token)
+
+
+# Magpie 实测（2026-11，本机 3425 网关）：调用方标识只从
+# ``Authorization: Bearer magpie-<caller_id>`` 识别，用量记录里的 agent /
+# agentName 字段就是 <caller_id>；未命中该形态时才回退解析 User-Agent。
+GATEWAY_CALLER_PREFIX = "magpie-"
 
 
 # 当前会话模型；仅在进程内保存，不持久化。
@@ -52,14 +70,47 @@ def get_gateway_settings() -> GatewaySettings:
     """读取当前环境变量，返回 Magpie 网关配置快照。
 
     参数：无。
-    返回：GatewaySettings（base_url / api_key / default_model）。
+    返回：GatewaySettings（base_url / api_key / default_model / caller_id）。
     """
     settings = config.get_settings()
     return GatewaySettings(
         base_url=settings.magpie_base_url,
         api_key=settings.magpie_api_key,
         default_model=settings.default_model,
+        caller_id=getattr(
+            settings, "magpie_caller_id", config.DEFAULT_MAGPIE_CALLER_ID
+        ),
     )
+
+
+def gateway_auth_token(api_key: str, caller_id: str) -> str:
+    """计算发往网关的 Bearer 令牌（G1 调用方标识）。
+
+    参数：api_key 为配置的网关占位密钥；caller_id 为调用方标识。
+    返回：caller_id 非空时为 ``magpie-<caller_id>``（Magpie 据此归类用量），
+          否则回退配置的 api_key。
+    """
+    caller = (caller_id or "").strip()
+    if caller:
+        return f"{GATEWAY_CALLER_PREFIX}{caller}"
+    return (api_key or "").strip()
+
+
+def gateway_headers(caller_id: str, api_key: str) -> dict[str, str]:
+    """构造发往网关的请求头（G1：鉴权 + 调用方标识）。
+
+    参数：caller_id 为调用方标识；api_key 为配置的网关占位密钥。
+    返回：含 Authorization: Bearer 令牌的头部字典；caller_id 非空时同时
+          把 User-Agent 设为该标识（网关未识别令牌时的回退归类依据）。
+    """
+    token = gateway_auth_token(api_key, caller_id)
+    headers: dict[str, str] = {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    caller = (caller_id or "").strip()
+    if caller:
+        headers["User-Agent"] = caller
+    return headers
 
 
 def is_local_base_url(base_url: str) -> bool:
@@ -118,10 +169,13 @@ def list_models() -> list[str]:
     client_kwargs: dict[str, Any] = {"timeout": timeout}
     if is_local_base_url(gateway.base_url):
         client_kwargs["trust_env"] = False
+    # G1：GET /models 同样带鉴权头与调用方标识。
+    headers = gateway_headers(gateway.caller_id, gateway.api_key)
 
+    # 请求结束后立即关闭连接（P2-1 / P3-6：不泄漏连接）。
     try:
         with _httpx.Client(**client_kwargs) as client:
-            response = client.get(url)
+            response = client.get(url, headers=headers)
     except _httpx.HTTPError as exc:
         raise GatewayUnavailableError(
             f"模型网关暂不可用，无法连接 {url}：{exc}"
@@ -138,7 +192,12 @@ def list_models() -> list[str]:
         raise GatewayResponseError(f"模型网关返回内容不是合法 JSON：{url}") from exc
 
     models = _normalize_models(payload)
-    logger.info("网关模型列表拉取成功 url=%s count=%d", url, len(models))
+    logger.info(
+        "网关模型列表拉取成功 url=%s count=%d caller=%s",
+        url,
+        len(models),
+        gateway.caller_id,
+    )
     return models
 
 
