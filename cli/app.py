@@ -1,0 +1,373 @@
+"""CLI 应用层：交互循环、一次性命令模式、异常兜底（规格 3.1 / 3.2 / 3.4 / 3.6）。
+
+职责边界：
+- 本模块管循环、一次性模式与异常捕获，并调用内核 ``run_agent``；
+- 斜杠命令交给 :mod:`cli.commands`；
+- 格式化与颜色交给 :mod:`cli.render`；
+- 本模块不直接读写任何记忆 JSON 文件，也不自己调用模型。
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import Any
+
+from agent import config
+from agent.logging_setup import get_logger, setup_logging
+
+from . import commands as command_module
+from .render import (
+    Style,
+    debug_enabled,
+    error_line,
+    reply_line,
+    status_bar,
+    tool_call_line,
+    tool_debug_json,
+    tool_result_line,
+)
+
+logger = get_logger("cli")
+
+# 退出命令（忽略大小写；中文命令不受大小写影响）。
+EXIT_COMMANDS = {"exit", "quit", "退出"}
+
+# CLI v2 的配置说明：网关优先走 Magpie，模型 id 必须显式给出。
+CONFIG_HELP = """\
+未检测到模型配置，程序无法调用模型。
+请按以下步骤配置后重试：
+  1. 在项目根目录复制 .env.example 为 .env；
+  2. 在 .env 中填写 MAGPIE_BASE_URL（默认 http://127.0.0.1:3425/v1，本机网关）；
+  3. 在 .env 中填写 MAGPIE_API_KEY（本机网关不校验，填占位值即可）；
+  4. 在 .env 中填写 DEFAULT_MODEL（网关中的模型 id，例如 pdd/deepseek-v4.1-flash-1017）；
+  5. 也可直接用环境变量：
+     MAGPIE_BASE_URL=... MAGPIE_API_KEY=... DEFAULT_MODEL=... python main.py "你好"
+程序已安全退出，不会发起任何模型请求。
+"""
+
+USAGE = """\
+用法：
+  personal-agent                进入交互模式（REPL）
+  personal-agent "内容"         一次性处理该内容并退出
+  personal-agent /help          查看可用命令（交互模式内输入 /help 亦可）
+
+退出方式：输入 /exit、exit、quit、退出，或按 Ctrl+D / Ctrl+C。
+"""
+
+
+class Session:
+    """当前 CLI 进程内的会话上下文。
+
+    只保存在内存里：``/clear`` 清空这里的对话消息，
+    ``data/history.json`` 不会被删除或改写。
+    """
+
+    def __init__(self, history_limit: int) -> None:
+        self.history_limit = max(1, int(history_limit))
+        self.messages: list[dict[str, Any]] = []
+        self.cleared = False
+
+    def clear(self) -> None:
+        """清空当前会话上下文（内存中的对话消息）。"""
+        self.messages = []
+        self.cleared = True
+
+    def record(self, role: str, content: str) -> None:
+        """记录一条会话消息。"""
+        self.messages.append({"role": role, "content": content})
+
+    def record_turn(self, user_input: str, reply: str) -> None:
+        """记录一轮对话（用户输入 + 助理回复）。"""
+        self.record("user", user_input)
+        self.record("assistant", reply)
+
+    def history_override(self) -> list[dict[str, Any]] | None:
+        """返回要传给内核的会话消息。
+
+        未执行过 ``/clear`` 时返回 ``None``：内核继续按配置从历史文件读取上下文，
+        行为与旧版一致。执行过 ``/clear`` 后返回内存中的会话消息，
+        使下一轮不再带上被清掉的上下文。
+        """
+        if not self.cleared:
+            return None
+        return list(self.messages[-self.history_limit :])
+
+
+# ---------------------------------------------------------------------------
+# 状态数据（规格 3.2）
+# ---------------------------------------------------------------------------
+def _current_model() -> str:
+    """当前模型名：会话模型 → 默认模型 → 配置兜底。"""
+    try:
+        from agent import provider
+
+        active = provider.get_active_model()
+        if active:
+            return active
+        return provider.resolve_model()
+    except Exception as exc:  # noqa: BLE001 - 未配置模型时用配置兜底
+        logger.warning("解析当前模型失败，使用配置兜底：%s", exc)
+        return config.get_settings().model
+
+
+def _pending_todo_count() -> int:
+    """待办中 pending 状态的条目数（经记忆层读取，不直接操作 JSON）。"""
+    try:
+        from agent import memory
+
+        return sum(
+            1
+            for item in memory.load_todos()
+            if isinstance(item, dict) and item.get("status") == "pending"
+        )
+    except Exception as exc:  # noqa: BLE001 - 计数失败不影响主流程
+        logger.warning("统计待办数量失败：%s", exc)
+        return 0
+
+
+def _status_line(style: Style) -> str:
+    """生成状态栏文本。"""
+    return status_bar(_current_model(), Path.cwd(), _pending_todo_count(), style)
+
+
+def _is_configured() -> bool:
+    """判断是否具备可用的模型配置。
+
+    判定规则（规格 3.1.2 / 4.2）：
+    - 设置了 ``OPENAI_API_KEY``：已配置（公网 OpenAI 场景）；
+    - 设置了 ``DEFAULT_MODEL``：已配置（本地网关场景的正常路径）；
+    - ``AGENT_MODEL`` 被显式改成非兼容默认值：已配置；
+    - 会话内通过 ``/model`` 切换过模型：已配置。
+
+    其余情况视为未配置：此时没有可用的模型 id，不发起任何请求，
+    只打印配置说明后正常退出。
+    """
+    settings = config.get_settings()
+    if settings.api_key:
+        return True
+    if settings.default_model:
+        return True
+    if settings.model and settings.model != config.DEFAULT_MODEL:
+        return True
+    try:
+        from agent import provider
+
+        if provider.get_active_model():
+            return True
+    except Exception:  # noqa: BLE001 - provider 不可用时按未配置处理
+        return False
+    return False
+
+
+# ---------------------------------------------------------------------------
+# 内核调用
+# ---------------------------------------------------------------------------
+def _tool_observer(style: Style) -> Any:
+    """工具事件回调：调用前显示工具名，完成后显示业务摘要。"""
+
+    def observer(event: str, payload: dict[str, Any]) -> None:
+        name = str(payload.get("name") or "")
+        if event == "tool_start":
+            print(tool_call_line(name, style))
+            return
+        if event == "tool_end":
+            result = payload.get("result")
+            if isinstance(result, dict):
+                print(tool_result_line(name, result, style))
+                if debug_enabled():
+                    print(tool_debug_json(result))
+            return
+
+    return observer
+
+
+def _run_round(text: str, session: Session, style: Style) -> str:
+    """调用内核处理一轮输入，返回回复文本。
+
+    工具调用过程通过内核的观察者回调实时展示。
+    """
+    from agent.graph import run_agent, set_tool_observer
+
+    previous = set_tool_observer(_tool_observer(style))
+    try:
+        reply = run_agent(text, history=session.history_override())
+    finally:
+        set_tool_observer(previous)
+
+    session.record_turn(text, reply)
+    return reply
+
+
+def _is_failure_reply(reply: str) -> bool:
+    """判断回复是否为内核兜底出来的失败提示（用于一次性模式的退出码）。"""
+    body = (reply or "").strip()
+    if not body:
+        return True
+    try:
+        from agent import llm
+
+        markers = {
+            llm.AUTH_ERROR_MESSAGE,
+            llm.TIMEOUT_ERROR_MESSAGE,
+            llm.GATEWAY_ERROR_MESSAGE,
+            llm.GENERIC_ERROR_MESSAGE,
+        }
+    except Exception:  # noqa: BLE001 - 兜底模块不可用时只按空回复判断
+        return False
+    return body in markers
+
+
+# ---------------------------------------------------------------------------
+# 两种运行模式（规格 3.1）
+# ---------------------------------------------------------------------------
+def _run_once(text: str, style: Style) -> int:
+    """一次性命令模式：处理单条输入，打印回复后退出。"""
+    if not _is_configured():
+        print(CONFIG_HELP)
+        return 0
+
+    session = Session(config.get_settings().history_limit)
+    print(_status_line(style))
+
+    try:
+        reply = _run_round(text, session, style)
+    except ImportError as exc:
+        logger.error("内核加载失败（缺少依赖）：%s", exc, exc_info=True)
+        print(error_line("内核加载失败：缺少依赖，请先执行 pip install -r requirements.txt。"))
+        return 1
+    except KeyboardInterrupt:
+        print("\n已取消。")
+        return 1
+    except Exception as exc:  # noqa: BLE001 - 单轮失败退出码为 1
+        logger.error("单轮处理异常：%s", exc, exc_info=True)
+        print(error_line(f"处理失败：{exc}"))
+        return 1
+
+    print(reply_line(reply, style))
+    return 1 if _is_failure_reply(reply) else 0
+
+
+def _run_repl(style: Style) -> int:
+    """交互模式（REPL）。"""
+    if not _is_configured():
+        print(CONFIG_HELP)
+        return 0
+
+    session = Session(config.get_settings().history_limit)
+    ctx = command_module.CommandContext(session=session, style=style)
+
+    print(f"私人助理已启动（模型：{_current_model()}）。")
+    print("输入内容开始对话；/help 查看命令；exit / quit / 退出 结束。")
+
+    while True:
+        print(_status_line(style))
+        try:
+            raw = input("你：")
+        except EOFError:  # Ctrl+D
+            print("\n再见。")
+            return 0
+        except KeyboardInterrupt:  # Ctrl+C
+            print("\n再见。")
+            return 0
+        except Exception as exc:  # noqa: BLE001 - 输入异常不退出循环
+            logger.error("读取输入失败：%s", exc, exc_info=True)
+            print(error_line("读取输入失败，请重试。"))
+            continue
+
+        text = raw.strip()
+        if not text:
+            continue
+
+        if text.lower() in EXIT_COMMANDS:
+            print("再见。")
+            return 0
+
+        parsed = command_module.parse_command(text)
+        if parsed is not None:
+            name, args = parsed
+            outcome = command_module.dispatch(name, args, ctx)
+            if outcome.output:
+                print(outcome.output)
+            if outcome.exit_requested:
+                return 0
+            continue
+
+        try:
+            reply = _run_round(text, session, style)
+        except ImportError as exc:
+            logger.error("内核加载失败（缺少依赖）：%s", exc, exc_info=True)
+            print(error_line("内核加载失败：缺少依赖，请先执行 pip install -r requirements.txt。"))
+            continue
+        except KeyboardInterrupt:
+            print("\n再见。")
+            return 0
+        except Exception as exc:  # noqa: BLE001 - 单轮异常不中断循环
+            logger.error("单轮处理异常：%s", exc, exc_info=True)
+            print(error_line("这一轮处理失败，已跳过，可以继续输入。"))
+            continue
+
+        print(reply_line(reply, style))
+
+
+# ---------------------------------------------------------------------------
+# 对外入口
+# ---------------------------------------------------------------------------
+def _configure_stdio() -> None:
+    """把标准输入/输出/错误切到 UTF-8。
+
+    - 输出：Windows 控制台默认按 GBK 输出中文会乱码；
+    - 输入：``input()`` 默认按本地代码页解码，管道传入的 UTF-8 文本会被解成
+      乱码甚至孤立代理字符（surrogate），导致请求体编码失败。
+
+    失败时静默忽略：某些环境（如被重定向的流）不允许重新配置编码。
+    """
+    for stream, kwargs in (
+        (sys.stdin, {"encoding": "utf-8", "errors": "replace"}),
+        # 行缓冲：输出被重定向到文件时，工具过程提示也要按发生顺序落盘。
+        (sys.stdout, {"encoding": "utf-8", "errors": "replace", "line_buffering": True}),
+        (sys.stderr, {"encoding": "utf-8", "errors": "replace"}),
+    ):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(**kwargs)
+        except Exception:  # noqa: BLE001 - 编码不可改时按原样处理
+            pass
+
+
+def run(argv: list[str] | None = None) -> int:
+    """CLI 入口：返回进程退出码。
+
+    参数：argv 为命令行参数（默认取 ``sys.argv[1:]``）。
+    返回：0 正常结束；1 处理失败。
+    """
+    _configure_stdio()
+    setup_logging()
+    style = Style()
+
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args:
+        if args[0] in {"-h", "--help"}:
+            print(USAGE)
+            return 0
+        if args[0] in {"-v", "--version"}:
+            from agent import __version__
+
+            print(f"personal-agent {__version__}")
+            return 0
+        content = " ".join(args).strip()
+        if content:
+            return _run_once(content, style)
+
+    return _run_repl(style)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """兼容入口：等价于 :func:`run`。"""
+    return run(argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
