@@ -9,7 +9,7 @@ import importlib
 import logging
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from . import config
 
@@ -61,6 +61,9 @@ class GatewaySettings:
 # agentName 字段就是 <caller_id>；未命中该形态时才回退解析 User-Agent。
 GATEWAY_CALLER_PREFIX = "magpie-"
 
+# 本机主机名集合（规格 4.5）：大小写不敏感，裸主机与完整 URL 都接受。
+_LOCAL_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "::1"})
+
 
 # 当前会话模型；仅在进程内保存，不持久化。
 _active_model: str | None = None
@@ -86,9 +89,17 @@ def get_gateway_settings() -> GatewaySettings:
 def gateway_auth_token(api_key: str, caller_id: str) -> str:
     """计算发往网关的 Bearer 令牌（G1 调用方标识）。
 
-    参数：api_key 为配置的网关占位密钥；caller_id 为调用方标识。
-    返回：caller_id 非空时为 ``magpie-<caller_id>``（Magpie 据此归类用量），
-          否则回退配置的 api_key。
+    鉴权头优先级（本机 Magpie 网关实测结论）：
+
+    1. ``caller_id`` 非空：令牌为 ``magpie-<caller_id>``，
+       即 ``Authorization: Bearer magpie-<caller_id>``。
+       Magpie 网关只按这个形态识别调用方，用量页里的 agent / agentName
+       就是 ``<caller_id>``（默认值得到 ``magpie-personal-agent``）。
+    2. ``caller_id`` 为空：令牌回退为配置的 ``MAGPIE_API_KEY``，
+       即 ``Authorization: Bearer <MAGPIE_API_KEY>``（本机占位 Key 免校验）。
+
+    参数：api_key 为配置的网关占位密钥（MAGPIE_API_KEY）；caller_id 为调用方标识。
+    返回：按上述优先级计算出的 Bearer 令牌（不含 ``Bearer `` 前缀）。
     """
     caller = (caller_id or "").strip()
     if caller:
@@ -99,9 +110,16 @@ def gateway_auth_token(api_key: str, caller_id: str) -> str:
 def gateway_headers(caller_id: str, api_key: str) -> dict[str, str]:
     """构造发往网关的请求头（G1：鉴权 + 调用方标识）。
 
+    鉴权头优先级与 :func:`gateway_auth_token` 一致：
+
+    - ``caller_id`` 非空 → ``Authorization: Bearer magpie-<caller_id>``；
+    - ``caller_id`` 为空 → ``Authorization: Bearer <MAGPIE_API_KEY>``。
+
+    ``caller_id`` 非空时同时把 ``User-Agent`` 设为该标识，作为网关未识别
+    Bearer 令牌时的回退归类依据（两处保持同一标识）。
+
     参数：caller_id 为调用方标识；api_key 为配置的网关占位密钥。
-    返回：含 Authorization: Bearer 令牌的头部字典；caller_id 非空时同时
-          把 User-Agent 设为该标识（网关未识别令牌时的回退归类依据）。
+    返回：请求头字典；令牌为空时不带 Authorization 头。
     """
     token = gateway_auth_token(api_key, caller_id)
     headers: dict[str, str] = {}
@@ -114,16 +132,97 @@ def gateway_headers(caller_id: str, api_key: str) -> dict[str, str]:
 
 
 def is_local_base_url(base_url: str) -> bool:
-    """判断网关地址是否指向本机；本机地址必须绕过系统代理。
+    """判断网关地址是否指向本机；本机地址必须绕过系统代理（规格 4.5）。
+
+    同时接受两种写法：
+
+    - 完整 URL：``http://127.0.0.1:3425/v1``、``http://localhost:3425/v1``、
+      ``http://[::1]:3425/v1``；
+    - 裸主机：``127.0.0.1``、``localhost``、``::1``、``[::1]``、
+      ``127.0.0.1:3425``。
+
+    主机名大小写不敏感（``LOCALHOST`` 视为本机）；``[::1]`` 与 ``::1`` 等价。
+    形似本机但并非本机的主机名一律不算（``localhost.evil.com``、
+    ``127.0.0.1.evil.com``、``notlocalhost``、``[::1].evil.com``）。
+    空串、空白串与非法地址不抛异常，只返回 False。
 
     参数：base_url 为网关地址字符串。
     返回：主机为 127.0.0.1 / localhost / ::1 时返回 True。
+
+    >>> is_local_base_url("127.0.0.1")
+    True
+    >>> is_local_base_url("LOCALHOST")
+    True
+    >>> is_local_base_url("::1")
+    True
+    >>> is_local_base_url("http://[::1]:3425/v1")
+    True
+    >>> is_local_base_url("http://localhost.evil.com/v1")
+    False
     """
-    try:
-        host = (urlparse(base_url).hostname or "").lower()
-    except ValueError:
-        return False
-    return host in {"127.0.0.1", "localhost", "::1"}
+    host = _extract_host(base_url)
+    return host in _LOCAL_HOSTNAMES
+
+
+def _extract_host(value: str) -> str | None:
+    """从裸主机或完整 URL 中提取主机名（小写、去方括号）。
+
+    参数：value 为地址字符串。
+    返回：主机名；无法解析时返回 None。
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    if "://" in text:
+        try:
+            parts = urlsplit(text)
+        except ValueError:
+            return None
+        return _host_from_netloc(parts.netloc)
+    if any(char.isspace() for char in text) or "/" in text:
+        # 裸主机不允许出现空白或路径分隔符。
+        return None
+    return _host_from_netloc(text)
+
+
+def _host_from_netloc(netloc: str) -> str | None:
+    """从 netloc（或裸主机）里取出主机名，容错处理方括号 IPv6 与端口。
+
+    参数：netloc 为 netloc 片段或裸主机字符串。
+    返回：小写主机名（不含方括号）；非法时返回 None。
+    """
+    if not netloc:
+        return None
+    if "@" in netloc:  # 去掉 userinfo
+        netloc = netloc.rsplit("@", 1)[1]
+    if not netloc:
+        return None
+    if netloc.startswith("["):
+        end = netloc.find("]")
+        if end < 0:
+            return None
+        host = netloc[1:end]
+        rest = netloc[end + 1 :]
+        if rest and not rest.startswith(":"):
+            # 形如 "[::1].evil.com"：方括号外还有内容，不是本机写法。
+            return None
+        if rest.startswith(":") and not rest[1:].isdigit():
+            return None
+        return host.lower()
+    if "]" in netloc:
+        return None
+    if netloc.count(":") > 1:
+        # 多个冒号：不带方括号的 IPv6 字面量，整体作为主机名，不拆端口。
+        # 例如 "::1" 是回环地址，"::1:3425" 是带端口的歧义写法，均不作本机处理。
+        return netloc.lower()
+    if ":" in netloc:
+        host, _, port = netloc.rpartition(":")
+        if port and not port.isdigit():
+            return None
+        if not host:
+            return None
+        return host.lower()
+    return netloc.lower()
 
 
 def _normalize_models(payload: Any) -> list[str]:
