@@ -189,7 +189,7 @@ CLI 注册了六个工具：`summarize_items`、`add_todo`、`list_todos`、`com
 
 ## Magpie 网关与代理
 
-Magpie 默认监听 `127.0.0.1:3425`，OpenAI 兼容 Base URL 为 `http://127.0.0.1:3425/v1`，协议是本机 HTTP 明文，不要改成 HTTPS。模型列表通过 `{MAGPIE_BASE_URL}/models` 获取；选择优先级是当前会话模型、`DEFAULT_MODEL`、`AGENT_MODEL`。
+Magpie 默认监听 `127.0.0.1:3425`，OpenAI 兼容 Base URL 为 `http://127.0.0.1:3425/v1`，协议是本机 HTTP 明文，不要改成 HTTPS。模型列表通过 `{MAGPIE_BASE_URL}/models` 获取；选择优先级是当前会话模型、持久化默认模型（`.env` 的 `DEFAULT_MODEL` 或 `data/config.json` 的 `default_model`）、`AGENT_MODEL`。
 
 本地地址应绕过系统代理。在 Bash 中可运行：
 
@@ -205,6 +205,24 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 ```
 
 网关关闭或模型列表请求失败时，CLI 应显示可读提示，不输出未捕获异常堆栈。
+
+### 在 Magpie 的 Agents 页选模型（插件）
+
+仓库里的 `magpie-plugin/` 是一个 Magpie **agent 插件**（`kind: agent`）：装好后 Magpie 的 Agents 页会多一行「私人助理」，在那里选定模型，Magpie 把模型 id 写进本项目的 `data/config.json`（`{"default_model": "pdd/deepseek-v4.1-flash-1017"}`），CLI 下次启动照它跑。不改 Magpie 源码。
+
+```powershell
+magpie plugin add ./magpie-plugin   # 在仓库根目录；也可 magpie plugin add ./magpie-plugin/personal-agent.agent.js
+magpie ls                           # Agents 列表应出现「私人助理」
+magpie personal-agent <模型 id>      # 等价于在 Agents 页选模型
+magpie personal-agent default       # 断开：Magpie 把写过的键还原
+magpie plugin rm magpie-plugin      # 卸载插件
+```
+
+- 模型优先级：`.env` 的 `DEFAULT_MODEL`（人工设置）> `data/config.json` 的 `default_model`（Magpie 写入）> `AGENT_MODEL`；`/model` 的会话覆盖不回写文件。
+- 启动日志会写 `使用持久化默认模型（来自 …data/config.json）`，`/config` 的「默认模型」也会显示该值。
+- 插件只声明“模型存在哪”，不写网关地址与调用方标识（那些来自 `.env`），所以不需要 `connect`。
+- `magpie ls` 里若该行显示 `CLI not found`，说明 `personal-agent` 不在 PATH：把虚拟环境 `Scripts` 目录加进 PATH，或改用打包好的 exe。
+- 打包态（exe）数据目录是 `%APPDATA%\personal-agent\`，插件里的 `config` 要改成 `$APPDATA/personal-agent/config.json` 后再装（详见 `magpie-plugin/README.md`）。
 
 所有网关请求都带调用方标识：`Authorization: Bearer magpie-<MAGPIE_CALLER_ID>`（默认 `magpie-personal-agent`），并把 `User-Agent` 设为同一个值；Magpie 用量页据此把请求归到 `personal-agent`，而不是归到 SDK 的 `python-httpx` 名下。用量数据接口为 `GET /v1/magpie/usage`（汇总）与 `GET /v1/magpie/usage/requests`（逐条，`agent=` 过滤生效）。
 

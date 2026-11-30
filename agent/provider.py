@@ -320,7 +320,12 @@ def set_active_model(model: str) -> None:
 
 
 def resolve_model() -> str:
-    """按 会话模型 → DEFAULT_MODEL → AGENT_MODEL 顺序解析最终模型名。
+    """按 会话模型 → 持久化默认模型 → AGENT_MODEL 顺序解析最终模型名。
+
+    持久化默认模型（G3）本身已按规格 5.3 合并了两个来源：``DEFAULT_MODEL``
+    （.env / 环境变量）优先，否则用 ``data/config.json`` 的 ``default_model``
+    （Magpie 插件在 Agents 页选模型后写入）；两者都没有才回退 ``AGENT_MODEL``。
+    ``/model`` 的会话覆盖只改本进程内存，不回写任何配置文件。
 
     参数：无。
     返回：解析出的模型名字符串。
@@ -332,13 +337,32 @@ def resolve_model() -> str:
 
     settings = config.get_settings()
     if settings.default_model:
+        logger.debug(
+            "使用持久化默认模型 source=%s model=%s",
+            getattr(settings, "default_model_source", "") or "unknown",
+            settings.default_model,
+        )
         return settings.default_model
     if settings.model:
         return settings.model
 
     raise ProviderConfigError(
-        "未配置模型：请设置 DEFAULT_MODEL 或 AGENT_MODEL，或使用 /model 指定会话模型。"
+        "未配置模型：请设置 DEFAULT_MODEL、在 Magpie Agents 页选模型，"
+        "或使用 /model 指定会话模型。"
     )
+
+
+def read_persisted_model() -> str:
+    """返回 Magpie 插件写入的默认模型（``data/config.json`` 的 ``default_model``）。
+
+    不看环境变量，供排查“Agents 页选了模型但 CLI 没用上”这类问题：
+    若这里非空而 :func:`resolve_model` 返回的是别的值，说明 ``DEFAULT_MODEL``
+    覆盖了插件写入的值（规格 5.3 的优先级本就如此）。
+
+    参数：无。
+    返回：模型 id；文件缺失或字段无效时为空字符串。
+    """
+    return config.read_persisted_model()
 
 
 # ---------------------------------------------------------------------------
