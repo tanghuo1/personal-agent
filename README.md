@@ -43,8 +43,9 @@ CLI v2 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先
 | `REQUEST_TIMEOUT` | 否 | `30` 秒 | 模型/网关请求超时 |
 | `DATA_DIR` | 否 | 项目根目录 `data/` | 本地记忆及日志目录 |
 | `LOG_LEVEL` | 否 | `INFO` | `DEBUG`、`INFO`、`WARNING` 或 `ERROR` 日志级别 |
+| `PERSONAL_AGENT_DEBUG` | 否 | `0` | 设为 `1` 时显示工具原始结果调试信息 |
 
-以上共 13 个变量；Magpie 三项为 CLI v2 新增，其余包括旧版兼容配置和本地运行项。
+以上共 14 个变量；Magpie 三项用于网关配置，`PERSONAL_AGENT_DEBUG` 控制原始工具结果调试输出。
 
 ## 使用
 
@@ -72,7 +73,18 @@ personal-agent "把这段内容总结成要点"
 
 ### 工具
 
-CLI 使用七个已登记工具：`summarize_items`、`save_note`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file` 和示例 `echo_params`。每个工具通过 `tools/registry.py` schema 供模型选择，返回统一结构 `{ok, data, message}`。
+CLI 使用六个已登记工具：`summarize_items`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file` 和示例 `echo_params`。待办写入统一走 `add_todo`；工具通过 `tools/registry.py` schema 供模型选择，并返回 `{ok, data, message}`。
+
+| 工具 | 用途 | 参数 | 结果重点 |
+| --- | --- | --- | --- |
+| `summarize_items` | 汇总文本、提取 URL 和后续动作 | `items: list[str]` | `topic`、`key_points`、`follow_ups`、`count`、`links`、`actions` |
+| `add_todo` | 唯一待办写入入口 | `text: str` | 新 todo 条目 |
+| `list_todos` | 列出或按状态筛选待办 | `status?: pending/done` | todos 与 count |
+| `complete_todo` | 将指定待办标为完成 | `id: str` | 更新后 todo |
+| `read_text_file` | 按固定项目根读取文本，拒绝越界 | `path: str` | 文本与截断信息 |
+| `echo_params` | 注册表插拔示例 | JSON object | 回显的 data |
+
+工具参数由 registry schema 在 handler 前校验。新增工具须新增 handler 并登记 `ToolSpec`，不需要改 graph 节点。`save_note` 与待办写入重叠，已移除，由 `add_todo` 统一处理。
 
 ## Magpie 网关与代理
 
@@ -95,15 +107,7 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ## 工具
 
-工具使用统一结果 `{ok, data, message}`，并通过 `tools/registry.py` 的 JSON Schema/handler 注册。
-
-| 工具 | 用途 |
-| --- | --- |
-| `summarize_items` | 汇总多条文本 |
-| `save_note` | 保存笔记为待办 |
-| `add_todo`、`list_todos`、`complete_todo` | 管理待办 |
-| `read_text_file` | 读取项目根目录内文本文件，防止越界 |
-| `echo_params` | 注册表插拔示例 |
+工具统一返回 `{ok, data, message}`，通过 `tools/registry.py` 的 JSON Schema 和 handler 注册。上方工具表列出当前六个工具及其参数和结果重点。
 
 ## 本地验证
 
@@ -123,6 +127,7 @@ CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本
 - **Windows 控制台中文乱码：** 设置 `PYTHONUTF8=1`，或在命令提示符运行 `chcp 65001` 后重启 CLI。
 - **不希望泄露密钥：** 真实密钥只放在本机 `.env` 或安全环境变量中，不提交 `.env`；Magpie 占位 Key 不需要换成个人密钥。
 - **本机服务要求 HTTP：** 不要为 Magpie 强制设置 HTTPS；协议按配置地址原样使用。
+- **查看原始工具结果：** CLI renderer 尚未合入；renderer 支持后才由 `PERSONAL_AGENT_DEBUG=1` 开启详情，默认应显示摘要。
 
 ## 验收记录
 
@@ -130,3 +135,6 @@ CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本
 - [CLI v2 阶段 B 验收](docs/acceptance-phaseB.md)
 - [基础工具阶段验收](docs/acceptance-phase3.md)
 - [稳定性阶段验收](docs/acceptance-phase4.md)
+- [CLI v2 阶段 C 人设验收](docs/acceptance-phaseC.md)
+- [CLI v2 阶段 D 工具验收](docs/acceptance-phaseD.md)
+- [CLI v2 阶段 E 稳定性验收](docs/acceptance-phaseE.md)

@@ -29,7 +29,11 @@ class RegistryTests(unittest.TestCase):
             self.assertIsInstance(function["parameters"], dict)
             self.assertEqual(function["parameters"].get("type"), "object")
         names = {schema["function"]["name"] for schema in schemas}
-        self.assertTrue({"summarize_items", "save_note"} <= names)
+        self.assertTrue({"summarize_items", "add_todo"} <= names)
+        self.assertEqual(len(names), 6)
+        from tools.registry import get_handler
+
+        self.assertIsNone(get_handler("save_note"))
 
     def test_unknown_handler_returns_none(self) -> None:
         """覆盖规格 3.2.1：未知工具名返回 None。"""
@@ -97,6 +101,13 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(len(result["tool_results"]), 1)
         self.assertEqual(result["tool_results"][0]["tool"], spec.name)
         self.assertEqual(result["tool_results"][0]["result"], expected)
+
+    def test_removed_save_note_handler_is_not_registered(self) -> None:
+        """覆盖 P1-3：仅保留 add_todo 作为待办写入 handler。"""
+        from tools.registry import get_handler
+
+        self.assertIsNone(get_handler("save_note"))
+        self.assertIsNotNone(get_handler("add_todo"))
 
 
 if __name__ == "__main__":

@@ -160,7 +160,6 @@ class Phase3ToolTests(unittest.TestCase):
         added = add_todo({"text": "序列化验收待办"})
         params_by_name = {
             "summarize_items": {"items": ["一条", "二条"]},
-            "save_note": {"text": "序列化验收笔记"},
             "add_todo": {"text": "序列化验收待办 2"},
             "list_todos": {},
             "complete_todo": {"id": added["data"]["id"]},
@@ -171,7 +170,7 @@ class Phase3ToolTests(unittest.TestCase):
         from tools.registry import get_tool_schemas
 
         names = [schema["function"]["name"] for schema in get_tool_schemas()]
-        self.assertEqual(len(names), 7)
+        self.assertEqual(len(names), 6)
         for name in names:
             handler = get_handler(name)
             self.assertIsNotNone(handler)
@@ -179,6 +178,29 @@ class Phase3ToolTests(unittest.TestCase):
                 result = handler(params_by_name[name])
                 self.assert_tool_result(result, True)
                 json.dumps(result, ensure_ascii=False)
+
+    def test_summarize_enhanced_links_actions_and_legacy_fields(self) -> None:
+        """覆盖阶段 D 汇总增强：新增 links/actions 且保留原有输出字段。"""
+        from tools.summarize import summarize_items
+
+        result = summarize_items(
+            {
+                "items": [
+                    "请检查项目进度并安排后续工作",
+                    "参考 https://example.com/guide 文档",
+                    "再次查看 https://example.com/guide",
+                ]
+            }
+        )
+        self.assert_tool_result(result, True)
+        data = result["data"]
+        self.assertEqual(
+            {"topic", "key_points", "follow_ups", "count", "links", "actions"},
+            set(data),
+        )
+        self.assertEqual(data["count"], 3)
+        self.assertEqual(data["links"], ["https://example.com/guide"])
+        self.assertEqual(len(data["actions"]), 1)
 
 
 if __name__ == "__main__":

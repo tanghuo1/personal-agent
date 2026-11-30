@@ -83,6 +83,19 @@ class MemoryTests(IsolatedMemoryCase):
         self.assertEqual(self.memory.load_todos(), [])
         self.assertEqual(self.memory.load_history(limit=10), [])
 
+    def test_companion_preferences_fields_persist(self) -> None:
+        """覆盖 CLI v2 5.4、5.6：陪伴人设偏好字段保存后可完整读取。"""
+        preferences = {
+            "name": "熟人称呼",
+            "persona": "companion",
+            "tone": "自然轻松",
+            "reply_length": "concise",
+            "structure": "conclusion-first",
+            "extra": {"avoid": "夸张赞美"},
+        }
+        self.memory.save_preferences(preferences)
+        self.assertEqual(self.memory.load_preferences(), preferences)
+
     def test_memory_package_re_exports_legacy_functions(self) -> None:
         """覆盖规格 3.2.3：拆包后保留原有导入接口。"""
         package_dir = self.require_memory_package()
@@ -171,7 +184,11 @@ class MemoryTests(IsolatedMemoryCase):
             f"新进程读取记忆失败：\n{completed.stdout}\n{completed.stderr}",
         )
         loaded = json.loads(completed.stdout)
-        self.assertEqual(loaded["preferences"], preferences)
+        for key, value in preferences.items():
+            self.assertEqual(loaded["preferences"][key], value)
+        self.assertEqual(loaded["preferences"]["persona"], "companion")
+        self.assertEqual(loaded["preferences"]["reply_length"], "concise")
+        self.assertEqual(loaded["preferences"]["structure"], "conclusion-first")
         self.assertEqual(loaded["todos"], [todo])
         self.assertEqual(loaded["history"][0]["content"], "重启后仍保留的对话")
 
