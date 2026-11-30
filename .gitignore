@@ -4,3 +4,5 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+# 审核包压缩文件
+*.zip
