@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# 项目根目录：本文件位于 <root>/agent/config.py
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+APP_NAME = "personal-agent"
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 # 兼容常量：AGENT_MODEL 的历史缺省值。
@@ -29,12 +29,116 @@ DEFAULT_MAGPIE_BASE_URL = "http://127.0.0.1:3425/v1"
 DEFAULT_MAGPIE_API_KEY = "magpie-local-placeholder"
 # G1：调用方标识。Magpie 用量页按该标识归类本 Agent 的请求。
 DEFAULT_MAGPIE_CALLER_ID = "personal-agent"
+# 打包态首启生成的默认模型：Magpie 自带的 "永不卡住" 分组模型，
+# 始终可用；用户可在 .env 里改成别的模型 id，或用 /model 临时切换。
+DEFAULT_GATEWAY_MODEL = "group/never-stuck"
 DEFAULT_HISTORY_LIMIT = 10
 DEFAULT_REQUEST_TIMEOUT = 30.0
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_MAX_TOKENS = 1024
 DEFAULT_TOOL_CALL_LIMIT = 3
 DEFAULT_LOG_LEVEL = "INFO"
+
+
+# ---------------------------------------------------------------------------
+# 运行期路径（打包态与开发态分离）
+# ---------------------------------------------------------------------------
+def is_frozen() -> bool:
+    """当前是否运行在 PyInstaller 打包产物中。
+
+    参数：无。
+    返回：``sys.frozen`` 为真（打包态）时返回 True。
+    """
+    return bool(getattr(sys, "frozen", False))
+
+
+def app_data_dir() -> Path:
+    """返回应用数据目录：Windows 为 ``%APPDATA%\\personal-agent``。
+
+    参数：无。
+    返回：应用数据目录路径（非 Windows 回退到 ``~/.local/share/personal-agent``）。
+    """
+    appdata = os.environ.get("APPDATA", "").strip()
+    if appdata:
+        return Path(appdata) / APP_NAME
+    return Path.home() / ".local" / "share" / APP_NAME
+
+
+def default_data_dir() -> Path:
+    """返回默认数据目录：打包态为应用数据目录，开发态为仓库内 ``data/``。
+
+    参数：无。
+    返回：数据目录路径。
+    """
+    if is_frozen():
+        return app_data_dir()
+    return PROJECT_ROOT / "data"
+
+
+def env_file_path() -> Path:
+    """返回 .env 路径：打包态在应用数据目录，开发态在项目根目录。
+
+    参数：无。
+    返回：.env 文件路径。
+    """
+    if is_frozen():
+        return app_data_dir() / ".env"
+    return PROJECT_ROOT / ".env"
+
+
+def default_env_content() -> str:
+    """返回首启生成的默认 .env 内容（取值来自本模块常量，不硬编码版本）。"""
+    return "\n".join(
+        [
+            "# personal-agent 自动生成的默认配置，可直接修改后重启生效。",
+            "# Magpie 本机网关地址（HTTP 明文）。",
+            f"MAGPIE_BASE_URL={DEFAULT_MAGPIE_BASE_URL}",
+            "# 本机网关占位密钥（本机网关不校验）。",
+            f"MAGPIE_API_KEY={DEFAULT_MAGPIE_API_KEY}",
+            "# 调用方标识，Magpie 用量页按它归类统计。",
+            f"MAGPIE_CALLER_ID={DEFAULT_MAGPIE_CALLER_ID}",
+            "# 默认模型（网关模型 id），可用 /model 临时切换。",
+            f"DEFAULT_MODEL={DEFAULT_GATEWAY_MODEL}",
+            "",
+        ]
+    )
+
+
+def ensure_app_files() -> bool:
+    """打包态首启准备：建数据目录并生成默认 .env（已存在则不覆盖）。
+
+    开发态不做任何事（保持开发行为不变）。
+
+    参数：无。
+    返回：数据目录与 .env 已就绪时返回 True，否则返回 False。
+    """
+    if not is_frozen():
+        return False
+    data_dir = default_data_dir()
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.warning("创建数据目录失败：%s", exc)
+        return False
+    env_path = env_file_path()
+    if env_path.exists():
+        return True
+    try:
+        env_path.write_text(default_env_content(), encoding="utf-8")
+    except OSError as exc:
+        logger.warning("生成默认 .env 失败：%s", exc)
+        return False
+    logger.info("已生成默认配置：%s", env_path)
+    return True
+
+
+# 项目根目录：开发态为源码仓库根；打包态为应用数据目录，
+# 这样首启提示、.env 位置与数据目录都落在可写位置。
+PROJECT_ROOT = (
+    Path(__file__).resolve().parent.parent
+    if not is_frozen()
+    else app_data_dir()
+)
 
 # 缺少可用网关配置时入口打印的配置说明，集中在此避免多处硬编码。
 # P3-11：改为 Magpie 网关口径——本机 Magpie 网关免 Key，OPENAI_API_KEY 不再是必填项。
@@ -54,7 +158,10 @@ OPENAI_API_KEY 仅在直连 OpenAI 兼容服务时需要，不是必填项。
 
 
 def _load_dotenv_safe() -> None:
-    """尽量加载项目根目录的 .env。
+    """尽量加载配置文件目录下的 .env。
+
+    开发态加载项目根目录的 .env；打包态加载应用数据目录的 .env
+    （首启时自动生成，见 :func:`ensure_app_files`）。
 
     未安装 python-dotenv（例如仅做语法/干跑检查）时静默跳过，
     保证无第三方依赖时配置模块仍可导入。
@@ -65,12 +172,18 @@ def _load_dotenv_safe() -> None:
         logger.warning("未安装 python-dotenv，已跳过 .env 加载")
         return
     try:
-        load_dotenv(PROJECT_ROOT / ".env")
+        load_dotenv(env_file_path())
     except Exception as exc:  # .env 损坏或读取失败不应影响启动
         logger.warning("加载 .env 失败，已忽略：%s", exc)
 
 
-_load_dotenv_safe()
+def _bootstrap_env() -> None:
+    """启动准备：打包态先生成默认 .env，再加载配置。"""
+    ensure_app_files()
+    _load_dotenv_safe()
+
+
+_bootstrap_env()
 
 
 def _env_str(name: str, default: str) -> str:
@@ -171,7 +284,8 @@ def get_settings() -> Settings:
 
     每次调用都重新读取环境变量，便于测试时通过 ``DATA_DIR`` 等变量切换目录。
     """
-    data_dir = _resolve_data_dir(_env_str("DATA_DIR", str(PROJECT_ROOT / "data")))
+    ensure_app_files()
+    data_dir = _resolve_data_dir(_env_str("DATA_DIR", str(default_data_dir())))
     return Settings(
         api_key=_env_str("OPENAI_API_KEY", ""),
         base_url=_env_str("OPENAI_BASE_URL", DEFAULT_BASE_URL),
