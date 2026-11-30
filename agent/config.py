@@ -92,7 +92,15 @@ def env_file_path() -> Path:
 
 
 def default_env_content() -> str:
-    """返回首启生成的默认 .env 内容（取值来自本模块常量，不硬编码版本）。"""
+    """返回首启生成的默认 .env 内容（取值来自本模块常量，不硬编码版本）。
+
+    G3：``DEFAULT_MODEL`` 故意留空——Magpie Agents 页会把选中的模型写入
+    ``data/config.json``，若这里写死就会盖住插件的写入结果。模型解析顺序为
+    ``DEFAULT_MODEL``（.env / 环境变量）→ ``data/config.json`` 的
+    ``default_model`` → ``AGENT_MODEL``；开箱可用由 ``AGENT_MODEL`` 兜底。
+
+    返回：.env 文本内容。
+    """
     return "\n".join(
         [
             "# personal-agent 自动生成的默认配置，可直接修改后重启生效。",
@@ -102,8 +110,11 @@ def default_env_content() -> str:
             f"MAGPIE_API_KEY={DEFAULT_MAGPIE_API_KEY}",
             "# 调用方标识，Magpie 用量页按它归类统计。",
             f"MAGPIE_CALLER_ID={DEFAULT_MAGPIE_CALLER_ID}",
-            "# 默认模型（网关模型 id），可用 /model 临时切换。",
-            f"DEFAULT_MODEL={DEFAULT_GATEWAY_MODEL}",
+            "# 默认模型（网关模型 id）：由 Magpie Agents 页或手动填写；",
+            "# 留空时回退 data/config.json（Magpie 写入）→ AGENT_MODEL。",
+            "DEFAULT_MODEL=",
+            "# 兜底模型（网关模型 id）：DEFAULT_MODEL 与 config.json 都没有时使用。",
+            f"AGENT_MODEL={DEFAULT_GATEWAY_MODEL}",
             "",
         ]
     )
