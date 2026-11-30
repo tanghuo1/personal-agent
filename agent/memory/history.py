@@ -1,12 +1,34 @@
-"""对话历史读写（规格 3.2.3）。"""
+"""对话历史读写（规格 3.2.3 / CLI v2 P2-4）。"""
 
 from __future__ import annotations
 
 import logging
+import os
 
 from .paths import history_path, now_iso, read_json, write_json_atomic
 
 logger = logging.getLogger(__name__)
+
+# 历史文件条数上限（CLI v2 P2-4）：超限时裁剪最旧记录。
+# 配置项 HISTORY_MAX_ENTRIES；<= 0 表示不限制（保留旧行为）。
+DEFAULT_HISTORY_MAX_ENTRIES = 500
+
+
+def _max_entries() -> int:
+    """读取历史条数上限。
+
+    优先用环境变量 ``HISTORY_MAX_ENTRIES``；未设置时用默认值 500。
+    非法取值回退到默认值，<= 0 表示不限制。
+    """
+    raw = os.getenv("HISTORY_MAX_ENTRIES", "").strip()
+    if not raw:
+        return DEFAULT_HISTORY_MAX_ENTRIES
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning("HISTORY_MAX_ENTRIES 取值非法：%r，回退 %d", raw, DEFAULT_HISTORY_MAX_ENTRIES)
+        return DEFAULT_HISTORY_MAX_ENTRIES
+    return value
 
 
 def _load_all_history() -> list[dict]:
@@ -19,7 +41,10 @@ def _load_all_history() -> list[dict]:
 
 
 def load_history(limit: int) -> list[dict]:
-    """返回最近 ``limit`` 条对话历史；``limit <= 0`` 返回空列表。"""
+    """返回最近 ``limit`` 条对话历史；``limit <= 0`` 返回空列表。
+
+    语义与旧版一致：只按条数截断，不受文件上限影响。
+    """
     if not isinstance(limit, int) or limit <= 0:
         return []
     entries = _load_all_history()[-limit:]
@@ -28,7 +53,11 @@ def load_history(limit: int) -> list[dict]:
 
 
 def append_history(entry: dict) -> None:
-    """追加一条对话历史并持久化；缺省 ``timestamp`` 时自动补当前时间。"""
+    """追加一条对话历史并持久化；缺省 ``timestamp`` 时自动补当前时间。
+
+    追加后按 ``HISTORY_MAX_ENTRIES`` 裁剪最旧记录（CLI v2 P2-4），
+    发生裁剪时记录 INFO 日志。
+    """
     if not isinstance(entry, dict) or "role" not in entry or "content" not in entry:
         logger.warning("历史条目缺少 role/content，已忽略")
         return
@@ -36,5 +65,12 @@ def append_history(entry: dict) -> None:
     record.setdefault("timestamp", now_iso())
     history = _load_all_history()
     history.append(record)
+
+    limit = _max_entries()
+    if limit > 0 and len(history) > limit:
+        removed = len(history) - limit
+        history = history[-limit:]
+        logger.info("历史条数超过上限 %d，已裁剪最旧的 %d 条", limit, removed)
+
     write_json_atomic(history_path(), history)
     logger.info("追加历史：role=%s 共 %d 条", record.get("role"), len(history))

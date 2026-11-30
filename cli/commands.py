@@ -194,6 +194,8 @@ def cmd_memory(ctx: CommandContext, args: str = "") -> CommandOutcome:
         f"  称呼：{preferences.get('name') or '未设置'}",
         f"  人设：{preferences.get('persona') or '未设置'}",
         f"  语气：{preferences.get('tone') or '未设置'}",
+        f"  回复长度：{preferences.get('reply_length') or '未设置'}",
+        f"  回复结构：{preferences.get('structure') or '未设置'}",
         "记忆条目计数：",
         f"  偏好：{len(preferences)} 项",
         f"  待办：{_count(todos_count)} 条",
@@ -245,6 +247,19 @@ def dispatch(name: str, args: str, ctx: CommandContext) -> CommandOutcome:
         return CommandOutcome(output=f"命令执行失败：{exc}")
 
 
+def dispatch_command(text: str, ctx: CommandContext | None = None) -> str:
+    """按整行输入执行斜杠命令，返回可直接展示的文本。
+
+    参数：text 为用户输入的原始行；ctx 为执行上下文（可为 None）。
+    返回：命令输出文本；不是斜杠命令时返回空串。
+    """
+    parsed = parse_command(text)
+    if parsed is None:
+        return ""
+    name, args = parsed
+    return dispatch(name, args, ctx or CommandContext()).output
+
+
 __all__ = [
     "COMMAND_HELP",
     "UNKNOWN_COMMAND_MESSAGE",
@@ -258,5 +273,6 @@ __all__ = [
     "cmd_models",
     "cmd_todos",
     "dispatch",
+    "dispatch_command",
     "parse_command",
 ]

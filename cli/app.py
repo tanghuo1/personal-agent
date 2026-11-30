@@ -21,14 +21,28 @@ from .render import (
     Style,
     debug_enabled,
     error_line,
+    render_status_bar,
     reply_line,
-    status_bar,
     tool_call_line,
     tool_debug_json,
     tool_result_line,
 )
 
 logger = get_logger("cli")
+
+
+def run_agent(user_input: str, *, history: list[dict[str, Any]] | None = None) -> str:
+    """调用内核处理一轮输入，返回回复文本。
+
+    参数：
+        user_input 为本轮用户输入；
+        history 为可选的会话上下文覆盖（``/clear`` 后由 CLI 传入会话内消息）。
+    """
+    # 延迟导入内核：避免缺少 langgraph 等依赖时导入阶段就失败。
+    from agent.graph import run_agent as kernel_run_agent
+
+    return kernel_run_agent(user_input, history=history)
+
 
 # 退出命令（忽略大小写；中文命令不受大小写影响）。
 EXIT_COMMANDS = {"exit", "quit", "退出"}
@@ -128,7 +142,7 @@ def _pending_todo_count() -> int:
 
 def _status_line(style: Style) -> str:
     """生成状态栏文本。"""
-    return status_bar(_current_model(), Path.cwd(), _pending_todo_count(), style)
+    return render_status_bar(_current_model(), Path.cwd(), _pending_todo_count(), style)
 
 
 def _is_configured() -> bool:
@@ -187,11 +201,16 @@ def _run_round(text: str, session: Session, style: Style) -> str:
 
     工具调用过程通过内核的观察者回调实时展示。
     """
-    from agent.graph import run_agent, set_tool_observer
+    from agent.graph import set_tool_observer
 
     previous = set_tool_observer(_tool_observer(style))
     try:
-        reply = run_agent(text, history=session.history_override())
+        override = session.history_override()
+        # 只有 /clear 过才需要覆盖会话上下文；正常情况下按内核默认读取历史。
+        if override is None:
+            reply = run_agent(text)
+        else:
+            reply = run_agent(text, history=override)
     finally:
         set_tool_observer(previous)
 

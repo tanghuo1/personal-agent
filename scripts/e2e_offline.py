@@ -4,7 +4,7 @@
 指向临时目录，真实验证 LangGraph 图 + 工具注册表 + function calling 链路：
 
 1. 纯文本回复：模型无 tool_calls，回复入历史。
-2. save_note：模型返回 tool_calls，经 ``get_handler``/``_execute_tool`` 执行，
+2. add_todo：模型返回 tool_calls，经 ``get_handler``/``_execute_tool`` 执行，
    结果以 ``role: "tool"`` 消息回传后再次调用模型，待办落盘。
 3. 未知工具名：工具错误兜底，不崩溃。
 4. 参数 JSON 损坏：解析失败兜底，不崩溃。
@@ -75,15 +75,34 @@ def _initial_state(user_input: str) -> dict[str, Any]:
     }
 
 
+def _import_registry_module() -> Any:
+    """导入真实的 tools.registry 模块（供临时登记新工具）。"""
+    import tools.registry as registry_module
+
+    return registry_module
+
+
+def _make_extra_tool_spec(function: dict[str, Any], handler: Any) -> Any:
+    """按注册表的 ToolSpec 构造一条临时工具登记。"""
+    from tools.registry import ToolSpec
+
+    return ToolSpec(
+        name=function["name"],
+        description=function.get("description", ""),
+        parameters=function.get("parameters", {}),
+        handler=handler,
+    )
+
+
 # ---------------------------------------------------------------------------
 # 注册表适配：真实优先，缺失时用内存最小注册表
 # ---------------------------------------------------------------------------
 def _fallback_registry() -> tuple[list[dict[str, Any]], Callable[[str], Any]]:
     """用真实工具函数构造最小注册表（仅内存，不写 tools/）。"""
-    from tools.notes import save_note
     from tools.summarize import summarize_items
+    from tools.todo_tools import add_todo
 
-    handlers = {"summarize_items": summarize_items, "save_note": save_note}
+    handlers = {"summarize_items": summarize_items, "add_todo": add_todo}
     schemas = [
         {
             "type": "function",
@@ -102,8 +121,8 @@ def _fallback_registry() -> tuple[list[dict[str, Any]], Callable[[str], Any]]:
         {
             "type": "function",
             "function": {
-                "name": "save_note",
-                "description": "把一条笔记保存为待办。",
+                "name": "add_todo",
+                "description": "新增一条待办事项并持久化。",
                 "parameters": {
                     "type": "object",
                     "properties": {"text": {"type": "string"}},
@@ -122,12 +141,12 @@ def _resolve_registry(graph_mod: Any) -> tuple[str, list[dict[str, Any]], Callab
             from tools.registry import get_handler, get_tool_schemas
 
             schemas = get_tool_schemas()
-            if schemas and get_handler("save_note") is not None:
+            if schemas and get_handler("add_todo") is not None:
                 return "real", schemas, get_handler, None
         except Exception as exc:  # 真实注册表异常时退回最小注册表
             reason = f"tools.registry 不可用：{exc}"
         else:
-            reason = "tools.registry 返回空 schema 或缺少 save_note"
+            reason = "tools.registry 返回空 schema 或缺少 add_todo"
     else:
         reason = "tools.registry 尚未合并"
 
@@ -213,7 +232,7 @@ def main() -> int:
                 "history_roles": [item["role"] for item in history],
             }
 
-            # ---- 2. tool_calls -> save_note -> role:tool -> 回调模型 ----
+            # ---- 2. tool_calls -> add_todo -> role:tool -> 回调模型 ----
             data2 = root / "scenario2"
             model_calls: list[list[dict[str, Any]]] = []
 
@@ -222,7 +241,7 @@ def main() -> int:
                 if len(model_calls) == 1:
                     return _make_message(
                         tool_calls=[
-                            _make_tool_call("save_note", {"text": "明天下午三点开会"}, "call_note_1")
+                            _make_tool_call("add_todo", {"text": "明天下午三点开会"}, "call_note_1")
                         ]
                     )
                 return _make_message("已为你记下：明天下午三点开会。")
@@ -244,9 +263,9 @@ def main() -> int:
                 todos = memory.load_todos()
 
             tool_results = result2.get("tool_results") or []
-            assert executed == [("save_note", {"text": "明天下午三点开会"})], executed
+            assert executed == [("add_todo", {"text": "明天下午三点开会"})], executed
             assert len(tool_results) == 1, tool_results
-            assert tool_results[0]["tool"] == "save_note", tool_results
+            assert tool_results[0]["tool"] == "add_todo", tool_results
             assert tool_results[0]["result"]["ok"] is True, tool_results
             assert len(model_calls) == 2, "工具执行后应再次回调模型"
             followup_roles = [item.get("role") for item in model_calls[1]]
@@ -256,7 +275,7 @@ def main() -> int:
             assert result2.get("reply") == "已为你记下：明天下午三点开会。", result2.get("reply")
             assert len(todos) == 1 and todos[0]["text"] == "明天下午三点开会", todos
             assert todos[0]["status"] == "pending", todos
-            report["scenarios"]["tool_call_save_note"] = {
+            report["scenarios"]["tool_call_add_todo"] = {
                 "executed": [name for name, _ in executed],
                 "tool_result_ok": tool_results[0]["result"]["ok"],
                 "followup_has_tool_message": tool_message["tool_call_id"],
@@ -300,7 +319,7 @@ def main() -> int:
                 bad_calls.append(messages)
                 if len(bad_calls) == 1:
                     return _make_message(
-                        tool_calls=[_make_tool_call("save_note", "{not valid json", "call_bad")]
+                        tool_calls=[_make_tool_call("add_todo", "{not valid json", "call_bad")]
                     )
                 return _make_message("参数有点问题，请再说一次。")
 
@@ -329,7 +348,7 @@ def main() -> int:
                     content="",
                     tool_calls=[
                         _make_tool_call(
-                            "save_note", {"text": "循环测试"}, f"call_loop_{len(loop_calls)}"
+                            "add_todo", {"text": "循环测试"}, f"call_loop_{len(loop_calls)}"
                         )
                     ],
                 )
@@ -383,6 +402,12 @@ def main() -> int:
                     return extra_handler
                 return handler(name)
 
+            # P1-2：分发前按注册表 schema 校验参数，所以“新增工具”必须真的
+            # 登记进注册表；这里临时登记一条 ToolSpec，验证内核节点无需改动。
+            extra_spec = _make_extra_tool_spec(extra_schema["function"], extra_handler)
+            registry_module = _import_registry_module()
+            original_registry = dict(registry_module.TOOL_REGISTRY)
+
             extra_calls: list[list[dict[str, Any]]] = []
 
             def chat_extra_tool(messages: list[dict[str, Any]], **kwargs: Any) -> Any:
@@ -397,10 +422,17 @@ def main() -> int:
                 os.environ,
                 {"DATA_DIR": str(data6), "OPENAI_API_KEY": "", "TOOL_CALL_LIMIT": "3"},
             ):
-                with patch.object(graph_mod, "get_tool_schemas", side_effect=lambda: extended_schemas):
-                    with patch.object(graph_mod, "get_handler", side_effect=extended_handler):
-                        with _offline(chat_extra_tool):
-                            result6 = compiled.invoke(_initial_state("调用示例工具"))
+                registry_module.TOOL_REGISTRY["echo_text"] = extra_spec
+                try:
+                    with patch.object(
+                        graph_mod, "get_tool_schemas", side_effect=lambda: extended_schemas
+                    ):
+                        with patch.object(graph_mod, "get_handler", side_effect=extended_handler):
+                            with _offline(chat_extra_tool):
+                                result6 = compiled.invoke(_initial_state("调用示例工具"))
+                finally:
+                    registry_module.TOOL_REGISTRY.clear()
+                    registry_module.TOOL_REGISTRY.update(original_registry)
             extra_result = (result6.get("tool_results") or [{}])[0].get("result") or {}
             assert extra_result.get("ok") is True, extra_result
             assert extra_result.get("data", {}).get("echo") == "hi", extra_result
