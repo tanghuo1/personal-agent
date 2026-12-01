@@ -5,6 +5,15 @@
 
 为阶段 2 预留：``chat`` 已支持 ``tools`` / ``tool_choice`` 参数，
 并返回原始 ``message`` 对象（含 ``content`` 与可选 ``tool_calls``）。
+
+L2.4 流式后端（规格 3.6）：``chat`` 新增可选 ``stream`` 与 ``callbacks``：
+
+- 默认 ``stream=False``，非流式路径与既有调用方完全兼容；
+- ``stream=True`` 时逐块拼接 ``delta.content``、合并 ``delta.tool_calls`` 分片，
+  组装成与既有返回同构的 message-like 对象；
+- 回调只负责“被调用”：``on_chunk(text)`` / ``on_first_content(ts)`` /
+  ``on_tool_state(name, state)``；本模块不持有任何 UI 引用；
+- 网关不支持流式时整段兜底返回，TTFT 留空（不伪造）。
 """
 
 from __future__ import annotations
@@ -14,16 +23,18 @@ import importlib
 import logging
 import math
 import time
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Callable, cast
 
 from openai import (  # pyright: ignore[reportMissingImports]
     APIConnectionError,
     APITimeoutError,
     AuthenticationError,
+    BadRequestError,
     OpenAI,
     OpenAIError,
     PermissionDeniedError,
+    UnprocessableEntityError,
 )
 
 from . import config, provider
@@ -47,6 +58,116 @@ class ChatMessage:
     content: str
     role: str = "assistant"
     tool_calls: list[Any] | None = None
+
+
+# ---------------------------------------------------------------------------
+# L2.4 流式回调契约（规格 3.6）
+# ---------------------------------------------------------------------------
+# 回调是“被调用方”：llm 只负责按约定调用，不持有任何 UI / 窗口 / 终端引用。
+#
+#   on_chunk(text)        收到一段增量文本（拼接后等于最终 message.content）
+#   on_first_content(ts)  首个内容 / 首个 tool_call 到达的时刻（perf_counter 秒）
+#   on_tool_state(name, state)
+#                         工具状态变化；state 取值：
+#                           "requested" —— 模型请求了该工具（llm 层发出）
+#                           "start" / "ok" / "error" / "end" —— graph 层发出
+#
+# 任一回调抛异常都不得中断主流程：只记 WARNING。
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class StreamCallbacks:
+    """流式回调集合；三个回调都可为 None（表示不关心该事件）。"""
+
+    on_chunk: Callable[[str], None] | None = None
+    on_first_content: Callable[[float], None] | None = None
+    on_tool_state: Callable[[str, str], None] | None = None
+
+    def fire_chunk(self, text: str) -> None:
+        """广播一段增量文本；回调异常只记 WARNING。"""
+        if self.on_chunk is None or not text:
+            return
+        try:
+            self.on_chunk(text)
+        except Exception as exc:  # noqa: BLE001 - 展示层异常不得中断模型流
+            logger.warning("流式文本回调异常：%s", exc)
+
+    def fire_first_content(self, ts: float) -> None:
+        """广播首个内容到达时刻；回调异常只记 WARNING。"""
+        if self.on_first_content is None:
+            return
+        try:
+            self.on_first_content(ts)
+        except Exception as exc:  # noqa: BLE001 - 展示层异常不得中断模型流
+            logger.warning("流式首内容回调异常：%s", exc)
+
+    def fire_tool_state(self, name: str, state: str) -> None:
+        """广播工具状态；回调异常只记 WARNING。"""
+        if self.on_tool_state is None:
+            return
+        try:
+            self.on_tool_state(name, state)
+        except Exception as exc:  # noqa: BLE001 - 展示层异常不得中断模型流
+            logger.warning("流式工具状态回调异常 name=%s state=%s：%s", name, state, exc)
+
+
+def normalize_callbacks(source: Any) -> StreamCallbacks:
+    """把各种形态的回调源规范化为 :class:`StreamCallbacks`。
+
+    支持：``None``（空回调）、:class:`StreamCallbacks` 本身、字典
+    ``{"on_chunk": ..., ...}``，以及带同名属性的任意对象。
+    非法类型一律按空回调处理，不抛异常。
+    """
+    if source is None:
+        return StreamCallbacks()
+    if isinstance(source, StreamCallbacks):
+        return source
+
+    def _pick(name: str) -> Callable[..., Any] | None:
+        if isinstance(source, dict):
+            value = source.get(name)
+        else:
+            value = getattr(source, name, None)
+        return value if callable(value) else None
+
+    return StreamCallbacks(
+        on_chunk=cast("Callable[[str], None] | None", _pick("on_chunk")),
+        on_first_content=cast("Callable[[float], None] | None", _pick("on_first_content")),
+        on_tool_state=cast("Callable[[str, str], None] | None", _pick("on_tool_state")),
+    )
+
+
+@dataclass
+class StreamFunctionCall:
+    """流式组装出的工具调用（function 部分）。"""
+
+    name: str = ""
+    arguments: str = ""
+
+
+@dataclass
+class StreamToolCall:
+    """流式组装出的工具调用，字段与 openai 的 tool_call 对齐。"""
+
+    id: str = ""
+    type: str = "function"
+    function: StreamFunctionCall = field(default_factory=StreamFunctionCall)
+
+
+@dataclass
+class StreamMessage:
+    """流式组装出的助手消息，字段与 openai 的 message 对齐。
+
+    ``content`` 为所有 ``delta.content`` 拼接结果；``tool_calls`` 为合并后的
+    工具调用列表（没有工具调用时为 ``None``）；``finish_reason`` 可能为 None
+    （流式未给出时不做任何编造）。
+    """
+
+    content: str | None = None
+    role: str = "assistant"
+    tool_calls: list[StreamToolCall] | None = None
+    finish_reason: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -299,11 +420,245 @@ def _request_model(model: str | None) -> tuple[str | None, str | None]:
         return None, str(exc)
 
 
+def _field(obj: Any, name: str, default: Any = None) -> Any:
+    """从 dict 或对象按字段名取值（兼容 openai 模型对象与 dict）。"""
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _merge_tool_call_fragment(
+    store: dict[int, dict[str, str]], fragment: Any
+) -> str | None:
+    """合并一个 ``delta.tool_calls`` 分片，返回该工具名（已知时）。
+
+    合并规则（规格 3.6 第 2 条）：
+    - ``index`` 决定归属哪个工具调用；
+    - ``id`` / ``type`` 取最后一次非空值；
+    - ``function.name`` 累加（重复下发同一名字时不重复拼接）；
+    - ``function.arguments`` 逐段累加。
+    """
+    index = _field(fragment, "index", None)
+    if not isinstance(index, int) or isinstance(index, bool):
+        index = 0
+    entry = store.setdefault(
+        index, {"id": "", "type": "function", "name": "", "arguments": ""}
+    )
+
+    call_id = _field(fragment, "id", None)
+    if call_id:
+        entry["id"] = str(call_id)
+    call_type = _field(fragment, "type", None)
+    if call_type:
+        entry["type"] = str(call_type)
+
+    function = _field(fragment, "function", None)
+    if function is not None:
+        raw_name = _field(function, "name", None)
+        if raw_name:
+            name = str(raw_name)
+            if not entry["name"]:
+                entry["name"] = name
+            elif not entry["name"].endswith(name):
+                # 名字被拆成多段下发时累加；重复下发整名时不重复拼接。
+                entry["name"] += name
+        raw_args = _field(function, "arguments", None)
+        if raw_args:
+            entry["arguments"] += str(raw_args)
+
+    return entry["name"] or None
+
+
+def _looks_like_full_response(response: Any) -> bool:
+    """判断响应是否为整段（非流式）响应而不是 chunk 迭代器。"""
+    return hasattr(response, "choices")
+
+
+def _open_stream(
+    client: Any, kwargs: dict[str, Any]
+) -> tuple[Any | None, Any | None]:
+    """尝试以流式方式发起请求。
+
+    返回 ``(chunks, full_response)``：
+    - ``(iterator, None)``：正常拿到流式 chunk 迭代器；
+    - ``(None, response)``：网关/客户端不支持流式（返回了整段响应），
+      调用方应整段兜底返回（TTFT 留空）。
+
+    参数错误类异常（400/422/TypeError）视为“网关不支持该参数”，会降级重试；
+    其它异常照常抛出，由上层统一转换为可读错误。
+    """
+    base = dict(kwargs)
+    attempts: list[dict[str, Any]] = [
+        {**base, "stream": True, "stream_options": {"include_usage": True}},
+        {**base, "stream": True},
+    ]
+    last_error: Exception | None = None
+    for request_kwargs in attempts:
+        try:
+            response = client.chat.completions.create(**request_kwargs)
+        except (BadRequestError, UnprocessableEntityError, TypeError, ValueError) as exc:
+            last_error = exc
+            logger.warning("网关拒绝流式参数，降级重试：%s", exc)
+            continue
+        if _looks_like_full_response(response):
+            logger.warning("网关未返回流式数据，已整段兜底")
+            return None, response
+        return response, None
+
+    # 网关不支持流式：整段兜底（TTFT 留空）。
+    logger.warning("网关不支持流式请求，已整段兜底：%s", last_error)
+    return None, client.chat.completions.create(**base)
+
+
+def _finalize_full_response(
+    response: Any, model: str | None, started: float, callbacks: StreamCallbacks
+) -> Any:
+    """整段兜底：把非流式响应按“一次性到达”处理。
+
+    - 不触发 ``on_first_content``（TTFT 留空，不伪造）；
+    - 整段内容作为一次 ``on_chunk`` 广播，保证只监听 chunk 的上层也能拿到文本；
+    - usage / 耗时照常记录。
+    """
+    elapsed = time.perf_counter() - started
+    choices = getattr(response, "choices", None)
+    if not choices:
+        logger.warning("模型返回空 choices duration=%.3fs", elapsed)
+        return ChatMessage(content=GENERIC_ERROR_MESSAGE)
+    choice = choices[0]
+    message = getattr(choice, "message", None)
+    if message is None:
+        logger.warning("模型响应缺少 message 字段 duration=%.3fs", elapsed)
+        return ChatMessage(content=GENERIC_ERROR_MESSAGE)
+    _record_usage(response)
+    _record_metrics(
+        duration_s=elapsed,
+        usage=_extract_usage(response),
+        first_content_at=None,
+    )
+    text = getattr(message, "content", None)
+    if isinstance(text, str) and text:
+        callbacks.fire_chunk(text)
+    logger.info(
+        "模型请求完成（整段兜底）model=%s duration=%.3fs finish_reason=%s",
+        model,
+        elapsed,
+        getattr(choice, "finish_reason", None),
+    )
+    return message
+
+
+class _StreamState:
+    """流式累积状态（文本、工具分片、finish_reason、usage、首内容时刻）。"""
+
+    def __init__(self) -> None:
+        self.content_parts: list[str] = []
+        self.tool_store: dict[int, dict[str, str]] = {}
+        self.finish_reason: str | None = None
+        self.usage: Any = None
+        self.first_content_at: float | None = None
+        self.reported_tools: set[str] = set()
+
+
+def _apply_chunk(chunk: Any, state: _StreamState, callbacks: StreamCallbacks) -> None:
+    """处理一个 chunk：取 usage、拼接文本、合并工具分片、记 finish_reason。"""
+    chunk_usage = _field(chunk, "usage", None)
+    if chunk_usage is not None:
+        state.usage = chunk_usage
+
+    for choice in _field(chunk, "choices", None) or []:
+        delta = _field(choice, "delta", None)
+        if delta is None:
+            continue
+
+        text = _field(delta, "content", None)
+        if isinstance(text, str) and text:
+            state.content_parts.append(text)
+            _mark_first_content(state, callbacks)
+            callbacks.fire_chunk(text)
+
+        for fragment in _field(delta, "tool_calls", None) or []:
+            name = _merge_tool_call_fragment(state.tool_store, fragment)
+            _mark_first_content(state, callbacks)
+            if name and name not in state.reported_tools:
+                state.reported_tools.add(name)
+                callbacks.fire_tool_state(name, "requested")
+
+        reason = _field(choice, "finish_reason", None)
+        if reason:
+            state.finish_reason = str(reason)
+
+
+def _mark_first_content(state: _StreamState, callbacks: StreamCallbacks) -> None:
+    """记录首个内容 / 首个 tool_call 到达时刻（只记一次）。"""
+    if state.first_content_at is not None:
+        return
+    state.first_content_at = time.perf_counter()
+    callbacks.fire_first_content(state.first_content_at)
+
+
+def _consume_stream(
+    chunks: Any, model: str | None, started: float, callbacks: StreamCallbacks
+) -> StreamMessage:
+    """消费流式 chunk，拼接文本、合并工具调用分片并组装成 message-like 返回。
+
+    - ``delta.content`` 逐块拼接并广播 ``on_chunk``；
+    - ``delta.tool_calls`` 按 index 合并（id / type / name / arguments）；
+    - ``finish_reason`` 取最后一个非空值；
+    - ``usage`` 流式可能缺失，缺失就是 None（不补 0）；缺失时也不写用量快照。
+    """
+    state = _StreamState()
+    for chunk in chunks:
+        _apply_chunk(chunk, state, callbacks)
+
+    elapsed = time.perf_counter() - started
+    usage = _extract_usage({"usage": state.usage}) if state.usage is not None else None
+    if usage is not None:
+        _record_usage({"usage": state.usage})
+    _record_metrics(
+        duration_s=elapsed,
+        usage=usage,
+        first_content_at=state.first_content_at,
+    )
+
+    tool_calls: list[StreamToolCall] | None = None
+    if state.tool_store:
+        tool_calls = [
+            StreamToolCall(
+                id=entry["id"],
+                type=entry["type"] or "function",
+                function=StreamFunctionCall(
+                    name=entry["name"], arguments=entry["arguments"]
+                ),
+            )
+            for _, entry in sorted(state.tool_store.items())
+        ]
+
+    content = "".join(state.content_parts)
+    logger.info(
+        "模型流式请求完成 model=%s duration=%.3fs finish_reason=%s "
+        "content_len=%d tool_calls=%d has_usage=%s",
+        model,
+        elapsed,
+        state.finish_reason,
+        len(content),
+        len(tool_calls or []),
+        usage is not None,
+    )
+    return StreamMessage(
+        content=content or None,
+        role="assistant",
+        tool_calls=tool_calls,
+        finish_reason=state.finish_reason,
+    )
+
+
 def chat(
     messages: list[dict[str, Any]],
     model: str | None = None,
     tools: list[dict[str, Any]] | None = None,
     tool_choice: Any | None = None,
+    stream: bool = False,
+    callbacks: Any | None = None,
 ) -> Any:
     """调用 ``chat.completions.create`` 并返回原始 ``message`` 对象。
 
@@ -312,9 +667,14 @@ def chat(
         model: 覆盖配置中的模型名；为 ``None`` 时使用 ``AGENT_MODEL``。
         tools: 阶段 2 的 function calling 工具 schema 列表。
         tool_choice: 透传给接口的工具选择策略。
+        stream: 是否走流式（默认 False，非流式路径与既有行为完全一致）。
+        callbacks: 流式回调集合；支持 :class:`StreamCallbacks`、字典
+            ``{"on_chunk", "on_first_content", "on_tool_state"}`` 或带同名
+            属性的对象。本函数只调用回调，不持有任何 UI 引用。
 
     返回：
         成功时为原始 ``message``（可读 ``content`` / ``tool_calls``）；
+        流式时为内容等价的 :class:`StreamMessage`（字段同构）；
         失败时为 :class:`ChatMessage` 兜底对象，``content`` 为可读提示。
     """
     settings = config.get_settings()
@@ -341,16 +701,26 @@ def chat(
 
     started = time.perf_counter()
     _record_request_start(started)
+    callback_set = normalize_callbacks(callbacks)
     try:
         client = get_client()
         # 只记录模型名、消息条数与工具数量，不记录消息正文或 Key。
         logger.info(
-            "模型请求开始 model=%s messages=%d tools=%d caller=%s",
+            "模型请求开始 model=%s messages=%d tools=%d caller=%s stream=%s",
             use_model,
             len(messages),
             len(tools or []),
             caller_id or "(openai)",
+            bool(stream),
         )
+        if stream:
+            chunks, full_response = _open_stream(client, kwargs)
+            if full_response is not None:
+                # 网关不支持流式：整段兜底，TTFT 留空。
+                return _finalize_full_response(
+                    full_response, use_model, started, callback_set
+                )
+            return _consume_stream(chunks, use_model, started, callback_set)
         response = client.chat.completions.create(**kwargs)
         elapsed = time.perf_counter() - started
         if not response.choices:
