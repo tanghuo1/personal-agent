@@ -88,7 +88,8 @@ class ConfigSnapshotTests(unittest.TestCase):
             "DATA_DIR",
             "MAGPIE_BASE_URL",
             "MAGPIE_API_KEY",
-            "MAGPIE_DEFAULT_MODEL",
+            # 旧名 MAGPIE_DEFAULT_MODEL 已随配置命名统一（P3-9）移除；新名 DEFAULT_MODEL
+            # 是配置模块的合法常量（不是环境快照），不能列入本黑名单。
         }
         self.assertFalse(snapshot_names & vars(self.config).keys())
         tree = ast.parse(Path(self.config.__file__).read_text(encoding="utf-8"))
@@ -179,7 +180,8 @@ class ConfigSnapshotTests(unittest.TestCase):
             "DATA_DIR",
             "MAGPIE_BASE_URL",
             "MAGPIE_API_KEY",
-            "MAGPIE_DEFAULT_MODEL",
+            # 旧名 MAGPIE_DEFAULT_MODEL 已随配置命名统一（P3-9）移除；新名 DEFAULT_MODEL
+            # 是配置模块的合法常量（不是环境快照），不能列入本黑名单。
         }
         self.assertFalse(snapshot_names & vars(self.config).keys())
 

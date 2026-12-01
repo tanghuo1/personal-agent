@@ -34,6 +34,6 @@ D:\私人agent\.venv\Scripts\python.exe main.py "你好"  # 一次性模式：�
 
 ## 说明
 
-- `tests.test_f1_logging`（12 项）与 `tests.test_f5_config_command`（7 项）全绿；全量 `unittest discover -s tests` 当前 120 项全部通过。
+- `tests.test_f1_logging`（12 项）与 `tests.test_f5_config_command`（7 项）全绿；全量 `unittest discover -s tests` 当前 **261 项**全部通过（2026-12-01 复验；本条早先写下的 120 项是当时基线）。
 - F2/F3/F4 没有独立用例文件，本轮以真实运行输出为证据（上面标“实测”的条目）；后续如需回归保护，建议补 `render_splash` / `render_welcome_panel` / `render_status_bar(tokens=…)` 的快照用例。
 - 状态栏 token 已接通，`/usage` 命令也已接线（本轮验收时两者均可用，见 `docs/acceptance-phaseG.md` 的 G2 与 `docs/acceptance-phaseH.md`）。

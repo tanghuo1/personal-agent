@@ -23,13 +23,40 @@
 // /usage 都带 Authorization: Bearer magpie-<MAGPIE_CALLER_ID>）。
 // 也不导出 `own`：config.json 里只有 magpie 写入的模型，没有“用户自己的模型”
 // 需要在选择器里并列；省略 `own` 时选择器显示当前模型，正好符合预期。
+//
+// `dir` 不再写死本机路径（REVIEW-v7 P2-1）：判断“CLI 在位”以 `bin`（PATH 中的
+// personal-agent）为主，`dir` 只作兜底目录。取值顺序：环境变量
+// PERSONAL_AGENT_DIR → PATH 中 personal-agent 所在目录 → `~`（家目录占位）。
+// 契约要求 `dir` 是绝对路径或 ~/$VAR 形式，所以兜底用 `~` 而不是空串。
+import { existsSync } from "node:fs"
+import { delimiter, join } from "node:path"
+
+// 可执行文件名（与 package.json 的 magpie.agent 契约一致）。
+const BIN_NAME = "personal-agent"
+// Windows 上按 PATHEXT 常见后缀探测；其它平台只需无后缀一项。
+const BIN_EXTENSIONS = ["", ".exe", ".cmd", ".bat"]
+
+// 在 PATH 中找 personal-agent，返回它所在目录；找不到返回空串。
+function resolveBinDir(bin) {
+  const pathValue = process.env.PATH || process.env.Path || ""
+  for (const rawEntry of pathValue.split(delimiter)) {
+    // PATH 条目可能带引号（Windows 常见），去掉后再探测。
+    const dir = rawEntry.trim().replace(/^"|"$/g, "")
+    if (!dir) continue
+    for (const ext of BIN_EXTENSIONS) {
+      if (existsSync(join(dir, bin + ext))) return dir
+    }
+  }
+  return ""
+}
+
 export const agent = {
   id: "personal-agent",
   name: "私人助理",
   // 命令与安装目录：`personal-agent` 由 `pip install -e .` 装进虚拟环境的
   // Scripts 目录（或直接跑打包好的 personal-agent.exe）。
-  bin: "personal-agent",
-  dir: "D:/私人agent",
+  bin: BIN_NAME,
+  dir: process.env.PERSONAL_AGENT_DIR || resolveBinDir(BIN_NAME) || "~",
   // magpie 只改这个文件；用 `~` 形式（官方插件同样用 `~`）指向应用数据目录，
   // 开发态与 exe 共用同一份模型选择。
   config: "~/AppData/Roaming/personal-agent/config.json",
