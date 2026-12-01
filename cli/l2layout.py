@@ -62,7 +62,8 @@ class LayoutPlan:
         chat_height: Chat 行数（>= 1，永不为负）；
         footer_height: Footer 行数（正常 3 / 降级 1）；
         editor_lines: 输入行数（本轮恒为 1：L2.1 仍是单行 Buffer）；
-        editor_frame: Editor 是否画圆角框（高度正常时 3 行带框，降级时裸一行）；
+        editor_frame: Editor 是否画圆角框（框：>=2 行；裸：1 行）；
+        editor_frame_bottom: 是否画下边框（H=20 时用紧凑框 = 上边框 + 输入行）；
         degraded: 实际生效的降级标记（便于排查与证据输出）。
     """
 
@@ -73,14 +74,13 @@ class LayoutPlan:
     footer_height: int
     editor_lines: int
     editor_frame: bool
+    editor_frame_bottom: bool = True
     degraded: tuple[str, ...] = ()
 
     @property
     def editor_height(self) -> int:
-        """Editor 段占用的总行数（带框时含上下边框）。"""
-        if not self.editor_frame:
-            return max(1, self.editor_lines)
-        return self.editor_lines + EDITOR_FRAME_ROWS
+        """Editor 段占用的总行数（完整框 +2、紧凑框 +1、裸输入 0）。"""
+        return _editor_rows(self.editor_lines, self.editor_frame, self.editor_frame_bottom)
 
     @property
     def total_height(self) -> int:
@@ -108,93 +108,79 @@ class LayoutPlan:
         return f"{self.width}x{self.height} {body}{suffix}"
 
 
-def _candidates(
-    width: int,
-    height: int,
-) -> list[tuple[int, int, int, bool]]:
-    """候选组合 ``(header, footer, editor_lines, editor_frame)``，按信息量排序。
-
-    顺序即降级顺序：整块 Header + 3 行 Footer + 圆角 Editor → 依次压缩，
-    最后才动 Header；高度 < 14 直接只看"隐藏 Header"的组合（SPEC 4.1）。
-    """
-    if height < HIDDEN_HEADER_HEIGHT:
-        ordered = [(0, 1, 1, False)]
-    elif height < DEGRADED_HEIGHT:
-        ordered = [(HEADER_HEIGHT, 1, 1, False), (1, 1, 1, False), (0, 1, 1, False)]
-    else:
-        ordered = [
-            (HEADER_HEIGHT, FOOTER_HEIGHT, 1, True),
-            (HEADER_HEIGHT, 1, 1, False),
-            (1, 1, 1, False),
-            (0, 1, 1, False),
-        ]
-    if width < NARROW_HEADER_WIDTH:
-        # 窄屏（< 30 列）Header 只能是单行，整块 12 行框放不下（SPEC 4.1）。
-        ordered = [
-            (min(header, 1), footer, lines, frame)
-            for header, footer, lines, frame in ordered
-        ]
-    return ordered
+def _editor_rows(editor_lines: int, editor_frame: bool, editor_frame_bottom: bool) -> int:
+    """Editor 段总行数：完整圆角框 ``+2``、紧凑框（无下边框）``+1``、裸输入 ``+0``。"""
+    if not editor_frame:
+        return max(1, editor_lines)
+    return editor_lines + (EDITOR_FRAME_ROWS if editor_frame_bottom else 1)
 
 
 def plan_layout(width: int, height: int) -> LayoutPlan:
-    """按终端尺寸算出四段行数（含短终端降级，Chat 高度永不为负）。
+    """按终端尺寸算出四段行数（**字面执行 SPEC 4.1 的阈值**）。
 
     参数：
         width 为终端列数（< 20 按 20 处理，保证 Header/Footer 可读）；
         height 为终端行数（< 4 按 4 处理）。
-    返回：:class:`LayoutPlan`，其 ``total_height`` 恒等于归一化后的高度。
+    返回：:class:`LayoutPlan`；``total_height`` 恒等于归一化后的高度，
+    各段均不为负（``max(0, ...)`` 收口）。
 
-    降级顺序（SPEC 4.1 / REVIEW R7）：
+    阈值（SPEC-L2-v1.3 4.1 原文；不再叠加「优先保 Chat>=3」的自定义分支）：
 
-    1. 正常：Header 12 / Footer 3 / Editor 圆角框（3 行）；
-    2. Chat 不足 3 行：Footer 压 1 行、Editor 裸一行；
-    3. 再不足：Header 退单行（保留品牌位）→ 隐藏 Header；
-    4. 任何尺寸下 Chat 至少 1 行。
+    - ``H >= 20``：Header 12、Footer 3、Editor >= 2、Chat = 剩余（>= 3）；
+    - ``14 <= H < 20``：Header 12、Footer 1、Editor 1、Chat = 剩余（可为 0）；
+    - ``H < 14``：Header 0、Footer 1、Editor 1、Chat = 剩余（不得为负）。
+
+    ``H = 20`` 时完整圆角框（3 行）会把 Chat 压到 2 行（< 3），因此改用
+    「上边框 + 输入行」的紧凑框（2 行），既满足 Editor >= 2 又保住 Chat = 3。
+
+    宽度侧按 4.1：``W < 30`` 时 Header 退化为单行纯文本。
     """
     plan_width = max(20, int(width))
     plan_height = max(4, int(height))
-
     degraded: list[str] = []
-    if plan_height < HIDDEN_HEADER_HEIGHT:
-        degraded.append("header=hidden")
-    elif plan_height < DEGRADED_HEIGHT:
+
+    if plan_height >= DEGRADED_HEIGHT:  # H >= 20：正常规格
+        header = HEADER_HEIGHT
+        footer = FOOTER_HEIGHT
+        editor_lines = 1
+        editor_frame = True
+        full_editor_rows = editor_lines + EDITOR_FRAME_ROWS
+        editor_frame_bottom = (
+            plan_height - header - footer - full_editor_rows >= MIN_CHAT_HEIGHT
+        )
+        if not editor_frame_bottom:
+            degraded.append("editor=compact")
+    elif plan_height >= HIDDEN_HEADER_HEIGHT:  # 14 <= H < 20：Footer/Editor 各 1 行
+        header = HEADER_HEIGHT
+        footer = 1
+        editor_lines = 1
+        editor_frame = False
+        editor_frame_bottom = False
         degraded.extend(["footer=1", "editor=bare"])
-
-    chosen: tuple[int, int, int, bool] | None = None
-    for header, footer, editor_lines, editor_frame in _candidates(plan_width, plan_height):
-        editor_rows = editor_lines + (EDITOR_FRAME_ROWS if editor_frame else 0)
-        chat = plan_height - header - footer - editor_rows
-        if chat >= MIN_CHAT_HEIGHT:
-            chosen = (header, footer, editor_lines, editor_frame)
-            break
-
-    if chosen is None:
-        # 兜底：任何尺寸下都保住 1 行 Chat（R7：Chat 高度不得为负）。
-        header, footer, editor_lines, editor_frame = 0, 1, 1, False
-        editor_rows = editor_lines
-        chat = max(1, plan_height - header - footer - editor_rows)
-    else:
-        header, footer, editor_lines, editor_frame = chosen
-        editor_rows = editor_lines + (EDITOR_FRAME_ROWS if editor_frame else 0)
-        chat = plan_height - header - footer - editor_rows
-        if header != HEADER_HEIGHT:
-            degraded.append("header=single" if header == 1 else "header=hidden")
-        if footer != FOOTER_HEIGHT:
-            degraded.append("footer=1")
-        if not editor_frame:
-            degraded.append("editor=bare")
-
-    if plan_height < HIDDEN_HEADER_HEIGHT and header not in (0, 1):
+    else:  # H < 14：隐藏 Header
         header = 0
+        footer = 1
+        editor_lines = 1
+        editor_frame = False
+        editor_frame_bottom = False
+        degraded.extend(["header=hidden", "footer=1", "editor=bare"])
+
+    if plan_width < NARROW_HEADER_WIDTH and header > 1:
+        # SPEC 4.1：W < 30 时 Header 退化为单行纯文本。
+        header = 1
+        degraded.append("header=single")
+
+    editor_rows = _editor_rows(editor_lines, editor_frame, editor_frame_bottom)
+    chat = max(0, plan_height - header - footer - editor_rows)
     return LayoutPlan(
         width=plan_width,
         height=plan_height,
         header_height=header,
-        chat_height=max(1, chat),
+        chat_height=chat,
         footer_height=footer,
         editor_lines=editor_lines,
         editor_frame=editor_frame,
+        editor_frame_bottom=editor_frame_bottom,
         degraded=tuple(dict.fromkeys(degraded)),
     )
 

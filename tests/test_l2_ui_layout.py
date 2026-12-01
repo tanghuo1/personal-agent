@@ -181,12 +181,20 @@ class RendererFragmentTests(unittest.TestCase):
 
 
 class LayoutPlanTests(unittest.TestCase):
-    """R7：四段行数分配（含短终端降级），Chat 高度永不为负。"""
+    """SPEC 4.1 字面阈值：四段行数与短终端降级。
+
+    裁决依据（协调流程）：R7 只说「降级高度 Header 可隐藏或退单行」没给阈值，
+    SPEC-L2-v1.3 4.1 给了，所以以 4.1 为准：
+
+    - H >= 20：Header 12、Footer 3、Editor >= 2、Chat = 剩余（>= 3）；
+    - 14 <= H < 20：Header 12、Footer 1、Editor 1、Chat = 剩余（可为 0）；
+    - H < 14：Header 0、Footer 1、Editor 1、Chat = 剩余（不得为负）。
+    """
 
     def test_normal_sizes_keep_header_and_footer(self) -> None:
-        """120/90/60 列 × 22/40 行：Header 12、Footer 3、Editor 圆角框 3 行。"""
+        """120/90/60 列 × 21/40 行：Header 12、Footer 3、完整圆角 Editor 3 行。"""
         for width in (120, 90, 60):
-            for height in (22, 40):
+            for height in (21, 40):
                 with self.subTest(width=width, height=height):
                     plan = l2layout.plan_layout(width, height)
                     self.assertEqual(plan.width, width)
@@ -195,61 +203,55 @@ class LayoutPlanTests(unittest.TestCase):
                     self.assertEqual(plan.header_height, 12)
                     self.assertEqual(plan.footer_height, 3)
                     self.assertTrue(plan.editor_frame)
+                    self.assertTrue(plan.editor_frame_bottom)
                     self.assertEqual(plan.editor_height, 3)
                     self.assertEqual(plan.chat_height, height - 18)
-                    self.assertGreaterEqual(plan.chat_height, 1)
+                    self.assertGreaterEqual(plan.chat_height, 3)
                     # 宽度 < 30 才把 Header 压成单行；60/90/120 都保留整块 Header。
                     self.assertEqual(plan.degraded, ())
 
-    def test_height_12_hides_header_and_keeps_chat(self) -> None:
-        """高度 12：隐藏 Header，Footer 1 行、Editor 裸一行，Chat 仍可读。"""
-        plan = l2layout.plan_layout(120, 12)
-        self.assertEqual(plan.header_height, 0)
-        self.assertEqual(plan.footer_height, 1)
-        self.assertFalse(plan.editor_frame)
-        self.assertEqual(plan.editor_height, 1)
-        self.assertEqual(plan.chat_height, 10)
-        self.assertEqual(plan.total_height, 12)
+    def test_height_20_uses_compact_editor_and_keeps_chat_three(self) -> None:
+        """H=20：仍是正常规格（Header 12 / Footer 3），Editor 压成 2 行紧凑框，
+        Chat 保住 3 行（完整 3 行框会把 Chat 压到 2）。"""
+        plan = l2layout.plan_layout(120, 20)
+        self.assertEqual(plan.header_height, 12)
+        self.assertEqual(plan.footer_height, 3)
+        self.assertTrue(plan.editor_frame)
+        self.assertFalse(plan.editor_frame_bottom, "H=20 应使用无下边框的紧凑框")
+        self.assertEqual(plan.editor_height, 2)
+        self.assertEqual(plan.chat_height, 3)
+        self.assertEqual(plan.total_height, 20)
 
-    def test_height_14_to_16_falls_back_to_single_line_header(self) -> None:
-        """高度 14–16：整块 Header 放不下，退单行（品牌位保留），Footer 1 行。"""
-        for height in (14, 15, 16):
-            with self.subTest(height=height):
-                plan = l2layout.plan_layout(120, height)
-                self.assertEqual(plan.header_height, 1)
-                self.assertEqual(plan.footer_height, 1)
-                self.assertEqual(plan.total_height, height)
-                self.assertGreaterEqual(plan.chat_height, 3)
-
-    def test_height_17_to_19_keep_full_header(self) -> None:
-        """高度 17–19：整块 Header + 1 行 Footer + 裸 Editor 刚好放得下，不摊 Header。"""
-        for height in (17, 18, 19):
+    def test_height_14_to_19_keep_full_header_and_squeeze_the_rest(self) -> None:
+        """14 <= H < 20：Header 仍 12，Footer/Editor 各 1 行，Chat = H-14（可为 0）。"""
+        for height in (14, 15, 17, 19):
             with self.subTest(height=height):
                 plan = l2layout.plan_layout(120, height)
                 self.assertEqual(plan.header_height, 12)
                 self.assertEqual(plan.footer_height, 1)
                 self.assertFalse(plan.editor_frame)
+                self.assertEqual(plan.editor_height, 1)
                 self.assertEqual(plan.chat_height, height - 14)
+                self.assertGreaterEqual(plan.chat_height, 0)
                 self.assertEqual(plan.total_height, height)
 
-    def test_height_20_compresses_footer_before_chat(self) -> None:
-        """高度 20：整块 Header + 3 行 Footer 会挤掉 Chat，先压 Footer/Editor。"""
-        plan = l2layout.plan_layout(120, 20)
-        self.assertEqual(plan.header_height, 12)
-        self.assertEqual(plan.footer_height, 1)
-        self.assertFalse(plan.editor_frame)
-        self.assertEqual(plan.total_height, 20)
-        self.assertGreaterEqual(plan.chat_height, 3)
+    def test_height_14_chat_can_be_zero(self) -> None:
+        """H=14 是 14<=H<20 档的下沿：Chat 可以为 0，但不得为负。"""
+        plan = l2layout.plan_layout(120, 14)
+        self.assertEqual(plan.chat_height, 0)
+        self.assertEqual(plan.total_height, 14)
 
-    def test_height_21_is_the_normal_threshold(self) -> None:
-        """高度 21 起恢复正常三段（Header 12 / Footer 3 / 圆角 Editor）。"""
-        for height in (21, 22):
+    def test_height_below_14_hides_header(self) -> None:
+        """H < 14：Header 0、Footer 1、Editor 1、Chat = H-2。"""
+        for height in (13, 12, 10, 6, 4):
             with self.subTest(height=height):
                 plan = l2layout.plan_layout(120, height)
-                self.assertEqual(plan.header_height, 12)
-                self.assertEqual(plan.footer_height, 3)
-                self.assertTrue(plan.editor_frame)
-                self.assertEqual(plan.chat_height, height - 18)
+                self.assertEqual(plan.header_height, 0)
+                self.assertEqual(plan.footer_height, 1)
+                self.assertFalse(plan.editor_frame)
+                self.assertEqual(plan.editor_height, 1)
+                self.assertEqual(plan.chat_height, height - 2)
+                self.assertGreaterEqual(plan.chat_height, 0)
                 self.assertEqual(plan.total_height, height)
 
     def test_narrow_width_downgrades_header_to_single_line(self) -> None:
@@ -262,15 +264,30 @@ class LayoutPlanTests(unittest.TestCase):
                 self.assertEqual(plan.width, max(20, width))
 
     def test_chat_height_is_never_negative(self) -> None:
-        """任何高度下 Chat >= 1 且四段之和等于高度（R7：不得为负）。"""
-        for height in range(4, 61):
+        """任何高度下四段都不为负，且四段之和等于高度（R7）。"""
+        for height in range(1, 61):
             with self.subTest(height=height):
                 plan = l2layout.plan_layout(120, height)
-                self.assertGreaterEqual(plan.chat_height, 1)
-                self.assertEqual(plan.total_height, height)
+                self.assertGreaterEqual(plan.chat_height, 0)
+                self.assertIn(plan.header_height, (0, 1, 12))
+                self.assertIn(plan.footer_height, (1, 3))
+                self.assertGreaterEqual(plan.editor_height, 1)
+                # H < 4 会被归一化到 4（终端不可能更矮），其余严格相等。
+                expected = max(4, height) if height < 4 else height
+                self.assertEqual(plan.total_height, expected)
                 self.assertEqual(
-                    sum(rows for _name, rows in plan.segments()), height
+                    sum(rows for _name, rows in plan.segments()), expected
                 )
+
+    def test_thresholds_are_literal_at_boundaries(self) -> None:
+        """阈值边界：19→降级档、20→正常档、13→隐藏 Header、14→退 Footer。"""
+        self.assertEqual(l2layout.plan_layout(80, 19).footer_height, 1)
+        self.assertEqual(l2layout.plan_layout(80, 19).header_height, 12)
+        self.assertEqual(l2layout.plan_layout(80, 20).footer_height, 3)
+        self.assertEqual(l2layout.plan_layout(80, 20).header_height, 12)
+        self.assertEqual(l2layout.plan_layout(80, 13).header_height, 0)
+        self.assertEqual(l2layout.plan_layout(80, 14).header_height, 12)
+        self.assertEqual(l2layout.plan_layout(80, 14).footer_height, 1)
 
     def test_clip_lines_pads_and_truncates(self) -> None:
         """Header/Footer 定高：不足补空行、超出裁尾部，长度精确。"""
@@ -471,6 +488,39 @@ class FullScreenApplicationTests(unittest.TestCase):
         app = self.build()
         self._pipe.send_text("你好\r")
         self.assertEqual(app.run(), "你好")
+
+    def test_height_20_renders_compact_two_row_editor(self) -> None:
+        """H=20：四段高度 12/3/3/2（Editor 紧凑框 2 行），总和恰好 20。"""
+        app = self.build(size=(120, 20))
+        children = self._segments(app.layout.container)
+        header, chat, menu, footer, editor = children
+        rows = [
+            self._rows(header),
+            self._rows(chat),
+            self._rows(menu),
+            self._rows(footer),
+        ]
+        self.assertEqual(rows, [12, 3, 0, 3], rows)
+        compact = editor.get_container()
+        # 紧凑框 = 上边框 + 输入行（没有下边框）
+        self.assertEqual(len(list(compact.get_children())), 2, compact)
+        self.assertEqual(sum(rows) + 2, 20)
+
+    def test_height_21_renders_full_framed_editor(self) -> None:
+        """H=21：恢复正常完整圆角框（上 + 输入 + 下 = 3 行）。"""
+        app = self.build(size=(120, 21))
+        children = self._segments(app.layout.container)
+        rows = [self._rows(children[index]) for index in range(4)]
+        self.assertEqual(rows, [12, 3, 0, 3], rows)
+        framed = children[4].get_container()
+        self.assertEqual(len(list(framed.get_children())), 3, framed)
+        self.assertEqual(sum(rows) + 3, 21)
+
+    def test_height_14_renders_bare_editor(self) -> None:
+        """H=14：Header 12 / Chat 0 / Footer 1 / Editor 裸一行。"""
+        app = self.build(size=(120, 14))
+        rows = [self._rows(child) for child in self._segments(app.layout.container)[:4]]
+        self.assertEqual(rows, [12, 0, 0, 1], rows)
 
 
 class LegacyInlineModeTests(unittest.TestCase):

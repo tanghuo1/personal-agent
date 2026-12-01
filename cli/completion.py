@@ -456,12 +456,16 @@ def _rounded_frame(
     *,
     style: str = "class:frame.border",
     title: Any = None,
+    bottom: bool = True,
 ) -> Any:
     """用圆角边框（╭ ╮ ╰ ╯ ─）包裹输入控件（v3 8.1）。
 
     ``title`` 为可选的上边框标题（str 或 ``() -> str`` 可调用对象）：
     L2.4 用它把 working spinner（``⠋ working``）嵌进顶边框，空闲时返回空串，
     标题窗口宽度收敛为 0，边框总宽不变。
+    ``bottom=False`` 时不画下边框（紧凑框 = 上边框 + 输入行，共 2 行）：
+    SPEC 4.1 要求 ``H = 20`` 时 Editor >= 2 且 Chat >= 3，完整框（3 行）
+    会把 Chat 压到 2 行，因此该档位用紧凑框。
     """
     fill = partial(Window, style=style)
     inset = partial(Window, width=_EDITOR_LEFT_INSET, char=" ")
@@ -499,7 +503,7 @@ def _rounded_frame(
         ],
         padding=0,
     )
-    bottom = VSplit(
+    bottom_border = VSplit(
         [
             inset(),
             fill(width=1, height=1, char=_FRAME_BOTTOM_LEFT),
@@ -508,7 +512,10 @@ def _rounded_frame(
         ],
         height=1,
     )
-    return HSplit([top, middle, bottom])
+    if bottom:
+        return HSplit([top, middle, bottom_border])
+    # 紧凑框（H=20）：只有上边框 + 输入行，共 2 行。
+    return HSplit([top, middle])
 
 
 def _placeholder_processor(buffer: Buffer, text: str) -> ConditionalProcessor:
@@ -712,8 +719,12 @@ class _FullScreenLayout:
         return list(self.screen.chat_lines(self.width))
 
     def chat_visible_rows(self) -> int:
-        """Chat 可见行数（扣掉补全菜单占用的行数，至少 1 行）。"""
-        return max(1, self.plan.chat_height - _menu_rows())
+        """Chat 可见行数（扣掉补全菜单占用的行数）。
+
+        SPEC 4.1 允许 ``14 <= H < 20`` 时 Chat = 0（不为负即可）；布局层按
+        ``max(0, ...)`` 收口，不再强行拉成 1 行，否则四段之和会超过终端高度。
+        """
+        return max(0, self.plan.chat_height - _menu_rows())
 
 
 def _formatted_lines(lines: Any) -> Any:
@@ -830,10 +841,23 @@ def _build_full_screen_application(
             f" {EDITOR_WORKING_LABEL} " if layout.busy() else ""
         ),
     )
-    # 高度正常时圆角框（3 行），降级时裸一行输入（R7 的代码分支，不是文档描述）。
-    editor = DynamicContainer(
-        lambda: framed_editor if layout.plan.editor_frame else input_window
+    # Editor 三档（SPEC 4.1 的代码分支，不是文档描述）：
+    # 完整圆角框 3 行 / 紧凑框（上边框 + 输入）2 行 / 裸输入 1 行。
+    compact_editor = _rounded_frame(
+        input_window,
+        title=lambda: (
+            f" {EDITOR_WORKING_LABEL} " if layout.busy() else ""
+        ),
+        bottom=False,
     )
+
+    def _editor() -> Any:
+        plan = layout.plan
+        if not plan.editor_frame:
+            return input_window
+        return framed_editor if plan.editor_frame_bottom else compact_editor
+
+    editor = DynamicContainer(_editor)
 
     header_window = Window(
         FormattedTextControl(_formatted_lines(layout.header_lines)),
