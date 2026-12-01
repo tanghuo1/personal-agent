@@ -11,6 +11,26 @@ from unittest.mock import patch
 
 from agent.graph import build_graph
 
+# 阶段 v2/v3 的 5 个业务工具：断言「包含它们」而不是「精确等于 5 个」。
+# 阶段 I 新增了文件写/编辑、目录浏览、受控 shell、联网搜索/抓取共 6 个工具，
+# 写死数量的旧断言会随工具集扩充而失效（规格 P3-12 只要求业务工具对模型可见）。
+EXPECTED_BUSINESS_TOOLS = (
+    "summarize_items",
+    "add_todo",
+    "list_todos",
+    "complete_todo",
+    "read_text_file",
+)
+# 阶段 I-B / I-C 新增的 6 个工具：必须在 schema 中且能解析到 handler。
+PHASE_I_TOOLS = (
+    "write_file",
+    "edit_file",
+    "list_dir",
+    "run_shell",
+    "web_search",
+    "fetch_url",
+)
+
 
 class RegistryTests(unittest.TestCase):
     def test_schemas_use_openai_function_format(self) -> None:
@@ -30,12 +50,30 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(function["parameters"].get("type"), "object")
         names = {schema["function"]["name"] for schema in schemas}
         self.assertTrue({"summarize_items", "add_todo"} <= names)
-        # P3-12：模型可见工具为 5 个业务工具，echo_params 已标记 hidden。
+        # P3-12：echo_params 已标记 hidden，不下发给模型；
+        # 业务工具只断言「包含既有 5 个」，不再写死总数（阶段 I 会继续扩充）。
         self.assertNotIn("echo_params", names)
-        self.assertEqual(len(names), 5)
+        self.assertTrue(
+            set(EXPECTED_BUSINESS_TOOLS) <= names,
+            f"模型可见工具缺少既有业务工具：{set(EXPECTED_BUSINESS_TOOLS) - names}",
+        )
         from tools.registry import get_handler
 
         self.assertIsNone(get_handler("save_note"))
+
+    def test_phase_i_tools_are_registered_and_resolvable(self) -> None:
+        """阶段 I-B / I-C：新增 6 个工具在 schema 中，且都能解析到 handler。"""
+        from tools.registry import get_handler, get_tool_schemas
+
+        names = {schema["function"]["name"] for schema in get_tool_schemas()}
+
+        for tool in PHASE_I_TOOLS:
+            with self.subTest(tool=tool):
+                self.assertIn(tool, names, f"阶段 I 工具 {tool} 未下发给模型")
+                self.assertTrue(callable(get_handler(tool)), f"{tool} 未解析到 handler")
+
+        # 示例工具仍不下发给模型，只保留注册与直接调用能力（P3-12）。
+        self.assertNotIn("echo_params", names)
 
     def test_unknown_handler_returns_none(self) -> None:
         """覆盖规格 3.2.1：未知工具名返回 None。"""

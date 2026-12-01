@@ -1,0 +1,338 @@
+"""I-B 文件工具验收：``write_file`` / ``edit_file`` / ``list_dir``。
+
+依据 ``MASTER-PLAN-2026-12-01.md`` P0 #4 与 ``tools/file_tools.py`` 的契约：
+- 三个工具都返回 ``{"ok", "data", "message"}``，永不抛未捕获异常；
+- 路径一律限制在项目根内：``..`` 穿越与根外绝对路径都拒绝；
+- ``edit_file`` 要求 ``old`` 唯一命中，0 次与多次都报错（不猜测）；
+- ``list_dir`` 输出目录树，排除 ``.git`` / ``.venv`` / ``__pycache__``。
+
+隔离方式：把 ``agent.config.PROJECT_ROOT`` patch 到临时目录，真正在磁盘上写/读，
+不触碰仓库文件；``DATA_DIR`` 同样指向临时目录。
+"""
+
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+
+def require_module(test_case: unittest.TestCase, name: str):
+    """并行实现未合入时跳过依赖该模块的契约测试。"""
+    try:
+        available = importlib.util.find_spec(name) is not None
+    except ModuleNotFoundError:
+        available = False
+    if not available:
+        test_case.skipTest(f"{name} 尚未合并")
+    return importlib.import_module(name)
+
+
+class FileToolCase(unittest.TestCase):
+    """把项目根与数据目录都切换到临时目录的公共装置。"""
+
+    def setUp(self) -> None:
+        self.config = require_module(self, "agent.config")
+        self.file_tools = require_module(self, "tools.file_tools")
+        self.file_reader = require_module(self, "tools.file_reader")
+
+        self.root = Path(tempfile.mkdtemp(prefix="agent-i-b-files-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+
+        env = patch.dict(
+            os.environ,
+            {"DATA_DIR": str(self.root / "data"), "NO_COLOR": "1"},
+            clear=False,
+        )
+        env.start()
+        self.addCleanup(env.stop)
+
+        # 工具的安全根来自 config.PROJECT_ROOT；patch 后所有读写都落在临时目录。
+        root_patch = patch.object(self.config, "PROJECT_ROOT", self.root)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+
+    def assert_tool_result(self, result: object, expected_ok: bool) -> dict:
+        """校验工具统一返回结构，返回可继续断言的字典。"""
+        self.assertIsInstance(result, dict)
+        assert isinstance(result, dict)  # 供静态检查收窄类型
+        self.assertEqual(set(result), {"ok", "data", "message"})
+        self.assertIs(type(result["ok"]), bool)
+        self.assertIsInstance(result["data"], dict)
+        self.assertIsInstance(result["message"], str)
+        self.assertEqual(result["ok"], expected_ok)
+        json.dumps(result, ensure_ascii=False)  # 结果必须可 JSON 序列化
+        return result
+
+    def write_text(self, relative: str, content: str) -> Path:
+        """在临时项目根下写一个真实文件，返回路径。
+
+        用 ``newline=""`` 保持内容原样（与 ``write_file`` 一致），
+        避免 Windows 把 ``\\n`` 自动转成 ``\\r\\n`` 导致字节数断言漂移。
+        """
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(content)
+        return path
+
+
+class WriteFileTests(FileToolCase):
+    """新建、覆盖与覆盖保护。"""
+
+    def test_creates_file_and_reports_size(self) -> None:
+        """P0 #4：新文件写入成功，返回字节数与创建标记。"""
+        content = "你好，文件工具\n第二行\n"
+
+        result = self.assert_tool_result(
+            self.file_tools.write_file({"path": "docs/note.txt", "content": content}),
+            True,
+        )
+
+        target = self.root / "docs" / "note.txt"
+        self.assertTrue(target.is_file(), "write_file 未真正创建文件")
+        self.assertEqual(target.read_text(encoding="utf-8"), content, "写入内容与原文不一致")
+        self.assertEqual(result["data"]["bytes"], len(content.encode("utf-8")))
+        self.assertIs(result["data"]["created"], True)
+        self.assertIs(result["data"]["overwritten"], False)
+        self.assertIs(result["data"]["parent_created"], True)
+        self.assertEqual(result["data"]["path"], "docs/note.txt")
+
+    def test_existing_file_requires_overwrite_flag(self) -> None:
+        """P0 #4：目标已存在且未指定 overwrite 时拒绝写入，原内容保持不变。"""
+        self.write_text("keep.txt", "原始内容")
+
+        refused = self.assert_tool_result(
+            self.file_tools.write_file({"path": "keep.txt", "content": "覆盖内容"}),
+            False,
+        )
+
+        self.assertIn("已存在", refused["message"], f"拒绝原因不可读：{refused['message']!r}")
+        self.assertEqual(
+            (self.root / "keep.txt").read_text(encoding="utf-8"),
+            "原始内容",
+            "未授权时仍然改写了文件",
+        )
+
+        overwritten = self.assert_tool_result(
+            self.file_tools.write_file(
+                {"path": "keep.txt", "content": "覆盖内容", "overwrite": True}
+            ),
+            True,
+        )
+        self.assertIs(overwritten["data"]["overwritten"], True)
+        self.assertIs(overwritten["data"]["created"], False)
+        self.assertEqual((self.root / "keep.txt").read_text(encoding="utf-8"), "覆盖内容")
+
+    def test_written_file_can_be_read_back(self) -> None:
+        """P0 #4：写与读共用同一安全根，写完可被 ``read_text_file`` 读回。"""
+        self.assert_tool_result(
+            self.file_tools.write_file({"path": "echo.txt", "content": "回读内容"}), True
+        )
+
+        read = self.assert_tool_result(
+            self.file_reader.read_text_file({"path": "echo.txt"}), True
+        )
+
+        self.assertEqual(read["data"]["content"], "回读内容")
+
+    def test_invalid_params_are_reported(self) -> None:
+        """P0 #4：参数类型错误返回可读失败，不抛异常。"""
+        cases = [
+            ("非 dict", "params 必须是 dict 类型"),
+            ({"path": "", "content": "x"}, "path 必须是非空字符串"),
+            ({"path": "a.txt", "content": 123}, "content 必须是字符串"),
+            ({"path": "a.txt", "content": "x", "overwrite": "yes"}, "overwrite 必须是布尔值"),
+        ]
+        for params, expected in cases:
+            with self.subTest(params=params):
+                result = self.assert_tool_result(self.file_tools.write_file(params), False)
+                self.assertIn(expected, result["message"])
+
+    def test_path_traversal_and_outside_root_rejected(self) -> None:
+        """P0 #4：``..`` 穿越与根外绝对路径一律拒绝，不产生文件。"""
+        outside = self.root.parent / "i-b-outside.txt"
+
+        traversal = self.assert_tool_result(
+            self.file_tools.write_file({"path": "../i-b-outside.txt", "content": "x"}),
+            False,
+        )
+        absolute = self.assert_tool_result(
+            self.file_tools.write_file({"path": str(outside), "content": "x"}), False
+        )
+
+        self.assertIn("穿越", traversal["message"])
+        self.assertIn("超出项目根目录", absolute["message"])
+        self.assertFalse(outside.exists(), "越界写入真的落盘了")
+
+
+class EditFileTests(FileToolCase):
+    """精确字符串替换：唯一命中才写入。"""
+
+    def test_unique_match_replaces_once(self) -> None:
+        """P0 #4：唯一命中时替换一次并重新落盘。"""
+        self.write_text("edit.txt", "alpha beta alpha\n")
+
+        result = self.assert_tool_result(
+            self.file_tools.edit_file({"path": "edit.txt", "old": "beta", "new": "gamma"}),
+            True,
+        )
+
+        self.assertEqual(result["data"]["replacements"], 1)
+        self.assertEqual(
+            (self.root / "edit.txt").read_text(encoding="utf-8"), "alpha gamma alpha\n"
+        )
+
+    def test_zero_matches_is_an_error(self) -> None:
+        """P0 #4：``old`` 未命中时报错，不改写文件。"""
+        self.write_text("edit.txt", "alpha beta\n")
+
+        result = self.assert_tool_result(
+            self.file_tools.edit_file({"path": "edit.txt", "old": "not-there", "new": "x"}),
+            False,
+        )
+
+        self.assertIn("未找到待替换内容", result["message"])
+        self.assertEqual((self.root / "edit.txt").read_text(encoding="utf-8"), "alpha beta\n")
+
+    def test_multiple_matches_is_an_error(self) -> None:
+        """P0 #4：多次命中也报错（不猜测替换哪一处），并提示补充上下文。"""
+        self.write_text("edit.txt", "alpha\nalpha\n")
+
+        result = self.assert_tool_result(
+            self.file_tools.edit_file({"path": "edit.txt", "old": "alpha", "new": "beta"}),
+            False,
+        )
+
+        self.assertIn("2 次", result["message"], f"未报告命中次数：{result['message']!r}")
+        self.assertIn("唯一", result["message"])
+        self.assertEqual(
+            (self.root / "edit.txt").read_text(encoding="utf-8"),
+            "alpha\nalpha\n",
+            "多次命中时仍然改写了文件",
+        )
+
+    def test_missing_or_directory_target_is_readable(self) -> None:
+        """P0 #4：文件不存在 / 目标是目录时返回可读失败。"""
+        (self.root / "dir").mkdir()
+
+        missing = self.assert_tool_result(
+            self.file_tools.edit_file({"path": "missing.txt", "old": "a", "new": "b"}), False
+        )
+        directory = self.assert_tool_result(
+            self.file_tools.edit_file({"path": "dir", "old": "a", "new": "b"}), False
+        )
+
+        self.assertIn("文件不存在", missing["message"])
+        self.assertIn("路径不是文件", directory["message"])
+
+    def test_empty_old_is_rejected(self) -> None:
+        """P0 #4：``old`` 为空串无法定位替换位置，直接拒绝。"""
+        self.write_text("edit.txt", "alpha\n")
+
+        result = self.assert_tool_result(
+            self.file_tools.edit_file({"path": "edit.txt", "old": "", "new": "x"}), False
+        )
+
+        self.assertIn("old 不能为空字符串", result["message"])
+
+    def test_path_traversal_rejected(self) -> None:
+        """P0 #4：编辑同样受项目根限制。"""
+        result = self.assert_tool_result(
+            self.file_tools.edit_file(
+                {"path": "../i-b-outside.txt", "old": "a", "new": "b"}
+            ),
+            False,
+        )
+        self.assertIn("穿越", result["message"])
+
+
+class ListDirTests(FileToolCase):
+    """目录树、排除目录与深度限制。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_text("alpha.txt", "第一行\n第二行\n第三行\n")
+        self.write_text("sub/beta.txt", "b\n")
+        (self.root / "data.bin").write_bytes(b"\x00\x01\x02binary")
+        for excluded in (".git", ".venv", "__pycache__"):
+            (self.root / excluded).mkdir()
+            (self.root / excluded / "inside.txt").write_text("x", encoding="utf-8")
+
+    def names(self, result: dict) -> set[str]:
+        return {entry["name"] for entry in result["data"]["entries"]}
+
+    def test_lists_tree_and_excludes_noise_dirs(self) -> None:
+        """P0 #4：列出文件与目录，排除 .git/.venv/__pycache__。"""
+        result = self.assert_tool_result(self.file_tools.list_dir({"path": "."}), True)
+
+        self.assertEqual(self.names(result), {"alpha.txt", "sub", "data.bin"})
+        self.assertEqual(result["data"]["count"], len(result["data"]["entries"]))
+        self.assertIs(result["data"]["truncated"], False)
+        by_name = {entry["name"]: entry for entry in result["data"]["entries"]}
+        self.assertEqual(by_name["sub"]["type"], "dir")
+        self.assertEqual(by_name["sub"]["size"], "-")
+        self.assertEqual(by_name["sub"]["lines"], "-")
+        self.assertEqual(by_name["alpha.txt"]["type"], "file")
+        self.assertEqual(by_name["alpha.txt"]["lines"], 3, "文本行数统计不正确")
+        self.assertEqual(by_name["alpha.txt"]["size"], len("第一行\n第二行\n第三行\n".encode()))
+        self.assertEqual(by_name["data.bin"]["lines"], "-", "二进制文件行数应为 -")
+
+    def test_depth_two_expands_subdirectories(self) -> None:
+        """P0 #4：depth=2 递归展开一层子目录。"""
+        result = self.assert_tool_result(
+            self.file_tools.list_dir({"path": ".", "depth": 2}), True
+        )
+
+        self.assertIn("beta.txt", self.names(result))
+        by_name = {entry["name"]: entry for entry in result["data"]["entries"]}
+        self.assertEqual(by_name["sub"]["depth"], 1)
+        self.assertEqual(by_name["beta.txt"]["depth"], 2)
+
+    def test_lists_subdirectory_directly(self) -> None:
+        """P0 #4：可以只列出指定子目录。"""
+        result = self.assert_tool_result(self.file_tools.list_dir({"path": "sub"}), True)
+
+        self.assertEqual(self.names(result), {"beta.txt"})
+        self.assertEqual(result["data"]["path"], "sub")
+
+    def test_depth_out_of_range_rejected(self) -> None:
+        """P0 #4：depth 只接受 1–3 的整数。"""
+        for depth, expected in ((0, "depth 至少为 1"), (4, "depth 最多为 3"), (True, "depth 必须是整数")):
+            with self.subTest(depth=depth):
+                result = self.assert_tool_result(
+                    self.file_tools.list_dir({"path": ".", "depth": depth}), False
+                )
+                self.assertIn(expected, result["message"])
+
+    def test_missing_directory_and_file_target_rejected(self) -> None:
+        """P0 #4：不存在的目录、以及指向文件的路径都返回可读失败。"""
+        missing = self.assert_tool_result(
+            self.file_tools.list_dir({"path": "no-such-dir"}), False
+        )
+        not_dir = self.assert_tool_result(
+            self.file_tools.list_dir({"path": "alpha.txt"}), False
+        )
+
+        self.assertIn("目录不存在", missing["message"])
+        self.assertIn("路径不是目录", not_dir["message"])
+
+    def test_traversal_and_absolute_outside_rejected(self) -> None:
+        """P0 #4：``..`` 与根外绝对路径都拒绝，避免读到根外内容。"""
+        traversal = self.assert_tool_result(self.file_tools.list_dir({"path": ".."}), False)
+        absolute = self.assert_tool_result(
+            self.file_tools.list_dir({"path": str(self.root.parent)}), False
+        )
+
+        self.assertIn("穿越", traversal["message"])
+        self.assertIn("超出项目根目录", absolute["message"])
+
+
+if __name__ == "__main__":
+    unittest.main()
