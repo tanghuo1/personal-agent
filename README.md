@@ -16,7 +16,7 @@ python -m pip install -e .
 
 开发模式安装后即可在终端运行 `personal-agent`。修改代码后重新执行 `python -m pip install -e .`。如果还要安装/验证项目列出的依赖，也可执行 `python -m pip install -r requirements.txt`；依赖清单与 `pyproject.toml` 一致。
 
-依赖里包含 `rich>=13,<14`（CLI v3 新增），用于启动页、命令面板与状态栏的富文本展示；未安装 Rich、非 TTY（管道/重定向）或 `NO_COLOR=1` 时自动降级为纯文本，不影响功能。
+依赖里包含：`rich>=13,<14`（外观）、`prompt-toolkit>=3.0,<4`（斜杠命令补全与交互输入）、`mcp>=1.0,<2`（MCP 客户端）。未安装 Rich、非 TTY（管道/重定向）或 `NO_COLOR=1` 时自动降级为纯文本；prompt_toolkit 不可用时退回裸 `input()`；两者都不影响功能。`pypdf` 仍是**可选**依赖：未安装时 `fetch_url` 遇到 PDF 会返回“未安装 pypdf”的可读提示（`pip install pypdf` 后生效），不写进依赖清单。
 
 macOS/Linux：
 
@@ -50,8 +50,19 @@ CLI 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先使
 | `PERSONAL_AGENT_DEBUG` | 否 | `0` | 设为 `1` 时在控制台额外显示工具原始 JSON（INFO 日志始终只写日志文件） |
 | `NO_COLOR` | 否 | 空 | 非空时关闭全部 ANSI 颜色 |
 | `COLOR` | 否 | 空 | 显式开关颜色；`NO_COLOR` 优先 |
+| `PERSONAL_AGENT_UI` | 否 | 自动 | `rich` 强制绘制边框/着色（非 TTY 也能看线框），`plain` 强制纯文本；默认按 TTY 自动选 |
+| `PERSONAL_AGENT_INPUT` | 否 | 自动 | `prompt` 强制用 prompt_toolkit（含补全），`plain` 强制裸 `input()` |
+| `PERSONAL_AGENT_TOOLBAR` | 否 | 开启 | 设为 `0` 关闭 prompt_toolkit 底部工具栏（省一行） |
+| `PERMISSION_MODE` | 否 | `ask` | `readonly` 拒绝写文件与 shell；`ask` 仅放行只读白名单命令；`auto` 放开 shell（写文件仍限项目根） |
+| `SHELL_TIMEOUT` | 否 | `30` 秒 | `run_shell` 单次命令超时（1–600 秒） |
+| `SHELL_MAX_OUTPUT_CHARS` | 否 | `8000` | `run_shell` 输出截断上限 |
+| `SEARCH_PROVIDER` | 否 | `tavily` | 联网搜索提供商：`tavily` / `brave` |
+| `SEARCH_API_KEY` | 否 | 空 | 搜索服务密钥；留空时按提供商回退 `TAVILY_API_KEY` / `BRAVE_API_KEY` |
+| `MCP_ENABLED` | 否 | 自动 | `0`/`false`/`off` 关闭 MCP；`1`/`true`/`on` 开启；未设置时“`<DATA_DIR>/mcp.json` 存在即启用” |
+| `MCP_CONNECT_TIMEOUT` | 否 | `20` 秒 | 单个 MCP server 连接超时（1–300 秒） |
+| `MCP_CALL_TIMEOUT` | 否 | `60` 秒 | 单次 MCP 工具调用超时（1–600 秒） |
 
-以上共 18 个变量，与 `agent/config.py`、`agent/memory/history.py`、`cli/render.py` 实际读取的环境变量一致；Magpie 四项用于网关配置。
+以上共 29 个变量，与 `agent/config.py`、`agent/memory/history.py`、`cli/render.py`、`cli/app.py`、`tools/` 实际读取的环境变量一致；Magpie 四项用于网关配置，`MCP_*` 见下方 MCP 一节。
 
 `MAGPIE_CALLER_ID` 已接线：`/models`、对话请求与用量查询都带 `Authorization: Bearer magpie-<caller_id>`，同时把 `User-Agent` 设为同一标识供网关回退归类；改成别的值时用量会记到新的 Agent 名下。
 
@@ -64,37 +75,22 @@ personal-agent "把这段内容总结成要点"
 
 无参数时进入交互模式；提供一段文本时以一次性模式处理、打印回复并退出。一次性处理成功退出码为 `0`，处理失败为 `1`。输入普通文本交给 Agent；输入斜杠命令执行 CLI 功能。
 
-### 启动页、命令面板与状态栏
+### 启动画面与状态栏
 
-交互模式启动时先打一次启动页，再给一个命令面板，之后每轮输入前打印一行底部状态栏；一次性模式不打印启动页与状态栏，只输出回复。实测输出（终端宽度足够时）：
+交互模式启动时先打标题行、Hero 面板与分区，之后每轮：回复 + 性能条 + 三列底部状态栏（细节见下方「界面（UI 第一批）」）。一次性模式不打印这些，只输出回复。管道/非 TTY 下的纯文本实测（`NO_COLOR=1`，截断示例）：
 
 ```text
-      .-""""-.
-     /  o   o  \
-    |     ^     |
-    |    '-'    |
-     \  \___/  /
-      '-.....-'
-  私人助理
-  随和陪伴型私人助理 · 工作干脆，闲聊放松
-  模型: pdd/deepseek-v4.1-flash-1017 · 目录: C:\path\to\project · 待办: 0
-  命令速览: /help  /models  /model  /usage  /todos  /memory  /config  /clear  /exit
-会话状态
-  模型：pdd/deepseek-v4.1-flash-1017
-  目录：C:\path\to\project
-  待办：0 项待完成
-  轮次：0
-命令（输入 /help 查看全部）
-  /help    显示本帮助与全部命令列表
-  ...
-🤖 私人助理 | 模型: pdd/deepseek-v4.1-flash-1017 | 目录: C:\path\to\project (main) | 待办: 0
+🤖 私人助理
+C:\path\to\project
+⌁ maas-qianwenaiapi · deepseek-v4.1-flash-1017
+运行模式 交互 · 权限 确认 · 源码
 你：
 ```
 
-- 有 Rich、是 TTY 且未关颜色时，面板走 Rich `Panel` + `Table`；管道/重定向、未装 Rich 或 `NO_COLOR=1` 时自动降级为上面这种纯文本分区。
-- 终端过窄（如 `COLUMNS=46`）时启动页精简为两行：`🤖 私人助理 · 模型: … · 待办: 2` 与标语 + `/help` 提示。
-- 状态栏字段顺序固定：助理标识 → 模型 → 工作目录（自动附 git 分支，非仓库时省略）→ 待办数 → token。`token` 已接通：拿到网关用量后显示本轮 token，会话有多轮时再带会话累计。实测单轮形如 `🤖 私人助理 | 模型: … | 目录: D:\私人agent (main) | 待办: 0 | tokens: 1186`，两轮后会话累计为 2374（形如 `tokens: 1117（会话 2223）`）；网关未返回用量时该字段自动省略，不显示假数字。
-- INFO 级日志只写 `data/agent.log`，控制台只出现启动页/面板/状态栏/工具摘要/回复/可读错误；看详情用 `PERSONAL_AGENT_DEBUG=1`。
+- 有 Rich、是 TTY 且未关颜色时，Hero 走双列 + 边框；管道/重定向、未装 Rich 或 `NO_COLOR=1` 时降级为上面的纯文本行。
+- 终端宽度 `>= 100` 双列、`70–99` 堆叠、`< 70` 纯文本行序列（见 `docs/acceptance-phaseIV.md` 的三种宽度实测）。
+- 底部三列状态栏：左面包屑/分支/待办/状态，中上下文进度条与 `已用/上限`，右出/入 token 与费用；下面依次是 cwd 行、模型行、环境行（窄屏隐藏后两行）。
+- INFO 级日志只写 `data/agent.log`，控制台只出现界面、工具摘要、回复与可读错误；看详情用 `PERSONAL_AGENT_DEBUG=1`。
 
 ### 命令
 
@@ -108,11 +104,59 @@ personal-agent "把这段内容总结成要点"
 | `/usage requests <n>` | 查看最近 n 条请求记录（时间、模型、状态、输入/输出、耗时） |
 | `/config` | 展示网关地址（Key 掩码）、当前/默认模型、日志级别、数据目录、历史上限 |
 | `/todos` | 查看待办及状态 |
-| `/memory` | 查看偏好和记忆条目数 |
+| `/memory` | 查看偏好和记忆计数 |
+| `/memory add <内容>` | 新增一条事实记忆（长期记忆，启动时注入系统提示） |
+| `/memory list` | 列出事实记忆 |
+| `/memory forget <id>` | 删除指定事实记忆 |
+| `/chat save <标签>` | 保存当前会话快照（历史 + 待办 + 模型） |
+| `/chat list` | 列出会话快照 |
+| `/resume <标签>` | 恢复会话快照，写回历史、待办与模型 |
+| `/skills` | 列出可用技能（`skills/<名称>/SKILL.md`，项目目录优先） |
+| `/skill:<名称>` | 载入该技能完整指令到本轮系统提示（一次性） |
+| `/prompts` | 列出提示词模板（`prompts/*.md`） |
+| `/<模板名> <参数>` | 执行提示词模板：正文里的 `$ARGUMENTS` 替换为参数 |
 | `/clear` | 清空当前会话上下文，不删除持久化历史 |
 | `/exit`、`exit`、`quit`、`退出` | 退出交互模式 |
 
-命令名忽略大小写；命令参数会 trim 首尾空白。未知命令显示提示并引导输入 `/help`。
+命令名忽略大小写；命令参数会 trim 首尾空白。未知命令显示提示并引导输入 `/help`；输入 `/` 时弹出命令补全（prompt_toolkit 可用时，`↑↓` 选择、`Tab`/`Enter` 确认）。技能与模板命令也进补全列表，与 `/skills`、`/prompts` 同源。
+
+### Skills 与提示词模板
+
+- **技能**：放在 `skills/<名称>/SKILL.md`（项目目录优先，其次 `%APPDATA%\personal-agent\skills/`）。`---` 之间的 frontmatter 只解析 `name` 与 `description`（不引入 pyyaml），正文在 `/skill:<名称>` 后注入本轮系统提示，**一次性**，下一行输入前清空。同名技能两处都有时保留项目版本并给出一条 WARNING（`/skills` 输出里也会列在「警告」下）。
+- **提示词模板**：`prompts/<文件名>.md` 自动成为 `/文件名` 命令；正文里的 `$ARGUMENTS` 替换为用户参数（多处全部替换），没有占位符时把参数追加到末尾。
+- 两个目录都可缺省；缺省即表示没有技能/模板，不影响启动。
+- 仓库自带最小示例：`skills/example/SKILL.md`、`prompts/writing.md`。实测：`/skills` → `可用技能（1 个）：example [项目] …`；`/prompts` → `提示词模板（1 个）：/writing [项目] …`；`/writing 我觉得这个方案可能不太行吧` 会按模板改写并在末尾给出改动说明。
+
+### MCP 扩展
+
+把标准 MCP server 的工具接进现有注册表，内核无需改动：
+
+1. 在数据目录写 `<DATA_DIR>/mcp.json`（开发态是仓库 `data/`，打包态是 `%APPDATA%\personal-agent\`）：
+
+```json
+{
+  "servers": [
+    {
+      "name": "filesystem",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/tmp"],
+      "env": {}
+    },
+    {
+      "name": "remote",
+      "url": "https://example.com/mcp",
+      "headers": {}
+    }
+  ]
+}
+```
+
+- `command`/`args`/`env` 为 **stdio** 型（本地子进程）；`url`（可选 `headers`）为 **Streamable HTTP** 型。
+- 工具统一命名 `mcp__<server>__<tool>`（如 `mcp__filesystem__read_text_file`），描述与参数 schema 来自 server 的 `list_tools()`，与内置工具走同一条分发链路，也走同一套参数校验。
+- 开关：`MCP_ENABLED=0` 关闭；`MCP_ENABLED=1` 强制开启；未设置时「`mcp.json` 存在即启用」。`mcp.json` 不存在 = 不启用，默认行为完全不变。
+- 超时：`MCP_CONNECT_TIMEOUT`（默认 20 秒）、`MCP_CALL_TIMEOUT`（默认 60 秒）。
+- **离线降级**：单个 server 连不上/命令不存在/超时只记 WARNING 并标为离线，不影响其它 server，也不影响主会话；可读提示形如 `MCP server 离线：broken（FileNotFoundError: …）`。stdio 子进程在进程退出时统一关闭。
+- 仓库不内置任何 MCP server 与密钥；上面的 `filesystem` 只是写法示例。实测（本机 npx 缓存的 filesystem server）：一个 server 拉出 16 个工具，注册后模型可用工具从 11 个变成 27 个。
 
 ### `/config`
 
@@ -172,20 +216,45 @@ python -c "from agent import provider; print(provider.get_usage_summary())"
 
 ### 工具
 
-CLI 注册了六个工具：`summarize_items`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file` 和示例工具 `echo_params`；其中 `echo_params` 标为 `hidden`，实际下发给模型的只有前五个。待办写入统一走 `add_todo`；工具通过 `tools/registry.py` schema 供模型选择，并统一返回 `{ok, data, message}`。
+CLI 注册了 **12 个工具**：其中 **11 个下发给模型**（`echo_params` 标为 `hidden`，只用于注册表插拔测试）。待办写入统一走 `add_todo`；工具通过 `tools/registry.py` 的 schema 供模型选择，统一返回 `{ok, data, message}`；MCP server 的工具会在运行期追加注册（命名 `mcp__<server>__<tool>`）。
 
-| 工具 | 用途 | 参数 | 结果重点 |
-| --- | --- | --- | --- |
-| `summarize_items` | 汇总文本、提取 URL 和后续动作 | `items: list[str]` | `topic`、`key_points`、`follow_ups`、`count`、`links`、`actions` |
-| `add_todo` | 唯一待办写入入口 | `text: str` | 新 todo 条目 |
-| `list_todos` | 列出或按状态筛选待办 | `status?: pending/done` | todos 与 count |
-| `complete_todo` | 将指定待办标为完成 | `id: str` | 更新后 todo |
-| `read_text_file` | 按固定项目根读取文本，拒绝越界 | `path: str` | 文本与截断信息 |
-| `echo_params` | 注册表插拔示例，仅用于测试/演示（`hidden`，不下发给模型） | JSON object | 回显的 data |
+| 工具 | 用途 | 参数 |
+| --- | --- | --- |
+| `summarize_items` | 汇总文本、提取 URL 和后续动作 | `items: list[str]` |
+| `add_todo` | 唯一待办写入入口 | `text: str` |
+| `list_todos` | 列出或按状态筛选待办 | `status?: pending/done` |
+| `complete_todo` | 将指定待办标为完成 | `id: str` |
+| `read_text_file` | 按固定项目根读取文本，拒绝越界 | `path: str` |
+| `write_file` | 在项目根内新建/覆盖文本文件 | `path: str`、`content: str`、`overwrite: bool` |
+| `edit_file` | 精确字符串替换（`old` 必须唯一命中） | `path: str`、`old: str`、`new: str` |
+| `list_dir` | 目录树 + 类型/字节数/行数 | `path: str`、`depth?: int` |
+| `run_shell` | 受控执行一条命令（受 `PERMISSION_MODE` 限制） | `command: str`、`timeout?: number` |
+| `web_search` | 联网搜索，返回标题/链接/摘要/时间 | `query: str`、`time_range?: str` |
+| `fetch_url` | 抓取 URL 正文（去导航与广告；PDF 需可选 `pypdf`） | `url: str`、`max_chars?: int` |
+| `echo_params` | 注册表插拔示例（`hidden`，不下发给模型） | JSON object |
 
-工具参数由 registry schema 在 handler 前校验，非法参数不会进入 handler。新增工具须新增 handler 并登记 `ToolSpec`，不需要改 graph 节点。`save_note` 与待办写入重叠，已移除，由 `add_todo` 统一处理。
+工具参数由 registry schema 在 handler 前校验，非法参数不会进入 handler。新增工具须新增 handler 并登记 `ToolSpec`，不需要改 graph 节点。`save_note` 与待办写入重叠，已移除，由 `add_todo` 统一处理。文件类工具一律限定在项目根内；`run_shell` 在 `ask` 模式下只放行白名单只读命令（`dir`/`ls`/`cat`/`git status` 等）。
 
-`echo_params` 是插拔验证用的示例工具，已在注册表里标为 `hidden=True`：仍可登记与直接调用（测试用），但**不再随 `get_tool_schemas()` 下发给模型**，模型实际可用的是上面五个工具。
+`echo_params` 是插拔验证用的示例工具，已在注册表里标为 `hidden=True`：仍可登记与直接调用（测试用），但**不再随 `get_tool_schemas()` 下发给模型**。
+
+## 界面（UI 第一批）
+
+交互模式的一轮屏幕从上到下：
+
+1. **标题行**：`私人助理 v0.1.0` + 分隔线 + 网关在线状态（`● online` / `○ offline`）+ 权限模式；窄屏（`< 70` 列）只显示名称。
+2. **Hero 面板**：左侧方块 Logo、标语、模型行、目录行、会话状态；右侧 Welcome 卡片（Welcome / Ask / Commands，命令与 `COMMAND_HELP` 同源）。宽屏（`>= 100` 列）双列，中屏（`70–99`）上下堆叠，窄屏（`< 70`）纯文本行序列。
+3. **分区**：`[Skills]` / `[Prompts]` / `[Extensions]` 加一行摘要，空列表整区隐藏；同名技能冲突会打印警告树。
+4. 用户行、助手回复、工具摘要。
+5. **性能条**：`(↻ TPS … | ⚡ TTFT …s | ✓ 耗时 …s | ⬆ 输入 | ⬇ 输出)`，缺数据的字段省略，全空时整行不打印。当前只接入了耗时与输入/输出 token，TPS/TTFT 等数据源待后续。
+6. **三列底部状态栏**：左列面包屑/分支/待办/状态 → 中列上下文进度块 + 百分比 + `已用/上限` → 右列出/入 token + 费用；下一行 cwd，再下一行模型，最底环境行（窄屏隐藏后两行）。
+
+开关与降级：
+
+- `PERSONAL_AGENT_UI=rich` 强制绘制边框与 24 位色（管道/截图也能看线框），`PERSONAL_AGENT_UI=plain` 强制纯文本；未设置时按 TTY 自动判断。
+- `NO_COLOR=1`（或 `COLOR=0`）关闭全部颜色，布局不变。
+- 非 TTY（管道/重定向）默认纯文本，不输出 ANSI；`COLUMNS` 可指定宽度，实例见 `docs/acceptance-phaseIV.md`。
+- 配色集中在 `cli/theme.py` 的 10 个令牌（`bg`/`surface`/`border`/`text`/`muted`/`accent`/`success`/`warning`/`error`/`link`），渲染层不再写硬编码色值。
+- 输入：prompt_toolkit 可用时带斜杠命令补全与底部工具栏（`PERSONAL_AGENT_TOOLBAR=0` 关闭工具栏；`PERSONAL_AGENT_INPUT=plain` 强制裸 `input()`）。
 
 ## Magpie 网关与代理
 
@@ -267,6 +336,8 @@ python scripts/build_exe.py --dry-run   # 只看 exe 打包参数，不实际构
 
 CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。
 
+当前全量单测 **261 项全部通过**（0 失败 0 错误，2026-12-01 实测）。MCP 相关用例需本机有 `npx`（stdio server）或本地 HTTP server，未就绪时相关用例按离线路径断言，不影响离线回归。
+
 ## 常见问题
 
 - **本机网关连不上：** 确认 Magpie 正在监听 `127.0.0.1:3425`，`MAGPIE_BASE_URL` 包含 `/v1`，并检查 `NO_PROXY` 是否包含 `127.0.0.1,localhost`。
@@ -289,3 +360,5 @@ CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本
 - [CLI v3 阶段 F CLI 外观验收](docs/acceptance-phaseF.md)
 - [CLI v3 阶段 G Magpie 用量验收](docs/acceptance-phaseG.md)
 - [CLI v3 阶段 H Windows exe 验收](docs/acceptance-phaseH.md)
+- [v4 阶段 II MCP / Skills / Prompts 验收](docs/acceptance-phaseII.md)
+- [v4 阶段 IV UI 第一批验收](docs/acceptance-phaseIV.md)
