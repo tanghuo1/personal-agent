@@ -555,20 +555,15 @@ class L2LayoutTests(L2AcceptanceCase):
         self.assertGreaterEqual(heights["chat"], 3, f"Chat 不可读：{heights}")
 
     def test_height_20_keeps_normal_threshold(self) -> None:
-        """SPEC 4.1：阈值边界 20 行仍按正常规格（表中“高度 <20”才压缩）。
+        """R7 裁决：H≥20 走正常规格（Header=12、Footer=3、Editor≥2、Chat≥3）。
 
-        注（待仲裁）：实现把“Chat 高度 <3 → 优先保 Chat”也套在 H=20 上：
-        12+3+3（圆角框）只给 Chat 留 2 行，于是降为 Footer=1/Editor=1。
-        本用例按“<20 才降级”的字面阈值断言正常规格。
+        H=20 时完整圆角框（3 行）会把 Chat 压到 2 行，实现需用紧凑框（2 行）
+        等手法同时满足 Editor≥2 与 Chat≥3；14≤H<20 才降 Footer/Editor。
         """
         heights = self.heights(80, 20)
 
         self.assertEqual(heights["header"], 12, f"H=20 Header 不是 12：{heights}")
-        self.assertEqual(
-            heights["footer"],
-            3,
-            f"H=20 Footer 不是 3（SPEC 4.1 只在高度 <20 时压到 1 行）：{heights}",
-        )
+        self.assertEqual(heights["footer"], 3, f"H=20 Footer 不是 3：{heights}")
         self.assertGreaterEqual(heights["editor"], 2, f"H=20 Editor 少于 2：{heights}")
         self.assertEqual(heights["chat"], 20 - 12 - 3 - heights["editor"])
         self.assertGreaterEqual(heights["chat"], 3, f"H=20 Chat 不可读：{heights}")
@@ -588,19 +583,30 @@ class L2LayoutTests(L2AcceptanceCase):
                 )
 
     def test_short_height_keeps_header_until_14(self) -> None:
-        """SPEC 4.1：只有高度 <14 才隐藏 Header，因此 14–19 行应保留 12 行 Header。
+        """R7 裁决：14≤H<20 时 Footer=1、Editor=1、Chat=3、Header=H−5（封顶 12）。
 
-        注（待仲裁）：实现为了保住 Chat ≥3 行，在 14–16 行先把 Header 降为
-        单行（``header_height=1``）；SPEC 4.1 没有“按高度退单行”这一档
-        （单行只针对 W<30）。本用例按表格阈值断言 12 行。
+        即 Header 在 14–19 行仍可见（>0 且 ≤12），但不再恒为 12；
+        H<14 时隐藏 Header（Header=0）。
         """
         for height in (19, 18, 17, 16, 15, 14):
             with self.subTest(height=height):
                 heights = self.heights(80, height)
+                self.assertGreater(
+                    heights["header"], 0, f"H={height} Header 被隐藏（应可见）：{heights}"
+                )
+                self.assertLessEqual(
+                    heights["header"], 12, f"H={height} Header 超过 12 行：{heights}"
+                )
+                self.assertGreaterEqual(
+                    heights["chat"], 3, f"H={height} Chat 不足 3 行（裁决优先保 Chat）：{heights}"
+                )
+                self.assertEqual(heights["footer"], 1, f"H={height} Footer 不是 1 行：{heights}")
+                self.assertEqual(heights["editor"], 1, f"H={height} Editor 不是 1 行：{heights}")
+        for height in (13, 12, 10, 6, 4):
+            with self.subTest(height=height):
+                heights = self.heights(80, height)
                 self.assertEqual(
-                    heights["header"],
-                    12,
-                    f"H={height} Header 不是 12（SPEC 4.1 只在 <14 时才隐藏 Header）：{heights}",
+                    heights["header"], 0, f"H={height} 未隐藏 Header（<14 应为 0）：{heights}"
                 )
 
     def test_very_short_height_hides_header(self) -> None:
