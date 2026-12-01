@@ -21,6 +21,13 @@ class AgentState(TypedDict, total=False):
     todos: list[dict[str, Any]]
     """待办条目列表（用于组装系统提示）。"""
 
+    facts: list[dict[str, Any]]
+    """事实记忆条目（``memory.json``，用于注入 ``[长期记忆]`` 段落）。
+
+    LangGraph 只保留 ``AgentState`` 声明过的通道：未声明时 ``load_state``
+    读到的 facts 会在进入 ``model_node`` 前被丢弃。
+    """
+
     history: list[dict[str, Any]]
     """最近若干条对话历史（已按 HISTORY_LIMIT 截断）。"""
 
