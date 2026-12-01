@@ -116,7 +116,7 @@ def _editor_rows(editor_lines: int, editor_frame: bool, editor_frame_bottom: boo
 
 
 def plan_layout(width: int, height: int) -> LayoutPlan:
-    """按终端尺寸算出四段行数（**字面执行 SPEC 4.1 的阈值**）。
+    """按终端尺寸算出四段行数（**R7 优先保 Chat 可读**，再套 4.1 的阈值）。
 
     参数：
         width 为终端列数（< 20 按 20 处理，保证 Header/Footer 可读）；
@@ -124,16 +124,19 @@ def plan_layout(width: int, height: int) -> LayoutPlan:
     返回：:class:`LayoutPlan`；``total_height`` 恒等于归一化后的高度，
     各段均不为负（``max(0, ...)`` 收口）。
 
-    阈值（SPEC-L2-v1.3 4.1 原文；不再叠加「优先保 Chat>=3」的自定义分支）：
+    阈值（协调流程最终裁决：SPEC 4.1 的「Header 恒 12」与 REVIEW R7 的
+    「优先保 Chat 可读（>= 3 行）」冲突时，**R7 优先**）：
 
     - ``H >= 20``：Header 12、Footer 3、Editor >= 2、Chat = 剩余（>= 3）；
-    - ``14 <= H < 20``：Header 12、Footer 1、Editor 1、Chat = 剩余（可为 0）；
-    - ``H < 14``：Header 0、Footer 1、Editor 1、Chat = 剩余（不得为负）。
+    - ``14 <= H < 20``：Footer 1、Editor 1、Chat 3、Header = ``min(12, H-5)``
+      （H=14→9、15→10、16→11、17→12，再往上封顶 12；Header 封顶后
+      多出来的行仍归 Chat，保证四段之和恒等于 H）；
+    - ``H < 14``：Header 0、Footer 1、Editor 1、Chat = ``max(0, H-2)``。
 
     ``H = 20`` 时完整圆角框（3 行）会把 Chat 压到 2 行（< 3），因此改用
     「上边框 + 输入行」的紧凑框（2 行），既满足 Editor >= 2 又保住 Chat = 3。
 
-    宽度侧按 4.1：``W < 30`` 时 Header 退化为单行纯文本。
+    宽度侧按 4.1：``W < 30`` 时 Header 退化为单行纯文本（剩余行归 Chat）。
     """
     plan_width = max(20, int(width))
     plan_height = max(4, int(height))
@@ -150,13 +153,18 @@ def plan_layout(width: int, height: int) -> LayoutPlan:
         )
         if not editor_frame_bottom:
             degraded.append("editor=compact")
-    elif plan_height >= HIDDEN_HEADER_HEIGHT:  # 14 <= H < 20：Footer/Editor 各 1 行
-        header = HEADER_HEIGHT
+    elif plan_height >= HIDDEN_HEADER_HEIGHT:
+        # 14 <= H < 20：R7 优先保 Chat = 3 -> Footer 1、Editor 1，
+        # Header 吃剩余（H-5）并封顶 12；封顶后多出的行仍归 Chat（下面统一算）。
         footer = 1
         editor_lines = 1
         editor_frame = False
         editor_frame_bottom = False
-        degraded.extend(["footer=1", "editor=bare"])
+        header = min(
+            HEADER_HEIGHT,
+            plan_height - footer - editor_lines - MIN_CHAT_HEIGHT,
+        )
+        degraded.extend(["footer=1", "editor=bare", "header=residual"])
     else:  # H < 14：隐藏 Header
         header = 0
         footer = 1
