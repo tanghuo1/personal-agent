@@ -380,11 +380,13 @@ class OneShotModeTests(_RenderCase):
         self.assert_no_ansi(output, "一次性模式输出")
 
     def test_repl_prints_splash_once_and_footer_per_round(self) -> None:
-        """4.2/4.4：交互模式启动页只打印一次，footer 每轮输入前打印。"""
+        """4.2/4.4 + SPEC-UI-replica-v3 7.1：启动页只打印一次；状态变化时 footer 刷新。"""
         buffer = io.StringIO()
         with patch.object(self.cli_app, "_is_configured", return_value=True), patch.object(
             self.cli_app, "_startup_notice", return_value=None
-        ), patch.object(self.cli_app, "_pending_todo_count", return_value=0), patch.object(
+        ), patch.object(self.cli_app, "_online_state", return_value=None), patch.object(
+            self.cli_app, "_pending_todo_count", return_value=0
+        ), patch.object(
             self.render, "terminal_width", return_value=100
         ), patch.object(
             self.cli_app, "run_agent", return_value="收到。"
@@ -398,11 +400,12 @@ class OneShotModeTests(_RenderCase):
         self.assertEqual(
             output.count(self.render.SPLASH_TAGLINE), 1, f"启动页打印次数不为 1：{output!r}"
         )
+        # v3 7.1：相同状态只打印一次 footer；本轮对话后状态变为 ✓ done，故共 2 次。
         self.assertEqual(
-            output.count("🤖"), 2, f"每轮输入前应各有一行 footer：{output!r}"
+            output.count("🤖"), 2, f"每轮状态变化后应各有一行 footer：{output!r}"
         )
         self.assertEqual(
-            output.count("会话状态"), 1, f"欢迎面板应只打印一次：{output!r}"
+            output.count("Welcome"), 1, f"Header 的 Welcome 卡片应只打印一次：{output!r}"
         )
         self.assertIn("收到。", output, f"回复未输出：{output!r}")
         self.assert_no_ansi(output, "交互模式输出")
