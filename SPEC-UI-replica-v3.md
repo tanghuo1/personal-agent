@@ -399,21 +399,21 @@ L1 不追求历史中只保留一条 footer；目标是：
 
 ## 15. 验收清单
 
-### L1 验收
-- [ ] Header 总高 12 行；标题位为品牌名 + 版本号；列宽满足第 4.3 节算法。
-- [ ] Logo 为 7 行、12 列、4 行图形，颜色只走 accent 令牌。
-- [ ] Welcome 卡片命令只显示名称；描述不出现在卡片列。
-- [ ] Skills/Prompts/Extensions 有真实数据时显示；空注册表才隐藏。
-- [ ] Skill warnings 汇总行与明细行颜色、缩进符合第 5.3 节。
-- [ ] 用户消息 `#213b49` 底色、padding、右下 `[Copy]`。
-- [ ] 助手消息无标题头、常规字重；Markdown 颜色来自令牌。
-- [ ] 工具摘要为次要色单行，不插成对话气泡。
-- [ ] Editor 静态圆角边框、提示符、左缩进、placeholder；非 TTY 裸输入。
-- [ ] TTFT/TPS 在有数据时显示；缺字段省略；上下文上限未知时不显示假百分比。
-- [ ] Footer L1 不重复堆叠历史整块；字段使用本仓库真实数据。
-- [ ] 不输出全屏背景填充；所有颜色来自主题令牌。
-- [ ] 宽屏双列、中屏堆叠、窄屏纯文本；NO_COLOR/管道模式可读。
-- [ ] 离线回归全绿：`compileall`、`unittest discover`、node 插件自检、dry-run、离线 E2E、故障注入、provider 自测、打包 dry-run。
+### L1 验收（2026-12-01 完成，见 `docs/acceptance-phaseIV-L1.md`：14/14 通过，386 项回归）
+- [x] Header 总高 12 行；标题位为品牌名 + 版本号；列宽满足第 4.3 节算法。
+- [x] Logo 为 7 行、12 列、4 行图形，颜色只走 accent 令牌。
+- [x] Welcome 卡片命令只显示名称；描述不出现在卡片列。
+- [x] Skills/Prompts/Extensions 有真实数据时显示；空注册表才隐藏。
+- [x] Skill warnings 汇总行与明细行颜色、缩进符合第 5.3 节。
+- [x] 用户消息 `#213b49` 底色、padding、右下 `[Copy]`。
+- [x] 助手消息无标题头、常规字重；Markdown 颜色来自令牌。
+- [x] 工具摘要为次要色单行，不插成对话气泡。
+- [x] Editor 静态圆角边框、提示符、左缩进、placeholder；非 TTY 裸输入。
+- [x] TTFT/TPS 在有数据时显示；缺字段省略；上下文上限未知时不显示假百分比。
+- [x] Footer L1 不重复堆叠历史整块；字段使用本仓库真实数据。
+- [x] 不输出全屏背景填充；所有颜色来自主题令牌。
+- [x] 宽屏双列、中屏堆叠、窄屏纯文本；NO_COLOR/管道模式可读。
+- [x] 离线回归全绿：`compileall`、`unittest discover`、node 插件自检、dry-run、离线 E2E、故障注入、provider 自测、打包 dry-run。
 
 ### L2 验收
 - [ ] Header 固定、对话区可滚动、Footer 固定 3 行、Editor 固定底部。
