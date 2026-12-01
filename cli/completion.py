@@ -17,6 +17,7 @@ prompt-toolkit 属声明依赖；若运行环境缺失，:mod:`cli.app` 延迟�
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from functools import partial
@@ -24,26 +25,39 @@ from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 # prompt-toolkit 是声明依赖（requirements.txt / pyproject.toml）。
 # 缺失时的降级发生在 cli.app：它延迟导入本模块并捕获 ImportError，退回裸 input()。
-from prompt_toolkit.application import Application
-from prompt_toolkit.application.current import get_app
-from prompt_toolkit.buffer import Buffer
-from prompt_toolkit.completion import Completer, Completion
-from prompt_toolkit.filters import Condition, has_completions
-from prompt_toolkit.history import InMemoryHistory
-from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
-from prompt_toolkit.key_binding.defaults import load_key_bindings
-from prompt_toolkit.layout import Float, FloatContainer, HSplit, Layout, VSplit, Window
-from prompt_toolkit.layout.containers import ConditionalContainer, DynamicContainer
-from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
-from prompt_toolkit.layout.menus import CompletionsMenu
-from prompt_toolkit.layout.processors import AfterInput, ConditionalProcessor
-from prompt_toolkit.shortcuts import CompleteStyle, PromptSession
-from prompt_toolkit.styles import Style as PromptToolkitStyle
+# ``pyright: ignore[reportMissingImports]``：本机 pyright runner 解析不到已安装的
+# prompt_toolkit（与 agent/llm.py 对 openai 的写法一致），不影响运行时导入。
+from prompt_toolkit.application import Application  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.application.current import get_app  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.buffer import Buffer  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.completion import Completer, Completion  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.filters import Condition, has_completions  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.history import InMemoryHistory  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.key_binding.defaults import load_key_bindings  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.layout import Float, FloatContainer, HSplit, Layout, VSplit, Window  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.layout.containers import ConditionalContainer, DynamicContainer  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.layout.dimension import Dimension as D  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.layout.menus import CompletionsMenu  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.layout.processors import AfterInput, ConditionalProcessor  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.shortcuts import CompleteStyle, PromptSession  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.styles import Style as PromptToolkitStyle  # pyright: ignore[reportMissingImports]
+
+from .fragments import ansi_lines_to_fragments
+from .l2layout import (
+    LayoutPlan,
+    ScreenContent,
+    StaticScreenContent,
+    clip_lines,
+    plan_layout,
+)
 
 __all__ = [
     "CommandEntry",
     "CommandRegistry",
     "CommandCompleter",
+    "ScreenHandle",
     "build_app_key_bindings",
     "build_key_bindings",
     "build_prompt_application",
@@ -521,6 +535,308 @@ def _current_buffer_text() -> str:
         return ""
 
 
+# ---------------------------------------------------------------------------
+# L2.1：四段全屏布局（Header / Chat / Footer / Editor）
+# ---------------------------------------------------------------------------
+# 与上面的行内控件共用同一个 Application 构造入口（build_prompt_application）：
+# `full_screen=True` 时把 Layout 换成四段 HSplit，编辑器仍复用 `_rounded_frame`
+# + BufferControl + 补全菜单；非 TTY / 管道 / 一次性模式永远走行内或裸 input()。
+
+
+def _measure_size(size: tuple[int, int] | None) -> tuple[int, int]:
+    """终端尺寸（宽度只在顶层算一次，SPEC 4.2）。
+
+    ``size`` 显式给出时直接用（单测固定尺寸，不读真实终端）；否则读一次
+    ``cli.render.terminal_width()`` / ``terminal_height()``，四段共享结果。
+    """
+    if size is not None:
+        return max(20, int(size[0])), max(4, int(size[1]))
+    from . import render as render_module
+
+    return (
+        max(20, int(render_module.terminal_width())),
+        max(4, int(render_module.terminal_height())),
+    )
+
+
+class ScreenHandle:
+    """全屏 Application 与主循环之间的窄接口（``on_submit`` 回调收到的句柄）。
+
+    主循环只通过这里的三件事驱动屏幕：
+
+    - :attr:`buffer`：输入框 Buffer（清空/读取文本）；
+    - :meth:`invalidate`：主线程重绘（工作线程必须先 ``call_soon_threadsafe``）；
+    - :meth:`exit`：请求退出 Application（``/exit``、Ctrl+D 语义）。
+    布局尺寸/分段可通过 :attr:`plan` / :meth:`size` 查到（测试与证据用）。
+    """
+
+    def __init__(self) -> None:
+        self._app: Any = None
+        self._buffer: Buffer | None = None
+        self._layout: _FullScreenLayout | None = None
+
+    # -- 绑定（build_prompt_application 内部一次）--------------------------
+    def bind(self, app: Any, buffer: Buffer, layout: _FullScreenLayout) -> None:
+        """绑定 Application / Buffer / 布局对象（内部接口）。"""
+        self._app = app
+        self._buffer = buffer
+        self._layout = layout
+
+    @property
+    def buffer(self) -> Buffer | None:
+        """输入框 Buffer（未绑定时 ``None``）。"""
+        return self._buffer
+
+    @property
+    def plan(self) -> LayoutPlan:
+        """当前布局分段（未绑定时按 80x24 估算，便于离线断言）。"""
+        return self._layout.plan if self._layout is not None else plan_layout(80, 24)
+
+    def size(self) -> tuple[int, int]:
+        """当前屏幕尺寸 ``(列, 行)``。"""
+        if self._layout is None:
+            return (80, 24)
+        return (self._layout.width, self._layout.height)
+
+    def invalidate(self) -> None:
+        """请求重绘（只能在主线程调用；工作线程用 ``call_soon_threadsafe``）。"""
+        app = self._app
+        if app is not None:
+            app.invalidate()
+
+    def exit(self, result: Any = None) -> None:
+        """请求退出 Application（等价 Ctrl+D / ``/exit``）。"""
+        app = self._app
+        if app is not None:
+            app.exit(result=result)
+
+
+class _FullScreenLayout:
+    """四段布局的几何与内容装配（宽度只算一次，四段共享）。
+
+    - :attr:`plan` 是唯一的行数来源（见 :func:`cli.l2layout.plan_layout`）；
+    - Header / Footer 按固定行数裁剪/补空，超出部分不挤占 Chat；
+    - Chat 行数扣除补全菜单占用的行数（菜单用 Float 画在 Footer 上方的空位）。
+    """
+
+    def __init__(
+        self,
+        screen: ScreenContent,
+        size: tuple[int, int] | None = None,
+    ) -> None:
+        self.screen = screen
+        self._fixed_size = size
+        width, height = _measure_size(size)
+        self.width = width
+        self.height = height
+        self.plan = plan_layout(width, height)
+
+    @property
+    def fixed_size(self) -> tuple[int, int] | None:
+        """显式固定的尺寸（单测）；``None`` 表示跟随真实终端。"""
+        return self._fixed_size
+
+    def resize(
+        self,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> LayoutPlan:
+        """重算尺寸与分段（``on_resize`` 调用）。
+
+        不传参数时重新测量终端（显式 ``size`` 时沿用该尺寸）；传参时用给定尺寸
+        （单测直接验证降级分支）。
+        """
+        if width is None or height is None:
+            new_width, new_height = _measure_size(self._fixed_size)
+            width = new_width if width is None else width
+            height = new_height if height is None else height
+        self.width = max(20, int(width))
+        self.height = max(4, int(height))
+        self.plan = plan_layout(self.width, self.height)
+        return self.plan
+
+    def header_lines(self) -> list[str]:
+        """Header 精确行数（不足补空行，超出裁掉尾部）。"""
+        return clip_lines(
+            self.screen.header(self.width).splitlines(),
+            self.plan.header_height,
+        )
+
+    def footer_lines(self) -> list[str]:
+        """Footer 精确行数（不足补空行，超出裁掉尾部）。"""
+        return clip_lines(
+            self.screen.footer(self.width).splitlines(),
+            self.plan.footer_height,
+        )
+
+    def chat_lines(self) -> list[str]:
+        """Chat 全部文本行（滚动到底由 ``get_vertical_scroll`` 负责）。"""
+        return list(self.screen.chat_lines(self.width))
+
+    def chat_visible_rows(self) -> int:
+        """Chat 可见行数（扣掉补全菜单占用的行数，至少 1 行）。"""
+        return max(1, self.plan.chat_height - _menu_rows())
+
+
+def _chat_scroll(window: Any, layout: _FullScreenLayout) -> int:
+    """Chat 纵向滚动位置：始终贴底（追加消息后滚到底，SPEC 5.2）。
+
+    行数由我们自己的内容层算（``wrap_lines=False``，渲染前置已按宽度折行），
+    因此不依赖 prompt_toolkit 的二次换行估算；可见高度优先取上一帧的
+    ``render_info.window_height``，首帧回退布局计划值。
+    """
+    total = len(layout.chat_lines())
+    info = getattr(window, "render_info", None)
+    visible = getattr(info, "window_height", None)
+    if not isinstance(visible, int) or visible <= 0:
+        visible = layout.chat_visible_rows()
+    return max(0, total - visible)
+
+
+def _accept_screen(
+    buffer: Buffer,
+    handle: ScreenHandle,
+    on_submit: Any,
+) -> bool:
+    """全屏模式的 Enter 提交：交给 ``on_submit`` 且不退出 Application。
+
+    没有 ``on_submit``（纯读取场景）时保持行内控件的语义：提交即退出并
+    把文本作为 ``Application.run()`` 的返回值。
+    """
+    text = buffer.document.text
+    try:
+        buffer.append_to_history()
+    except Exception:  # noqa: BLE001 - 历史写入失败不影响提交
+        pass
+    buffer.reset()
+    if on_submit is None:
+        handle.exit(result=text)
+        return True
+    try:
+        on_submit(text, handle)
+    except (EOFError, KeyboardInterrupt):
+        raise
+    except Exception:  # noqa: BLE001 - 单次提交失败不拆掉整个界面
+        logging.getLogger(__name__).exception("全屏输入提交处理失败")
+    return True
+
+
+def _build_full_screen_application(
+    *,
+    registry: CommandRegistry | None,
+    history: Any,
+    placeholder: str,
+    prompt: str,
+    input: Any,
+    output: Any,
+    screen: ScreenContent,
+    on_submit: Any,
+    size: tuple[int, int] | None,
+) -> Application[str]:
+    """构建四段全屏 Application（Header / Chat / Footer / Editor）。
+
+    - 宽度只在 :class:`_FullScreenLayout` 构造时算一次（SPEC 4.2），
+      Header / Chat / Footer 都吃同一个 ``plan.width``；
+    - Header / Footer 复用 ``cli.render`` 的字符串渲染器，经
+      :mod:`cli.fragments` 转成 prompt_toolkit 片段（R2 片段契约）；
+    - Chat 是只读 ``FormattedTextControl``（不冒充编辑器，禁 7.1 第 1 条）；
+    - Editor 仍是 ``BufferControl`` + 圆角框，补全菜单以 Float 画在 Footer 上方；
+    - ``before_render`` 对比输出尺寸、变化时重算分段（等效 on_resize + invalidate）；
+    - ``mouse_support=True`` 与 ``full_screen=True`` 按 SPEC 3.3 骨架设置。
+    """
+    layout = _FullScreenLayout(screen, size)
+    handle = ScreenHandle()
+
+    buffer = Buffer(
+        completer=CommandCompleter(registry),
+        complete_while_typing=True,
+        history=history if history is not None else InMemoryHistory(),
+        multiline=False,
+        accept_handler=lambda current: _accept_screen(current, handle, on_submit),
+    )
+    input_control = BufferControl(
+        buffer=buffer,
+        input_processors=[_placeholder_processor(buffer, placeholder)],
+    )
+    input_window = Window(
+        input_control,
+        height=1,
+        wrap_lines=False,
+        get_line_prefix=lambda line_number, wrap_count: [
+            ("class:editor.prompt", prompt)
+        ],
+    )
+    framed_editor = _rounded_frame(input_window)
+    # 高度正常时圆角框（3 行），降级时裸一行输入（R7 的代码分支，不是文档描述）。
+    editor = DynamicContainer(
+        lambda: framed_editor if layout.plan.editor_frame else input_window
+    )
+
+    header_window = Window(
+        FormattedTextControl(lambda: ansi_lines_to_fragments(layout.header_lines())),
+        height=lambda: D.exact(layout.plan.header_height),
+        wrap_lines=False,
+        dont_extend_height=True,
+        style="class:l2.header",
+    )
+    chat_window = Window(
+        FormattedTextControl(lambda: ansi_lines_to_fragments(layout.chat_lines())),
+        height=lambda: D.exact(layout.chat_visible_rows()),
+        wrap_lines=False,
+        dont_extend_height=True,
+        style="class:l2.chat",
+        get_vertical_scroll=lambda window: _chat_scroll(window, layout),
+    )
+    footer_window = Window(
+        FormattedTextControl(lambda: ansi_lines_to_fragments(layout.footer_lines())),
+        height=lambda: D.exact(layout.plan.footer_height),
+        wrap_lines=False,
+        dont_extend_height=True,
+        style="class:l2.footer",
+    )
+
+    menu = CompletionsMenu(max_height=_MENU_MAX_ROWS, scroll_offset=1)
+    # 菜单占 Footer 上方的一行段：Chat 让出同样的行数（chat_visible_rows），
+    # 所以菜单不会压住对话，也不会摇动 Header / Footer / Editor。
+    container = HSplit(
+        [header_window, chat_window, menu, footer_window, editor],
+        padding=0,
+    )
+
+    def _before_render(app: Any) -> None:
+        """绘制前检查终端尺寸：变化时重算宽度与分段（SPEC 4.2 / R7）。
+
+        prompt_toolkit 3.0.53 的 ``Application`` 没有 ``on_resize`` 参数，
+        尺寸变化由它自己失效重绘；我们在每次绘制前对比输出尺寸，变化则重算
+        ``LayoutPlan``（四段高度都是 callable，本帧就生效），等效于 on_resize。
+        显式传入 ``size`` 时（单测）不跟随真实终端。
+        """
+        if layout.fixed_size is not None:
+            return
+        try:
+            size = app.output.get_size()
+        except Exception:  # noqa: BLE001 - 取不到尺寸时保持当前分段
+            return
+        columns, rows = int(size.columns), int(size.rows)
+        if (columns, rows) != (layout.width, layout.height):
+            layout.resize(width=columns, height=rows)
+
+    app = Application(
+        layout=Layout(container, focused_element=input_window),
+        key_bindings=merge_key_bindings([load_key_bindings(), build_app_key_bindings()]),
+        style=_app_style(),
+        full_screen=True,
+        mouse_support=True,
+        before_render=_before_render,
+        # Windows 无 SIGWINCH：靠轮询拿尺寸，保证缩放后四段不裂。
+        terminal_size_polling_interval=0.5,
+        input=input,
+        output=output,
+    )
+    handle.bind(app, buffer, layout)
+    return app
+
+
 def build_prompt_application(
     registry: CommandRegistry | None = None,
     *,
@@ -530,31 +846,63 @@ def build_prompt_application(
     prompt: str = _EDITOR_PROMPT,
     input: Any = None,
     output: Any = None,
+    full_screen: bool = False,
+    screen: ScreenContent | None = None,
+    on_submit: Any = None,
+    size: tuple[int, int] | None = None,
 ) -> Application[str]:
-    """构建 REPL 输入控件（v3 8.1）：圆角输入框 + 贴边补全菜单 + 底部工具栏。
+    """构建 REPL 输入控件（v3 8.1）；``full_screen=True`` 时是四段全屏布局。
 
-    结构::
+    行内模式（默认，结构如下）::
 
         ╭─ ──────────────────────╮
         │ > 输入内容              │
         ╰─────────────────────────╯
         / 斜杠命令 · ↑↓ 选择 · Tab/Enter 确认 · Esc 关闭 · Ctrl+D 退出
 
+    全屏模式（L2.1，结构如下）::
+
+        Header  固定 12 行（render_header 字符串 → PT 片段）
+        Chat    剩余行数（只读 FormattedTextControl，追加后滚到底）
+        Footer  固定 3 行（render_footer_bar 字符串 → PT 片段）
+        Editor  固定底部（圆角框 + BufferControl + 补全菜单浮层）
+
     - 输入行就是 ``Frame`` 里的 ``BufferControl``（不是预打印的静态框）；
-    - 补全菜单通过 ``FloatContainer`` 挂在输入框正下方（不再飘到屏幕底部），
-      菜单打开时在布局里预留同等行数，底部工具栏不会被遮住；
+    - 补全菜单通过 ``FloatContainer`` 挂载，行内模式挂输入框正下方，
+      全屏模式挂在 Footer 上方的预留行（不遮住工具栏/Footer）；
     - 保留历史（↑/↓）、Ctrl+D（退出）/ Ctrl+C（中断）、斜杠补全与候选过滤；
-    - Enter 提交；补全菜单打开时 Enter/Tab 先选中当前项，Esc 关闭菜单。
+    - Enter 提交；补全菜单打开时 Enter/Tab 先选中当前项，Esc 关闭菜单；
+    - 全屏模式下 Enter 交给 ``on_submit(text, handle)``，不退出 Application，
+      由主循环追加消息后重绘（L2.2/L2.3）；无 ``on_submit`` 时保持行内语义
+      （提交即退出并返回文本）。
 
     参数：
         registry 为命令候选表（默认取 :func:`default_registry`）；
         history 为历史对象（默认进程内 ``InMemoryHistory``）；
-        toolbar 为底部工具栏开关（默认取 :func:`toolbar_enabled`）；
+        toolbar 为底部工具栏开关（默认取 :func:`toolbar_enabled`；全屏模式由
+            Footer 承担状态区，不再画工具栏行，参数保留兼容）；
         placeholder 为空输入时显示的提示文字；
         prompt 为输入框内的提示符（默认 ``"> "``）；
-        input / output 为可选的 prompt_toolkit 输入输出（单测用管道输入）。
-    返回：``prompt_toolkit.application.Application`` 实例（``run()`` 返回输入文本）。
+        input / output 为可选的 prompt_toolkit 输入输出（单测用管道输入）；
+        full_screen 为 True 时构建四段全屏布局（SPEC-L2-v1.3 3.2）；
+        screen 为四段内容来源（缺省用空白的 :class:`StaticScreenContent`）；
+        on_submit 为全屏模式的提交回调 ``(text, handle) -> None``；
+        size 为固定屏幕尺寸 ``(列, 行)``（单测用；缺省读一次终端尺寸）。
+    返回：``prompt_toolkit.application.Application`` 实例。
     """
+    if full_screen:
+        return _build_full_screen_application(
+            registry=registry,
+            history=history,
+            placeholder=placeholder,
+            prompt=prompt,
+            input=input,
+            output=output,
+            screen=screen or StaticScreenContent(),
+            on_submit=on_submit,
+            size=size,
+        )
+
     if toolbar is None:
         toolbar = toolbar_enabled()
 

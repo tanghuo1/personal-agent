@@ -14,6 +14,7 @@ import os
 import re
 import socket
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -424,14 +425,20 @@ def _hero(style: Style, session: Session, pending: int) -> str:
     return render_hero(
         tagline=SPLASH_TAGLINE,
         model_line=_model_line(),
-        cwd=Path.cwd(),
+        cwd=_workspace_root(),
         welcome_commands=command_module.COMMAND_HELP,
         session_line=_session_line(session, pending),
         style=style,
     )
 
 
-def _header_block(style: Style, session: Session, pending: int) -> str:
+def _header_block(
+    style: Style,
+    session: Session,
+    pending: int,
+    *,
+    width: int | None = None,
+) -> str:
     """首屏 Header（规格 UI-replica-v3 4 / 12）。
 
     优先调用渲染层的 ``render_header(version, name=..., tagline=..., model_line=...,
@@ -453,8 +460,9 @@ def _header_block(style: Style, session: Session, pending: int) -> str:
             name=ASSISTANT_NAME,
             tagline=SPLASH_TAGLINE,
             model_line=_model_line(),
-            cwd=Path.cwd(),
+            cwd=_workspace_root(),
             welcome_commands=list(command_module.COMMAND_HELP),
+            width=width,
             style=style,
         )
     return _hero(style, session, pending)
@@ -630,10 +638,25 @@ def _skill_warnings() -> list[dict[str, Any]]:
     return [_warning_entry(text) for text in (*skill_warnings, *prompt_warnings)]
 
 
-def _git_branch() -> str:
-    """当前工作目录的 git 分支名；探测不到时返回空串（不报错）。"""
+def _workspace_root() -> Path:
+    """显示/探测用的工作区根（REVIEW R6）。
+
+    ``agent.config.workspace_root()`` 开发态固定为仓库根、打包态按
+    ``AGENT_WORKSPACE`` → 当前目录 → 安装目录兜底；禁止再用 ``Path.cwd()``
+    作为显示目录（从 ``.venv/Scripts`` 启动时会把 Scripts 画进 Header/Footer）。
+    任何异常都回退 ``Path.cwd()``，保证界面不断。
+    """
     try:
-        return render_module.detect_git_branch(Path.cwd()) or ""
+        root = config.workspace_root()
+        return root if isinstance(root, Path) else Path(root)
+    except Exception:  # noqa: BLE001 - 配置不可用时只影响显示目录
+        return Path.cwd()
+
+
+def _git_branch() -> str:
+    """工作区根的 git 分支名；探测不到时返回空串（不报错）。"""
+    try:
+        return render_module.detect_git_branch(_workspace_root()) or ""
     except Exception:  # noqa: BLE001 - git 不可用时按无分支处理
         return ""
 
@@ -649,6 +672,7 @@ def _footer_kwargs(
     output_tokens: int | None,
     branch: str,
     with_context: bool,
+    width: int | None = None,
 ) -> dict[str, Any]:
     """footer 入参（状态行必填，环境行可选）。
 
@@ -659,7 +683,7 @@ def _footer_kwargs(
     todo_count = max(0, int(pending))
     return {
         "model": _current_model(),
-        "cwd": Path.cwd() if with_context else "",
+        "cwd": _workspace_root() if with_context else "",
         "pending_todos": todo_count,
         "pending": todo_count,
         "todo_count": todo_count,
@@ -688,6 +712,7 @@ def _footer_kwargs(
         "cost": None,
         "model_line": _model_line() if with_context else "",
         "env_line": _env_line() if with_context else "",
+        "width": width,
     }
 
 
@@ -702,11 +727,13 @@ def _footer_bar(
     output_tokens: int | None = None,
     branch: str | None = None,
     with_context: bool = True,
+    width: int | None = None,
 ) -> str:
     """底部状态栏（规格 7.1 / 7.3）。
 
     ``with_context=True``  → 整块 footer（状态行 + cwd 行 + 模型行 + 环境行）；
     ``with_context=False`` → 只保留状态行（环境未变化时不重复整块）。
+    ``width`` 为显式宽度（全屏布局四段共享同一宽度，禁止渲染层再自算）。
     """
     kwargs = _footer_kwargs(
         style=style,
@@ -718,6 +745,7 @@ def _footer_bar(
         output_tokens=output_tokens,
         branch=branch if branch is not None else _git_branch(),
         with_context=with_context,
+        width=width,
     )
     return _call_render(render_module.render_footer_bar, **kwargs)
 
@@ -743,7 +771,7 @@ def _footer_signature(**kwargs: Any) -> tuple[Any, ...]:
 def _footer_env_signature(branch: str) -> tuple[Any, ...]:
     """当前 footer 的环境签名（与 :func:`_footer_signature` 同口径）。"""
     return _footer_signature(
-        cwd=str(Path.cwd()),
+        cwd=str(_workspace_root()),
         model_line=_model_line(),
         env_line=_env_line(),
         branch=branch,
@@ -902,14 +930,21 @@ def _tool_observer(style: Style) -> Any:
     return observer
 
 
-def _run_round(text: str, session: Session, style: Style) -> str:
+def _run_round(
+    text: str,
+    session: Session,
+    style: Style,
+    *,
+    observer: Any = None,
+) -> str:
     """调用内核处理一轮输入，返回回复文本。
 
-    工具调用过程通过内核的观察者回调实时展示。
+    工具调用过程通过内核的观察者回调实时展示；``observer`` 缺省用打印版
+    （L1 滚动区），全屏界面传自己的观察者把工具事件写进消息模型。
     """
     from agent.graph import set_tool_observer
 
-    previous = set_tool_observer(_tool_observer(style))
+    previous = set_tool_observer(observer if observer is not None else _tool_observer(style))
     try:
         override = session.history_override()
         # 只有 /clear 过才需要覆盖会话上下文；正常情况下按内核默认读取历史。
@@ -973,14 +1008,463 @@ def _run_once(text: str, style: Style) -> int:
     return 1 if _is_failure_reply(reply) else 0
 
 
+# ---------------------------------------------------------------------------
+# L2.2：全屏 REPL 驱动（四段布局 + 消息模型，暂不流式）
+# ---------------------------------------------------------------------------
+def _current_event_loop() -> Any:
+    """当前 prompt_toolkit Application 的 asyncio 事件循环；不在应用内时返回 ``None``。
+
+    工作线程靠它把 ``invalidate`` 排回主线程（``call_soon_threadsafe``）。
+    """
+    try:
+        from prompt_toolkit.application import (  # pyright: ignore[reportMissingImports]
+            get_app,
+        )
+
+        app = get_app()
+        return getattr(app, "loop", None)
+    except Exception:  # noqa: BLE001 - 不在 Application 内 / PT 未安装
+        return None
+
+
+class _ScreenRepl:
+    """全屏 REPL 的驱动与状态（L2.2 同步执行；L2.3 再挪到工作线程）。
+
+    职责：
+    - 持有消息模型（:class:`cli.messages.Transcript`）与 Footer 状态快照；
+    - 作为 Chat/Header/Footer 三类内容的唯一数据源（渲染只读快照）；
+    - 处理一次提交（``on_submit``）：追加用户消息 → 跑一轮 → 追加工具/助手消息。
+
+    线程模型（L2.2）：整个提交在主线程（Application 的 accept 回调）里同步跑完；
+    L2.3 把这一轮挪到工作线程，让工作线程只改本对象的锁保护状态。
+    """
+
+    def __init__(
+        self,
+        style: Style,
+        session: Session,
+        ctx: Any,
+        transcript: Any = None,
+        *,
+        threaded: bool = False,
+    ) -> None:
+        from .messages import Transcript, welcome_messages
+
+        self.style = style
+        self.session = session
+        self.ctx = ctx
+        self.transcript = (
+            transcript if transcript is not None else Transcript(welcome_messages())
+        )
+        # Footer 快照（每轮更新；渲染每帧读，不在这里做 IO）。
+        # 工作线程写这几个字段，主线程渲染读，所以统一过 _state_lock。
+        self._state_lock = threading.RLock()
+        self._state: dict[str, Any] = {
+            "pending": 0,
+            "state": None,
+            "elapsed_s": None,
+            "input_tokens": None,
+            "output_tokens": None,
+            "session_total": None,
+        }
+        self._state["pending"] = _pending_todo_count()
+        # 工作线程模型（L2.3）：threaded=True 时一轮对话在后台线程跑；
+        # 主线程只负责读快照与重绘（刷新走 call_soon_threadsafe）。
+        self.threaded = bool(threaded)
+        self._turn_lock = threading.Lock()
+        self._threads: list[threading.Thread] = []
+        self._handle: Any = None
+        self._main_thread: threading.Thread | None = None
+        self._loop: Any = None
+        self._pending_tool: str | None = None
+
+    # -- 状态快照（锁保护，工作线程写、主线程读）----------------------------
+    @property
+    def pending(self) -> int:
+        """Footer 待办数（快照）。"""
+        with self._state_lock:
+            return int(self._state["pending"] or 0)
+
+    @pending.setter
+    def pending(self, value: int) -> None:
+        with self._state_lock:
+            self._state["pending"] = int(value or 0)
+
+    @property
+    def state(self) -> str | None:
+        """Footer 状态行（idle 为 ``None``）。"""
+        with self._state_lock:
+            return self._state["state"]
+
+    @state.setter
+    def state(self, value: str | None) -> None:
+        with self._state_lock:
+            self._state["state"] = value
+
+    @property
+    def elapsed_s(self) -> float | None:
+        """上轮耗时（秒）。"""
+        with self._state_lock:
+            return self._state["elapsed_s"]
+
+    @elapsed_s.setter
+    def elapsed_s(self, value: float | None) -> None:
+        with self._state_lock:
+            self._state["elapsed_s"] = value
+
+    @property
+    def input_tokens(self) -> int | None:
+        """上轮输入 token。"""
+        with self._state_lock:
+            return self._state["input_tokens"]
+
+    @input_tokens.setter
+    def input_tokens(self, value: int | None) -> None:
+        with self._state_lock:
+            self._state["input_tokens"] = value
+
+    @property
+    def output_tokens(self) -> int | None:
+        """上轮输出 token。"""
+        with self._state_lock:
+            return self._state["output_tokens"]
+
+    @output_tokens.setter
+    def output_tokens(self, value: int | None) -> None:
+        with self._state_lock:
+            self._state["output_tokens"] = value
+
+    @property
+    def session_total(self) -> int | None:
+        """进程内累计 token。"""
+        with self._state_lock:
+            return self._state["session_total"]
+
+    @session_total.setter
+    def session_total(self, value: int | None) -> None:
+        with self._state_lock:
+            self._state["session_total"] = value
+
+    def footer_state(self) -> dict[str, Any]:
+        """Footer 渲染用的一致性快照（一次锁内取完，不与写入交错）。"""
+        with self._state_lock:
+            return dict(self._state)
+
+    # -- 内容来源（每帧调用，只读快照）-------------------------------------
+    def header(self, width: int) -> str:
+        """Header 文本（宽度由布局层统一给出）。"""
+        return _header_block(self.style, self.session, self.pending, width=width)
+
+    def footer(self, width: int) -> str:
+        """Footer 文本（状态行 + cwd/模型/环境行，L2.5 再迁真实数据）。"""
+        snapshot = self.footer_state()
+        return _footer_bar(
+            self.style,
+            pending=snapshot["pending"],
+            state=snapshot["state"],
+            elapsed_s=snapshot["elapsed_s"],
+            used_tokens=snapshot["session_total"],
+            input_tokens=snapshot["input_tokens"],
+            output_tokens=snapshot["output_tokens"],
+            branch=_git_branch(),
+            with_context=True,
+            width=width,
+        )
+
+    # -- 重绘 -------------------------------------------------------------
+    @property
+    def handle(self) -> Any:
+        """绑定的 Application 句柄（主线程用）。"""
+        return self._handle
+
+    def attach(self, handle: Any, loop: Any = None) -> None:
+        """绑定 Application 句柄与事件循环（在 Application 内调时抓 loop）。"""
+        self._handle = handle
+        self._main_thread = threading.current_thread()
+        if loop is not None:
+            self._loop = loop
+
+    def refresh(self) -> None:
+        """请求重绘。
+
+        主线程直接 ``invalidate``；工作线程必须走
+        ``loop.call_soon_threadsafe(invalidate)``（SPEC 3.5 / REVIEW 7.5：
+        工作线程不得直接改 PT 控件或直接调 ``app.invalidate()``）。
+        """
+        handle = self._handle
+        if handle is None:
+            return
+        main = self._main_thread
+        loop = self._loop
+        if (
+            loop is not None
+            and main is not None
+            and threading.current_thread() is not main
+        ):
+            try:
+                loop.call_soon_threadsafe(handle.invalidate)
+                return
+            except RuntimeError:  # 事件循环已关闭：退化为直接重绘（收尾阶段）
+                logger.debug("事件循环已关闭，直接重绘一次")
+        handle.invalidate()
+
+    # -- 提交处理 ---------------------------------------------------------
+    def on_submit(self, text: str, handle: Any = None) -> None:
+        """Application 的 Enter 回调：一条输入 → 命令或一轮对话。"""
+        if handle is not None:
+            self.attach(handle, _current_event_loop())
+        body = (text or "").strip()
+        if not body:
+            self.refresh()
+            return
+        if body.lower() in EXIT_COMMANDS:
+            self.exit()
+            return
+        parsed = command_module.parse_command(body)
+        if parsed is not None:
+            name, args = parsed
+            self.run_command(name, args)
+            return
+        if self.threaded:
+            self.start_turn(body)
+        else:
+            self.run_turn(body)
+
+    def exit(self) -> None:
+        """退出 Application（``/exit``、Ctrl+D 语义）。"""
+        handle = self._handle
+        if handle is not None:
+            handle.exit()
+
+    # -- 线程入口（L2.3）--------------------------------------------------
+    def start_turn(self, text: str) -> threading.Thread:
+        """把一轮对话交给工作线程（不阻塞输入；并发请求串行化在 _turn_lock）。"""
+        thread = threading.Thread(
+            target=self.run_turn,
+            args=(text,),
+            name="l2-turn",
+            daemon=True,
+        )
+        self._threads.append(thread)
+        thread.start()
+        return thread
+
+    def wait_for_turns(self, timeout: float | None = 30.0) -> None:
+        """等所有工作线程结束（测试与退出前收尾）。"""
+        for thread in list(self._threads):
+            thread.join(timeout)
+        self._threads = [thread for thread in self._threads if thread.is_alive()]
+
+    def run_command(self, name: str, args: Any) -> Any:
+        """执行斜杠命令：输出进 Chat，``/clear`` 重置消息与指标。"""
+        from .messages import Message, welcome_messages
+
+        outcome = command_module.dispatch(name, args, self.ctx)
+        if outcome.session_cleared:
+            self.transcript.clear()
+            self.transcript.extend(welcome_messages())
+            self.input_tokens = None
+            self.output_tokens = None
+            self.session_total = None
+            self.state = None
+            self.elapsed_s = None
+            _reset_metrics()
+        output = getattr(outcome, "output", "") or ""
+        if output:
+            self.transcript.append(Message(role="system", text=str(output)))
+        self.pending = _pending_todo_count()
+        self.refresh()
+        if outcome.exit_requested:
+            self.exit()
+        return outcome
+
+    def run_turn(self, text: str) -> str | None:
+        """跑一轮对话（暂不流式）：用户消息 → 工具消息 → 助手消息。
+
+        并发保护：整轮串行在 ``_turn_lock`` 内 —— 内核的工具观察者是进程级全局
+        （``agent.graph.set_tool_observer``），同时跑两轮会互相覆盖；串行也是
+        UI 上“先来先答”的语义。锁在外层，保证消息顺序稳定。
+        """
+        with self._turn_lock:
+            return self._run_turn_locked(text)
+
+    def _run_turn_locked(self, text: str) -> str | None:
+        """已拿锁的一轮实现（工作线程执行）。"""
+        from .messages import Message
+
+        model = _current_model()
+        self.transcript.append(
+            Message(role="user", text=text, copy_text=text, model=model)
+        )
+        self.state = "⠋ working"
+        self.elapsed_s = None
+        self.refresh()
+
+        before = _usage_snapshot()
+        started = time.monotonic()
+        try:
+            reply = _run_round(
+                text, self.session, self.style, observer=self._tool_observer()
+            )
+        except ImportError as exc:
+            logger.error("内核加载失败（缺少依赖）：%s", exc, exc_info=True)
+            self._fail("内核加载失败：缺少依赖，请先执行 pip install -r requirements.txt。")
+            return None
+        except Exception as exc:  # noqa: BLE001 - 单轮异常不拆掉界面
+            logger.error("单轮处理异常：%s", exc, exc_info=True)
+            self._fail("这一轮处理失败，已跳过，可以继续输入。")
+            return None
+
+        elapsed = max(0.0, time.monotonic() - started)
+        after = _usage_snapshot()
+        self.input_tokens, self.output_tokens = _usage_pair(before, after)
+        self.session_total = _session_total(after)
+        self.elapsed_s = elapsed
+        failed = _is_failure_reply(reply)
+        self.state = "✗ error" if failed else "✓ done"
+        metrics = _last_metrics()
+        usage = {
+            "input": self.input_tokens,
+            "output": self.output_tokens,
+            "duration_s": elapsed,
+        }
+        if isinstance(metrics.get("tps"), (int, float)):
+            usage["tps"] = metrics.get("tps")
+        if isinstance(metrics.get("ttft_s"), (int, float)):
+            usage["ttft_s"] = metrics.get("ttft_s")
+        provider, _, model_name = str(model or "").partition("/")
+        self.transcript.append(
+            Message(
+                role="assistant",
+                text=reply,
+                copy_text=reply,
+                state="error" if failed else "done",
+                usage=usage,
+                model=model_name or model,
+                provider=provider if model_name else "",
+                finish_reason="stop",
+            )
+        )
+        self.pending = _pending_todo_count()
+        self.refresh()
+        return reply
+
+    # -- 内部 -------------------------------------------------------------
+    def _fail(self, message: str) -> None:
+        """把失败信息作为错误态助手消息呈现（不抛、不退出）。"""
+        from .messages import Message
+
+        self.state = "✗ error"
+        self.transcript.append(
+            Message(role="assistant", text=message, state="error", error=message)
+        )
+        self.refresh()
+
+    def _tool_observer(self) -> Any:
+        """工具事件 → 追加/更新工具消息（单行摘要，不打断消息层级）。"""
+        from .messages import Message
+
+        def observer(event: str, payload: dict[str, Any]) -> None:
+            name = str(payload.get("name") or "")
+            if event == "tool_start":
+                message = Message(
+                    role="tool",
+                    tool_name=name,
+                    state="pending",
+                    tool_calls=[
+                        {
+                            "name": name,
+                            "state": "pending",
+                            "params": payload.get("params"),
+                        }
+                    ],
+                )
+                self.transcript.append(message)
+                self._pending_tool = message.id
+                self.refresh()
+                return
+            if event != "tool_end":
+                return
+            result = payload.get("result")
+            state = "done"
+            if isinstance(result, dict) and not result.get("ok", True):
+                state = "error"
+            call = {"name": name, "state": state, "result": result}
+            pending = self._pending_tool
+            self._pending_tool = None
+            if pending is not None and self.transcript.update(
+                pending, state=state, tool_calls=[call]
+            ) is not None:
+                self.refresh()
+                return
+            self.transcript.append(
+                Message(role="tool", tool_name=name, state=state, tool_calls=[call])
+            )
+            self.refresh()
+
+        return observer
+
+
+def _run_repl_screen(style: Style, session: Session, ctx: Any) -> int | None:
+    """全屏 REPL（L2.1/L2.2/L2.3）：四段布局 + 消息模型 + 常驻 Application。
+
+    返回退出码；构建失败（含 prompt_toolkit 缺失）返回 ``None``，由 ``_run_repl``
+    退回 L1 行内/打印路径（任何初始化问题都不应该把用户挡在外面）。
+    """
+    driver = _ScreenRepl(style, session, ctx, threaded=True)
+    online = _online_state()
+    notice = _startup_notice(online)
+    if notice:
+        from .messages import Message
+
+        level = "warning" if online is False else "info"
+        driver.transcript.append(Message(role="system", text=f"{level}: {notice}"))
+    try:
+        from .completion import build_prompt_application
+        from .messages import MessageScreen
+
+        screen = MessageScreen(
+            driver.transcript,
+            style,
+            header=driver.header,
+            footer=driver.footer,
+        )
+        app = build_prompt_application(
+            full_screen=True,
+            screen=screen,
+            on_submit=driver.on_submit,
+            placeholder=EDITOR_PLACEHOLDER,
+        )
+    except Exception as exc:  # noqa: BLE001 - 全屏不可用时回退旧路径（含 PT 缺失）
+        logger.warning("全屏界面初始化失败，已退回行内输入：%s", exc)
+        return None
+    try:
+        app.run()
+    except (EOFError, KeyboardInterrupt):  # Ctrl+D / Ctrl+C：正常退出
+        return 0
+    except Exception as exc:  # noqa: BLE001 - 退出路径异常不抛给用户
+        logger.error("全屏界面异常退出：%s", exc, exc_info=True)
+        return 1
+    finally:
+        # 退出前收尾在跑的工作线程，避免它在控件销毁后再请求重绘。
+        driver.wait_for_turns(5.0)
+    return 0
+
+
 def _run_repl(style: Style) -> int:
-    """交互模式（REPL）：Header → 分区 → 警告树 → 横幅 → 对话区 → 状态栏（规格 4 / 7.9）。"""
+    """交互模式（REPL）：全屏四段布局（TTY）或 L1 打印路径（非 TTY/一次性）。"""
     if not _is_configured():
         print(command_module.first_run_hint() or CONFIG_HELP)
         return 0
 
     session = Session(config.get_settings().history_limit)
     ctx = command_module.CommandContext(session=session, style=style)
+
+    # L2：真正的交互终端才走四段全屏布局；管道/重定向/一次性模式保持 L1 行为。
+    if _interactive_input_enabled():
+        code = _run_repl_screen(style, session, ctx)
+        if code is not None:
+            return code
 
     # 首屏（规格 4）：Header（自带标题位，不再单独画标题行）→ 元信息分区 →
     # 警告树 → 横幅。
