@@ -20,11 +20,20 @@ from dataclasses import dataclass
 from typing import Any
 
 from agent import config
+from agent.logging_setup import get_logger
+
+# v4 P1 #9/#10：技能目录与提示词模板。缺失时命令降级为可读提示，不崩启动。
+try:
+    from agent import skills
+except Exception:  # noqa: BLE001 - 技能模块异常不应影响其它命令
+    skills = None  # type: ignore[assignment]
 
 try:  # provider 由 pi 并行提供；缺失时降级为可读提示，不崩溃。
     from agent import provider
 except Exception:  # noqa: BLE001 - 缺少网关模块属于预期内的降级场景
     provider = None  # type: ignore[assignment]
+
+logger = get_logger("cli.commands")
 
 
 # 命令说明表：/help 直接展示，也用于校验命令名是否合法。
@@ -38,12 +47,18 @@ COMMAND_HELP: list[tuple[str, str]] = [
     ("chat", "会话快照：/chat save <标签> 保存当前会话，/chat list 列出"),
     ("resume", "恢复会话快照：/resume <标签> 写回历史、待办与模型"),
     ("config", "展示网关、模型、日志级别、数据目录等运行配置"),
+    ("skills", "列出可用技能；/skill:<名称> 载入该技能指令（一次性）"),
+    ("prompts", "列出提示词模板（prompts/*.md 映射为 /模板名）"),
     ("clear", "清空当前会话上下文（保留 data/history.json）"),
     ("exit", "退出 CLI"),
 ]
 
 UNKNOWN_COMMAND_MESSAGE = "未识别的命令，输入 /help 查看列表。"
 PROVIDER_UNAVAILABLE_MESSAGE = "模型网关模块暂不可用，无法执行该命令。"
+SKILLS_UNAVAILABLE_MESSAGE = "技能模块暂不可用，无法执行该命令。"
+
+# 技能命令前缀：``/skill:<name>``；模板命令直接用文件名。
+SKILL_COMMAND_PREFIX = "skill:"
 
 # 统计历史条目数量时使用的上限（load_history 按 limit 截断）。
 _HISTORY_COUNT_LIMIT = 1_000_000
@@ -79,7 +94,17 @@ def parse_command(text: str) -> tuple[str, str] | None:
 
     参数：text 为用户输入的原始行。
     返回：``(命令名小写, 参数文本)``；不是斜杠命令时返回 ``None``。
+
+    副作用：每行输入先结算上一轮的一次性技能（``/skill:<名称>`` 注入后清空）。
+    REPL 每读一行都会调用本函数，因此这里就是“上一轮结束”的可靠落点。
     """
+    # 每读一行先结算上一轮的一次性技能（“注入后清空”的落点）。
+    if skills is not None:
+        try:
+            skills.begin_input_line()
+        except Exception as exc:  # noqa: BLE001 - 结算失败不影响命令解析
+            logger.warning("结算一次性技能失败：%s", exc)
+
     stripped = str(text or "").strip()
     if not stripped.startswith("/"):
         return None
@@ -133,6 +158,39 @@ def first_run_hint() -> str | None:
 # ---------------------------------------------------------------------------
 # 各命令处理函数
 # ---------------------------------------------------------------------------
+def sync_completion_entries() -> list[str]:
+    """把技能与模板命令注入补全表（``cli.completion.register_commands``）。
+
+    命令表与补全同源：新增命令都经 ``register_commands`` 写入“默认候选表”，
+    REPL 的下拉因而与 ``/skills``、``/prompts`` 一致。``cli.completion`` 或
+    prompt_toolkit 不可用（非 TTY 环境、依赖缺失）时静默降级，返回空列表，
+    不影响命令本身执行。
+    返回：本次注入的命令名列表（带 ``skill:`` 前缀的也在其中）。
+    """
+    if skills is None:
+        return []
+    try:
+        from .completion import register_commands
+    except Exception as exc:  # noqa: BLE001 - 补全模块/依赖缺失：降级
+        logger.debug("补全模块不可用，跳过命令注入：%s", exc)
+        return []
+
+    entries: list[tuple[str, str, str]] = []
+    try:
+        entries.extend(skills.skill_command_entries())
+        entries.extend(skills.prompt_command_entries())
+    except Exception as exc:  # noqa: BLE001 - 扫描异常不影响已知候选
+        logger.warning("生成技能/模板命令候选项失败：%s", exc)
+    if not entries:
+        return []
+    try:
+        added = register_commands(entries)
+    except Exception as exc:  # noqa: BLE001 - 注册异常不影响命令执行
+        logger.warning("注入技能/模板命令到补全表失败：%s", exc)
+        return []
+    return [entry.name for entry in added]
+
+
 def cmd_help(ctx: CommandContext, args: str = "") -> CommandOutcome:
     """/help：列出全部斜杠命令及说明。"""
     lines = ["可用命令："]
@@ -362,6 +420,72 @@ def cmd_usage(ctx: CommandContext, args: str = "") -> CommandOutcome:
     default_period = getattr(provider, "DEFAULT_USAGE_PERIOD", "30d")
     period = parts[0] if parts else default_period
     return _usage_summary(period)
+
+
+def cmd_skills(ctx: CommandContext, args: str = "") -> CommandOutcome:
+    """/skills：列出可用技能（项目 skills/ 优先，其次用户目录）。"""
+    if skills is None:
+        return CommandOutcome(output=SKILLS_UNAVAILABLE_MESSAGE)
+    try:
+        scan = skills.scan_skills()
+    except Exception as exc:  # noqa: BLE001 - 扫描异常转可读提示
+        return CommandOutcome(output=f"扫描技能失败：{_error_text(exc)}")
+
+    sync_completion_entries()
+
+    if not scan.skills:
+        lines = [
+            "当前没有可用技能。",
+            f"放置方式：{skills.project_skills_dir()}\\<名称>\\SKILL.md"
+            f"（用户目录：{skills.user_skills_dir()}）",
+        ]
+    else:
+        lines = [f"可用技能（{len(scan.skills)} 个）："]
+        width = max(len(skill.name) for skill in scan.skills)
+        for skill in scan.skills:
+            lines.append(
+                f"  {skill.name:<{width}}  [{skill.source_label}]  "
+                f"{skill.description or '（无描述）'}"
+            )
+        lines.append("用 /skill:<名称> 载入该技能完整指令（一次性，本轮生效）。")
+
+    if scan.warnings:
+        lines.append(f"警告（{len(scan.warnings)} 条）：")
+        lines.extend(f"  ! {message}" for message in scan.warnings)
+    return CommandOutcome(output="\n".join(lines))
+
+
+def cmd_prompts(ctx: CommandContext, args: str = "") -> CommandOutcome:
+    """/prompts：列出提示词模板（``prompts/*.md`` → ``/文件名``）。"""
+    if skills is None:
+        return CommandOutcome(output=SKILLS_UNAVAILABLE_MESSAGE)
+    try:
+        scan = skills.scan_prompts()
+    except Exception as exc:  # noqa: BLE001 - 扫描异常转可读提示
+        return CommandOutcome(output=f"扫描提示词模板失败：{_error_text(exc)}")
+
+    sync_completion_entries()
+
+    if not scan.templates:
+        lines = [
+            "当前没有提示词模板。",
+            f"放置方式：{skills.project_prompts_dir()}\\<名称>.md"
+            f"（用户目录：{skills.user_prompts_dir()}）",
+        ]
+    else:
+        lines = [f"提示词模板（{len(scan.templates)} 个）："]
+        width = max(len(template.name) for template in scan.templates)
+        for template in scan.templates:
+            lines.append(
+                f"  /{template.name:<{width}}  [{template.source_label}]  "
+                f"{template.description or '（无描述）'}"
+            )
+        lines.append("用法：/<模板名> <参数>（模板中的 $ARGUMENTS 替换为参数；无占位符时追加到末尾）。")
+
+    if scan.warnings:
+        lines.append(f"警告（{len(scan.warnings)} 条）：")
+        lines.extend(f"  ! {message}" for message in scan.warnings)
+    return CommandOutcome(output="\n".join(lines))
 
 
 def cmd_todos(ctx: CommandContext, args: str = "") -> CommandOutcome:
@@ -681,6 +805,8 @@ _HANDLERS = {
     "config": cmd_config,
     "todos": cmd_todos,
     "memory": cmd_memory,
+    "skills": cmd_skills,
+    "prompts": cmd_prompts,
     "chat": cmd_chat,
     "resume": cmd_resume,
     "clear": cmd_clear,
@@ -688,19 +814,109 @@ _HANDLERS = {
 }
 
 
+# ---------------------------------------------------------------------------
+# 技能 / 提示词模板命令
+# ---------------------------------------------------------------------------
+def _dispatch_skill(name: str, args: str, ctx: CommandContext) -> CommandOutcome:
+    """``/skill:<名称>``：把该技能正文安排到下一轮系统提示（一次性）。"""
+    if skills is None:
+        return CommandOutcome(output=SKILLS_UNAVAILABLE_MESSAGE)
+    skill_name = name[len(SKILL_COMMAND_PREFIX) :].strip()
+    if not skill_name:
+        return CommandOutcome(output="用法：/skill:<名称>（名称见 /skills）")
+    try:
+        skill = skills.find_skill(skill_name)
+    except Exception as exc:  # noqa: BLE001 - 扫描异常转可读提示
+        return CommandOutcome(output=f"读取技能失败：{_error_text(exc)}")
+    if skill is None:
+        return CommandOutcome(
+            output=f"未找到技能 {skill_name}。用 /skills 查看已有技能。"
+        )
+    try:
+        skills.stage_skill(skill)
+    except Exception as exc:  # noqa: BLE001 - 注入异常转可读提示
+        return CommandOutcome(output=f"加载技能失败：{_error_text(exc)}")
+    sync_completion_entries()
+    logger.info("已安排技能注入：%s（%s）", skill.name, skill.path)
+    lines = [
+        f"已加载技能 {skill.name}（{skill.source_label}：{skill.path}）。",
+        "该技能正文会附在本轮系统提示末尾，本轮结束后自动清空。",
+    ]
+    if skill.description:
+        lines.insert(1, f"描述：{skill.description}")
+    return CommandOutcome(output="\n".join(lines))
+
+
+def _dispatch_prompt(template: Any, args: str, ctx: CommandContext) -> CommandOutcome:
+    """模板命令（``/<文件名>``）：渲染模板并作为本轮用户输入送内核。"""
+    if skills is None:
+        return CommandOutcome(output=SKILLS_UNAVAILABLE_MESSAGE)
+    try:
+        text = skills.render_prompt(template, args)
+    except Exception as exc:  # noqa: BLE001 - 渲染异常转可读提示
+        return CommandOutcome(output=f"渲染模板 {template.name} 失败：{_error_text(exc)}")
+    if not text.strip():
+        return CommandOutcome(
+            output=f"模板 {template.name} 渲染后为空，未发送。用法：/{template.name} <参数>"
+        )
+
+    sync_completion_entries()
+    reply, ok = _run_kernel_turn(ctx, text)
+    if not ok:
+        return CommandOutcome(output=reply)
+    return CommandOutcome(output=reply)
+
+
+def _run_kernel_turn(ctx: CommandContext, text: str) -> tuple[str, bool]:
+    """把文本作为本轮用户输入送内核，返回 ``(可展示文本, 是否成功)``。
+
+    优先复用 CLI 的轮次处理（带工具过程展示与轮次记录）；不可用时直接调内核。
+    """
+    from . import app as app_module
+
+    session = getattr(ctx, "session", None)
+    style = getattr(ctx, "style", None)
+    run_round = getattr(app_module, "_run_round", None)
+    if callable(run_round) and session is not None:
+        try:
+            return str(run_round(text, session, style)), True
+        except Exception as exc:  # noqa: BLE001 - 单轮失败转可读提示
+            logger.error("执行提示词模板失败：%s", exc, exc_info=True)
+            return f"模板执行失败：{_error_text(exc)}", False
+
+    try:
+        from agent.graph import run_agent as kernel_run_agent
+    except Exception as exc:  # noqa: BLE001 - 内核不可用转可读提示
+        return f"内核加载失败：{_error_text(exc)}", False
+    try:
+        return str(kernel_run_agent(text) or ""), True
+    except Exception as exc:  # noqa: BLE001 - 内核异常转可读提示
+        logger.error("执行提示词模板失败：%s", exc, exc_info=True)
+        return f"模板执行失败：{_error_text(exc)}", False
+
+
 def dispatch(name: str, args: str, ctx: CommandContext) -> CommandOutcome:
     """分发斜杠命令。
 
     参数：name 为命令名（已小写），args 为参数文本，ctx 为执行上下文。
     返回：:class:`CommandOutcome`；未知命令返回可读提示。
+
+    优先级：内置命令（``_HANDLERS``）→ ``/skill:<名称>`` → ``prompts/*.md`` 模板。
+    同名时内置命令优先，避免模板文件盖掉内置命令。
     """
     handler = _HANDLERS.get(name)
-    if handler is None:
-        return CommandOutcome(output=UNKNOWN_COMMAND_MESSAGE)
     try:
-        return handler(ctx, args)
+        if handler is not None:
+            return handler(ctx, args)
+        if skills is not None and name.startswith(SKILL_COMMAND_PREFIX):
+            return _dispatch_skill(name, args, ctx)
+        if skills is not None:
+            template = skills.find_prompt(name)
+            if template is not None:
+                return _dispatch_prompt(template, args, ctx)
     except Exception as exc:  # noqa: BLE001 - 单条命令异常不中断 CLI
         return CommandOutcome(output=f"命令执行失败：{exc}")
+    return CommandOutcome(output=UNKNOWN_COMMAND_MESSAGE)
 
 
 def dispatch_command(text: str, ctx: CommandContext | None = None) -> str:
@@ -721,6 +937,8 @@ __all__ = [
     "UNKNOWN_COMMAND_MESSAGE",
     "CommandContext",
     "CommandOutcome",
+    "cmd_skills",
+    "cmd_prompts",
     "cmd_clear",
     "cmd_exit",
     "cmd_help",
@@ -737,4 +955,5 @@ __all__ = [
     "first_run_hint",
     "mask_key",
     "parse_command",
+    "sync_completion_entries",
 ]
