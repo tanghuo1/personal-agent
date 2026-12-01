@@ -15,6 +15,9 @@
   因此不会把构建期依赖混进运行时 requirements。
 - 数据外置：``.env``、记忆 JSON、日志都不打进 exe；打包态由
   ``agent.config`` 在 ``%APPDATA%\\personal-agent\\`` 下自动创建。
+- 动态依赖：``prompt_toolkit``（阶段 I-A 补全输入）与 ``mcp``（阶段 II MCP 客户端）
+  都是运行期按需导入的第三方包，PyInstaller 静态分析看不到，必须显式收集；
+  两者是否可收集一律由「已安装就收」判断，缺包时只告警不阻塞。
 - 产物：``dist/personal-agent/personal-agent.exe``（``build/`` 与 ``dist/``
   已在 .gitignore 中，不入库）。
 """
@@ -23,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import importlib.util
 import json
 import pkgutil
 import subprocess
@@ -44,6 +48,13 @@ ENTRY_SCRIPT = PROJECT_ROOT / "main.py"
 #    等动态引用。
 #  - httpcore / h11 / anyio / certifi / idna / sniffio：httpx 的传递依赖，
 #    由 httpx 动态引用。
+#  - prompt_toolkit：阶段 I-A 的 REPL 输入与斜杠命令补全（cli/completion.py）。
+#    cli.app 是延迟导入，静态分析抓不到；内部按平台/后端再延迟导入
+#    （output.vt100 / input.win32 / key_binding 等），必须整包子模块收集，
+#    否则打包后 `PERSONAL_AGENT_INPUT=prompt` 会 ImportError 降级成裸 input()。
+#  - wcwidth：prompt_toolkit 处理宽字符的传递依赖，动态导入。
+#  - mcp：阶段 II 的 MCP 客户端（agent/mcp_bridge.py 用 importlib.import_module
+#    按字符串加载，PyInstaller 完全看不到），整包子模块收集。
 HIDDEN_IMPORT_PACKAGES = (
     "openai",
     "httpx",
@@ -57,6 +68,9 @@ HIDDEN_IMPORT_PACKAGES = (
     "langgraph",
     "langchain_core",
     "rich",
+    "prompt_toolkit",
+    "wcwidth",
+    "mcp",
 )
 
 # langgraph 的动态子模块（包扫描抓不到的命名空间包）。
@@ -72,7 +86,35 @@ EXTRA_HIDDEN_IMPORTS = (
     "langchain_core.runnables",
     "langchain_core.tools",
     "langchain_core.messages",
+    # agent/mcp_bridge.py 里 importlib.import_module("...") 的字面量模块名。
+    # 包扫描（collect_submodules）也会覆盖到，这里保留是为了让「MCP 需要哪几个
+    # 传输模块」在脚本里一眼可见，且包扫描被跳过时仍能打包。
+    "mcp.client.stdio",
+    "mcp.client.streamable_http",
 )
+
+# prompt_toolkit 只在个别能力上用到 pygments（语法高亮 / pygments 配色）。
+# pygments 不是本项目在 pyproject 里声明的依赖，只作为 prompt_toolkit 的传递依赖
+# 出现；已安装时补进包内，避免将来启用 PygmentsLexer 时缺模块。
+# 只收常用核心模块，不做 pygments.lexers 全量扫描（那是上千个模块、十几 MB，
+# 本 CLI 没有语法高亮需求）。
+OPTIONAL_HIDDEN_IMPORTS = (
+    "pygments",
+    "pygments.style",
+    "pygments.styles",
+    "pygments.token",
+    "pygments.util",
+)
+
+# 需要额外 extras 才能导入的子模块：缺失依赖时整棵子树跳过，
+# 否则 hidden-import 会成为「模块不存在」的噪声告警（或构建期直接抛错）。
+# 键为子模块前缀，值为它额外需要的顶层包（已安装才收集）。
+OPTIONAL_SUBTREE_REQUIREMENTS: dict[str, tuple[str, ...]] = {
+    # mcp.cli 的 __init__ 在缺少 typer 时直接 sys.exit（`pip install mcp[cli]`）。
+    "mcp.cli": ("typer",),
+    # asyncssh 只被 prompt_toolkit 的 SSH 服务示例用到。
+    "prompt_toolkit.contrib.ssh": ("asyncssh",),
+}
 
 # 排除用不到的大依赖，压缩产物体积。
 EXCLUDED_MODULES = (
@@ -206,25 +248,66 @@ def check_dependencies(dependencies: list[str]) -> list[str]:
     return warnings
 
 
-def collect_submodules(package: str) -> list[str]:
-    """收集包的子模块名（只用标准库 pkgutil，避免依赖构建期工具）。
+def _module_spec(name: str) -> Any:
+    """取模块的 spec（只定位，不执行模块体）。
 
-    参数：package 为顶层包名。
-    返回：模块名列表；包不可导入时返回空列表。
+    参数：name 为完整模块名（可含 ``.sub``）。
+    返回：``importlib.machinery.ModuleSpec``；找不到时返回 None。
     """
     try:
-        module = importlib.import_module(package)
-    except Exception:  # noqa: BLE001 - 缺少可选依赖时跳过该包
+        return importlib.util.find_spec(name)
+    except (ImportError, AttributeError, ValueError, TypeError):
+        return None
+
+
+def _module_available(name: str) -> bool:
+    """模块是否可定位（用于「已安装就收」判断）。"""
+    return _module_spec(name) is not None
+
+
+def _skipped_subtree(module: str) -> bool:
+    """该模块是否属于「需要额外 extras 但依赖缺失」的子树。
+
+    参数：module 为完整模块名。
+    返回：True 表示应跳过（不加入 hidden-imports）。
+    """
+    for prefix, requirements in OPTIONAL_SUBTREE_REQUIREMENTS.items():
+        if module == prefix or module.startswith(f"{prefix}."):
+            if not all(_module_available(requirement) for requirement in requirements):
+                return True
+    return False
+
+
+def collect_submodules(package: str) -> list[str]:
+    """收集包的子模块名（只用标准库，避免依赖构建期工具）。
+
+    实现要点：不 ``import`` 子模块，只用 ``find_spec`` 定位 —— 不少第三方包
+    （如 ``mcp.cli`` 缺 typer 时）在导入阶段就 ``sys.exit``，一旦真的导入就会
+    把整个构建脚本带走。
+
+    参数：package 为顶层包名。
+    返回：模块名列表；包不存在时返回空列表。
+    """
+    if _module_spec(package) is None or _skipped_subtree(package):
         return []
     names = [package]
-    paths = getattr(module, "__path__", None)
-    if not paths:
-        return names
-    try:
-        for info in pkgutil.walk_packages(paths, prefix=f"{package}."):
+    pending = [package]
+    while pending:
+        current = pending.pop()
+        spec = _module_spec(current)
+        locations = getattr(spec, "submodule_search_locations", None)
+        if not locations:
+            continue
+        try:
+            children = list(pkgutil.iter_modules(list(locations), prefix=f"{current}."))
+        except Exception:  # noqa: BLE001 - 扫描失败不阻塞打包
+            continue
+        for info in children:
+            if _skipped_subtree(info.name):
+                continue
             names.append(info.name)
-    except Exception:  # noqa: BLE001 - 扫描失败不阻塞打包
-        pass
+            if info.ispkg:
+                pending.append(info.name)
     return names
 
 
@@ -240,6 +323,11 @@ def collect_hidden_imports() -> list[str]:
             if "._tests" in module or module.endswith("_test"):
                 continue
             modules.add(module)
+    for module in OPTIONAL_HIDDEN_IMPORTS:
+        # 可选传递依赖：已安装才收，缺失时不影响构建。
+        if _module_available(module):
+            modules.add(module)
+    # 已收集的模块名不再重复下发（排序后天然去重，这里只做保底）。
     return sorted(modules)
 
 
@@ -289,6 +377,33 @@ def write_version_file(version: str, target: Path) -> Path:
     return target
 
 
+def write_hooks_dir(hidden: list[str], target: Path) -> Path:
+    """把 hidden-imports 写成 PyInstaller hook 文件（而不是命令行参数）。
+
+    原因：Windows 命令行上限 32767 字符，hidden-imports 超过一千个时
+    ``--hidden-import`` 逐个下发会直接 ``WinError 206``（文件名或扩展名太长）。
+    hook 文件没有长度限制，也不会被 shell 转义规则截断。
+
+    参数：hidden 为 hidden-imports 列表；target 为中间目录（``build/``）。
+    返回：生成 hooks 目录的路径。
+    """
+    hooks_dir = target / "hooks"
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "# 由 scripts/build_exe.py 自动生成，请勿手工编辑。",
+        "# hiddenimports 取自 pyproject 依赖在构建环境里的实际安装内容。",
+        "hiddenimports = [",
+    ]
+    lines.extend(f"    {module!r}," for module in hidden)
+    lines.append("]")
+    content = "\n".join(lines) + "\n"
+    # 入口脚本（main）与 ``agent`` 包各写一份：PyInstaller 各版本「是否对入口
+    # 脚本应用 hook」行为不一致，两处都放，任一生效即达到效果（内容相同）。
+    for hook_name in ("hook-main.py", "hook-agent.py"):
+        (hooks_dir / hook_name).write_text(content, encoding="utf-8")
+    return hooks_dir
+
+
 def build_command(
     meta: dict[str, Any], distpath: Path, workpath: Path, hidden: list[str]
 ) -> list[str]:
@@ -299,6 +414,7 @@ def build_command(
     返回：参数列表。
     """
     version_file = write_version_file(meta["version"], workpath / "version_info.txt")
+    hooks_dir = write_hooks_dir(hidden, workpath)
     args = [
         str(ENTRY_SCRIPT),
         "--name",
@@ -313,13 +429,13 @@ def build_command(
         str(workpath),
         "--specpath",
         str(workpath),
+        "--additional-hooks-dir",
+        str(hooks_dir),
         "--paths",
         str(PROJECT_ROOT),
         "--version-file",
         str(version_file),
     ]
-    for module in hidden:
-        args.extend(["--hidden-import", module])
     for module in EXCLUDED_MODULES:
         args.extend(["--exclude-module", module])
     return args
