@@ -19,21 +19,34 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 # prompt-toolkit 是声明依赖（requirements.txt / pyproject.toml）。
 # 缺失时的降级发生在 cli.app：它延迟导入本模块并捕获 ImportError，退回裸 input()。
+from prompt_toolkit.application import Application
+from prompt_toolkit.application.current import get_app
+from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.completion import Completer, Completion
-from prompt_toolkit.filters import has_completions
+from prompt_toolkit.filters import Condition, has_completions
 from prompt_toolkit.history import InMemoryHistory
-from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
+from prompt_toolkit.key_binding.defaults import load_key_bindings
+from prompt_toolkit.layout import Float, FloatContainer, HSplit, Layout, VSplit, Window
+from prompt_toolkit.layout.containers import ConditionalContainer, DynamicContainer
+from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
+from prompt_toolkit.layout.menus import CompletionsMenu
+from prompt_toolkit.layout.processors import AfterInput, ConditionalProcessor
 from prompt_toolkit.shortcuts import CompleteStyle, PromptSession
+from prompt_toolkit.styles import Style as PromptToolkitStyle
 
 __all__ = [
     "CommandEntry",
     "CommandRegistry",
     "CommandCompleter",
+    "build_app_key_bindings",
     "build_key_bindings",
+    "build_prompt_application",
     "build_prompt_session",
     "default_registry",
     "register_commands",
@@ -328,6 +341,27 @@ def build_key_bindings() -> KeyBindings:
     return bindings
 
 
+def build_app_key_bindings() -> KeyBindings:
+    """输入控件的键位：补全键位 + Ctrl+C 中断 + Ctrl+D 退出。
+
+    与 :func:`build_key_bindings` 的区别：多出 PromptSession 同款的
+    Ctrl+C（中断）与 Ctrl+D（空输入时退出）——裸 ``Application`` 默认没有这两个。
+    """
+    bindings = build_key_bindings()
+
+    @bindings.add("c-c")
+    def _interrupt(event: Any) -> None:
+        """Ctrl+C：中断当前输入（REPL 捕获 KeyboardInterrupt 后退出）。"""
+        event.app.exit(exception=KeyboardInterrupt(), style="class:aborting")
+
+    @bindings.add("c-d", filter=Condition(lambda: not _current_buffer_text()))
+    def _eof(event: Any) -> None:
+        """Ctrl+D：输入为空时退出（REPL 捕获 EOFError 后退出）。"""
+        event.app.exit(exception=EOFError(), style="class:exiting")
+
+    return bindings
+
+
 def build_prompt_session(
     registry: CommandRegistry | None = None,
     *,
@@ -341,6 +375,10 @@ def build_prompt_session(
         history 为历史对象（默认进程内 ``InMemoryHistory``，由 ↑/↓ 回溯）；
         toolbar 为底部工具栏开关（默认取 :func:`toolbar_enabled`）。
     返回：``PromptSession`` 实例。
+
+    .. note::
+        L1 起 REPL 改用 :func:`build_prompt_application`（输入框就是真实控件）；
+        本函数保留给旧调用点与既有回归用例。
     """
     if toolbar is None:
         toolbar = toolbar_enabled()
@@ -352,4 +390,239 @@ def build_prompt_session(
         history=history if history is not None else InMemoryHistory(),
         reserve_space_for_menu=8,
         bottom_toolbar=_toolbar_text if toolbar else None,
+    )
+
+
+# ---------------------------------------------------------------------------
+# v3 L1：真实输入控件（圆角输入框 + 贴边补全菜单 + 底部工具栏）
+# ---------------------------------------------------------------------------
+# 旧实现是“先 print 一个静态框，再调用 prompt_toolkit.prompt()”：真实输入行、
+# 补全菜单与工具栏都落在静态框的下面，看起来像消息掉到框外。本节把输入框本身
+# 做成 prompt_toolkit 控件：Frame 里就是 BufferControl，补全菜单用 FloatContainer
+# 挂在输入控件正下方，底部工具栏与输入框属于同一个 Application。
+
+# 圆角框字符（v3 8.1）。
+_FRAME_TOP_LEFT = "╭"
+_FRAME_TOP_RIGHT = "╮"
+_FRAME_BOTTOM_LEFT = "╰"
+_FRAME_BOTTOM_RIGHT = "╯"
+_FRAME_HORIZONTAL = "─"
+_FRAME_VERTICAL = "│"
+# 圆角框左侧缩进（v3 8.1：左缩进 2 列）。
+_EDITOR_LEFT_INSET = 2
+# 圆角框占用的行数（顶边框 + 输入行 + 底边框）。
+_FRAME_ROWS = 3
+# 补全菜单最多显示的行数。
+_MENU_MAX_ROWS = 16
+# 输入框提示符（accent 色）。
+_EDITOR_PROMPT = "> "
+
+
+def _app_style() -> PromptToolkitStyle | None:
+    """prompt_toolkit 样式：边框与提示符走 accent 令牌；无颜色时用默认样式。"""
+    rules: list[tuple[str, str]] = []
+    try:
+        from . import theme
+        from .render import color_enabled
+
+        if color_enabled():
+            rules = [
+                ("frame.border", theme.hex_of("accent")),
+                ("editor.prompt", theme.hex_of("accent")),
+                ("editor.placeholder", theme.hex_of("muted")),
+                ("toolbar.text", theme.hex_of("muted")),
+            ]
+    except Exception:  # noqa: BLE001 - 主题不可用时用默认样式
+        rules = []
+    return PromptToolkitStyle(rules)
+
+
+def _rounded_frame(body: Any, *, style: str = "class:frame.border") -> Any:
+    """用圆角边框（╭ ╮ ╰ ╯ ─）包裹输入控件（v3 8.1）。"""
+    fill = partial(Window, style=style)
+    inset = partial(Window, width=_EDITOR_LEFT_INSET, char=" ")
+    top = VSplit(
+        [
+            inset(),
+            fill(width=1, height=1, char=_FRAME_TOP_LEFT),
+            fill(char=_FRAME_HORIZONTAL),
+            fill(width=1, height=1, char=_FRAME_TOP_RIGHT),
+        ],
+        height=1,
+    )
+    middle = VSplit(
+        [
+            inset(),
+            fill(width=1, char=_FRAME_VERTICAL),
+            Window(width=1, char=" "),
+            DynamicContainer(lambda: body),
+            fill(width=1, char=_FRAME_VERTICAL),
+        ],
+        padding=0,
+    )
+    bottom = VSplit(
+        [
+            inset(),
+            fill(width=1, height=1, char=_FRAME_BOTTOM_LEFT),
+            fill(char=_FRAME_HORIZONTAL),
+            fill(width=1, height=1, char=_FRAME_BOTTOM_RIGHT),
+        ],
+        height=1,
+    )
+    return HSplit([top, middle, bottom])
+
+
+def _placeholder_processor(buffer: Buffer, text: str) -> ConditionalProcessor:
+    """空输入时在光标后显示 placeholder（dim）。"""
+    if not str(text or "").strip():
+        return ConditionalProcessor(
+            processor=AfterInput(lambda: ""),
+            filter=Condition(lambda: False),
+        )
+    return ConditionalProcessor(
+        processor=AfterInput(lambda: [("class:editor.placeholder", str(text))]),
+        filter=Condition(lambda: buffer.text == ""),
+    )
+
+
+def _accept_buffer(buffer: Buffer) -> bool:
+    """Enter 提交：记录历史并退出 Application，返回输入文本。"""
+    try:
+        buffer.append_to_history()
+    except Exception:  # noqa: BLE001 - 历史写入失败不影响提交
+        pass
+    try:
+        app = get_app()
+    except Exception:  # noqa: BLE001 - 不在 Application 内时忽略
+        app = None
+    if app is not None:
+        app.exit(result=buffer.document.text)
+    return True  # 保留文本（下一轮由调用方 reset）
+
+
+def _menu_rows() -> int:
+    """当前补全菜单占用的行数（0 = 未打开）。"""
+    try:
+        app = get_app()
+    except Exception:  # noqa: BLE001 - 不在 Application 内时无菜单
+        return 0
+    state = getattr(app.current_buffer, "complete_state", None)
+    completions = list(getattr(state, "completions", ()) or ())
+    if not completions:
+        return 0
+    return max(1, min(_MENU_MAX_ROWS, len(completions)))
+
+
+def _current_buffer_text() -> str:
+    """当前 Application 的输入框文本（不在 Application 内时返回空串）。"""
+    try:
+        return str(get_app().current_buffer.text or "")
+    except Exception:  # noqa: BLE001 - 不在 Application 内时按空处理
+        return ""
+
+
+def build_prompt_application(
+    registry: CommandRegistry | None = None,
+    *,
+    history: Any = None,
+    toolbar: bool | None = None,
+    placeholder: str = "",
+    prompt: str = _EDITOR_PROMPT,
+    input: Any = None,
+    output: Any = None,
+) -> Application[str]:
+    """构建 REPL 输入控件（v3 8.1）：圆角输入框 + 贴边补全菜单 + 底部工具栏。
+
+    结构::
+
+        ╭─ ──────────────────────╮
+        │ > 输入内容              │
+        ╰─────────────────────────╯
+        / 斜杠命令 · ↑↓ 选择 · Tab/Enter 确认 · Esc 关闭 · Ctrl+D 退出
+
+    - 输入行就是 ``Frame`` 里的 ``BufferControl``（不是预打印的静态框）；
+    - 补全菜单通过 ``FloatContainer`` 挂在输入框正下方（不再飘到屏幕底部），
+      菜单打开时在布局里预留同等行数，底部工具栏不会被遮住；
+    - 保留历史（↑/↓）、Ctrl+D（退出）/ Ctrl+C（中断）、斜杠补全与候选过滤；
+    - Enter 提交；补全菜单打开时 Enter/Tab 先选中当前项，Esc 关闭菜单。
+
+    参数：
+        registry 为命令候选表（默认取 :func:`default_registry`）；
+        history 为历史对象（默认进程内 ``InMemoryHistory``）；
+        toolbar 为底部工具栏开关（默认取 :func:`toolbar_enabled`）；
+        placeholder 为空输入时显示的提示文字；
+        prompt 为输入框内的提示符（默认 ``"> "``）；
+        input / output 为可选的 prompt_toolkit 输入输出（单测用管道输入）。
+    返回：``prompt_toolkit.application.Application`` 实例（``run()`` 返回输入文本）。
+    """
+    if toolbar is None:
+        toolbar = toolbar_enabled()
+
+    buffer = Buffer(
+        completer=CommandCompleter(registry),
+        complete_while_typing=True,
+        history=history if history is not None else InMemoryHistory(),
+        multiline=False,
+        accept_handler=_accept_buffer,
+    )
+
+    input_control = BufferControl(
+        buffer=buffer,
+        input_processors=[_placeholder_processor(buffer, placeholder)],
+    )
+    input_window = Window(
+        input_control,
+        height=1,
+        wrap_lines=False,
+        # 提示符画在输入行左侧（accent 色），与渲染层编辑器一致。
+        get_line_prefix=lambda line_number, wrap_count: [
+            ("class:editor.prompt", prompt)
+        ],
+    )
+    frame = _rounded_frame(input_window)
+
+    menu = CompletionsMenu(max_height=_MENU_MAX_ROWS, scroll_offset=1)
+    toolbar_window = Window(
+        FormattedTextControl(_toolbar_text),
+        height=1,
+        style="class:toolbar.text",
+        dont_extend_height=True,
+    )
+
+    container = FloatContainer(
+        content=HSplit(
+            [
+                frame,
+                # 菜单打开时预留同等行数，底部工具栏不会被浮层遮住。
+                ConditionalContainer(
+                    content=Window(height=_menu_rows, char=" "),
+                    filter=has_completions,
+                ),
+                ConditionalContainer(
+                    content=toolbar_window,
+                    filter=Condition(lambda: bool(toolbar)),
+                ),
+            ]
+        ),
+        floats=[
+            # 菜单挂在输入框正下方（框底边框的下一行），不再飘到屏幕底部。
+            Float(
+                xcursor=True,
+                top=_FRAME_ROWS,
+                height=_menu_rows,
+                content=menu,
+            )
+        ],
+    )
+
+    return Application(
+        layout=Layout(container, focused_element=input_window),
+        # prompt_toolkit 的按键处理取“最后一个匹配”的绑定，因此自定义的
+        # Tab/Enter/Esc 必须放在默认键位之后（与 PromptSession 的合并顺序一致）。
+        key_bindings=merge_key_bindings([load_key_bindings(), build_app_key_bindings()]),
+        style=_app_style(),
+        full_screen=False,
+        erase_when_done=False,
+        input=input,
+        output=output,
     )
