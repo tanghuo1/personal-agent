@@ -28,6 +28,7 @@ import tomllib
 import unicodedata
 from dataclasses import dataclass, field
 from itertools import zip_longest
+from math import ceil
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -58,6 +59,53 @@ _UI_PLAIN_VALUES = {"plain", "text", "off", "0", "false"}
 # 品牌与启动页常量（Spec v3 4.2 / 4.4）。
 ASSISTANT_NAME = "私人助理"
 SPLASH_TAGLINE = "随和陪伴型私人助理 · 工作干脆，闲聊放松"
+#: Header（v3 4.4 第 8 行）默认标语；与启动页标语同源。
+HEADER_TAGLINE = SPLASH_TAGLINE
+
+# ---------------------------------------------------------------------------
+# Header 常量（SPEC-UI-replica-v3 4.1–4.6）
+# ---------------------------------------------------------------------------
+#: Header 总高：顶边框 1 + 内容 10 + 底边框 1。
+HEADER_HEIGHT = 12
+#: 内容行数（不含上下边框）。
+HEADER_CONTENT_ROWS = 10
+#: 列宽算法固定常量（v3 4.3，照抄，不自行调整）。
+MIN_LEFT_WIDTH = 28
+MIN_TIPS_WIDTH = 16
+MAX_TIPS_WIDTH = 28
+COLUMN_GAP = 3
+#: Welcome 卡片最多显示的命令条数（v3 4.5 第 6–9 行）。
+HEADER_MAX_COMMANDS = 4
+#: Header 圆角线框字符（v3 4.2）。
+_HEADER_BOX = {
+    "tl": "╭",
+    "tr": "╮",
+    "bl": "╰",
+    "br": "╯",
+    "h": "─",
+    "v": "│",
+}
+#: Header Logo 点阵：7 行 × 12 列，有效图形在第 3–6 行（v3 4.6 候选点阵）。
+#: 渲染时每行 center 到左列宽再 padRight。
+HEADER_LOGO: tuple[str, ...] = (
+    "            ",
+    "            ",
+    "█████████   ",
+    "   ███   ███",
+    "   ███   ███",
+    "   ███   ███",
+    "            ",
+)
+#: Editor 左缩进列数（v3 8.1）。
+EDITOR_FRAME_LEFT_INSET = 2
+#: Editor 工作态 spinner 文案模板（v3 8.1）。
+EDITOR_WORKING_LABEL = "⠋ working"
+#: 上下文占用告警阈值（v3 7.3）：>70% warning，>90% error。
+CONTEXT_WARN_RATIO = 0.70
+CONTEXT_ERROR_RATIO = 0.90
+#: 默认 truncate 省略号；footer 等右截断场景用 "..."（v3 7.1）。
+_TRUNCATE_MARKER = "…"
+_FOOTER_TRUNCATE_MARKER = "..."
 # 占位 ASCII logo（Spec v3 启动页仍在用）。
 _SPLASH_LOGO = (
     "      .-\"\"\"\"-.",
@@ -129,8 +177,38 @@ def box_enabled() -> bool:
 
 
 def _char_width(char: str) -> int:
-    """单个字符的显示宽度：东亚宽/全角字符按 2 列计。"""
-    return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+    """单个字符的显示宽度（v3 10.1）：东亚宽/全角按 2 列，emoji 按终端宽规则。
+
+    规则：
+    - 组合符号（``unicodedata.combining``）与零宽字符计 0 列；
+    - ``east_asian_width`` 为 ``W``（含绝大多数 emoji）或 ``F``（全角）计 2 列；
+    - 其余（含 emoji 变体选择符、零宽连接符）按 0/1 列。
+    """
+    if not char:
+        return 0
+    if unicodedata.combining(char):
+        return 0
+    if char in _ZERO_WIDTH_CHARS:
+        return 0
+    if unicodedata.east_asian_width(char) in ("W", "F"):
+        return 2
+    return 1
+
+
+#: 不占显示宽度的控制/连接字符（emoji ZWJ 序列与变体选择符）。
+_ZERO_WIDTH_CHARS = frozenset(
+    chr(code)
+    for code in (
+        0x200B,
+        0x200C,
+        0x200D,
+        0x200E,
+        0x200F,
+        0x2060,
+        0xFE0E,
+        0xFE0F,
+    )
+)
 
 
 def _text_width(text: str) -> int:
@@ -139,17 +217,22 @@ def _text_width(text: str) -> int:
     return sum(_char_width(char) for char in plain)
 
 
-def _truncate(text: str, limit: int) -> str:
-    """按显示宽度截断，超出部分以省略号标注（ANSI 转义原样保留、不占宽度）。"""
+def _truncate(text: str, limit: int, *, marker: str = _TRUNCATE_MARKER) -> str:
+    """按显示宽度截断，超出部分以省略号标注（ANSI 转义原样保留、不占宽度）。
+
+    ``marker`` 缺省 ``…``；footer 等右截断场景可传 ``"..."``（v3 7.1）。
+    """
     raw = str(text)
     limit = max(0, int(limit))
     if _text_width(raw) <= limit:
         return raw
-    if limit <= 1:
-        return "…"[:limit]
+    marker_width = _text_width(marker)
+    if limit <= marker_width:
+        return marker[: max(0, limit)]
     out: list[str] = []
     used = 0
     index = 0
+    budget = limit - marker_width
     while index < len(raw):
         match = _ANSI_RE.match(raw, index)
         if match is not None:
@@ -158,13 +241,16 @@ def _truncate(text: str, limit: int) -> str:
             continue
         char = raw[index]
         width = _char_width(char)
-        if used + width > limit - 1:
+        if used + width > budget:
             break
         out.append(char)
         used += width
         index += 1
+    # 保留残余 ANSI 转义，避免丢复位后污染后续行。
+    for match in _ANSI_RE.finditer(raw, index):
+        out.append(match.group(0))
     suffix = theme.ANSI_RESET if _ANSI_RE.search(raw) else ""
-    return "".join(out) + "…" + suffix
+    return "".join(out) + marker + suffix
 
 
 def _pad(text: str, width: int, align: str = "left") -> str:
@@ -444,6 +530,40 @@ class Style:
         """边框描边色。"""
         return self._wrap(text, "border")
 
+    # -- v3 新增语义方法（SPEC-UI-replica-v3 第 3 节）----------------------
+    def text(self, text: str) -> str:
+        """主文字、不加粗（助手正文，v3 6.2：不得整体 bold）。"""
+        return self._wrap(text, "text")
+
+    def faint(self, text: str) -> str:
+        """更深一层次要色：路径、元信息、footer、``[Copy]`` 默认色（v3 3.1 dim）。"""
+        return self._wrap(text, "dim")
+
+    def border_accent(self, text: str) -> str:
+        """强调边框（v3 3.1）；Header/Editor 边框实际优先用 ``accent``。"""
+        return self._wrap(text, "border_accent")
+
+    def border_muted(self, text: str) -> str:
+        """次要分隔线（v3 3.1）。"""
+        return self._wrap(text, "border_muted")
+
+    def block(
+        self,
+        text: str,
+        token: str = "text",
+        bg_token: str | None = None,
+        *,
+        bold: bool = False,
+    ) -> str:
+        """局部组件底色包装（v3 3.4：只用于局部行，不铺满终端）。
+
+        关闭颜色时原样返回，不输出任何背景 ANSI。
+        """
+        if not self.enabled or not text:
+            return text
+        prefix = theme.ansi_block(token, bg_token, bold=bold)
+        return f"{prefix}{text}{theme.ANSI_RESET}"
+
 
 # ---------------------------------------------------------------------------
 # 标题行（7.3 #1 / 7.7 render_title_row）
@@ -465,6 +585,8 @@ def render_title_row(
         mode 为权限/运行模式标签（如「普通」「确认」）；
         width 默认取 :func:`terminal_width`。
     返回：单行文本；窄于 ``STACK_WIDTH`` 时只显示名称（7.8）。
+
+    兼容保留：v3 起 Header 改用 :func:`render_header`（12 行双列）；本函数只服务旧调用点。
     """
     st = style or Style()
     w = terminal_width() if width is None else max(10, int(width))
@@ -624,6 +746,9 @@ def render_hero(
 
     降级（7.8）：``>=100`` 双列 → ``70–99`` 上下堆叠 → ``<70`` 纯文本行序列；
     非 TTY 或 ``PERSONAL_AGENT_UI=plain`` 时不画边框。
+
+    兼容保留：v3 起首屏改用 :func:`render_header`（12 行圆角框 + 7 行 Logo +
+    命令卡片）；本函数只服务旧调用点与回归用例。
     """
     st = style or Style()
     w = terminal_width() if width is None else max(20, int(width))
@@ -681,6 +806,203 @@ def render_hero(
 
 
 # ---------------------------------------------------------------------------
+# Header（v3 第 4 节：12 行双列，``render_header``）
+# ---------------------------------------------------------------------------
+def header_columns(inner_width: int) -> tuple[int, int, bool]:
+    """v3 4.3 列宽算法（常量与分支逐行照抄，不自行调整）。
+
+    返回 ``(left, right, use_tips)``；``use_tips`` 为 ``False`` 时右列不出现。
+    参考值：``W=100 → inner=98 → right=27, left=68``。
+    """
+    width = int(inner_width)
+    if width <= 0:
+        return 0, 0, False
+    if width < MIN_LEFT_WIDTH + COLUMN_GAP + MIN_TIPS_WIDTH:
+        return width, 0, False
+    right = min(MAX_TIPS_WIDTH, max(MIN_TIPS_WIDTH, round(width * 0.28)))
+    left = width - COLUMN_GAP - right
+    if left < MIN_LEFT_WIDTH:
+        left = MIN_LEFT_WIDTH
+        right = width - COLUMN_GAP - left
+    if left <= right:
+        left = ceil((width - COLUMN_GAP) * 0.65)
+        right = width - COLUMN_GAP - left
+    if right < MIN_TIPS_WIDTH or left < MIN_LEFT_WIDTH:
+        return width, 0, False
+    return left, right, True
+
+
+def display_cwd(cwd: Path | str) -> str:
+    """当前目录的展示形式：home 目录前缀替为 ``~``（v3 4.4 第 10 行）。"""
+    text = str(cwd or "")
+    if not text:
+        return ""
+    try:
+        home = str(Path.home())
+    except Exception:  # noqa: BLE001 - 取不到 home 时原样展示
+        return text
+    if not home:
+        return text
+    for separator in (os.sep, "/"):
+        prefix = home.rstrip("\\/") + separator
+        if text.startswith(prefix):
+            return "~" + separator + text[len(prefix) :]
+    if text.rstrip("\\/") == home.rstrip("\\/"):
+        return "~"
+    return text
+
+
+def _header_logo_rows(logo: Sequence[str], width: int, st: Style) -> list[str]:
+    """Logo 7 行：每行补齐到 12 列，再 center 到左列宽并 padRight（v3 4.6）。"""
+    rows: list[str] = []
+    for raw in logo:
+        text = str(raw)
+        if _text_width(text) > width:
+            text = _truncate(text, width)
+        rows.append(st.accent(_pad(text, max(1, int(width)), "center")))
+    return rows
+
+
+def _header_left_rows(
+    tagline: str,
+    model_line: str,
+    cwd_text: str,
+    logo: Sequence[str],
+    width: int,
+    st: Style,
+) -> list[str]:
+    """左列 10 行：Logo 7 行 + 标语 + 模型行 + 目录行，整块居中（v3 4.4）。"""
+    width = max(1, int(width))
+    rows = _header_logo_rows(logo, width, st)
+    rows.append(st.bold(_pad(_truncate(tagline, width), width, "center")) if tagline else "")
+    rows.append(st.muted(_pad(_truncate(model_line, width), width, "center")) if model_line else "")
+    rows.append(st.faint(_pad(_truncate(cwd_text, width), width, "center")) if cwd_text else "")
+    return rows
+
+
+def _header_right_rows(
+    brand: str,
+    commands: Sequence[str],
+    width: int,
+    st: Style,
+) -> list[str]:
+    """右列 10 行：Welcome 卡片，命令只列名称（v3 4.5）。"""
+    width = max(1, int(width))
+    rule = _HEADER_BOX["h"] * max(8, min(width, 22))
+    rows: list[str] = [
+        "",
+        st.block("Welcome", "accent", bold=True),
+        st.muted(_truncate(f"Ask {brand} anything", width)),
+        st.accent(_truncate(rule, width)),
+        st.block("Commands", "accent", bold=True),
+    ]
+    for name in list(commands)[:HEADER_MAX_COMMANDS]:
+        rows.append(st.muted(_truncate(f"/{name}", width)))
+    while len(rows) < HEADER_CONTENT_ROWS - 1:
+        rows.append("")
+    rows.append("")
+    return rows[:HEADER_CONTENT_ROWS]
+
+
+def _header_top_border(width: int, brand: str, version: str, st: Style) -> str:
+    """顶边框：标题位 ``╭─── <品牌名> v<版本号> ─────╮``（v3 4.2）。"""
+    box = _HEADER_BOX
+    inner = max(0, int(width) - 2)
+    lead = f"{box['h']}{box['h']}{box['h']} "
+    title_plain = f"{brand} v{version}" if version else brand
+    tail = " "
+    used = _text_width(lead) + _text_width(title_plain) + _text_width(tail)
+    fill = inner - used
+    if width < 8 or not brand or fill < 0:
+        return st.accent(box["tl"] + box["h"] * inner + box["tr"])
+    head = st.accent(box["tl"] + lead) + st.block(brand, "accent", bold=True)
+    if version:
+        head += st.accent(" ") + st.text(f"v{version}")
+    head += st.accent(" " + box["h"] * fill + box["tr"])
+    return head
+
+
+def render_header(
+    version: str | None = None,
+    *,
+    name: str | None = None,
+    tagline: str = HEADER_TAGLINE,
+    model_line: str = "",
+    cwd: Path | str = ".",
+    welcome_commands: Sequence[Any] | None = None,
+    logo: Sequence[str] | None = None,
+    width: int | None = None,
+    style: Style | None = None,
+) -> str:
+    """Header：12 行圆角框，左右双列（SPEC-UI-replica-v3 第 4 节）。
+
+    结构：``顶边框 1 + 内容 10 + 底边框 1``；左列为 Logo 7 行 + 标语 + 模型行 +
+    目录行（整块居中），右列为 Welcome 卡片（命令只列名称，最多 4 条）。
+
+    参数：
+        version 缺省取 :func:`read_version`；传空串则标题位不显示版本；
+        welcome_commands 接受 ``(命令名, 描述)`` 或纯命令名，描述不进入卡片；
+        cwd 会做 home → ``~`` 替换（v3 4.4）。
+
+    非 TTY / 不允许画边框时退化为纯文本行序列（无边框、无圆圈字符）。
+    """
+    st = style or Style()
+    w = terminal_width() if width is None else max(8, int(width))
+    brand = name or ASSISTANT_NAME
+    resolved_version = read_version() if version is None else str(version)
+    logo_rows = list(logo if logo is not None else HEADER_LOGO)
+    command_names = [
+        str(item[0] if isinstance(item, (tuple, list)) and item else item).lstrip("/")
+        for item in (welcome_commands or ())
+    ]
+    command_names = [name for name in command_names if name][:HEADER_MAX_COMMANDS]
+    cwd_text = display_cwd(cwd)
+
+    if not box_enabled() or w < STACK_WIDTH:
+        # v3 10.2：`<70` 列（或非 TTY / NO_COLOR 管道）退化为纯文本行序列，不画边框。
+        lines = [st.accent(row.rstrip()) for row in logo_rows if row.strip()]
+        if tagline:
+            lines.append(st.bold(tagline))
+        if model_line:
+            lines.append(st.muted(_truncate(model_line, w)))
+        if cwd_text:
+            lines.append(st.faint(_truncate(cwd_text, w)))
+        if command_names:
+            lines.append(st.block("Welcome", "accent", bold=True))
+            lines.append(st.muted(_truncate(f"Ask {brand} anything", w)))
+            lines.append(st.accent(_HEADER_BOX["h"] * max(8, min(w, 22))))
+            lines.append(st.block("Commands", "accent", bold=True))
+            lines.append(st.muted(", ".join(f"/{n}" for n in command_names)))
+        return "\n".join(lines)
+
+    inner = max(0, w - 2)
+    left_width, right_width, use_tips = header_columns(inner)
+    if not use_tips or right_width <= 0:
+        left_width = inner
+    left_rows = _header_left_rows(tagline, model_line, cwd_text, logo_rows, left_width, st)
+    right_rows = (
+        _header_right_rows(brand, command_names, right_width, st) if use_tips else []
+    )
+    gap = st.accent(" " + _HEADER_BOX["v"] + " ") if use_tips else ""
+    body: list[str] = []
+    for index in range(HEADER_CONTENT_ROWS):
+        left = _pad(left_rows[index] if index < len(left_rows) else "", left_width)
+        if use_tips:
+            right = _pad(right_rows[index] if index < len(right_rows) else "", right_width)
+            body.append(left + gap + right)
+        else:
+            body.append(left)
+    box = _HEADER_BOX
+    return "\n".join(
+        [
+            _header_top_border(w, brand, resolved_version, st),
+            *[st.accent(box["v"]) + row + st.accent(box["v"]) for row in body],
+            st.accent(box["bl"] + box["h"] * inner + box["br"]),
+        ]
+    )
+
+
+# ---------------------------------------------------------------------------
 # 元信息分区（7.3 #8–#10 / 7.4 / 7.7 render_sections）
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
@@ -707,20 +1029,68 @@ def _coerce_section(section: Any) -> tuple[str, list[str]]:
     return str(section), []
 
 
+def _wrap_item_rows(
+    items: Sequence[str], first_width: int, cont_width: int, max_lines: int = 2
+) -> tuple[list[list[str]], int]:
+    """把条目按显示宽度分到最多 ``max_lines`` 行（返回每行条目与剩余数）。
+
+    与 :func:`_wrap_items` 的区别：不在此处拼接颜色，只返回纯文本行内条目，
+    让调用方逐条上色（名称 accent、路径/注记 dim，v3 5.1）。
+    """
+    rows: list[list[str]] = []
+    consumed = 0
+    limit = max(1, int(first_width))
+    while consumed < len(items) and len(rows) < max_lines:
+        row: list[str] = []
+        used = 0
+        while consumed < len(items):
+            item = str(items[consumed])
+            separator = 2 if row else 0
+            need = separator + _text_width(item)
+            if row and used + need > limit:
+                break
+            if not row and _text_width(item) > limit:
+                item = _truncate(item, limit)
+                need = _text_width(item)
+            row.append(item)
+            used += need
+            consumed += 1
+        rows.append(row)
+        limit = max(1, int(cont_width))
+    return rows, len(items) - consumed
+
+
+def _paint_section_item(st: Style, item: str) -> str:
+    """分区条目上色：资源名 accent，文件路径与 ``(注记)`` 用 dim（v3 5.1）。"""
+    text = str(item)
+    if not text:
+        return text
+    if "/" in text or "\\" in text:
+        return st.faint(text)
+    head, note = text, ""
+    if text.rstrip().endswith(")") and "(" in text:
+        index = text.rindex("(")
+        # 只有尾部括号注记才拆色；名称里的括号保持原样。
+        if index > 0:
+            head, note = text[:index], text[index:]
+    painted = st.accent(head)
+    return painted + st.faint(note) if note else painted
+
+
 def render_sections(
     sections: Iterable[Any],
     *,
     width: int | None = None,
     style: Style | None = None,
 ) -> str:
-    """元信息分区：每区一行，方括号标签 + 逗号分隔条目（7.4）。
+    """元信息分区：``[Skills]`` / ``[Prompts]`` / ``[Extensions]`` 一行式（v3 5.1）。
 
-    标签用警告黄、条目次要灰；超宽换行续排两个空格，超出两行以 ``+N`` 提示；
-    空分区整区隐藏（空注册表不出空行）。
+    规则：标签 dim、资源名 accent、路径与注记 dim；分区之间空 1 行；
+    超宽自动换行，最多两行，超出部分以 ``+N`` 提示；空注册表整区隐藏。
     """
     st = style or Style()
     w = terminal_width() if width is None else max(20, int(width))
-    out: list[str] = []
+    blocks: list[str] = []
     for raw_section in sections:
         label, items = _coerce_section(raw_section)
         cleaned = [item for item in items if item.strip()]
@@ -728,16 +1098,18 @@ def render_sections(
             continue
         prefix = f"[{label}]"
         first_width = max(8, w - _text_width(prefix) - 1)
-        lines, leftover = _wrap_items(cleaned, first_width, max(8, w - 2), max_lines=2)
-        for index, line in enumerate(lines):
+        rows, leftover = _wrap_item_rows(cleaned, first_width, max(8, w - 2), max_lines=2)
+        lines: list[str] = []
+        for index, row in enumerate(rows):
+            body = ", ".join(_paint_section_item(st, item) for item in row)
             if index == 0:
-                body = st.yellow(prefix) + " " + st.muted(line)
+                lines.append(st.faint(prefix) + " " + body)
             else:
-                body = "  " + st.muted(line)
-            if index == len(lines) - 1 and leftover:
-                body += st.dim(f" +{leftover}")
-            out.append(body)
-    return "\n".join(out)
+                lines.append("  " + body)
+            if index == len(rows) - 1 and leftover:
+                lines[-1] += st.faint(f" +{leftover}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
 
 
 def render_warning_tree(
@@ -746,40 +1118,65 @@ def render_warning_tree(
     width: int | None = None,
     style: Style | None = None,
 ) -> str:
-    """同名技能/模板冲突树（7.3 #11 / 7.4）。
+    """Skill 冲突警告树（v3 5.3）。
 
-    入参每项形如 ``{"name": "swarm", "entries": [{"path": "...", "selected": True,
-    "note": "auto (user)"}]}``；✓ 绿采用、✗ 红跳过，路径置灰，冲突名加引号。
+    入参每项形如 ``{"name": "swarm", "entries": [{"path": "...",
+    "selected": True, "skipped": False, "note": "auto (user)"}]}``；
+    也容忍逐条平铺的 ``{"name", "path", "skipped"}`` 与纯字符串。
+
+    样式：``[Skill warnings]`` 标签 dim；汇总行 ``⚠ N skill warning:`` 用 warning；
+    明细行缩进 2 空格、``×`` 开头，名称 text、路径与 ``(skipped)`` dim。
     无冲突时返回空串（整区隐藏）。
     """
     st = style or Style()
     w = terminal_width() if width is None else max(20, int(width))
-    conflicts: list[tuple[str, list[Any]]] = []
+    details: list[tuple[str, str, bool, str]] = []
     for raw in warnings:
         if isinstance(raw, dict):
             name = str(raw.get("name") or "")
             entries = list(raw.get("entries") or [])
+            if not entries:
+                details.append(
+                    (
+                        name,
+                        str(raw.get("path") or ""),
+                        bool(raw.get("skipped")) or not bool(raw.get("selected", True)),
+                        str(raw.get("note") or "").strip(),
+                    )
+                )
+                continue
         else:
             name, entries = str(raw), []
-        if name:
-            conflicts.append((name, entries))
-    if not conflicts:
-        return ""
-    out: list[str] = [st.yellow("[Skill warnings]")]
-    for name, entries in conflicts:
-        out.append(st.bold(_truncate(f'  "{name}" collision:', w)))
+        if not entries and name and not isinstance(raw, dict):
+            details.append((name, "", False, ""))
         for entry in entries:
             if isinstance(entry, dict):
-                path = str(entry.get("path") or "")
-                selected = bool(entry.get("selected"))
-                note = str(entry.get("note") or "").strip()
+                details.append(
+                    (
+                        name,
+                        str(entry.get("path") or ""),
+                        bool(entry.get("skipped")) or not bool(entry.get("selected", True)),
+                        str(entry.get("note") or "").strip(),
+                    )
+                )
             else:
-                path, selected, note = str(entry), True, ""
-            mark = st.green("✓") if selected else st.red("✗")
-            head = f"    {mark} {note}  " if note else f"    {mark} "
-            tail = "" if selected else " (skipped)"
-            room = max(1, w - _text_width(head) - _text_width(tail))
-            out.append(head + st.muted(_truncate(path, room)) + st.dim(tail))
+                details.append((name, str(entry), False, ""))
+    details = [item for item in details if any(part for part in item)]
+    if not details:
+        return ""
+    out: list[str] = [
+        st.faint("[Skill warnings]"),
+        st.yellow(_truncate(f"⚠ {len(details)} skill warning:", w)),
+    ]
+    for name, path, skipped, note in details:
+        tail = st.faint(" (skipped)") if skipped else ""
+        note_text = st.faint(f" {note}") if note else ""
+        head = "  " + st.accent("×") + " " + st.text(_truncate(name, max(1, w - 4)))
+        room = max(1, w - _text_width(head) - _text_width(tail) - _text_width(note_text) - 2)
+        body = head
+        if path:
+            body += "  " + st.faint(_truncate(path, room))
+        out.append(body + note_text + tail)
     return "\n".join(out)
 
 
@@ -831,6 +1228,13 @@ def render_banner(
 # ---------------------------------------------------------------------------
 COPY_LABEL = "[Copy]"
 
+#: Markdown 行内标记（行内代码 / 链接）；只上色，不删字符（v3 3.3 / 6.2）。
+_MD_INLINE_RE = re.compile(r"`([^`]+)`|\[([^\]]+)\]\(([^)]*)\)")
+_MD_HEADING_RE = re.compile(r"^(#{1,6})(\s+)(.*)$")
+_MD_BULLET_RE = re.compile(r"^(\s*)([-*+]|\d+[.)])(\s+)(.*)$")
+_MD_QUOTE_RE = re.compile(r"^(\s*>+\s?)(.*)$")
+_MD_HR_RE = re.compile(r"^\s*([-*_])\1{2,}\s*$")
+
 
 def render_user_message(
     text: str,
@@ -839,7 +1243,11 @@ def render_user_message(
     width: int | None = None,
     style: Style | None = None,
 ) -> str:
-    """用户消息块：靠右整块，行尾 ``[Copy]``（7.4）。
+    """用户消息块（v3 6.1）。
+
+    整行 ``user_message_bg`` 底色、左右各 1 空格 padding，文字 ``user_message_text``；
+    ``[Copy]`` 在块下方右对齐、默认 dim。关闭颜色时不输出任何背景 ANSI，
+    只保留布局空格。
 
     ``[Copy]`` 只是视觉标签；真正的复制由 ``/copy-last`` 承担，不做可点击控件。
     """
@@ -848,14 +1256,63 @@ def render_user_message(
     body = str(text or "").strip()
     if not body:
         return ""
-    suffix = f" {COPY_LABEL}" if copy_label else ""
-    reserved = _text_width(suffix)
-    wrapped = _wrap_text(body, max(4, w - reserved))
-    lines: list[str] = []
-    for index, line in enumerate(wrapped):
-        tail = suffix if index == len(wrapped) - 1 else ""
-        lines.append(_pad(line + tail, w, "right"))
-    return st.bold("\n".join(lines))
+    inner = max(4, w - 2)
+    lines = [
+        st.block(
+            " " + _pad(_truncate(line, inner), inner) + " ",
+            "user_message_text",
+            "user_message_bg",
+        )
+        for line in _wrap_text(body, inner)
+    ]
+    if copy_label:
+        lines.append(st.faint(_pad(COPY_LABEL, w, "right")))
+    return "\n".join(lines)
+
+
+def _style_md_line(st: Style, line: str) -> str:
+    """单行 Markdown 上色（v3 3.3）；关闭颜色时原样返回。"""
+    if not st.enabled or not line:
+        return line
+    if _MD_HR_RE.match(line):
+        return st.block(line, "md_hr")
+    heading = _MD_HEADING_RE.match(line)
+    if heading is not None:
+        marks, gap, rest = heading.groups()
+        return st.block(marks, "md_heading", bold=True) + gap + st.block(rest, "md_heading")
+    quote = _MD_QUOTE_RE.match(line)
+    if quote is not None:
+        prefix, rest = quote.groups()
+        return st.block(prefix, "md_quote") + _style_md_inline(st, rest, fallback="md_quote")
+    bullet = _MD_BULLET_RE.match(line)
+    if bullet is not None:
+        indent, mark, gap, rest = bullet.groups()
+        return (
+            indent
+            + st.block(mark, "md_list_bullet")
+            + gap
+            + _style_md_inline(st, rest, fallback="text")
+        )
+    return _style_md_inline(st, line, fallback="text")
+
+
+def _style_md_inline(st: Style, text: str, *, fallback: str = "text") -> str:
+    """行内代码 / 链接上色；其余文字用 ``fallback`` 令牌。"""
+    if not st.enabled or not text:
+        return text
+    out: list[str] = []
+    last = 0
+    for match in _MD_INLINE_RE.finditer(text):
+        out.append(st.block(text[last : match.start()], fallback))
+        if match.group(1) is not None:
+            out.append(st.block(match.group(0), "md_code"))
+        else:
+            label, url = match.group(2), match.group(3) or ""
+            out.append(st.block(label, "md_link"))
+            out.append(st.block("(", "md_link_url") + st.block(url, "md_link_url") + st.block(")", "md_link_url"))
+        last = match.end()
+    out.append(st.block(text[last:], fallback))
+    return "".join(out)
 
 
 def render_assistant_message(
@@ -864,13 +1321,28 @@ def render_assistant_message(
     width: int | None = None,
     style: Style | None = None,
 ) -> str:
-    """助手消息块：靠左多行（7.3 #15），不额外加前缀。"""
+    """助手消息块（v3 6.2）：无底色、无头像、无标题头、不整体 bold。
+
+    正文常规字重；Markdown 按 v3 3.3 令牌上色：标题 warning、行内代码 accent、
+    代码块绿 + muted 边框、列表符号 accent、链接 link。关闭颜色时输出纯文本。
+    """
     st = style or Style()
     w = terminal_width() if width is None else max(10, int(width))
     body = str(text or "").strip()
     if not body:
         return ""
-    return st.bold("\n".join(_wrap_text(body, w)))
+    out: list[str] = []
+    in_code = False
+    for line in _wrap_text(body, w):
+        if line.strip().startswith("```"):
+            out.append(st.block(_truncate(line, w), "md_code_block_border"))
+            in_code = not in_code
+            continue
+        if in_code:
+            out.append(st.block(_truncate(line, w), "md_code_block"))
+            continue
+        out.append(_style_md_line(st, line))
+    return "\n".join(out)
 
 
 def _usage_number(usage: Any, *names: str) -> float | None:
@@ -898,30 +1370,44 @@ def render_perf_strip(
     width: int | None = None,
     style: Style | None = None,
 ) -> str:
-    """回复下的性能条（7.3 #16）：字段顺序固定，缺数据字段省略。
+    """回复下的性能条（v3 9.4）：字段顺序固定，缺数据字段省略（不显示 0）。
 
-    顺序：``↻ TPS … | ⚡ TTFT … | ✓ 耗时 …s | ⬆ 输入 | ⬇ 输出``；
+    顺序：``↻ TPS … | ⚡ TTFT … | ✓ 耗时 …s | ⬆ 输入 | ⬇ 输出``。
+    - ``usage`` 平铺字段或嵌套在 ``usage`` / ``metrics`` 子字典里都能读到；
+    - TPS 缺失时按 ``n 9.2`` 用输出 token / 耗时计算，两者任一缺失则省略；
+    - TTFT 缺失时省略（不伪造）；小于 1s 时以毫秒显示。
     没有任何可用字段时返回空串（整行不打印）。
     """
     st = style or Style()
     w = terminal_width() if width is None else max(20, int(width))
+    source = usage
+    if isinstance(usage, dict):
+        nested = usage.get("metrics") or usage.get("usage")
+        if isinstance(nested, dict):
+            source = {**nested, **{k: v for k, v in usage.items() if k not in ("metrics", "usage")}}
     parts: list[str] = []
-    tps = _usage_number(usage, "tps", "tokens_per_second")
+    duration = _usage_number(source, "duration_s", "elapsed_s", "seconds")
+    output_tokens = _usage_number(source, "output", "output_tokens", "completion_tokens")
+    tps = _usage_number(source, "tps", "tokens_per_second")
+    if tps is None and output_tokens is not None and duration is not None:
+        tps = output_tokens / duration
     if tps is not None:
         parts.append(f"↻ TPS {tps:.1f} tok/s")
-    ttft = _usage_number(usage, "ttft_s", "ttft", "first_token_s")
+    ttft = _usage_number(source, "ttft_s", "ttft", "first_token_s")
     if ttft is None:
-        ttft_ms = _usage_number(usage, "ttft_ms")
-        ttft = ttft_ms / 1000.0 if ttft_ms is not None else None
+        ttft_ms = _usage_number(source, "ttft_ms")
+        if ttft_ms is not None:
+            ttft = ttft_ms / 1000.0
+            if ttft < 1.0:
+                parts.append(f"⚡ TTFT {ttft_ms:.0f}ms")
+                ttft = None
     if ttft is not None:
         parts.append(f"⚡ TTFT {ttft:.1f}s")
-    duration = _usage_number(usage, "duration_s", "elapsed_s", "seconds")
     if duration is not None:
         parts.append(f"✓ {duration:.1f}s")
-    input_tokens = _usage_number(usage, "input", "input_tokens", "prompt_tokens")
+    input_tokens = _usage_number(source, "input", "input_tokens", "prompt_tokens")
     if input_tokens is not None:
         parts.append(f"⬆ {_format_count(int(input_tokens))}")
-    output_tokens = _usage_number(usage, "output", "output_tokens", "completion_tokens")
     if output_tokens is not None:
         parts.append(f"⬇ {_format_count(int(output_tokens))}")
     if not parts:
@@ -964,18 +1450,32 @@ def render_footer_bar(
     cost_usd: float | None = None,
     model_line: str | None = None,
     env_line: str | None = None,
+    version: str | None = None,
+    provider: str | None = None,
+    skills: int | None = None,
+    prompts: int | None = None,
+    mcp_online: int | None = None,
+    gateway_online: bool | None = None,
+    permission: str | None = None,
+    packaged: str | bool | None = None,
     width: int | None = None,
 ) -> str:
-    """底部三列状态栏 + cwd 行 + 模型行 + 最底环境行（7.4）。
+    """底部三列状态栏 + cwd 行 + 模型行 + 最底环境行（v3 7.1 / 7.3）。
 
-    字段顺序固定：左列面包屑/分支/待办/状态耗时 → 中列菜单标记 + 进度块 +
-    百分比 + ``已用/上限``（上限未知只显示已用）→ 右列出/入 token + 费用。
+    字段顺序固定：左列面包屑（可带版本）/分支/待办/状态耗时 → 中列菜单标记 +
+    进度块 + 百分比 + ``已用/上限``（上限未知只显示已用）→ 右列出/入 token + 费用。
 
     参数：
         ``model`` 仅在未传 ``model_line`` 时作为兜底模型行；
         ``branch`` 为 ``None`` 时自动探测 git 分支，传空串可显式关闭；
         ``breadcrumb`` 缺省用助理名；
-        ``env_line``、``model_line`` 在窄屏（``< STACK_WIDTH``）隐藏。
+        ``env_line``、``model_line`` 在窄屏（``< STACK_WIDTH``）隐藏；
+        v3 新增（全部为可选项，缺省不输出、不改变旧调用点行为）：
+        ``version`` 版本号、``provider`` 供模型段拼接 ``provider/model``、
+        ``skills`` / ``prompts`` 计数、``mcp_online`` MCP 在线数、
+        ``gateway_online`` 网关状态、``permission`` 权限模式、``packaged`` 打包态。
+
+    上下文占用 >70% 用 warning、>90% 用 error（v3 7.3）；宽度超限先截右并 ``...``。
     返回：多行文本（状态栏、cwd、模型行、环境行）。
     """
     st = style or Style()
@@ -985,9 +1485,16 @@ def render_footer_bar(
     crumb = breadcrumb or ASSISTANT_NAME
     if model_line is None:
         model_line = f"⌁ {model}" if model else ""
+    if provider and model and "/" not in str(model) and not str(model_line or "").startswith(
+        f"{provider}/"
+    ):
+        # provider/model 拼接（v3 7.2 扩展模型段）；不重复已经带前缀的字符串。
+        model_line = f"⌁ {provider}/{model}"
 
     def _left(include_pending: bool, include_elapsed: bool) -> str:
         parts = [f"🤖 {crumb}"]
+        if version:
+            parts[0] += st.faint(f" v{version}")
         if done_branch:
             parts.append(done_branch)
         if include_pending and pending:
@@ -1009,10 +1516,15 @@ def render_footer_bar(
             return f"≡ {_format_count(used)}"
         if limit:
             ratio = min(1.0, used / limit)
-            return (
+            body = (
                 f"≡ {_progress_bar(ratio)} {ratio * 100:.1f}%"
                 f" · {_format_count(used)}/{_format_count(limit)}"
             )
+            if ratio > CONTEXT_ERROR_RATIO:
+                return st.red(body)
+            if ratio > CONTEXT_WARN_RATIO:
+                return st.yellow(body)
+            return body
         return f"≡ {_format_count(used)}"
 
     def _right(include_cost: bool) -> str:
@@ -1059,21 +1571,72 @@ def render_footer_bar(
         else:
             candidate = _columns(left, mid, right)
         if _text_width(candidate) <= w or last:
-            first_line = _truncate(candidate, w)
+            first_line = _truncate(candidate, w, marker=_FOOTER_TRUNCATE_MARKER)
             break
 
     lines = [first_line]
-    cwd_text = str(cwd or "")
+    cwd_text = display_cwd(cwd)
     if cwd_text:
         if w < STACK_WIDTH:
             cwd_text = shorten_path(cwd_text, 2)
-        lines.append(st.dim(_truncate(cwd_text, w)))
+        lines.append(st.faint(_truncate(cwd_text, w, marker=_FOOTER_TRUNCATE_MARKER)))
     if w >= STACK_WIDTH:
         if model_line:
-            lines.append(st.dim(_truncate(model_line, w)))
-        if env_line:
-            lines.append(st.dim(_truncate(env_line, w)))
+            lines.append(st.muted(_truncate(model_line, w, marker=_FOOTER_TRUNCATE_MARKER)))
+        status_line = _footer_status_line(
+            st,
+            skills=skills,
+            prompts=prompts,
+            mcp_online=mcp_online,
+            gateway_online=gateway_online,
+            permission=permission,
+            packaged=packaged,
+        )
+        env_text = " ".join(part for part in (str(env_line or "").strip(),) if part)
+        if env_text and status_line:
+            combined = st.faint(env_text) + st.faint(" · ") + status_line
+        elif env_text:
+            combined = st.faint(env_text)
+        else:
+            combined = status_line
+        if combined:
+            lines.append(_truncate(combined, w, marker=_FOOTER_TRUNCATE_MARKER))
     return "\n".join(line for line in lines if line)
+
+
+def _footer_status_line(
+    st: Style,
+    *,
+    skills: int | None = None,
+    prompts: int | None = None,
+    mcp_online: int | None = None,
+    gateway_online: bool | None = None,
+    permission: str | None = None,
+    packaged: str | bool | None = None,
+) -> str:
+    """Footer 环境段的 v3 新增字段拼接（v3 7.2/7.3）；全部缺省时返回空串。"""
+    parts: list[str] = []
+    counts: list[str] = []
+    if skills is not None:
+        counts.append(f"skills {max(0, int(skills))}")
+    if prompts is not None:
+        counts.append(f"prompts {max(0, int(prompts))}")
+    if counts:
+        parts.append(st.muted(" · ".join(counts)))
+    if mcp_online is not None:
+        count = max(0, int(mcp_online))
+        parts.append(st.muted(f"MCP {count} online"))
+    if gateway_online is True:
+        parts.append(st.green("网关 online"))
+    elif gateway_online is False:
+        parts.append(st.red("网关 offline"))
+    if permission:
+        parts.append(st.muted(f"权限 {permission}"))
+    if packaged:
+        label = packaged if isinstance(packaged, str) else "打包态"
+        if str(label).strip():
+            parts.append(st.muted(str(label).strip()))
+    return st.faint(" · ").join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -1209,15 +1772,43 @@ _TOOL_SUMMARIZERS = {
 }
 
 
-def tool_call_line(name: str, style: Style | None = None) -> str:
-    """工具调用前的提示行：只显示工具名，不展示参数原文。"""
-    st = style or Style()
-    return st.accent(f"🔧 调用工具：{name}")
+def _tool_line(text: str, token: str, bg: str, st: Style, width: int) -> str:
+    """工具行公共包装：次要色单行 + 状态底色（v3 6.3）。
+
+    不画气泡、不加标题头；关闭颜色时不输出背景 ANSI。
+    """
+    body = _pad(_truncate(text, width), width)
+    return st.block(body, token, bg)
 
 
-def tool_result_line(name: str, result: dict[str, Any], style: Style | None = None) -> str:
-    """工具完成后的业务摘要行（规格 3.4：默认不暴露原始 JSON）。"""
+def tool_call_line(
+    name: str,
+    style: Style | None = None,
+    *,
+    width: int | None = None,
+) -> str:
+    """工具调用前的提示行（v3 6.3）：只显示工具名，不展示参数原文。
+
+    次要色单行，底色 ``tool_pending_bg``；不做对话气泡。
+    """
     st = style or Style()
+    w = terminal_width() if width is None else max(10, int(width))
+    return _tool_line(f"⏳ 调用工具：{name}", "muted", "tool_pending_bg", st, w)
+
+
+def tool_result_line(
+    name: str,
+    result: dict[str, Any],
+    style: Style | None = None,
+    *,
+    width: int | None = None,
+) -> str:
+    """工具完成后的业务摘要行（v3 6.3；默认不暴露原始 JSON）。
+
+    成功行 ``tool_success_bg``、失败行 ``tool_error_bg``；均为次要色单行。
+    """
+    st = style or Style()
+    w = terminal_width() if width is None else max(10, int(width))
     ok = bool(result.get("ok"))
     message = str(result.get("message") or "").strip()
     data = result.get("data")
@@ -1233,8 +1824,59 @@ def tool_result_line(name: str, result: dict[str, Any], style: Style | None = No
 
     if not ok:
         detail = message or "执行失败"
-        return st.red(f"✗ 工具 {name} 失败：{detail}")
-    return st.green(f"✓ 工具 {name}{'：' + summary if summary else ''}")
+        return _tool_line(f"✗ 工具 {name} 失败：{detail}", "error", "tool_error_bg", st, w)
+    text = f"✓ 工具 {name}{'：' + summary if summary else ''}"
+    return _tool_line(text, "muted", "tool_success_bg", st, w)
+
+
+def render_editor(
+    placeholder: str = "",
+    working: bool = False,
+    *,
+    width: int | None = None,
+    style: Style | None = None,
+) -> str:
+    """输入框静态圆角边框（v3 8.1）：返回整块字符串，由调用方打印。
+
+    结构::
+
+        ╭─ ⠋ working ────────────╮
+        │ > placeholder          │
+        ╰───────────────────────╯
+
+    - 圆角框字符 ``╭ ╮ ╰ ╯ ─``，边框 accent；
+    - 左缩进 ``EDITOR_FRAME_LEFT_INSET``（2 列）；
+    - 提示符 ``> `` accent；空输入显示 ``placeholder``（dim）；
+    - ``working=True`` 时上边框标题位显示 spinner 文案。
+
+    非 TTY / 不允许画边框时退化为裸 ``> placeholder`` 文本（不画框）。
+    """
+    st = style or Style()
+    w = terminal_width() if width is None else max(12, int(width))
+    warm = " " * EDITOR_FRAME_LEFT_INSET
+    hint = _truncate(str(placeholder or ""), max(4, w - len(warm) - 4))
+    if not box_enabled():
+        return f"{warm}> {hint}" if hint else f"{warm}> "
+
+    box = _HEADER_BOX
+    outer = max(16, w - EDITOR_FRAME_LEFT_INSET)
+    inner = outer - 2
+    title = EDITOR_WORKING_LABEL if working else ""
+    if title:
+        head = f"{box['h']} {title} "
+        top = (
+            st.accent(box["tl"] + head)
+            + st.accent(box["h"] * max(0, inner - _text_width(head)) + box["tr"])
+        )
+    else:
+        top = st.accent(box["tl"] + box["h"] * inner + box["tr"])
+
+    content_width = max(1, inner - 4)
+    prompt = st.accent("> ")
+    body = st.faint(_pad(_truncate(hint, content_width), content_width))
+    middle = st.accent(box["v"] + " ") + prompt + body + st.accent(" " + box["v"])
+    bottom = st.accent(box["bl"] + box["h"] * inner + box["br"])
+    return "\n".join(warm + line for line in (top, middle, bottom))
 
 
 def tool_debug_json(result: dict[str, Any]) -> str:
