@@ -38,7 +38,6 @@ from .render import (
     render_hero,
     render_perf_strip,
     render_sections,
-    render_title_row,
     render_user_message,
     render_warning_tree,
     reply_line,
@@ -428,7 +427,10 @@ def _session_line(session: Session, pending: int) -> str:
 
 
 def _hero(style: Style, session: Session, pending: int) -> str:
-    """Hero 面板：Logo / 标语 / 模型行 / 目录行 + Welcome 命令卡片（7.4）。"""
+    """Hero 面板：Logo / 标语 / 模型行 / 目录行 + Welcome 命令卡片（旧版首屏）。
+
+    仅在渲染层还没有 ``render_header`` 时作为兼容回退使用。
+    """
     return render_hero(
         tagline=SPLASH_TAGLINE,
         model_line=_model_line(),
@@ -437,6 +439,35 @@ def _hero(style: Style, session: Session, pending: int) -> str:
         session_line=_session_line(session, pending),
         style=style,
     )
+
+
+def _header_block(style: Style, session: Session, pending: int) -> str:
+    """首屏 Header（规格 UI-replica-v3 4 / 12）。
+
+    优先调用渲染层的 ``render_header(version, name=..., tagline=..., model_line=...,
+    cwd=..., welcome_commands=[(命令名, 描述), ...])``：
+
+    - 12 行框体（顶边框 + 内容 10 行 + 底边框），>=100 列左右双列、70–99 堆叠、
+      <70 纯文本（渲染层按 10.2 分级）；
+    - Welcome 卡片只列命令名（最多 4 条），描述不进入卡片；
+    - 标题位自带品牌名 + 版本号，因此**不再**单独调用 ``render_title_row``，
+      避免重复画标题。
+
+    渲染层还没有 ``render_header``（旧环境）时回退 :func:`_hero`。
+    """
+    renderer: Any = getattr(render_module, "render_header", None)
+    if callable(renderer):
+        return _call_render(
+            renderer,
+            read_version(),
+            name=ASSISTANT_NAME,
+            tagline=SPLASH_TAGLINE,
+            model_line=_model_line(),
+            cwd=Path.cwd(),
+            welcome_commands=list(command_module.COMMAND_HELP),
+            style=style,
+        )
+    return _hero(style, session, pending)
 
 
 def _builtin_command_names() -> set[str]:
@@ -704,8 +735,10 @@ def _footer_bar(
 def _footer_signature(**kwargs: Any) -> tuple[Any, ...]:
     """footer 环境签名（字段组合的元组，变化时才重印整块 footer）。
 
-    只包含“环境类”字段（cwd / 模型行 / 环境行 / 分支 / 上限）；
-    状态、耗时、token 等每轮都在变，不参与签名。
+    包含“环境类”字段（cwd / 模型行 / 环境行 / 分支 / 上限）与本轮状态：
+    - 环境类字段变化 → 整块 footer 必须重印（cwd / 模型 / 环境行跟着刷新）；
+    - 状态变化（如一轮对话后的 ``✓ done``）→ 同样重印一次；
+    - 其余情况（每轮都在变的耗时 / token）不参与签名，避免整块 footer 堆叠。
     """
     return (
         str(kwargs.get("cwd") or ""),
@@ -713,10 +746,11 @@ def _footer_signature(**kwargs: Any) -> tuple[Any, ...]:
         str(kwargs.get("env_line") or ""),
         str(kwargs.get("branch") or ""),
         kwargs.get("limit_tokens"),
+        str(kwargs.get("state") or ""),
     )
 
 
-def _footer_env_signature(branch: str) -> tuple[Any, ...]:
+def _footer_env_signature(branch: str, state: str | None = None) -> tuple[Any, ...]:
     """当前 footer 的环境签名（与 :func:`_footer_signature` 同口径）。"""
     return _footer_signature(
         cwd=str(Path.cwd()),
@@ -724,6 +758,7 @@ def _footer_env_signature(branch: str) -> tuple[Any, ...]:
         env_line=_env_line(),
         branch=branch,
         limit_tokens=_context_limit(),
+        state=state,
     )
 
 
@@ -1018,7 +1053,7 @@ def _run_once(text: str, style: Style) -> int:
 
 
 def _run_repl(style: Style) -> int:
-    """交互模式（REPL）：标题行 → Hero → 分区 → 警告树 → 横幅 → 对话区 → 状态栏（7.9）。"""
+    """交互模式（REPL）：Header → 分区 → 警告树 → 横幅 → 对话区 → 状态栏（规格 4 / 7.9）。"""
     if not _is_configured():
         print(command_module.first_run_hint() or CONFIG_HELP)
         return 0
@@ -1026,12 +1061,14 @@ def _run_repl(style: Style) -> int:
     session = Session(config.get_settings().history_limit)
     ctx = command_module.CommandContext(session=session, style=style)
 
-    # 首屏（7.9 第 1 条）：标题行 → Hero 面板 → 元信息分区 → 警告树 → 横幅。
+    # 首屏（规格 4）：Header（自带标题位，不再单独画标题行）→ 元信息分区 →
+    # 警告树 → 横幅。
     pending = _pending_todo_count()
     online = _online_state()
     notice = _startup_notice(online)
-    print(render_title_row(read_version(), online, _mode_label(), style=style))
-    print(_hero(style, session, pending))
+    header = _header_block(style, session, pending)
+    if header:
+        print(header)
     sections = _call_render(render_sections, _meta_sections(), style=style)
     if sections:
         print(sections)
@@ -1056,7 +1093,7 @@ def _run_repl(style: Style) -> int:
     editor_on = _editor_enabled()
     while True:
         branch = _git_branch()
-        signature = _footer_env_signature(branch)
+        signature = _footer_env_signature(branch, state)
         if footer_signature != signature:
             # 环境有变化（首轮也走这里）：打印整块 footer。
             print(
