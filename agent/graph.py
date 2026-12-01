@@ -20,7 +20,7 @@ import re
 import time
 from typing import Any, Callable
 
-from langgraph.graph import END, StateGraph
+from langgraph.graph import END, StateGraph  # pyright: ignore[reportMissingImports]
 
 from . import config, llm, memory, provider
 from .state import AgentState
