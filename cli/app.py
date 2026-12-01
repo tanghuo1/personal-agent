@@ -735,8 +735,10 @@ def _footer_bar(
 def _footer_signature(**kwargs: Any) -> tuple[Any, ...]:
     """footer 环境签名（字段组合的元组，变化时才重印整块 footer）。
 
-    只包含“环境类”字段（cwd / 模型行 / 环境行 / 分支 / 上限）；
-    状态、耗时、token 等每轮都在变，不参与签名。
+    包含“环境类”字段（cwd / 模型行 / 环境行 / 分支 / 上限）与本轮状态：
+    - 环境类字段变化 → 整块 footer 必须重印（cwd / 模型 / 环境行跟着刷新）；
+    - 状态变化（如一轮对话后的 ``✓ done``）→ 同样重印一次；
+    - 其余情况（每轮都在变的耗时 / token）不参与签名，避免整块 footer 堆叠。
     """
     return (
         str(kwargs.get("cwd") or ""),
@@ -744,10 +746,11 @@ def _footer_signature(**kwargs: Any) -> tuple[Any, ...]:
         str(kwargs.get("env_line") or ""),
         str(kwargs.get("branch") or ""),
         kwargs.get("limit_tokens"),
+        str(kwargs.get("state") or ""),
     )
 
 
-def _footer_env_signature(branch: str) -> tuple[Any, ...]:
+def _footer_env_signature(branch: str, state: str | None = None) -> tuple[Any, ...]:
     """当前 footer 的环境签名（与 :func:`_footer_signature` 同口径）。"""
     return _footer_signature(
         cwd=str(Path.cwd()),
@@ -755,6 +758,7 @@ def _footer_env_signature(branch: str) -> tuple[Any, ...]:
         env_line=_env_line(),
         branch=branch,
         limit_tokens=_context_limit(),
+        state=state,
     )
 
 
@@ -1089,7 +1093,7 @@ def _run_repl(style: Style) -> int:
     editor_on = _editor_enabled()
     while True:
         branch = _git_branch()
-        signature = _footer_env_signature(branch)
+        signature = _footer_env_signature(branch, state)
         if footer_signature != signature:
             # 环境有变化（首轮也走这里）：打印整块 footer。
             print(
