@@ -12,4 +12,4 @@
 | P2-6 批次入口截断工具调用 | 通过 | `PhaseERemediationTests.test_tool_node_truncates_a_batch_to_tool_call_limit` 以已有 1 个结果、上限 2 和 5 个 pending call 验证只执行剩余 1 个。 |
 | P2-7 弱称呼匹配保护 | 通过 | `PhaseERemediationTests.test_nickname_quoted_as_example_does_not_overwrite_preference` 验证引述中的“叫我小王”不会覆盖已有称呼。 |
 
-CLI renderer 提供 `debug_enabled()`，历史上限使用 `HISTORY_MAX_ENTRIES`；当前全量 `unittest discover -s tests -v` 为 69 项通过、0 失败、0 错误，renderer/debug 用例也通过。
+CLI renderer 提供 `debug_enabled()`，历史上限使用 `HISTORY_MAX_ENTRIES`；当前全量 `unittest discover -s tests -v` 为 **261 项**通过、0 失败、0 错误（2026-12-01 复验口径；本条早期写下的 69 项是当时基线），renderer/debug 用例也通过。

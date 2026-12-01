@@ -39,16 +39,22 @@ D:\私人agent\.venv\Scripts\python.exe main.py "你好"   # 之后再查一次 
 | 参数非法 | 通过（实测） | `limit=0`/`abc`/`201`、`offset=-1` 抛 `ProviderConfigError`（如 `limit 不能大于 200：201`）。 |
 | CLI `/usage` 命令 | 通过（已接线） | `cli/commands.py: cmd_usage` 已绑定 handler，实测 `/usage` 输出「用量汇总（period=30d · agent=personal-agent）」+ 请求次数 26 / 输入 12,445 / 输出 468 / 缓存读 9,344 / 费用 0.001628，`/usage requests 2` 输出最近两条记录（时间 / 模型 / 状态 / 输入输出 / 耗时），不带参数时默认 5 条（上限 200）；网关异常时输出`/usage 失败：…`可读提示，不中断 REPL。 |
 
-## G3 Magpie 界面模型选择对接（本版未实现，待能力探测）
+## G3 Magpie 界面模型选择对接（已完成：`magpie-plugin/` 已落地）
+
+`magpie-plugin/`（提交 `f7359aa`）就是路径 B：`package.json` 用 `"magpie": {"agent": "./personal-agent.agent.js"}` 声明，`personal-agent.agent.js` 导出 agent 描述对象（`id` / `name` / `bin` / `dir` / `config` / `format` / `model`），magpie 自己负责把选中的模型写进 `%APPDATA%\personal-agent\config.json` 的 `default_model`，断开时还原。
 
 | 验收项 | 结果 | 证据 |
 | --- | --- | --- |
-| Magpie Agents 列表出现本助理并可选模型 | 未实现（待探测） | 本版未做路径 A（Magpie 源码适配器）也未做路径 B（`*.agent.js` 插件声明）。 |
-| 能力探测结论 | 探测受限 | 对本机网关探测 `GET /v1/magpie/agents`、`/v1/magpie/agent`、`/v1/magpie/config`、`/v1/agents` 均返回 404，错误体列出 Magpie 实际提供的路径（`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1/images/*`、`/v1/embeddings`、`/v1/rerank`、`/v1/decisions`、`/v1/audio/*`、`/v1/realtime`、`/v1beta/models/*`），其中没有 Agent 注册/模型选择接口；模型选择对接需走 Magpie 源码或插件宿主，属于后续阶段。 |
-| CLI 侧配置契约（模型持久化读 `DEFAULT_MODEL`） | 已具备 | `/model` 只改进程内会话模型（`provider.set_active_model`），持久化仍读 `.env` 的 `DEFAULT_MODEL`/`data/config.json`；本轮未引入 Magpie 写入口，保持“Magpie 切换后重启生效”的既定契约。 |
+| 插件文件与契约声明 | 已完成 | `magpie-plugin/package.json`（`type: module`、`magpie.agent` 指向插件文件）+ `magpie-plugin/personal-agent.agent.js`（`id: personal-agent`、`name: 私人助理`、`bin: personal-agent`、`config: ~/AppData/Roaming/personal-agent/config.json`、`format: json`、`model: default_model`）；无 `connect` / `own`，只写模型一个键。 |
+| 插件 node 自检 | 通过（实测） | `node --test magpie-plugin/personal-agent.test.mjs` → 3 项 pass、0 fail（2026-12-01，Node v26.13.0）：`package.json 声明了 magpie.agent，且文件存在`、`agent 描述满足 magpie 的 agent 字段要求`（含 `agent.dir` 为绝对路径或 `~`/`$` 形式）、`不写网关配置：本插件只让 magpie 写模型这一个键`。 |
+| 模型写回读取（`config.json` → `default_model`） | 通过 | 用例 `tests.test_config.MagpieConfigTests.test_persisted_default_model_read_from_config_json`（`<DATA_DIR>/config.json`）、`test_appdata_fallback_reads_config_json`（打包态 `%APPDATA%\personal-agent\config.json`）、`test_data_dir_takes_priority_over_appdata`、`test_environment_default_model_overrides_config_json`（`DEFAULT_MODEL` 优先）、`test_malformed_config_json_does_not_break_settings`（坏 JSON 回落空模型）。 |
+| CLI 侧配置契约 | 已完成 | `/model` 只改进程内会话模型（`provider.set_active_model`），模型解析顺序为 `.env DEFAULT_MODEL` → `<DATA_DIR>/config.json` → `%APPDATA%\personal-agent\config.json` → `AGENT_MODEL`；插件写入后**重启 CLI 生效**。 |
+| 换机器不写死路径（P2-1） | 已完成 | 插件 `dir` 不再写死 `D:/私人agent`：依次取环境变量 `PERSONAL_AGENT_DIR`、PATH 中 `personal-agent` 所在目录，兜底 `~`；实测 PATH 命中时 `dir = D:/私人agent/.venv/Scripts`，设 `PERSONAL_AGENT_DIR` 时按该值。 |
+| Magpie 宿主真实加载 | **未在线联调** | 尚未在装了 Magpie 的机器上执行 `magpie plugin add ./magpie-plugin` + `magpie ls`；离线阶段只验证了插件文件契约与模型写回读取链路（对应 `MASTER-PLAN` 2.4 第 1、2 项）。 |
+| 早期能力探测结论（保留存档） | 探测受限（历史结论） | 对本机网关探测 `GET /v1/magpie/agents`、`/v1/magpie/agent`、`/v1/magpie/config`、`/v1/agents` 均返回 404，网关没有 Agent 注册/模型选择接口，所以走插件宿主而非网关 API。 |
 
 ## 说明
 
-- `tests.test_g1_provider`（28 项）与 `tests.test_provider_v2`（7 项）全绿；全量 `unittest discover -s tests` 当前 120 项全部通过。
+- `tests.test_g1_provider`（28 项）与 `tests.test_provider_v2`（7 项）全绿；全量 `unittest discover -s tests` 当前 261 项全部通过（2026-12-01 复验；早期本文写下的 120 项是当时基线）。
 - G2 的实测数字随真实使用变化，引用时请连同观测时间一起写；本文数字来自 2026-11-30 16:36 的一次观测。
 - 状态栏 token 字段与 `/usage` 命令共用这套数据层，两者均已接通（见 `docs/acceptance-phaseF.md` 的 F4 与 `docs/acceptance-phaseH.md`）。

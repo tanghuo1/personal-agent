@@ -4,6 +4,8 @@
 
 本机命令行私人助理：通过 LangGraph 编排对话和工具，通过 OpenAI 兼容接口连接 Magpie 网关；记忆保存在本地 JSON 文件。交互模式有启动 branding 页、命令面板与底部状态栏；用量按调用方标识归到 Magpie 用量页的 `personal-agent` 名下。
 
+阶段 I（2026-12）已补齐：斜杠命令补全（prompt_toolkit）、文件写/编辑/目录浏览、受控 shell、联网搜索与 URL 抓取、事实记忆 `/memory`、会话快照 `/chat` 与 `/resume`。逐条实测见 [阶段 I 验收](docs/acceptance-phaseI.md)。
+
 ## 安装
 
 需要 Python 3.11 或更高版本。建议创建并激活虚拟环境：
@@ -17,6 +19,8 @@ python -m pip install -e .
 开发模式安装后即可在终端运行 `personal-agent`。修改代码后重新执行 `python -m pip install -e .`。如果还要安装/验证项目列出的依赖，也可执行 `python -m pip install -r requirements.txt`；依赖清单与 `pyproject.toml` 一致。
 
 依赖里包含 `rich>=13,<14`（CLI v3 新增），用于启动页、命令面板与状态栏的富文本展示；未安装 Rich、非 TTY（管道/重定向）或 `NO_COLOR=1` 时自动降级为纯文本，不影响功能。
+
+依赖里还包含 `prompt-toolkit>=3.0,<4`（阶段 I-A 新增），用于斜杠命令补全下拉与输入历史；未安装或初始化失败时自动降级为裸 `input()`，功能不受影响。PDF 抓取用**可选**依赖 `pypdf`（故意不写进 `requirements.txt`）：需要时执行 `python -m pip install pypdf`；未安装时 `fetch_url` 返回「未安装 pypdf，无法提取 PDF 文本」的可读提示，不抛栈。
 
 macOS/Linux：
 
@@ -47,11 +51,19 @@ CLI 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先使
 | `DATA_DIR` | 否 | 项目根目录 `data/` | 本地记忆及日志目录 |
 | `LOG_LEVEL` | 否 | `INFO` | `DEBUG`、`INFO`、`WARNING` 或 `ERROR` 日志级别 |
 | `HISTORY_MAX_ENTRIES` | 否 | `500` | 历史 JSON 保留的最大条数，超出裁剪最旧记录；`<= 0` 表示不限制 |
-| `PERSONAL_AGENT_DEBUG` | 否 | `0` | 设为 `1` 时在控制台额外显示工具原始 JSON（INFO 日志始终只写日志文件） |
+| `PERSONAL_AGENT_DEBUG` | 否 | `0` | 设为 `1` 时在控制台额外显示工具原始 JSON（INFO 日志始终只写日志文件）；兼容 `AGENT_DEBUG`、`DEBUG` |
+| `PERMISSION_MODE` | 否 | `ask` | 权限模式：`readonly`（shell 一律拒绝）、`ask`（只放行只读白名单命令）、`auto`（放行任意命令）；非法值回退 `ask`。当前只作用于 `run_shell` |
+| `SHELL_TIMEOUT` | 否 | `30` 秒 | `run_shell` 默认超时；允许 1–600 秒（上限按 600 收敛），非数字回退默认 |
+| `SHELL_MAX_OUTPUT_CHARS` | 否 | `8000` | `run_shell` 单次输出字符上限，超出截断并标 `truncated`；非正数回退默认 |
+| `SEARCH_PROVIDER` | 否 | `tavily` | `web_search` 的搜索提供商，支持 `tavily`、`brave` |
+| `SEARCH_API_KEY` | 否 | 空 | 搜索服务密钥；留空时按提供商回退 `TAVILY_API_KEY` / `BRAVE_API_KEY` |
+| `TAVILY_API_KEY` | 否 | 空 | Tavily 专用密钥（`SEARCH_API_KEY` 留空时使用） |
+| `BRAVE_API_KEY` | 否 | 空 | Brave 专用密钥（`SEARCH_API_KEY` 留空时使用） |
+| `PERSONAL_AGENT_INPUT` | 否 | 空 | 交互输入模式：`plain`（或 `0/off/false/no/input/basic`）强制裸 `input()`；`prompt`（或 `1/on/true/yes`）强制 prompt_toolkit；留空按 TTY 自动判断 |
 | `NO_COLOR` | 否 | 空 | 非空时关闭全部 ANSI 颜色 |
 | `COLOR` | 否 | 空 | 显式开关颜色；`NO_COLOR` 优先 |
 
-以上共 18 个变量，与 `agent/config.py`、`agent/memory/history.py`、`cli/render.py` 实际读取的环境变量一致；Magpie 四项用于网关配置。
+以上共 26 个变量，与 `agent/config.py`（含 `get_settings`、`get_permission_mode`、`get_shell_timeout`、`get_shell_max_output_chars`）、`agent/logging_setup.py`、`agent/memory/history.py`、`tools/shell_tool.py`、`tools/web_tools.py`、`cli/render.py`、`cli/app.py` 实际读取的环境变量一致；Magpie 四项用于网关配置。`AGENT_MODEL` 的代码默认值是 `gpt-4o-mini`，而打包态首启生成的 `.env` 模板把兜底模型写成 Magpie 常驻的 `group/never-stuck`（见「Windows exe 打包」），`.env.example` 已与打包态口径对齐。
 
 `MAGPIE_CALLER_ID` 已接线：`/models`、对话请求与用量查询都带 `Authorization: Bearer magpie-<caller_id>`，同时把 `User-Agent` 设为同一标识供网关回退归类；改成别的值时用量会记到新的 Agent 名下。
 
@@ -78,7 +90,7 @@ personal-agent "把这段内容总结成要点"
   私人助理
   随和陪伴型私人助理 · 工作干脆，闲聊放松
   模型: pdd/deepseek-v4.1-flash-1017 · 目录: C:\path\to\project · 待办: 0
-  命令速览: /help  /models  /model  /usage  /todos  /memory  /config  /clear  /exit
+  命令速览: /help  /models  /model  /usage  /todos  /memory  /chat  /resume  /config  /clear  /exit
 会话状态
   模型：pdd/deepseek-v4.1-flash-1017
   目录：C:\path\to\project
@@ -96,6 +108,22 @@ personal-agent "把这段内容总结成要点"
 - 状态栏字段顺序固定：助理标识 → 模型 → 工作目录（自动附 git 分支，非仓库时省略）→ 待办数 → token。`token` 已接通：拿到网关用量后显示本轮 token，会话有多轮时再带会话累计。实测单轮形如 `🤖 私人助理 | 模型: … | 目录: D:\私人agent (main) | 待办: 0 | tokens: 1186`，两轮后会话累计为 2374（形如 `tokens: 1117（会话 2223）`）；网关未返回用量时该字段自动省略，不显示假数字。
 - INFO 级日志只写 `data/agent.log`，控制台只出现启动页/面板/状态栏/工具摘要/回复/可读错误；看详情用 `PERSONAL_AGENT_DEBUG=1`。
 
+### 斜杠命令补全（阶段 I-A）
+
+交互终端里输入 `/` 立即弹出命令下拉，第二列是与 `/help` 同源的命令说明；继续输入按命令名做大小写不敏感子串过滤，`↑/↓` 移动高亮，`Tab`/`Enter` 选中，`Esc` 关闭；已进入参数态（命令词后有空格）不再弹命令菜单。候选表来自 `cli/commands.py` 的 `COMMAND_HELP`，`cli/completion.py` 的 `register_commands()` 已留好技能/模板/MCP prompts 的追加位置（阶段 II）。
+
+实测（`cli/completion.py` 的 `CommandCompleter`，2026-12-01）：
+
+```text
+'/mem'          → memory  查看偏好与记忆计数；/memory add|list|forget 管理事实记忆
+'/CH'           → chat    会话快照：/chat save <标签> 保存当前会话，/chat list 列出
+'/'             → 11 条命令（help models model usage todos memory chat resume config clear exit）
+'/memory add x' → 无候选（已进入参数态，不弹命令菜单）
+```
+
+- 只在真正的交互终端启用：管道/重定向、一次性模式、`unittest`/`pytest` 进程内一律退回裸 `input()`；`PERSONAL_AGENT_INPUT=plain` 强制降级，`=prompt` 强制启用。
+- prompt_toolkit 未安装或初始化/读取失败时打一条 WARNING 并永久降级到 `input()`，不中断 REPL。
+
 ### 命令
 
 | 命令 | 用途 |
@@ -108,11 +136,43 @@ personal-agent "把这段内容总结成要点"
 | `/usage requests <n>` | 查看最近 n 条请求记录（时间、模型、状态、输入/输出、耗时） |
 | `/config` | 展示网关地址（Key 掩码）、当前/默认模型、日志级别、数据目录、历史上限 |
 | `/todos` | 查看待办及状态 |
-| `/memory` | 查看偏好和记忆条目数 |
+| `/memory` | 查看偏好和记忆条目计数 |
+| `/memory add <内容>` | 新增一条事实记忆（写入 `memory.json`） |
+| `/memory list` | 列出全部事实（id、时间、正文） |
+| `/memory forget <id>` | 按 id 删除一条事实 |
+| `/chat save <标签>` | 保存会话快照（历史 + 待办 + 模型） |
+| `/chat list` | 列出会话快照 |
+| `/resume <标签>` | 恢复快照：写回历史与待办、会话模型；覆盖前自动备份 `*.bak` |
 | `/clear` | 清空当前会话上下文，不删除持久化历史 |
 | `/exit`、`exit`、`quit`、`退出` | 退出交互模式 |
 
 命令名忽略大小写；命令参数会 trim 首尾空白。未知命令显示提示并引导输入 `/help`。
+
+任务清单里与技能/模板相关的 `/skills`、`/skill:<name>`、`/prompts` 属阶段 II，**当前未实现**（`COMMAND_HELP` 里没有这三项，输入会走到未知命令提示）；补全表已预留追加位置。会话快照标签只允许字母、数字、下划线、短横线，长度 1–32。
+
+### 记忆与会话快照
+
+- 事实记忆：`DATA_DIR/memory.json`，条目形如 `{"id": "fact_001", "text": "…", "created_at": "2026-12-01T10:50:46"}`；id 取「现存最大编号 + 1」，删除最大编号后该编号会被下一条新增复用。启动时把最近 20 条、单条截断 200 字注入系统提示的 `[长期记忆]` 段落。
+- 会话快照：`DATA_DIR/sessions/<标签>.json`，含 `tag`、`saved_at`、`model`、`history`、`todos`，不含任何 API Key 或网关地址。`/resume` 只把快照里的模型写回当前会话（与 `/model` 一致，不改配置文件），并把被覆盖的 `history.json` / `todos.json` 先备份为 `*.bak`。
+- 实测输出（2026-12-01，`DATA_DIR` 指向临时目录）：
+
+```text
+> /memory add 偏好用中文回答，简洁一点
+已记住（fact_001）：偏好用中文回答，简洁一点
+> /memory list
+事实记忆（1 条）：
+  fact_001  [2026-12-01 10:50:46]  偏好用中文回答，简洁一点
+> /memory forget fact_001
+已忘记：fact_001
+> /chat save work
+已保存会话快照「work」（2026-12-01 10:50:46）：
+  历史：0 条 · 待办：0 条 · 模型：maas-qianwenaiapi/deepseek-v4.1-flash-1017
+> /resume work
+已恢复会话快照「work」（保存于 2026-12-01 10:50:46）：
+  历史：0 条 · 待办：0 条
+  模型：maas-qianwenaiapi/deepseek-v4.1-flash-1017（已写入当前会话，未改动配置文件）
+  覆盖前备份：无（原数据文件不存在）
+```
 
 ### `/config`
 
@@ -172,7 +232,7 @@ python -c "from agent import provider; print(provider.get_usage_summary())"
 
 ### 工具
 
-CLI 注册了六个工具：`summarize_items`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file` 和示例工具 `echo_params`；其中 `echo_params` 标为 `hidden`，实际下发给模型的只有前五个。待办写入统一走 `add_todo`；工具通过 `tools/registry.py` schema 供模型选择，并统一返回 `{ok, data, message}`。
+CLI 注册了十二个工具：`summarize_items`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file`，加上阶段 I 新增的 `write_file`、`edit_file`、`list_dir`、`run_shell`、`web_search`、`fetch_url`；另有示例工具 `echo_params`。`echo_params` 标为 `hidden`，所以实际下发给模型的只有前 11 个（实测 `get_tool_schemas()` 为 11 条，注册表 12 条）。待办写入统一走 `add_todo`；工具通过 `tools/registry.py` schema 供模型选择，并统一返回 `{ok, data, message}`。
 
 | 工具 | 用途 | 参数 | 结果重点 |
 | --- | --- | --- | --- |
@@ -181,11 +241,34 @@ CLI 注册了六个工具：`summarize_items`、`add_todo`、`list_todos`、`com
 | `list_todos` | 列出或按状态筛选待办 | `status?: pending/done` | todos 与 count |
 | `complete_todo` | 将指定待办标为完成 | `id: str` | 更新后 todo |
 | `read_text_file` | 按固定项目根读取文本，拒绝越界 | `path: str` | 文本与截断信息 |
+| `write_file` | 在项目根内新建/覆盖 UTF-8 文本；默认不覆盖已存在文件 | `path`、`content`、`overwrite?` | 字节数、`created`/`overwritten` |
+| `edit_file` | 精确字符串替换：`old` 必须唯一命中，0 次或多次直接报错 | `path`、`old`、`new` | `replacements`、字节数 |
+| `list_dir` | 目录树（类型/字节/行数；深度 ≤ 3，排除 `.git`/`.venv`/`__pycache__`） | `path?`、`depth?` | `entries` 与 `count` |
+| `run_shell` | 受控执行一条命令（不经 shell 解释器，不支持管道/重定向） | `command`、`timeout?`（1–600 秒） | `exit_code`、`stdout`、`stderr`、`truncated`、`timed_out`、`duration_ms` |
+| `web_search` | 联网搜索（Tavily / Brave，按 `SEARCH_PROVIDER`） | `query`、`time_range?`（day/week/month/year） | 标题、链接、摘要、时间 |
+| `fetch_url` | 抓取 URL 正文（HTML 去导航/广告；PDF 走可选 pypdf） | `url`、`max_chars?` | `title`、`content`、`chars`、`truncated` |
 | `echo_params` | 注册表插拔示例，仅用于测试/演示（`hidden`，不下发给模型） | JSON object | 回显的 data |
 
 工具参数由 registry schema 在 handler 前校验，非法参数不会进入 handler。新增工具须新增 handler 并登记 `ToolSpec`，不需要改 graph 节点。`save_note` 与待办写入重叠，已移除，由 `add_todo` 统一处理。
 
-`echo_params` 是插拔验证用的示例工具，已在注册表里标为 `hidden=True`：仍可登记与直接调用（测试用），但**不再随 `get_tool_schemas()` 下发给模型**，模型实际可用的是上面五个工具。
+边界与权限（阶段 I）：
+
+- 文件工具（`read_text_file`/`write_file`/`edit_file`/`list_dir`）一律限定在项目根内，拒绝 `../` 越界与根外绝对路径。
+- `run_shell` 受 `PERMISSION_MODE` 约束：`readonly` 拒绝全部命令；`ask`（默认）只放行 `dir/ls/cat/type/head/tail/where/which/echo`、`git status|log|diff`、`python --version`，且拒绝重定向、管道、命令串联、反引号与 `$` 等元字符；`auto` 放行任意命令。命令解析成 argv 直接启动进程，因此管道与重定向天然不生效。
+- 权限模式目前只拦 `run_shell`；`write_file`/`edit_file` 仍只受项目根限制（完整三档文件权限属阶段 III）。
+- `web_search` 未配置密钥时返回可读失败（「未配置搜索 API Key：请设置环境变量 `SEARCH_API_KEY`（当前提供商 tavily），或 `TAVILY_API_KEY`」）；对外 HTTP 失败、非 2xx、二进制内容、非法 scheme 都转成可读提示，不抛栈。
+
+实测样例（2026-12-01，工作目录与 `DATA_DIR` 均指向临时目录）：
+
+```text
+write_file notes/a.txt              → {"ok": true, "path": "notes/a.txt", "bytes": 20, "created": true}
+edit_file notes/a.txt "第二行"→"第二行（已改）" → {"ok": true, "replacements": 1, "bytes": 32}
+list_dir notes depth=2              → 1 个条目：a.txt 32 字节 2 行
+run_shell "git log --oneline -1"    → exit_code 0，stdout 一行，duration_ms 108
+fetch_url https://example.com       → 已抓取 example.com：Example Domain，正文 156 字符
+```
+
+`echo_params` 是插拔验证用的示例工具，已在注册表里标为 `hidden=True`：仍可登记与直接调用（测试用），但**不再随 `get_tool_schemas()` 下发给模型**，模型实际可用的是上面 11 个工具。
 
 ## Magpie 网关与代理
 
@@ -208,7 +291,7 @@ $env:NO_PROXY = "127.0.0.1,localhost"
 
 ### 在 Magpie 的 Agents 页选模型（插件）
 
-仓库里的 `magpie-plugin/` 是一个 Magpie **agent 插件**（`kind: agent`）：装好后 Magpie 的 Agents 页会多一行「私人助理」，在那里选定模型，Magpie 把模型 id 写进本项目的 `data/config.json`（`{"default_model": "pdd/deepseek-v4.1-flash-1017"}`），CLI 下次启动照它跑。不改 Magpie 源码。
+仓库里的 `magpie-plugin/` 是一个 Magpie **agent 插件**（`kind: agent`）：装好后 Magpie 的 Agents 页会多一行「私人助理」，在那里选定模型，Magpie 把模型 id 写进 `%APPDATA%\personal-agent\config.json`（`{"default_model": "pdd/deepseek-v4.1-flash-1017"}`），CLI 下次启动照它跑。不改 Magpie 源码。
 
 ```powershell
 magpie plugin add ./magpie-plugin   # 在仓库根目录；也可 magpie plugin add ./magpie-plugin/personal-agent.agent.js
@@ -218,11 +301,12 @@ magpie personal-agent default       # 断开：Magpie 把写过的键还原
 magpie plugin rm magpie-plugin      # 卸载插件
 ```
 
-- 模型优先级：`.env` 的 `DEFAULT_MODEL`（人工设置）> `data/config.json` 的 `default_model`（Magpie 写入）> `AGENT_MODEL`；`/model` 的会话覆盖不回写文件。
+- 模型优先级：`.env` 的 `DEFAULT_MODEL`（人工设置）> `<DATA_DIR>/config.json` 的 `default_model`（开发态是仓库 `data/`）> `%APPDATA%\personal-agent\config.json` 的 `default_model`（插件写入）> `AGENT_MODEL`；`/model` 的会话覆盖不回写文件。
 - 启动日志会写 `使用持久化默认模型（来自 …data/config.json）`，`/config` 的「默认模型」也会显示该值。
 - 插件只声明“模型存在哪”，不写网关地址与调用方标识（那些来自 `.env`），所以不需要 `connect`。
+- 插件不写死本机目录：`dir` 依次取环境变量 `PERSONAL_AGENT_DIR`、PATH 中 `personal-agent` 所在目录，两者都没有时回退 `~`（家目录占位）；换机器或换路径时设 `PERSONAL_AGENT_DIR` 即可，定位命令仍以 `bin` 为第一依据。
 - `magpie ls` 里若该行显示 `CLI not found`，说明 `personal-agent` 不在 PATH：把虚拟环境 `Scripts` 目录加进 PATH，或改用打包好的 exe。
-- 打包态（exe）数据目录是 `%APPDATA%\personal-agent\`，插件里的 `config` 要改成 `$APPDATA/personal-agent/config.json` 后再装（详见 `magpie-plugin/README.md`）。
+- 打包态（exe）的数据目录就是 `%APPDATA%\personal-agent\`，与插件写的 `config.json` 同一处，所以 Magpie 选定的模型对 exe 同样生效，不再需要改插件里的 `config`（详见 `magpie-plugin/README.md`）。
 
 所有网关请求都带调用方标识：`Authorization: Bearer magpie-<MAGPIE_CALLER_ID>`（默认 `magpie-personal-agent`），并把 `User-Agent` 设为同一个值；Magpie 用量页据此把请求归到 `personal-agent`，而不是归到 SDK 的 `python-httpx` 名下。用量数据接口为 `GET /v1/magpie/usage`（汇总）与 `GET /v1/magpie/usage/requests`（逐条，`agent=` 过滤生效）。
 
@@ -257,15 +341,17 @@ python scripts/build_exe.py --dry-run      # 只打印 PyInstaller 参数，不�
 ## 本地验证
 
 ```powershell
-python -m unittest discover -s tests -v
+python -m unittest discover -s tests -v       # 261 项
 python -m compileall -q agent tools cli scripts tests main.py
+python scripts/dry_run.py
 python scripts/e2e_offline.py
 python scripts/fault_injection.py
 python scripts/selfcheck_provider.py
 python scripts/build_exe.py --dry-run   # 只看 exe 打包参数，不实际构建
+node --test magpie-plugin/personal-agent.test.mjs   # 插件自检 3 项
 ```
 
-CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。
+CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。最近一次全量回归（2026-12-01，Windows / Python 3.12.10）为 **261 项通过、0 失败**，`node --test` 为 3 项 pass；阶段 I 逐条结果见 [阶段 I 验收](docs/acceptance-phaseI.md)。
 
 ## 常见问题
 
@@ -276,6 +362,10 @@ CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本
 - **不希望泄露密钥：** 真实密钥只放在本机 `.env` 或安全环境变量中，不提交 `.env`；Magpie 占位 Key 不需要换成个人密钥。
 - **本机服务要求 HTTP：** 不要为 Magpie 强制设置 HTTPS；协议按配置地址原样使用。
 - **查看原始工具结果：** `cli/render.py` 已合入，默认只显示工具调用与业务摘要；需要看原始 JSON 时设 `PERSONAL_AGENT_DEBUG=1`（兼容 `AGENT_DEBUG`、`DEBUG`）再启动。
+- **联网搜索报未配置 Key：** 设 `SEARCH_API_KEY`（或按提供商设 `TAVILY_API_KEY` / `BRAVE_API_KEY`），`SEARCH_PROVIDER` 可选 `tavily`（默认）或 `brave`；`fetch_url` 抓网页不需要 Key。
+- **`run_shell` 提示权限模式：** 默认 `ask` 只放行只读白名单命令；要执行其它命令把 `PERMISSION_MODE` 设为 `auto`，`readonly` 一律拒绝。命令不经 shell 解释器，所以管道、重定向、`&&` 都不会生效。
+- **PDF 抓取失败：** `fetch_url` 的 PDF 文本提取靠可选依赖 `pypdf`，装一下再试：`python -m pip install pypdf`。
+- **补全没出现：** 确认是真正的交互终端（非管道/重定向），且 `PERSONAL_AGENT_INPUT` 不是 `plain`；非 TTY 下 CLI 主动降级为裸输入。
 
 ## 验收记录
 
@@ -289,3 +379,4 @@ CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本
 - [CLI v3 阶段 F CLI 外观验收](docs/acceptance-phaseF.md)
 - [CLI v3 阶段 G Magpie 用量验收](docs/acceptance-phaseG.md)
 - [CLI v3 阶段 H Windows exe 验收](docs/acceptance-phaseH.md)
+- [v4 阶段 I 基础能力验收（补全/文件/shell/联网/记忆/快照）](docs/acceptance-phaseI.md)
