@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import socket
 import sys
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -21,12 +22,22 @@ from agent.logging_setup import get_logger, setup_logging
 
 from . import commands as command_module
 from .render import (
+    ASSISTANT_NAME,
+    SPLASH_TAGLINE,
+    Section,
     Style,
     debug_enabled,
     error_line,
-    render_splash,
-    render_status_bar,
-    render_welcome_panel,
+    read_version,
+    render_assistant_message,
+    render_banner,
+    render_footer_bar,
+    render_hero,
+    render_perf_strip,
+    render_sections,
+    render_title_row,
+    render_user_message,
+    render_warning_tree,
     reply_line,
     tool_call_line,
     tool_debug_json,
@@ -237,42 +248,156 @@ def _usage_snapshot() -> dict[str, int]:
         return {}
 
 
-def _usage_delta(before: dict[str, int], after: dict[str, int]) -> int | None:
-    """本轮 token = 会话累计差值；无非零差值返回 ``None``（不展示）。"""
+def _usage_pair(
+    before: dict[str, int], after: dict[str, int]
+) -> tuple[int | None, int | None]:
+    """本轮的 (输入, 输出) token 增量；非正增量返回 ``None``（不展示、不伪造）。"""
+    deltas: list[int | None] = []
+    for key in ("input", "output"):
+        try:
+            delta = int(after.get(key) or 0) - int(before.get(key) or 0)
+        except (TypeError, ValueError):
+            deltas.append(None)
+            continue
+        deltas.append(delta if delta > 0 else None)
+    return deltas[0], deltas[1]
+
+
+def _session_total(after: dict[str, int]) -> int | None:
+    """会话累计 token（网关返回过 usage 才有值）。"""
     try:
-        delta = int(after.get("total") or 0) - int(before.get("total") or 0)
+        total = int(after.get("total") or 0)
     except (TypeError, ValueError):
         return None
-    return delta if delta > 0 else None
+    return total if total > 0 else None
 
 
-def _status_line(
-    style: Style,
-    *,
-    round_tokens: int | None = None,
-    session_tokens: int | None = None,
-) -> str:
-    """生成底部状态栏文本。
+def _context_limit() -> int | None:
+    """上下文窗口上限（token）。
 
-    本轮/会话 token 来自 :func:`agent.llm.get_session_usage`（网关返回 usage 后
-    才有数据），无数据时传 ``None`` 自动省略，不伪造数字；git 分支由状态栏自动探测。
+    当前配置层未提供该字段，返回 ``None``：状态栏只显示已用 token（7.3 #19）。
+    后续配置层新增 ``context_limit`` / ``context_window`` / ``max_context_tokens``
+    任一字段即可自动生效，不需要改渲染层。
     """
-    return render_status_bar(
-        _current_model(),
-        Path.cwd(),
-        _pending_todo_count(),
-        style,
-        tokens=round_tokens,
-        session_tokens=session_tokens,
+    settings = config.get_settings()
+    for name in ("context_limit", "context_window", "max_context_tokens"):
+        value = getattr(settings, name, None)
+        if isinstance(value, int) and value > 0:
+            return value
+    return None
+
+
+def _model_line() -> str:
+    """模型行（7.3 #22）：``⌁ <provider> · <model>``；无 provider 省略。"""
+    model = _current_model()
+    if not model:
+        return ""
+    provider_name, _, model_name = str(model).partition("/")
+    if model_name:
+        return f"⌁ {provider_name} · {model_name}"
+    return f"⌁ {model}"
+
+
+_MODE_LABELS = {"readonly": "只读", "ask": "确认", "auto": "自动"}
+
+
+def _mode_label() -> str:
+    """权限/运行模式标签；配置层未提供时返回空串（标题行省略）。"""
+    mode = str(getattr(config.get_settings(), "permission_mode", "") or "").strip()
+    if not mode:
+        return ""
+    return _MODE_LABELS.get(mode.lower(), mode)
+
+
+def _packaging_label() -> str:
+    """打包态：源码运行 / 已安装（最底环境行用）。"""
+    root = Path(__file__).resolve().parents[1]
+    return "源码" if (root / "pyproject.toml").is_file() else "已安装"
+
+
+def _env_line() -> str:
+    """最底环境行（7.3 #23）：运行模式、权限、打包态；无内容整行隐藏。"""
+    parts = ["运行模式 交互"]
+    mode = _mode_label()
+    if mode:
+        parts.append(f"权限 {mode}")
+    parts.append(_packaging_label())
+    return " · ".join(part for part in parts if part)
+
+
+def _session_line(session: Session, pending: int) -> str:
+    """Hero 会话状态行（旧欢迎面板的会话状态并入 Hero）。"""
+    return f"待办 {max(0, int(pending))} · 轮次 {max(0, int(session.turns))}"
+
+
+def _hero(style: Style, session: Session, pending: int) -> str:
+    """Hero 面板：Logo / 标语 / 模型行 / 目录行 + Welcome 命令卡片（7.4）。"""
+    return render_hero(
+        tagline=SPLASH_TAGLINE,
+        model_line=_model_line(),
+        cwd=Path.cwd(),
+        welcome_commands=command_module.COMMAND_HELP,
+        session_line=_session_line(session, pending),
+        style=style,
     )
 
 
-def _gateway_notice(settings: config.Settings) -> str | None:
-    """探测网关是否可连：主动拒绝时返回提示，其余情况不臆断。
+def _meta_sections() -> list[Section]:
+    """元信息分区数据源（7.3 #8–#10）。
 
-    仅做一次瞬时 TCP 连接（0.4s 超时）。超时/未知不报“离线”，
-    交由具体命令在失败时给出可读提示，避免远端网关被误判。
-    未连接时返回可读提示，正常/不确定时返回 ``None``。
+    阶段 IV-UI 第一批只接空注册表：技能 / Prompt 模板 / MCP 扩展列表由后续 worker
+    注入 ``Section(summary, items)`` 的 ``items`` 即可，本函数签名不变；
+    空列表由 :func:`cli.render.render_sections` 整区隐藏。
+    """
+    return [
+        Section("Skills", []),
+        Section("Prompts", []),
+        Section("Extensions", []),
+    ]
+
+
+def _skill_warnings() -> list[dict[str, Any]]:
+    """同名技能/模板冲突树数据源（7.3 #11）。
+
+    第一批留空（空列表整区隐藏）；去重逻辑在后续 worker 的注册表层实现，
+    渲染层只消费 ``{"name", "entries": [{"path", "selected", "note"}]}``。
+    """
+    return []
+
+
+def _footer_bar(
+    style: Style,
+    *,
+    pending: int,
+    state: str | None = None,
+    elapsed_s: float | None = None,
+    used_tokens: int | None = None,
+    input_tokens: int | None = None,
+    output_tokens: int | None = None,
+) -> str:
+    """底部三列状态栏（7.4）：左面包屑/分支/待办/状态，中上下文进度，右 token。"""
+    return render_footer_bar(
+        _current_model(),
+        Path.cwd(),
+        pending,
+        style,
+        state=state,
+        elapsed_s=elapsed_s,
+        used_tokens=used_tokens,
+        limit_tokens=_context_limit(),
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cost_usd=None,
+        model_line=_model_line(),
+        env_line=_env_line(),
+    )
+
+
+def _probe_gateway(settings: config.Settings) -> bool | None:
+    """探测网关连通性：``True`` 可连、``False`` 明确未连、``None`` 未知。
+
+    仅做一次瞬时 TCP 连接（0.4s 超时）。远端超时/无法判定时返回 ``None``，
+    不臆断离线，交由具体命令在失败时给出可读提示。
     """
     base = settings.magpie_base_url
     try:
@@ -283,28 +408,43 @@ def _gateway_notice(settings: config.Settings) -> str | None:
         return None
     if not host:
         return None
-    # 本机网关应瞬时连通或被拒绝；Windows 下关闭端口可能抛 TimeoutError，
+    # 本机网关应瞬时连通或被拒绕；Windows 下关闭端口可能抛 TimeoutError，
     # 因此本机地址的任何连接失败都判为未连接；远端仅在明确拒绝时判为离线。
     is_local = host.lower() in {"127.0.0.1", "localhost", "::1"}
     try:
         with socket.create_connection((host, port), timeout=0.4):
-            return None
+            return True
     except OSError as exc:  # 含 ConnectionRefusedError / TimeoutError
         if is_local or isinstance(exc, ConnectionRefusedError):
-            return f"网关 {base} 未连接，请先启动 Magpie；其余命令仍可使用。"
-        # 远端超时/未知：不臆断离线，交由具体命令在失败时给出可读提示。
+            return False
         return None
 
 
-def _startup_notice() -> str | None:
-    """F3：启动面板的可读提示（网关未连接 / 模型未解析）。
+def _gateway_notice(settings: config.Settings) -> str | None:
+    """网关未连接时返回可读提示；正常/不确定时返回 ``None``。"""
+    if _probe_gateway(settings) is False:
+        return f"网关 {settings.magpie_base_url} 未连接，请先启动 Magpie；其余命令仍可使用。"
+    return None
 
+
+def _online_state() -> bool | None:
+    """标题行右上的在线状态（7.3 #1）：可连 / 明确未连 / 未知。"""
+    try:
+        return _probe_gateway(config.get_settings())
+    except Exception:  # noqa: BLE001 - 探测失败按未知处理，不影响启动
+        return None
+
+
+def _startup_notice(online: bool | None = None) -> str | None:
+    """F3：启动横幅的可读提示（网关未连接 / 模型未解析）。
+
+    ``online`` 由调用方传入时复用已探测结果，避免重复建连；
     任何异常都转成提示文字，不向上抛堆栈。无问题时返回 ``None``。
     """
     settings = config.get_settings()
-    notice = _gateway_notice(settings)
-    if notice:
-        return notice
+    state = _online_state() if online is None else online
+    if state is False:
+        return f"网关 {settings.magpie_base_url} 未连接，请先启动 Magpie；其余命令仍可使用。"
     if not settings.default_model:
         return (
             "尚未设置 DEFAULT_MODEL，当前用兼容默认模型；"
@@ -441,7 +581,7 @@ def _run_once(text: str, style: Style) -> int:
 
 
 def _run_repl(style: Style) -> int:
-    """交互模式（REPL）。"""
+    """交互模式（REPL）：标题行 → Hero → 分区 → 警告树 → 横幅 → 对话区 → 状态栏（7.9）。"""
     if not _is_configured():
         print(command_module.first_run_hint() or CONFIG_HELP)
         return 0
@@ -449,34 +589,39 @@ def _run_repl(style: Style) -> int:
     session = Session(config.get_settings().history_limit)
     ctx = command_module.CommandContext(session=session, style=style)
 
-    # F2/F3：仅在交互模式打印一次启动页与欢迎/命令面板。
-    model = _current_model()
-    cwd = Path.cwd()
+    # 首屏（7.9 第 1 条）：标题行 → Hero 面板 → 元信息分区 → 警告树 → 横幅。
     pending = _pending_todo_count()
-    command_names = [name for name, _ in command_module.COMMAND_HELP]
-    print(render_splash(model, cwd, pending, command_names, style))
-    print(
-        render_welcome_panel(
-            model,
-            cwd,
-            pending,
-            session.turns,
-            command_module.COMMAND_HELP,
-            _startup_notice(),
-            style,
-        )
-    )
+    online = _online_state()
+    notice = _startup_notice(online)
+    print(render_title_row(read_version(), online, _mode_label(), style=style))
+    print(_hero(style, session, pending))
+    sections = render_sections(_meta_sections(), style=style)
+    if sections:
+        print(sections)
+    warnings = render_warning_tree(_skill_warnings(), style=style)
+    if warnings:
+        print(warnings)
+    if notice:
+        level = "warning" if online is False else "info"
+        print(render_banner(level, notice, title=ASSISTANT_NAME, style=style))
 
     reader = _LineReader()
 
-    round_tokens: int | None = None
-    session_tokens: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    session_total: int | None = None
+    state: str | None = None
+    elapsed_s: float | None = None
     while True:
         print(
-            _status_line(
+            _footer_bar(
                 style,
-                round_tokens=round_tokens,
-                session_tokens=session_tokens,
+                pending=_pending_todo_count(),
+                state=state,
+                elapsed_s=elapsed_s,
+                used_tokens=session_total,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
             )
         )
         try:
@@ -508,13 +653,19 @@ def _run_repl(style: Style) -> int:
                 print(outcome.output)
             if outcome.session_cleared:
                 # /clear 已重置 llm 累计；同步清空本地展示变量。
-                round_tokens = None
-                session_tokens = None
+                input_tokens = None
+                output_tokens = None
+                session_total = None
+                state = None
+                elapsed_s = None
             if outcome.exit_requested:
                 return 0
             continue
 
+        # 用户消息靠右 + [Copy]（7.4）；助手回复靠左，性能条跟在其下。
+        print(render_user_message(text, style=style))
         before = _usage_snapshot()
+        started = time.monotonic()
         try:
             reply = _run_round(text, session, style)
         except ImportError as exc:
@@ -529,10 +680,22 @@ def _run_repl(style: Style) -> int:
             print(error_line("这一轮处理失败，已跳过，可以继续输入。"))
             continue
 
+        elapsed_s = max(0.0, time.monotonic() - started)
         after = _usage_snapshot()
-        round_tokens = _usage_delta(before, after)
-        session_tokens = int(after.get("total") or 0) or None
-        print(reply_line(reply, style))
+        input_tokens, output_tokens = _usage_pair(before, after)
+        session_total = _session_total(after)
+        state = "✓ done"
+        print(render_assistant_message(reply, style=style))
+        strip = render_perf_strip(
+            {
+                "duration_s": elapsed_s,
+                "input": input_tokens,
+                "output": output_tokens,
+            },
+            style=style,
+        )
+        if strip:
+            print(strip)
 
 
 # ---------------------------------------------------------------------------
