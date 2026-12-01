@@ -29,7 +29,7 @@
 
 ## 二、第一批未做项
 
-1. **边框输入框**：7.2 线框里的输入框（圆角边框 + 占位文案）未实现；当前用 prompt_toolkit 的 `prompt()` 直接读行，非 TTY 退回裸 `input()`（`PERSONAL_AGENT_INPUT=plain` 可强制）。
+1. **边框输入框**：7.2 线框里的输入框（圆角边框 + 占位文案）未实现；当前用 prompt_toolkit 的 `prompt()` 直接读行，非 TTY 退回裸 `input()`（`PERSONAL_AGENT_INPUT=plain` 可强制）。（**已在 UI v3 L1 补齐**：TTY 下改为 prompt_toolkit 真实控件，圆角框里就是输入缓冲，补全菜单浮层贴在框下；本文保留第一批时的原始记录，逐条结果见 [阶段 IV-L1 验收](acceptance-phaseIV-L1.md) 第 9 条。）
 2. **Skills / Prompts / Extensions 分区接真实注册表**：`_meta_sections()` 仍是三个空列表；渲染层接口已就绪（`Section(summary, items)`），等接 `agent/skills.py` 的 `scan_skills()` / `scan_prompts()` 与 MCP 的 `get_mcp_status()`。
 3. **警告树接真实冲突数据**：`_skill_warnings()` 返回空列表；同名技能的冲突目前只在 `/skills` 与 WARNING 日志里可见。
 4. **成本与 TPS/TTFT 数据源**：性能条只收到 `duration_s`、`input`、`output`（`cli/app.py` 实测），因此真实运行只显示 `✓ 耗时`、`⬆ 输入`、`⬇ 输出`；`tps` / `ttft_ms` 需要 `agent/llm.py` 提供首 token 时间与解码速率，`cost_usd` 需要按网关价格换算，均未接线（footer 右侧费用同理，靠外部传入）。
