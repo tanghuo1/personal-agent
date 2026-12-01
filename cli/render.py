@@ -154,6 +154,18 @@ def terminal_width(default: int = 80) -> int:
         return default
 
 
+def terminal_height(default: int = 24) -> int:
+    """当前终端高度（行）；取不到时回退 ``default``。
+
+    L2 全屏布局按宽度与高度一起分段（见 :mod:`cli.l2layout`）：
+    宽度决定列宽，高度决定 Header / Footer / Editor 是否降级。
+    """
+    try:
+        return shutil.get_terminal_size((80, default)).lines
+    except Exception:  # noqa: BLE001 - 非常规终端
+        return default
+
+
 def _is_tty() -> bool:
     """标准输出是否为交互终端（异常流按非 TTY 处理）。"""
     try:
