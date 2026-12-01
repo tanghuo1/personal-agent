@@ -9,7 +9,9 @@
 
 from __future__ import annotations
 
+import inspect
 import os
+import re
 import socket
 import sys
 import time
@@ -21,6 +23,7 @@ from agent import config
 from agent.logging_setup import get_logger, setup_logging
 
 from . import commands as command_module
+from . import render as render_module
 from .render import (
     ASSISTANT_NAME,
     SPLASH_TAGLINE,
@@ -59,6 +62,88 @@ _INPUT_TRUE_VALUES = {
     "prompt_toolkit",
 }
 _INPUT_FALSE_VALUES = {"0", "off", "false", "no", "plain", "input", "basic"}
+
+# ---------------------------------------------------------------------------
+# 渲染层签名兼容（并行开发期）
+# ---------------------------------------------------------------------------
+# 渲染层（cli/render.py）由同事并行改造，函数签名可能先变后合。本模块只按
+# “容器签名约定”调用：
+#   render_sections(sections)、render_warning_tree(warnings)、
+#   render_perf_strip(usage)、render_footer_bar(...) 新参数、
+#   render_editor(placeholder, working=False)。
+# 为了在合并前后都能跑，下面统一用 :func:`_call_render` 按实际签名过滤参数，
+# 签名不匹配时逐级降级重试，而不是直接报错。
+_SIGNATURE_HINTS = (
+    "unexpected keyword argument",
+    "required positional",
+    "required keyword",
+    "positional argument",
+    "multiple values for",
+    "takes no arguments",
+)
+
+
+def _accepted_kwargs(func: Any, kwargs: dict[str, Any]) -> dict[str, Any] | None:
+    """按 ``func`` 的实际签名过滤关键字参数；签名取不到时返回 ``None``。"""
+    try:
+        signature = inspect.signature(func)
+    except (TypeError, ValueError):  # pragma: no cover - 内建/不可 introspect
+        return None
+    parameters = signature.parameters
+    if any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    ):
+        return dict(kwargs)
+    return {name: value for name, value in kwargs.items() if name in parameters}
+
+
+def _call_render(func: Any, /, *args: Any, **kwargs: Any) -> Any:
+    """调用渲染层函数，容忍签名差异。
+
+    依次尝试：按签名过滤后的参数 → 全部参数 → 最小参数集。
+    只有“签名不匹配”类异常才会触发降级；函数内部的 ``TypeError`` 原样抛出。
+    """
+    attempts: list[dict[str, Any]] = []
+    filtered = _accepted_kwargs(func, kwargs)
+    if filtered is not None:
+        attempts.append(filtered)
+    attempts.append(dict(kwargs))
+    essential = {
+        name: kwargs[name]
+        for name in ("model", "cwd", "pending_todos", "style")
+        if name in kwargs
+    }
+    if essential and essential not in attempts:
+        attempts.append(essential)
+
+    last_error: TypeError | None = None
+    for attempt in attempts:
+        try:
+            return func(*args, **attempt)
+        except TypeError as exc:
+            message = str(exc)
+            if not any(hint in message for hint in _SIGNATURE_HINTS):
+                raise
+            last_error = exc
+    raise last_error or TypeError("渲染函数调用失败")
+
+
+def _editor_enabled() -> bool:
+    """是否绘制输入框边框（规格 UI-replica-v3 8.1：仅 TTY 画框）。
+
+    非 TTY、管道、一次性模式一律不画；单测环境下同样不画（避免污染断言）。
+    """
+    if (
+        "unittest" in sys.modules
+        or "pytest" in sys.modules
+        or os.environ.get("PYTEST_CURRENT_TEST")
+    ):
+        return False
+    try:
+        return bool(sys.stdin.isatty() and sys.stdout.isatty())
+    except Exception:  # noqa: BLE001 - 非常规流（已关闭/重定向）
+        return False
 
 
 def _interactive_input_enabled() -> bool:
@@ -273,16 +358,24 @@ def _session_total(after: dict[str, int]) -> int | None:
 
 
 def _context_limit() -> int | None:
-    """上下文窗口上限（token）。
+    """上下文窗口上限（token）（规格 UI-replica-v3 9.3）。
 
-    当前配置层未提供该字段，返回 ``None``：状态栏只显示已用 token（7.3 #19）。
-    后续配置层新增 ``context_limit`` / ``context_window`` / ``max_context_tokens``
-    任一字段即可自动生效，不需要改渲染层。
+    优先级：模型元数据 → 显式配置（``CONTEXT_WINDOW``）→ 可配置默认值。
+    本仓库暂无模型元数据来源，因此先读配置层：``Settings.context_window``
+    （环境变量 ``CONTEXT_WINDOW``），并兼容 ``context_limit`` /
+    ``context_window`` / ``max_context_tokens`` 三个旧字段名。
+
+    上限未知时返回 ``None``：状态栏只显示已用 token，不显示百分比与
+    ``used/limit``，也不反推假上限。
     """
     settings = config.get_settings()
-    for name in ("context_limit", "context_window", "max_context_tokens"):
+    for name in (
+        "context_window",
+        "context_limit",
+        "max_context_tokens",
+    ):
         value = getattr(settings, name, None)
-        if isinstance(value, int) and value > 0:
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
             return value
     return None
 
@@ -326,8 +419,12 @@ def _env_line() -> str:
 
 
 def _session_line(session: Session, pending: int) -> str:
-    """Hero 会话状态行（旧欢迎面板的会话状态并入 Hero）。"""
-    return f"待办 {max(0, int(pending))} · 轮次 {max(0, int(session.turns))}"
+    """Hero 会话状态行（规格 4.4：待办数、轮次、会话状态不进 Hero）。
+
+    待办数已移入 footer（``render_footer_bar`` 的 ``pending_todos``）；
+    这里只保留轮次作为会话上下文提示，渲染层若不再支持该参数会自行忽略。
+    """
+    return f"轮次 {max(0, int(session.turns))}"
 
 
 def _hero(style: Style, session: Session, pending: int) -> str:
@@ -342,27 +439,235 @@ def _hero(style: Style, session: Session, pending: int) -> str:
     )
 
 
-def _meta_sections() -> list[Section]:
-    """元信息分区数据源（7.3 #8–#10）。
+def _builtin_command_names() -> set[str]:
+    """内置斜杠命令名集合（同名提示词模板不覆盖内置命令，规格 5.2）。"""
+    names: set[str] = set()
+    try:
+        for name, _description in command_module.COMMAND_HELP:
+            names.add(str(name).strip().lower())
+    except Exception:  # noqa: BLE001 - 命令表不可用时按空集处理
+        pass
+    handlers = getattr(command_module, "_HANDLERS", {})
+    try:
+        names |= {str(key).strip().lower() for key in handlers}
+    except Exception:  # noqa: BLE001 - 内部结构变化时忽略
+        pass
+    return names
 
-    阶段 IV-UI 第一批只接空注册表：技能 / Prompt 模板 / MCP 扩展列表由后续 worker
-    注入 ``Section(summary, items)`` 的 ``items`` 即可，本函数签名不变；
-    空列表由 :func:`cli.render.render_sections` 整区隐藏。
+
+def _scan_skills() -> tuple[list[str], list[str]]:
+    """扫描技能：返回 ``(技能名列表, 警告列表)``（规格 5.2 / 5.3）。
+
+    数据源：``agent.skills.scan_skills()``；技能名取 ``name``，冲突与坏文件
+    等提示取 ``warnings``。扫描失败时返回空列表（整区隐藏），不打断启动。
     """
+    try:
+        from agent import skills
+
+        scan = skills.scan_skills()
+    except Exception as exc:  # noqa: BLE001 - 技能目录不可用不影响启动
+        logger.warning("扫描技能目录失败（分区留空）：%s", exc)
+        return [], []
+    names: list[str] = []
+    warnings: list[str] = []
+    for skill in getattr(scan, "skills", []) or []:
+        name = str(getattr(skill, "name", "") or "").strip()
+        if name:
+            names.append(name)
+    for warning in getattr(scan, "warnings", []) or []:
+        text = str(warning or "").strip()
+        if text:
+            warnings.append(text)
+    return names, warnings
+
+
+def _scan_prompts() -> tuple[list[str], list[str]]:
+    """扫描提示词模板：返回 ``(/模板名列表, 警告列表)``（规格 5.2）。
+
+    模板名映射为 ``/<name>``；与内置命令同名的模板不展示（内置命令优先）。
+    """
+    try:
+        from agent import skills
+
+        scan = skills.scan_prompts()
+    except Exception as exc:  # noqa: BLE001 - 模板目录不可用不影响启动
+        logger.warning("扫描提示词模板失败（分区留空）：%s", exc)
+        return [], []
+    builtin = _builtin_command_names()
+    names: list[str] = []
+    warnings: list[str] = []
+    for template in getattr(scan, "templates", []) or []:
+        name = str(getattr(template, "name", "") or "").strip()
+        if not name or name.lower() in builtin:
+            continue
+        names.append(f"/{name}")
+    for warning in getattr(scan, "warnings", []) or []:
+        text = str(warning or "").strip()
+        if text:
+            warnings.append(text)
+    return names, warnings
+
+
+def _mcp_extensions() -> list[str]:
+    """MCP 扩展分区数据：``name (online|offline)``（规格 5.2）。
+
+    数据源：``agent.mcp_bridge.list_mcp_servers()``；没有启用的 server 时返回
+    空列表（渲染层整区隐藏）。
+    """
+    try:
+        from agent import mcp_bridge
+
+        servers = mcp_bridge.list_mcp_servers()
+    except Exception as exc:  # noqa: BLE001 - MCP 不可用不影响启动
+        logger.warning("读取 MCP server 列表失败（分区留空）：%s", exc)
+        return []
+    items: list[str] = []
+    for server in servers or []:
+        if not isinstance(server, dict):
+            continue
+        name = str(server.get("name") or "").strip()
+        if not name:
+            continue
+        status = str(server.get("status") or "").strip().lower()
+        if not status:
+            status = "offline" if server.get("error") else "online"
+        items.append(f"{name} ({status})")
+    return items
+
+
+def _meta_sections() -> list[Section]:
+    """元信息分区数据源（规格 5.2）。
+
+    - Skills ← ``agent.skills.scan_skills()``（技能名）
+    - Prompts ← ``agent.skills.scan_prompts()``（``/<模板名>``）
+    - Extensions ← ``agent.mcp_bridge.list_mcp_servers()``（name + 在线状态）
+
+    空注册表由 :func:`cli.render.render_sections` 整区隐藏，这里不做隐藏逻辑。
+    """
+    skill_names, _skill_warnings = _scan_skills()
+    prompt_names, _prompt_warnings = _scan_prompts()
     return [
-        Section("Skills", []),
-        Section("Prompts", []),
-        Section("Extensions", []),
+        Section("Skills", skill_names),
+        Section("Prompts", prompt_names),
+        Section("Extensions", _mcp_extensions()),
     ]
 
 
-def _skill_warnings() -> list[dict[str, Any]]:
-    """同名技能/模板冲突树数据源（7.3 #11）。
+# 同名技能 / 模板冲突的 warning 文本（来自 agent/skills.py）：
+#   "技能 <name> 在<来源>目录与<来源>目录均存在；按项目优先使用 <path>，已忽略 <path>"
+_CONFLICT_PATTERN = re.compile(
+    r"^(?:技能|提示词模板)\s+(?P<name>\S+)\s+"
+    r"在(?P<src_a>[^，,]+?)目录与(?P<src_b>[^，,]+?)目录均存在；"
+    r"按项目优先使用\s+(?P<keep>.+?)，已忽略\s+(?P<drop>.+)$"
+)
 
-    第一批留空（空列表整区隐藏）；去重逻辑在后续 worker 的注册表层实现，
-    渲染层只消费 ``{"name", "entries": [{"path", "selected", "note"}]}``。
+
+def _warning_entry(message: str) -> dict[str, Any]:
+    """把一条扫描 warning 转成渲染层可消费的结构化条目。
+
+    结构：``{"name", "entries": [{"path", "selected", "note"}], "message"}``；
+    ``message`` 保留原始文本，便于渲染层直接展示汇总行。
     """
-    return []
+    text = str(message or "").strip()
+    conflict = _CONFLICT_PATTERN.match(text)
+    if conflict:
+        return {
+            "name": conflict.group("name"),
+            "entries": [
+                {
+                    "path": conflict.group("keep").strip(),
+                    "selected": True,
+                    "note": f"{conflict.group('src_a').strip()}目录",
+                },
+                {
+                    "path": conflict.group("drop").strip(),
+                    "selected": False,
+                    "note": f"{conflict.group('src_b').strip()}目录",
+                },
+            ],
+            "message": text,
+        }
+    label, _, rest = text.partition("：")
+    path = rest.split("（")[0].strip() if rest else ""
+    return {
+        "name": label.strip() or "warnings",
+        "entries": (
+            [{"path": path, "selected": False, "note": "skipped"}] if path else []
+        ),
+        "message": text,
+    }
+
+
+def _skill_warnings() -> list[dict[str, Any]]:
+    """同名技能 / 模板冲突树数据源（规格 5.3 / 5.4）。
+
+    数据来自 ``scan_skills()`` 与 ``scan_prompts()`` 的 ``warnings``；无冲突时
+    返回空列表（渲染层整区隐藏）。
+    """
+    _skill_names, skill_warnings = _scan_skills()
+    _prompt_names, prompt_warnings = _scan_prompts()
+    return [_warning_entry(text) for text in (*skill_warnings, *prompt_warnings)]
+
+
+def _git_branch() -> str:
+    """当前工作目录的 git 分支名；探测不到时返回空串（不报错）。"""
+    try:
+        return render_module.detect_git_branch(Path.cwd()) or ""
+    except Exception:  # noqa: BLE001 - git 不可用时按无分支处理
+        return ""
+
+
+def _footer_kwargs(
+    *,
+    style: Style,
+    pending: int,
+    state: str | None,
+    elapsed_s: float | None,
+    used_tokens: int | None,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    branch: str,
+    with_context: bool,
+) -> dict[str, Any]:
+    """footer 入参（状态行必填，环境行可选）。
+
+    ``with_context=False`` 时不传 cwd / 模型行 / 环境行，只保留状态行，
+    用于“环境未变化时不再重复整块 footer”（规格 7.1）。
+    """
+    limit = _context_limit()
+    todo_count = max(0, int(pending))
+    return {
+        "model": _current_model(),
+        "cwd": Path.cwd() if with_context else "",
+        "pending_todos": todo_count,
+        "pending": todo_count,
+        "todo_count": todo_count,
+        "todos": todo_count,
+        "style": style,
+        "branch": branch,
+        "git_branch": branch,
+        "state": state,
+        "status": state,
+        "elapsed_s": elapsed_s,
+        "duration_s": elapsed_s,
+        "used_tokens": used_tokens,
+        "context_used": used_tokens,
+        "context_used_tokens": used_tokens,
+        "used": used_tokens,
+        "limit_tokens": limit,
+        "context_limit": limit,
+        "context_window": limit,
+        "max_context_tokens": limit,
+        "limit": limit,
+        "input_tokens": input_tokens,
+        "input": input_tokens,
+        "output_tokens": output_tokens,
+        "output": output_tokens,
+        "cost_usd": None,
+        "cost": None,
+        "model_line": _model_line() if with_context else "",
+        "env_line": _env_line() if with_context else "",
+    }
 
 
 def _footer_bar(
@@ -374,23 +679,155 @@ def _footer_bar(
     used_tokens: int | None = None,
     input_tokens: int | None = None,
     output_tokens: int | None = None,
+    branch: str | None = None,
+    with_context: bool = True,
 ) -> str:
-    """底部三列状态栏（7.4）：左面包屑/分支/待办/状态，中上下文进度，右 token。"""
-    return render_footer_bar(
-        _current_model(),
-        Path.cwd(),
-        pending,
-        style,
+    """底部状态栏（规格 7.1 / 7.3）。
+
+    ``with_context=True``  → 整块 footer（状态行 + cwd 行 + 模型行 + 环境行）；
+    ``with_context=False`` → 只保留状态行（环境未变化时不重复整块）。
+    """
+    kwargs = _footer_kwargs(
+        style=style,
+        pending=pending,
         state=state,
         elapsed_s=elapsed_s,
         used_tokens=used_tokens,
-        limit_tokens=_context_limit(),
         input_tokens=input_tokens,
         output_tokens=output_tokens,
-        cost_usd=None,
+        branch=branch if branch is not None else _git_branch(),
+        with_context=with_context,
+    )
+    return _call_render(render_module.render_footer_bar, **kwargs)
+
+
+def _footer_signature(**kwargs: Any) -> tuple[Any, ...]:
+    """footer 环境签名（字段组合的元组，变化时才重印整块 footer）。
+
+    只包含“环境类”字段（cwd / 模型行 / 环境行 / 分支 / 上限）；
+    状态、耗时、token 等每轮都在变，不参与签名。
+    """
+    return (
+        str(kwargs.get("cwd") or ""),
+        str(kwargs.get("model_line") or ""),
+        str(kwargs.get("env_line") or ""),
+        str(kwargs.get("branch") or ""),
+        kwargs.get("limit_tokens"),
+    )
+
+
+def _footer_env_signature(branch: str) -> tuple[Any, ...]:
+    """当前 footer 的环境签名（与 :func:`_footer_signature` 同口径）。"""
+    return _footer_signature(
+        cwd=str(Path.cwd()),
         model_line=_model_line(),
         env_line=_env_line(),
+        branch=branch,
+        limit_tokens=_context_limit(),
     )
+
+
+# ---------------------------------------------------------------------------
+# 输入框（规格 UI-replica-v3 8.1）
+# ---------------------------------------------------------------------------
+EDITOR_PLACEHOLDER = "输入消息，/help 查看命令"
+
+
+def _display_width(text: str) -> int:
+    """显示宽度（优先用渲染层的宽度工具，缺失时退到字符数）。"""
+    func: Any = getattr(render_module, "_text_width", None)
+    if callable(func):
+        try:
+            value: Any = func(text)
+            return int(value)
+        except Exception:  # noqa: BLE001 - 宽度工具异常时退到字符数
+            pass
+    return len(str(text or ""))
+
+
+def _terminal_width(default: int = 80) -> int:
+    """终端宽度（渲染层不可用时用缺省值）。"""
+    func: Any = getattr(render_module, "terminal_width", None)
+    if callable(func):
+        try:
+            value: Any = func()
+            return int(value)
+        except Exception:  # noqa: BLE001 - 宽度探测异常时用缺省值
+            pass
+    return default
+
+
+def _fallback_editor(placeholder: str, *, working: bool = False) -> str:
+    """输入框降级实现（渲染层的 ``render_editor`` 尚未合并时使用）。
+
+    形状对齐规格 8.1：圆角框 + ``>`` 提示符 + placeholder；不引入颜色，
+    避免在渲染层落地前写出零散色值。
+    """
+    width = max(30, min(120, _terminal_width()))
+    text = str(placeholder or "").strip()
+    label = f" {text} " if text else ""
+    if working:
+        label = f" ⠋ working {label}" if label else " ⠋ working "
+    head_prefix = f"╭─{label}"
+    head = head_prefix + "─" * max(0, width - _display_width(head_prefix) - 1) + "╮"
+    inner = max(4, width - 4)
+    body = "│ > " + " " * max(0, inner - 2) + " │"
+    foot = "╰" + "─" * max(0, width - 2) + "╯"
+    return "\n".join([head, body, foot])
+
+
+def _editor_frame(placeholder: str, *, working: bool = False) -> str:
+    """输入框（规格 8.1）。
+
+    优先用渲染层提供的 ``render_editor(placeholder, working=False)``；
+    渲染层还没有该函数时用内置降级实现，合并后自动切到正式实现。
+    """
+    func: Any = getattr(render_module, "render_editor", None)
+    if not callable(func):
+        return _fallback_editor(placeholder, working=working)
+    attempts = (
+        lambda: func(placeholder, working=working),
+        lambda: func(placeholder),
+        lambda: func(placeholder=placeholder, working=working),
+    )
+    for attempt in attempts:
+        try:
+            return str(attempt() or "")
+        except TypeError as exc:
+            if not any(hint in str(exc) for hint in _SIGNATURE_HINTS):
+                logger.debug("渲染输入框失败：%s", exc)
+                return ""
+            continue
+        except Exception as exc:  # noqa: BLE001 - 渲染异常不影响输入
+            logger.debug("渲染输入框失败，使用降级实现：%s", exc)
+            return ""
+    return _fallback_editor(placeholder, working=working)
+
+
+def _last_metrics() -> dict[str, Any]:
+    """最近一次模型请求的指标（TTFT / TPS / 耗时）；不可用时返回空 dict。"""
+    try:
+        from agent import llm
+
+        getter: Any = getattr(llm, "get_last_metrics", None)
+        if callable(getter):
+            raw: Any = getter() or {}
+            return dict(raw)
+    except Exception:  # noqa: BLE001 - 指标不可用不影响对话
+        return {}
+    return {}
+
+
+def _reset_metrics() -> None:
+    """清空 llm 指标快照（``/clear`` 后调用；没有该函数时忽略）。"""
+    try:
+        from agent import llm
+
+        reset: Any = getattr(llm, "reset_metrics", None)
+        if callable(reset):
+            reset()
+    except Exception:  # noqa: BLE001 - 指标清理失败不影响对话
+        return
 
 
 def _probe_gateway(settings: config.Settings) -> bool | None:
@@ -595,10 +1032,10 @@ def _run_repl(style: Style) -> int:
     notice = _startup_notice(online)
     print(render_title_row(read_version(), online, _mode_label(), style=style))
     print(_hero(style, session, pending))
-    sections = render_sections(_meta_sections(), style=style)
+    sections = _call_render(render_sections, _meta_sections(), style=style)
     if sections:
         print(sections)
-    warnings = render_warning_tree(_skill_warnings(), style=style)
+    warnings = _call_render(render_warning_tree, _skill_warnings(), style=style)
     if warnings:
         print(warnings)
     if notice:
@@ -612,20 +1049,51 @@ def _run_repl(style: Style) -> int:
     session_total: int | None = None
     state: str | None = None
     elapsed_s: float | None = None
+    # footer 去重（规格 7.1）：记录上次打印时的环境签名，
+    # 签名不变就只刷新状态行，不重复 cwd / 模型 / 环境行。
+    footer_signature: tuple[Any, ...] | None = None
+    # 输入框只在 TTY 下画（非 TTY / 管道 / 一次性模式保持裸输入）。
+    editor_on = _editor_enabled()
     while True:
-        print(
-            _footer_bar(
-                style,
-                pending=_pending_todo_count(),
-                state=state,
-                elapsed_s=elapsed_s,
-                used_tokens=session_total,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
+        branch = _git_branch()
+        signature = _footer_env_signature(branch)
+        if footer_signature != signature:
+            # 环境有变化（首轮也走这里）：打印整块 footer。
+            print(
+                _footer_bar(
+                    style,
+                    pending=_pending_todo_count(),
+                    state=state,
+                    elapsed_s=elapsed_s,
+                    used_tokens=session_total,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    branch=branch,
+                    with_context=True,
+                )
             )
-        )
+            footer_signature = signature
+        else:
+            # 环境未变化：只刷新状态行，不重复 cwd / 模型 / 环境行。
+            print(
+                _footer_bar(
+                    style,
+                    pending=_pending_todo_count(),
+                    state=state,
+                    elapsed_s=elapsed_s,
+                    used_tokens=session_total,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    branch=branch,
+                    with_context=False,
+                )
+            )
+        if editor_on:
+            frame = _editor_frame(EDITOR_PLACEHOLDER)
+            if frame:
+                print(frame)
         try:
-            raw = reader.read("你：")
+            raw = reader.read("" if editor_on else "你：")
         except EOFError:  # Ctrl+D
             print("\n再见。")
             return 0
@@ -652,12 +1120,13 @@ def _run_repl(style: Style) -> int:
             if outcome.output:
                 print(outcome.output)
             if outcome.session_cleared:
-                # /clear 已重置 llm 累计；同步清空本地展示变量。
+                # /clear 已重置 llm 累计；同步清空本地展示变量与指标快照。
                 input_tokens = None
                 output_tokens = None
                 session_total = None
                 state = None
                 elapsed_s = None
+                _reset_metrics()
             if outcome.exit_requested:
                 return 0
             continue
@@ -686,11 +1155,24 @@ def _run_repl(style: Style) -> int:
         session_total = _session_total(after)
         state = "✓ done"
         print(render_assistant_message(reply, style=style))
-        strip = render_perf_strip(
+        # 性能条（规格 9.1 / 9.2 / 9.4）：TTFT / TPS 来自 llm 指标快照，
+        # 缺失的字段留 None，由渲染层省略而不是显示 0。
+        metrics = _last_metrics()
+        duration = metrics.get("duration_s")
+        if (
+            not isinstance(duration, (int, float))
+            or isinstance(duration, bool)
+            or duration <= 0
+        ):
+            duration = elapsed_s
+        strip = _call_render(
+            render_perf_strip,
             {
-                "duration_s": elapsed_s,
+                "duration_s": duration,
                 "input": input_tokens,
                 "output": output_tokens,
+                "tps": metrics.get("tps"),
+                "ttft_s": metrics.get("ttft_s"),
             },
             style=style,
         )

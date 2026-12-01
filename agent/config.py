@@ -41,6 +41,16 @@ DEFAULT_TOOL_CALL_LIMIT = 3
 DEFAULT_LOG_LEVEL = "INFO"
 
 # ---------------------------------------------------------------------------
+# 上下文窗口上限（规格 UI-replica-v3 9.3）
+# ---------------------------------------------------------------------------
+# 环境变量名：``CONTEXT_WINDOW``（可写进 .env）。
+# 未设置 / 非法 / 非正数时上限为 ``None``：界面只显示已用 token，不显示百分比
+# 与 ``used/limit``，也不允许用历史条数或已用 token 反推假上限。
+CONTEXT_WINDOW_ENV = "CONTEXT_WINDOW"
+# 可配置的默认上下文窗口；``None`` 表示“未知上限”。
+DEFAULT_CONTEXT_WINDOW: int | None = None
+
+# ---------------------------------------------------------------------------
 # 阶段 I-B：权限分级与受控 shell 默认值
 # ---------------------------------------------------------------------------
 # 权限模式三档：
@@ -334,6 +344,22 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _env_optional_positive_int(name: str) -> int | None:
+    """读取可选的正整数环境变量；未设置 / 非法 / 非正数时返回 ``None``。"""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        logger.warning("环境变量 %s 不是合法整数，已忽略：%s", name, raw)
+        return None
+    if value <= 0:
+        logger.warning("环境变量 %s 必须为正整数，已忽略：%s", name, raw)
+        return None
+    return value
+
+
 def _resolve_data_dir(raw: str) -> Path:
     """解析数据目录：绝对路径原样使用，相对路径按当前工作目录解析。"""
     path = Path(raw).expanduser()
@@ -389,6 +415,23 @@ def get_shell_max_output_chars() -> int:
     if value <= 0:
         return DEFAULT_SHELL_MAX_OUTPUT_CHARS
     return value
+
+
+def get_context_window() -> int | None:
+    """返回上下文窗口上限（token）；未配置时返回 ``None``。
+
+    来源：环境变量 ``CONTEXT_WINDOW``（或 .env 中同名变量）。规格 UI-replica-v3
+    9.3 的取值优先级是「模型元数据 → 显式配置 → 可配置默认值」；本仓库当前没有
+    可用的模型元数据来源，因此只有显式配置这一档。未设置时返回 ``None``，
+    调用方据此只展示已用 token，不展示百分比与 ``used/limit``。
+
+    参数：无。
+    返回：正整数上限；未设置或非法时为 ``None``。
+    """
+    value = _env_optional_positive_int(CONTEXT_WINDOW_ENV)
+    if value is not None:
+        return value
+    return DEFAULT_CONTEXT_WINDOW
 
 
 def persisted_config_file(data_dir: Path | None = None) -> Path:
@@ -608,6 +651,8 @@ class Settings:
     shell_max_output_chars: int = DEFAULT_SHELL_MAX_OUTPUT_CHARS
     # 阶段 II：MCP 客户端开关（配置文件路径见 :attr:`mcp_config_file`）。
     mcp_enabled: bool = False
+    # 上下文窗口上限（token）：``None`` 表示未知上限（规格 UI-replica-v3 9.3）。
+    context_window: int | None = DEFAULT_CONTEXT_WINDOW
 
     @property
     def persisted_config_file(self) -> Path:
@@ -686,6 +731,7 @@ def get_settings() -> Settings:
         shell_timeout=get_shell_timeout(),
         shell_max_output_chars=get_shell_max_output_chars(),
         mcp_enabled=mcp_enabled(data_dir),
+        context_window=get_context_window(),
     )
 
 

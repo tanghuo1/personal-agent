@@ -123,6 +123,84 @@ def reset_usage() -> None:
         _session_usage[key] = 0
 
 
+# ---------------------------------------------------------------------------
+# 指标（规格 UI-replica-v3 9.1 / 9.2）
+# ---------------------------------------------------------------------------
+# 记录最近一次模型请求的：
+#   request_started_at —— 请求发出时刻（perf_counter 秒）；
+#   first_content_at   —— 首个非空内容 / 首个 tool_call 到达时刻；
+#   duration_s         —— 回复完整返回后的生成耗时；
+#   output_tokens      —— 本次响应输出 token（网关没给就是 None）；
+#   ttft_s             —— 首 token 延迟（非流式没有中间事件时为 None，不伪造）；
+#   tps                —— 输出 token / 生成耗时（缺任一输入时为 None）。
+# 缺失的字段一律留 None，由渲染层决定“省略而不是显示 0”。
+# ---------------------------------------------------------------------------
+_last_metrics: dict[str, float | int | None] = {
+    "request_started_at": None,
+    "first_content_at": None,
+    "duration_s": None,
+    "output_tokens": None,
+    "ttft_s": None,
+    "tps": None,
+}
+
+
+def get_last_metrics() -> dict[str, float | int | None]:
+    """返回最近一次模型请求的指标副本；没有数据时各字段均为 ``None``。"""
+    return dict(_last_metrics)
+
+
+def reset_metrics() -> None:
+    """清空指标快照（``/clear`` 或新一轮请求开始时调用）。"""
+    for key in _last_metrics:
+        _last_metrics[key] = None
+
+
+def _record_request_start(started_at: float) -> None:
+    """记录请求发出时刻（后续 TTFT 的基准）。"""
+    _last_metrics["request_started_at"] = float(started_at)
+
+
+def _record_metrics(
+    *,
+    duration_s: float | None,
+    usage: dict[str, int | None] | None,
+    first_content_at: float | None = None,
+) -> None:
+    """记录一次请求的耗时与吞吐指标。
+
+    参数：
+        duration_s 为生成耗时（回复完整返回后的耗时）；
+        usage 为本次响应的 usage（可为 ``None``）；
+        first_content_at 为首个非空内容 / 首个 tool_call 到达时刻；
+        非流式调用没有中间事件时传 ``None``，此时 TTFT 留空而不是伪造。
+    """
+    output_tokens = usage.get("output") if isinstance(usage, dict) else None
+    started_at = _last_metrics.get("request_started_at")
+    ttft_s: float | None = None
+    if first_content_at is not None and isinstance(started_at, (int, float)):
+        ttft_s = max(0.0, float(first_content_at) - float(started_at))
+    tps: float | None = None
+    if (
+        isinstance(output_tokens, int)
+        and not isinstance(output_tokens, bool)
+        and output_tokens > 0
+        and isinstance(duration_s, (int, float))
+        and not isinstance(duration_s, bool)
+        and float(duration_s) > 0
+    ):
+        tps = float(output_tokens) / float(duration_s)
+    _last_metrics.update(
+        {
+            "first_content_at": first_content_at,
+            "duration_s": duration_s,
+            "output_tokens": output_tokens,
+            "ttft_s": ttft_s,
+            "tps": tps,
+        }
+    )
+
+
 def _connection_settings() -> tuple[str, str, bool, str]:
     """解析连接配置：优先 Magpie 网关，取不到再回退 OPENAI_*。
 
@@ -262,6 +340,7 @@ def chat(
         kwargs["tool_choice"] = tool_choice
 
     started = time.perf_counter()
+    _record_request_start(started)
     try:
         client = get_client()
         # 只记录模型名、消息条数与工具数量，不记录消息正文或 Key。
@@ -281,6 +360,13 @@ def chat(
         message = choice.message
         # F4：记录 usage（不改变返回值），供 CLI 底部状态栏展示。
         _record_usage(response)
+        # 规格 9.1 / 9.2：非流式请求没有“首个内容块到达”的中间事件，
+        # 因此 TTFT 留空（不伪造）；耗时与 TPS 照常记录。
+        _record_metrics(
+            duration_s=elapsed,
+            usage=_extract_usage(response),
+            first_content_at=None,
+        )
         tool_calls = getattr(message, "tool_calls", None) or []
         logger.info(
             "模型请求完成 model=%s duration=%.3fs finish_reason=%s "
