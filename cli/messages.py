@@ -67,7 +67,7 @@ class Message:
         provider: 模型供应商；
         copy_text: 复制用纯文本（空则回落到 ``text``）；
         finish_reason: 模型结束原因（``stop`` / ``tool_calls`` …）；
-        error: 错误信息（``state == "error"`` 时展示）；
+        error: 错误信息（缺省 ``None`` 表示无错；``state == "error"`` 时展示）；
         streaming: 是否仍在追加（L2.4 流式使用，本轮恒 ``False``）。
     """
 
@@ -83,7 +83,7 @@ class Message:
     provider: str = ""
     copy_text: str = ""
     finish_reason: str = ""
-    error: str = ""
+    error: str | None = None
     streaming: bool = False
 
     @property
