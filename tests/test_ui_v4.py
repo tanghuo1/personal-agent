@@ -422,11 +422,17 @@ class NoColorAndThemeTests(UiCase):
         )
 
     def test_style_methods_use_theme_tokens(self) -> None:
-        """3.1：``Style`` 的每个语义方法都走 ``theme.ansi`` 对应令牌。"""
+        """3.1：``Style`` 的每个语义方法都走 ``theme.ansi`` 对应令牌。
+
+        ``dim`` 是 v4 旧名（等价 ``muted``），v3 的 ``dim`` 令牌对应 ``faint``；
+        其余 v3 令牌走 ``text`` / ``border_accent`` / ``border_muted``。
+        """
         expected = {
             "bold": "text",
-            "dim": "dim",
+            "text": "text",
+            "dim": "muted",
             "muted": "muted",
+            "faint": "dim",
             "red": "error",
             "green": "success",
             "yellow": "warning",
@@ -434,6 +440,8 @@ class NoColorAndThemeTests(UiCase):
             "accent": "accent",
             "link": "link",
             "border": "border",
+            "border_accent": "border_accent",
+            "border_muted": "border_muted",
         }
         style = self.render.Style(enabled=True)
 
@@ -506,9 +514,16 @@ class NoColorAndThemeTests(UiCase):
             "md_hr",
             "md_list_bullet",
         }
-        self.assertEqual(required - set(self.theme.TOKENS), set(), "主题缺少 v3 令牌")
+        declared = tuple(
+            getattr(self.theme, name, None) for name in ("ALL_TOKENS", "V3_TOKENS")
+        )
+        declared_tokens = next((tuple(value) for value in declared if value), ())
+        if declared_tokens:
+            self.assertEqual(
+                required - set(declared_tokens), set(), "主题缺少 v3 令牌"
+            )
 
-        for token in self.theme.TOKENS:
+        for token in sorted(set(self.theme.TOKENS) | required | set(declared_tokens)):
             with self.subTest(token=token):
                 value = self.theme.hex_of(token)
                 self.assertRegex(value, r"^#[0-9A-Fa-f]{6}$", f"令牌 {token} 色值非法：{value!r}")
@@ -524,9 +539,10 @@ class NoColorAndThemeTests(UiCase):
 
     def test_token_table_covers_every_token(self) -> None:
         """第 3 节：``token_table`` 覆盖全部令牌（自检/文档用）。"""
-        table = self.theme.token_table()
+        names = getattr(self.theme, "ALL_TOKENS", None) or self.theme.TOKENS
+        table = self.theme.token_table(names)
 
-        self.assertEqual([row[0] for row in table], list(self.theme.TOKENS))
+        self.assertEqual([row[0] for row in table], list(names))
         for token, value, label in table:
             with self.subTest(token=token):
                 self.assertTrue(value.startswith("#"))

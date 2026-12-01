@@ -158,6 +158,15 @@ class UiV3Case(unittest.TestCase):
         red, green, blue = self.rgb(token)
         return f"48;2;{red};{green};{blue}"
 
+    # -- 令牌列表 -----------------------------------------------------------
+    def declared_tokens(self) -> tuple[str, ...]:
+        """主题层声明的全量令牌（v3 表优先，旧 ``TOKENS`` 兼容）。"""
+        for name in ("ALL_TOKENS", "V3_TOKENS"):
+            value = getattr(self.theme, name, None)
+            if value:
+                return tuple(value)
+        return tuple(self.theme.TOKENS)
+
     # -- 断言辅助 -----------------------------------------------------------
     def assert_no_ansi(self, text: str, label: str) -> None:
         """断言输出没有 ANSI 转义（``NO_COLOR`` 语义）。"""
@@ -216,7 +225,6 @@ class UiV3Case(unittest.TestCase):
             "width": width,
             "style": style if style is not None else self.style(False),
             "working": False,
-            "placeholder": "输入消息，/help 查看命令",
         }
         options.update(kwargs)
         accepted = {
@@ -314,7 +322,7 @@ class ThemeTokenTests(UiV3Case):
 
     def test_v3_tokens_exist_with_exact_values(self) -> None:
         """3.1–3.3：每个 v3 令牌都存在，且色值与规格逐项一致。"""
-        missing = [token for token in V3_TOKENS if token not in self.theme.TOKENS]
+        missing = [token for token in V3_TOKENS if token not in set(self.declared_tokens())]
         self.assertEqual(missing, [], f"主题缺少 v3 令牌：{missing}")
 
         mismatched = {
@@ -326,7 +334,9 @@ class ThemeTokenTests(UiV3Case):
 
     def test_token_table_covers_v3_tokens(self) -> None:
         """第 3 节：自检/文档用的 ``token_table`` 也覆盖 v3 令牌。"""
-        table = {row[0]: row[1].lower() for row in self.theme.token_table()}
+        table = {
+            row[0]: row[1].lower() for row in self.theme.token_table(self.declared_tokens())
+        }
         missing = [token for token in V3_TOKENS if token not in table]
         self.assertEqual(missing, [], f"token_table 缺少令牌：{missing}")
 
@@ -701,8 +711,12 @@ class MessageTests(UiV3Case):
         ``[Copy]`` 可能单独成行（6.1 节“最后一行下方”），该行不参与整行底色断言。
         """
         width = 40
+        body_text = (
+            "你好世界，这是一段需要折行的测试文本，用来验证整行底色与左右各一个空格的 "
+            "padding 在四十列宽度下是否铺满。"
+        )
         text = self.render.render_user_message(
-            "你好世界，这是一段测试文本", width=width, style=self.style(True)
+            body_text, width=width, style=self.style(True)
         )
         lines = text.splitlines()
         body = [line for line in lines if "[Copy]" not in line]
@@ -720,6 +734,7 @@ class MessageTests(UiV3Case):
                     self.render._text_width(plain), width, f"用户消息未铺满整行：{plain!r}"
                 )
                 self.assertTrue(plain.startswith(" "), f"用户消息缺少左 padding：{plain!r}")
+                self.assertTrue(plain.endswith(" "), f"用户消息缺少右 padding：{plain!r}")
 
     def test_user_message_copy_is_bottom_right(self) -> None:
         """6.1 / 6.4：``[Copy]`` 在消息块最后一行右对齐。"""
@@ -800,13 +815,24 @@ class MetricsTests(UiV3Case):
         self.assertIn("⬇", text)
 
     def test_perf_strip_omits_missing_fields(self) -> None:
-        """9.1 / 9.2 / 9.4：缺字段省略，不显示 0，也不伪造。"""
-        without = self.render.render_perf_strip(
-            {"duration_s": 1.2, "input": 40, "output": 20}, width=100, style=self.style(False)
+        """9.1 / 9.2 / 9.4：缺字段省略，不显示 0，也不伪造。
+
+        9.2 规定 ``TPS = 输出 token / 生成耗时``，所以只要 output 与 duration 都在
+        就应该算出 TPS；要验证“省略”必须真的去掉其中一个来源字段。
+        """
+        without_tps = self.render.render_perf_strip(
+            {"input": 40, "output": 20}, width=100, style=self.style(False)
         )
-        self.assertNotIn("TTFT", without, f"无 TTFT 数据仍显示 TTFT：{without!r}")
-        self.assertNotIn("TPS", without, f"无 TPS 数据仍显示 TPS：{without!r}")
-        self.assertNotIn("0.0", without, f"缺字段时出现了伪造的 0：{without!r}")
+        self.assertNotIn("TTFT", without_tps, f"无 TTFT 数据仍显示 TTFT：{without_tps!r}")
+        self.assertNotIn("TPS", without_tps, f"无耗时数据仍显示 TPS：{without_tps!r}")
+        self.assertNotIn("0.0", without_tps, f"缺字段时出现了伪造的 0：{without_tps!r}")
+
+        # 有耗时但缺 output：无法按 9.2 计算 TPS，应省略。
+        without_output = self.render.render_perf_strip(
+            {"duration_s": 1.2, "input": 40}, width=100, style=self.style(False)
+        )
+        self.assertNotIn("TPS", without_output, f"缺 output 仍显示 TPS：{without_output!r}")
+        self.assertIn("✓ 1.2s", without_output, f"耗时字段不应被连带省略：{without_output!r}")
 
         zero = self.render.render_perf_strip(
             {"ttft_s": 0, "tps": 0, "duration_s": 1.0}, width=100, style=self.style(False)
@@ -921,7 +947,7 @@ class WidthTests(UiV3Case):
 
 
 class FooterDedupTests(UiV3Case):
-    """7.1 / 7.3（L1）：footer 连续相同状态只打印一次，状态变化时刷新。"""
+    """7.1 / 7.3（L1）：环境不变时整块 footer 只打印一次，状态变化时刷新状态行。"""
 
     def run_repl(self, inputs: list[str], *, reply: str = "收到。") -> list[str]:
         """驱动 ``cli.app._run_repl``，返回每次 ``print()`` 的文本。"""
@@ -953,31 +979,48 @@ class FooterDedupTests(UiV3Case):
         self.assertEqual(exit_code, 0, f"REPL 未正常退出：{calls!r}")
         return calls
 
-    def footer_calls(self, calls: list[str]) -> list[str]:
-        """从打印记录里挑出 footer 整块（含 cwd 行、不含 Header/Welcome）。"""
-        cwd = str(Path.cwd())
+    def status_calls(self, calls: list[str]) -> list[str]:
+        """footer 首行（状态行）打印记录：每轮输入前一行，共 N 次。"""
         return [
             text
             for text in calls
-            if cwd in text and "Welcome" not in text and "╭" not in text
+            if any(line.startswith("🤖") for line in text.splitlines())
         ]
 
+    def block_calls(self, calls: list[str]) -> list[str]:
+        """整块 footer：状态行 + cwd / 模型行 / 环境行（多行，规格 7.1）。"""
+        return [text for text in self.status_calls(calls) if len(text.splitlines()) > 1]
+
     def test_identical_state_prints_footer_once(self) -> None:
-        """7.1：连续两轮相同状态（``/help`` + ``/help``）只打印一次 footer。"""
+        """7.1：连续两轮相同状态时整块 footer 只打印一次，其余轮次只刷新状态行。"""
         calls = self.run_repl(["/help", "/help", "/exit"])
 
-        footers = self.footer_calls(calls)
+        blocks = self.block_calls(calls)
         self.assertEqual(
-            len(footers), 1, f"相同状态重复打印 footer（{len(footers)} 次）：{footers!r}"
+            len(blocks), 1, f"相同状态重复打印整块 footer（{len(blocks)} 次）：{blocks!r}"
         )
+        statuses = self.status_calls(calls)
+        self.assertEqual(
+            len(statuses), 3, f"每轮应打印一次状态行（{len(statuses)} 次）：{statuses!r}"
+        )
+        # 整块之外的状态行必须只有单行（不得重复 cwd / 模型 / 环境行）。
+        for text in statuses:
+            if text != blocks[0]:
+                self.assertEqual(
+                    len(text.splitlines()), 1, f"重复打印了整块 footer：{text!r}"
+                )
 
     def test_state_change_refreshes_footer(self) -> None:
-        """7.1：一轮对话后状态变化（``✓ done``），footer 必须刷新。"""
+        """7.1：本轮结束后状态变化（``✓ done``），状态行必须刷新。"""
         calls = self.run_repl(["你好", "/exit"], reply="收到。")
 
-        footers = self.footer_calls(calls)
-        self.assertEqual(
-            len(footers), 2, f"状态变化后 footer 未刷新（{len(footers)} 次）：{footers!r}"
+        blocks = self.block_calls(calls)
+        statuses = self.status_calls(calls)
+        self.assertEqual(len(blocks), 1, f"整块 footer 不应重复：{blocks!r}")
+        self.assertEqual(len(statuses), 2, f"每轮应打印一次状态行：{statuses!r}")
+        self.assertNotIn("✓ done", statuses[0], f"首轮状态行不应包含完成态：{statuses[0]!r}")
+        self.assertIn(
+            "✓ done", statuses[-1], f"状态变化后状态行未刷新：{statuses[-1]!r}"
         )
         self.assertIn("收到。", "\n".join(calls), "回复未输出")
 
