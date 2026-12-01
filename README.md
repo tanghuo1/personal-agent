@@ -116,46 +116,178 @@ personal-agent "把这段内容总结成要点"
 - 状态栏字段顺序固定：助理标识 → 模型 → 工作目录（自动附 git 分支，非仓库时省略）→ 待办数 → token。`token` 已接通：拿到网关用量后显示本轮 token，会话有多轮时再带会话累计。实测单轮形如 `🤖 私人助理 | 模型: … | 目录: D:\私人agent (main) | 待办: 0 | tokens: 1186`，两轮后会话累计为 2374（形如 `tokens: 1117（会话 2223）`）；网关未返回用量时该字段自动省略，不显示假数字。
 - INFO 级日志只写 `data/agent.log`，控制台只出现启动页/面板/状态栏/工具摘要/回复/可读错误；看详情用 `PERSONAL_AGENT_DEBUG=1`。
 
-### 界面布局（阶段 IV 第一批）
+### 界面布局（UI v3 L1）
 
-交互模式首屏顺序固定：标题行 → Hero 面板 → 元信息分区/警告树（数据源未接时整区隐藏）→ 提示横幅；之后每轮输入前打印三列状态栏，回复下方跟一行性能条。一次性模式不打印首屏与状态栏。
+UI 按 `SPEC-UI-replica-v3.md` 分三层推进，三层的边界决定了本节只写哪一部分：
 
-首屏实测（2026-12-01，`NO_COLOR=1`、`PERSONAL_AGENT_UI=rich`，标题行 `width=120`、Hero `width=100`）：
+- **L1 行式渲染（本批目标）**：保留现有 print / scrollback 渲染模型（`cli/render.py` 返回字符串、`cli/app.py` 的 `_run_repl` 负责打印），只修主题令牌、Header、资源分区、消息样式、Editor 静态框、指标与上下文上限、Footer 去重。
+- **L2 全屏 TUI 未做**：固定顶栏 + 中部滚动对话区 + 固定 3 行 Footer + 固定底部输入框；框架选型（prompt_toolkit 的 `Layout/Window/Buffer` 与 Textual）需单独评审，L1 稳定前不迁移。
+- **L3 细节未做**：鼠标区域 Copy、工具折叠卡片与预览面板、thinking 分级色、Markdown 代码块标题栏内嵌 Copy、spinner / 滚动条 / 窄屏截断细节。
+
+本节写 v3 的目标口径并逐项标注落地状态；第一批（标题行 + Hero 面板 + 三列状态栏 + 性能条骨架 + 主题令牌层）的实测快照保留在 [阶段 IV 验收](docs/acceptance-phaseIV.md)，L1 的逐条实测与结论见 [阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)（初稿，随实现合入回填）。
+
+#### 落地状态
+
+| 元素 | v3 依据 | 状态 |
+| --- | --- | --- |
+| 主题令牌 | 第 3 节 | 第一批 10 个基础令牌已合入；v3 的用户消息 / 工具状态 / Markdown 令牌与「不输出全屏背景」改造 L1 进行中 |
+| Header（12 行双列 + Logo） | 4.1–4.6 | L1 进行中；第一批是标题行 + 独立 Hero 面板，未按 12 行双列拼接 |
+| 资源分区数据源 | 5.1–5.4 | 渲染层（`render_sections` / `render_warning_tree`）已合入；接真实 Skills / Prompts / MCP 数据 L1 进行中 |
+| 消息样式 | 6.1–6.4 | L1 进行中；第一批只有「用户行靠右」，底色、`[Copy]`、助手去标题头未落地 |
+| Editor 静态框 | 8.1 | L1 进行中；`render_editor()` 未合入，当前仍是 prompt_toolkit 的裸 `prompt()` |
+| TTFT / TPS / 上下文上限 | 9.1–9.4 | 性能条字段槽位已就绪；数据源接线 L1 进行中 |
+| Footer L1 去重 | 7.1 | L1 进行中 |
+| 全屏 TUI（L2） | 11 L2 / 15 L2 | **未做** |
+| L3 细节 | 11 L3 / 15 L3 | **未做** |
+
+#### Header（12 行双列）
+
+`W` 为终端宽度，`innerWidth = W - 2`，Header 总高固定 **12 行 = 顶边框 1 + 内容 10 + 底边框 1**；左右两列逐行拼接，列之间固定 ` │ `（左右各 1 空格，gap = 3 列）。
 
 ```text
-私人助理 v0.1.0 ──────────────────────────────────────────────────────────────────────────────────────── ● online │ 确认
-┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
-│                        ▄▄▄▄▄▄▄▄                         ┌─────────────────────────────────────┐ │
-│                        █ ▄▄▄▄ █                         │ Welcome                             │ │
-│                        █ ████ █                         │ Ask 私人助理 anything …             │ │
-│                        █▄▄▄▄▄▄█                         │ ─────────────────────────────────── │ │
-│                                                         │ Commands                            │ │
-│        随和陪伴型私人助理 · 工作干脆，闲聊放松          │ /help 显示帮助                      │ │
-│            ⌁ maas/deepseek-v4.1-flash-1017              │ /usage 查看用量                     │ │
-│                      D:/私人agent                       └─────────────────────────────────────┘ │
-│                会话状态 待办 0 · 轮次 0                                                         │
-└─────────────────────────────────────────────────────────────────────────────────────────────────┘
+行 1      ╭─── 私人助理 v0.1.0 ────────────────────────────────  ← 顶边框 + 标题位
+行 2–11   左列第 1–10 行 │ 右列第 1–10 行                       ← 列间固定 " │ "
+行 12     ╰─────────────── ─ × innerWidth ────────────────╯     ← 底边框
 ```
 
-一轮对话后的状态栏与性能条（`COLUMNS=100`，真实取值）：
+- 边框字符 `╭ ╮ ╰ ╯ ─ │`，颜色走 `accent`；顶边框标题位形如 `╭─── <品牌名> v<版本号> ─────`，品牌名用 accent、版本号用 text；`W < 8` 或标题为空时退化为 `╭` + `─ × (W-2)` + `╮`；底边框 `╰` + `─ × innerWidth` + `╯`。
+- 列宽算法使用固定数值，不自行调整：`MIN_LEFT_WIDTH = 28`、`MIN_TIPS_WIDTH = 16`、`MAX_TIPS_WIDTH = 28`、`COLUMN_GAP = 3`。`innerWidth <= 0` 时不出列；不够 `28 + 3 + 16` 时左列吃满整宽、右列不显示；否则右列先取 `round(innerWidth * 0.28)` 夹到 16–28，左列 = inner − gap − right，再按 v3 4.3 的两条兜底处理（左列不足 28 时抬到 28 并反算右列；左列不大于右列时按 65% / 35% 重分）。参考值：`W = 100 → inner 98 → right 27 / left 68`。
+
+左列 10 行：
+
+| 行 | 内容 | 样式 |
+| --- | --- | --- |
+| 1–7 | Logo 7 行，每行 center 到 leftWidth | `accent` |
+| 8 | 标语（默认见下节品牌常量） | bold text |
+| 9 | `<provider>/<model> · effort 或权限状态` | `muted` |
+| 10 | 当前工作目录，home 段替换为 `~` | `dim` |
+
+左列文字整块居中、不左对齐；待办数、轮次、会话状态不放进 Hero，统一移入 Footer。
+
+右列 10 行：
+
+| 行 | 内容 | 样式 |
+| --- | --- | --- |
+| 1 | 空 | — |
+| 2 | `Welcome` | accent + bold |
+| 3 | `Ask <品牌名> anything` | `muted` |
+| 4 | `─ × max(8, min(rightWidth, 22))` | `accent` |
+| 5 | `Commands` | accent + bold |
+| 6–9 | 最多 4 条斜杠命令，只显示命令名 | `muted` |
+| 10 | 空 | — |
+
+命令描述只出现在 `/help` 与补全详情列，不进入 Header 卡片。
+
+Logo 口径：实现数组固定 **7 行 × 12 列**，有效图形为第 3–6 行（前 2 行和末 1 行留白）；每行补齐到 12 列，渲染时先 center 到 leftWidth 再右补齐；笔画按 3 列色块对齐，颜色只走 `accent` 令牌。
+
+#### 品牌常量（v3 4.6 待确认项）
+
+品牌名、标语、Logo 字形集中在 `cli/render.py` 顶部常量里，渲染函数不硬编码文案，改名 / 换字形只动常量：
+
+| 常量 | 默认值 | 出现位置 |
+| --- | --- | --- |
+| `ASSISTANT_NAME` | `私人助理` | Header 标题位、`Ask <品牌名> anything`、Footer 面包屑 |
+| `SPLASH_TAGLINE` | `随和陪伴型私人助理 · 工作干脆，闲聊放松` | Hero 标语行 |
+| `HERO_LOGO` | v3 候选 7×12 点阵 | Hero / Header 左侧 Logo |
+
+v3 候选点阵（7 行 × 12 列，图形行第 3–6 行）：
 
 ```text
-🤖 私人助理  tanghuo1/pi-tests  待办 2  待命  ≡ 1.2k                                      ⬆900  ⬇286
-C:\Users\aaa\orca\workspaces\私人agent\pi-tests
-⌁ maas · deepseek-v4.1-flash-1017
-运行模式 交互 · 权限 确认 · 源码
-(✓ 3.4s | ⬆ 1.2k | ⬇ 268)
+"            ",
+"            ",
+"█████████   ",
+"   ███   ███",
+"   ███   ███",
+"   ███   ███",
+"            ",
 ```
 
-- 标题行（`render_title_row`）：左品牌 + 版本，右 `● online` / `○ offline` + 权限模式，中间用分隔线填满；宽度 `<70` 时只显示品牌名。
-- Hero（`render_hero`）：左区方块 Logo（自有标记，不复制别家图形）、标语、模型行、目录、会话状态；右区 Welcome 卡片（Welcome / Ask / Commands），命令取自 `COMMAND_HELP`，与 `/help` 同源。
-- 三档降级：`>=100`（`WIDE_WIDTH`）双列 + 命令表两列；`70–99`（`STACK_WIDTH`）上下堆叠 + 命令一行逗号分隔；`<70` 纯文本行序列，不画边框。非 TTY（管道/重定向）时任何宽度都不画边框。
-- 三列状态栏（`render_footer_bar`）：左列面包屑 → git 分支 → 待办数 → 状态/耗时；中列 `≡ ████░░░░░░ 40.0% · 400/1k`（上下文上限未知时只显 `≡ 已用`，如上面实测的 `≡ 1.2k`）；右列 `⬆入` / `⬇出` / `$费用`（费用只在网关返回时显示）。下方依次是 cwd 行、`⌁ <提供商> · <模型>` 行、环境行（运行模式/权限/源码）。`<70` 列时收成一行 + cwd 行：进度块退化为 `≡ 已用/上限`、费用省略、模型行与环境行隐藏。
-- 性能条（`render_perf_strip`）：`(↻ TPS … | ⚡ TTFT … | ✓ 3.4s | ⬆ 1.2k | ⬇ 268)`，字段缺失即省略，全空时不打印。当前只喂了耗时与输入/输出，`tps` / `ttft` 尚未接线。
-- 分区（`render_sections`）与同名冲突警告树（`render_warning_tree`）的渲染层已就绪，但 `_meta_sections()` / `_skill_warnings()` 第一批仍返回空列表，所以真实 REPL 里 `[Skills]` 等分区整区隐藏（技能/模板列表仍可用 `/skills`、`/prompts` 查）。
-- 颜色全部来自 `cli/theme.py` 的 10 个令牌（`bg`/`surface`/`border`/`text`/`muted`/`accent`/`success`/`warning`/`error`/`link`，深色基准），`cli/render.py` 不再写死色值，未知令牌直接 `KeyError`。
-- `NO_COLOR=1` 时标题行、Hero、状态栏都不含 ANSI（ESC 计数 0）；非 TTY 自动走纯文本且不着色。`PERSONAL_AGENT_UI=rich` 在非 TTY 下强制画边框并着色（截图/粘贴自检），`=plain` 强制纯文本；配合 `COLUMNS` 可模拟不同宽度。
-- 打包态（exe）把仓库 `skills/`、`prompts/` 复制到 `dist\personal-agent\`，打包态项目根 = exe 所在目录，所以 exe 里 `/skills`、`/prompts`、`/skill:<名称>` 直接有内容（见「Windows exe 打包」）。
+品牌名、标语与 Logo 字形属 v3 第 4.6 节的待确认项：确认后直接把常量改成最终值即可（**可由用户在常量处改名 / 换字形**），不需要改渲染逻辑，也不影响 `NO_COLOR` / 窄屏降级行为。
+
+#### 资源分区：Skills / Prompts / Extensions
+
+数据源必须接真实注册表，不再返回空列表：
+
+| 分区 | 数据源 | 展示字段 |
+| --- | --- | --- |
+| Skills | `agent.skills.scan_skills()` | 技能 name；项目目录优先、用户目录兜底 |
+| Prompts | `agent.skills.scan_prompts()` | 模板名，映射为 `/<模板名>`；内置命令优先，同名模板不覆盖内置命令 |
+| Extensions | `agent.mcp_bridge.list_mcp_servers()` | server name + online / offline 状态；无启用 server 时隐藏 |
+
+- 标签写作 `[Skills]`、`[Prompts]`、`[Extensions]`，颜色 L1 先取 `dim`（真机核对后可切 `muted`）；资源名逗号分隔、一行排布、超宽自动换行，名称用 `accent`；分区之间空 1 行，标签与内容之间一个空格；文件路径、`(shaped)` / `(skipped)` 等括注用 `dim`。
+- 只有对应注册表为空时整区隐藏，禁止输出空标题占位行。
+- Skill warnings：标签 `[Skill warnings]` 用 muted / dim；汇总行 `⚠ N skill warning:` 用 `warning`；明细行缩进 2 空格、`×` 开头，路径 dim、`(skipped)` dim；无同名冲突时整区隐藏。数据来自技能扫描的 warnings（项目版本优先、用户版本被忽略）。
+- 横幅复用 Package Updates 样式（warning 边框 + warning bold 标题 + text / muted 正文，链接走 `link`），用于版本更新、网关离线、配置缺失、待确认权限提示。
+- 打包态把仓库 `skills/`、`prompts/` 复制到 `dist\personal-agent\`，打包态项目根 = exe 所在目录，所以 exe 里这三个分区有内容；MCP 分区仍取决于 `<DATA_DIR>/mcp.json`。
+
+#### 消息样式
+
+- 用户消息：整行底色 `user_message_bg = #213b49`，左右各 1 空格 padding，文字 `user_message_text = #dee0e1`；与上一块之间空 1 行；长文本按显示宽度折行（中文按 2 列）。`[Copy]` 固定在消息块最后一行下方、右对齐，默认 `dim`，终端不做 hover 高亮。L1 按整行底色实现，是否改为只铺内容宽度 + padding 留到 L3 评估。
+- 助手消息：无底色、无头像、无标题头（不输出「私人助理 main 待办 N」这类头部）；正文常规字重，**不得整体 bold**，加粗只留给品牌、标签、选中态和成功标记；Markdown 颜色全部来自令牌（标题 `warning`、行内代码 `accent`、代码块绿 + muted 边框、列表符号 `accent`、链接 `link`）；与下一块之间空 1 行。
+- 工具调用与结果：L1 只渲染次要色单行（调用名 + 结果摘要），底色按状态取 `tool_pending_bg` / `tool_success_bg` / `tool_error_bg`；不得插成醒目对话气泡，也不打断用户 / 助手消息层级；工具原始 JSON 只在 `PERSONAL_AGENT_DEBUG=1` 时显示；折叠工具卡片、预览面板、代码块标题栏内嵌 Copy 属 L3。
+- `[Copy]` 标签固定带方括号；鼠标区域点击复制属 L3，L1 只提供静态标签。
+
+#### Editor 静态框（输入框）
+
+目标形态：
+
+```text
+╭─ ⠋ working ──────────────────────────────────────╮
+│ > 输入的文本                                      │
+╰──────────────────────────────────────────────────╯
+```
+
+- 圆角边框 `╭ ╮ ╰ ╯ ─`，边框走 `accent`，working 时可临时切换到 thinking 色；左缩进 2 列（`EDITOR_FRAME_LEFT_INSET = 2`）。
+- 提示符 `>` + 1 空格，用 `accent`；中文前缀 `你：` 作为可配置备选，L1 不强制。
+- 空输入显示 placeholder，光标为块状；多行输入时框高随行数增加，上下边框预留 `↑ n more` / `↓ n more` 位置（内容完整实现属 L2）。
+- 非 TTY、管道、一次性模式退回裸 `input()`，不画框；斜杠补全、历史记录、Ctrl+C / Ctrl+D 行为保持现状。
+- 新增函数为 `render_editor()`，与 `render_title_row` / `render_hero` 同属字符串渲染层；L1 只做静态边框，不接管输入循环。
+
+#### 指标：TTFT / TPS / 上下文上限
+
+- **TTFT**：记录模型请求发出时刻；收到首个流式文本块（或首个非工具结果内容）时记录首 token 时刻；`TTFT = 首 token 时刻 - 请求发出时刻`；非流式、没有首块事件时省略，不伪造。
+- **TPS**：`TPS = 输出 token 数 / 生成耗时`，生成耗时取回复完整返回后的本轮耗时；输出 token 缺失或耗时 ≤ 0 时省略。
+- **上下文上限**：优先模型元数据，其次 settings 显式配置，再次可配置的默认上下文窗口；上限未知时只显示已用 token，不显示百分比和 `/limit`；不得用历史条数或已用 token 反推假上限。
+- **性能条**（`render_perf_strip`）：L1 保留独立性能条并补齐 TPS / TTFT，形如 `(↻ TPS 41.2 tok/s | ⚡ TTFT 0.8s | ✓ 3.4s | ⬆ 1.2k | ⬇ 268)`；字段缺失即省略、全空不打印、不显示 0。L2 把性能字段并入 Footer 第 1 行，确认显示稳定后再删除独立性能条。
+- 费用：只在网关返回 cost 时展示 `$费用`，没有费用时省略整段、不补 0。
+
+#### Footer（L1 去重规则）
+
+L1 不追求历史里只留一条 Footer，目标是：
+
+- 不在历史消息中堆叠多余的整块 Footer；
+- 字段归位为：面包屑 / 当前技能或扩展 → git 分支 → 状态耗时 → 待办（降为次要字段）→ 上下文进度 → token → 费用 → 模型 / 供应商 → 环境状态；
+- cwd 行、模型行、环境行只在状态变化时重复打印，不再每轮全量重打；
+- 输入框（L1 的提示行）位于最新 Footer 下方。
+
+格式规则：字体 `dim`，分隔符 `●` / `|`；左右对齐用「左侧文本 + 至少 2 空格填充 + 右侧文本」；上下文占用 > 70% 走 `warning`、> 90% 走 `error`；超宽先截断右侧并以 `...` 结尾；所有字段使用本仓库真实数据，不照搬 Pi 的 LSP / RIK 概念：
+
+| 字段位 | 本仓库数据源 |
+| --- | --- |
+| 运行时 / 版本号 | `read_version()` |
+| 本轮耗时、`working Ns` | 本轮耗时；空闲时隐藏 |
+| 上下文进度、`used/limit` | 上下文占用百分比与已用 / 上限 token |
+| token | 累计输入 / 输出 token |
+| 费用 | 网关返回的费用；无费用省略 `$` |
+| provider / model / effort | 当前模型、供应商、effort 或权限状态 |
+| 扩展计数 | 待办数、Skills / Prompts 数量 |
+| 环境状态行 | 权限模式、打包态、MCP online / error 数、网关在线状态 |
+
+L2 的常驻 3 行形态（**未做**，仅记口径）：整块不换行、固定 3 行，无扩展字段时可只剩 1 行：
+
+```text
+● runtime · working 1s        ██████ 45.8% · 4.4k/9.6k  ● ⬆4.4k ⬇110  ● $0.00
+● provider · model · effort                               ● todo 1 · skills 3
+● permission ask · source · MCP 2 online · gateway online
+```
+
+#### 宽度、降级与颜色
+
+- 显示宽度：所有 pad / center / truncate / wrap 都按显示宽度计算，中文与全角符号计 2 列、emoji 按终端宽度规则处理；`_text_width` / `_pad` / `_truncate` / `_wrap_text` 需覆盖中文、emoji、全角标点的用例，避免边框错位。
+- 宽度分级：≥100 列 Header 双列、命令名横向排列、进度条完整宽度；70–99 列 Header 堆叠、命令换行、路径缩写保留末两级；<70 列退化为纯文本行序列，边框 / 进度块 / 费用按优先级裁剪。
+- 降级：非 TTY、管道、日志重定向、`PERSONAL_AGENT_INPUT` 一次性模式一律纯文本 print，不进全屏布局、不画进度条与 Editor 边框；`NO_COLOR` 无 ANSI 颜色但布局文本可读；`PERSONAL_AGENT_UI=rich|plain` 保留为截图 / 粘贴自检开关；Windows 老 conhost 的 truecolor 降色需在 Windows Terminal / ConPTY 真机回归。
+- 颜色：全部来自 `cli/theme.py` 令牌，渲染函数不写死色值。第一批已合入 `bg` / `surface` / `border` / `text` / `muted` / `accent` / `success` / `warning` / `error` / `link` 10 个深色基准令牌；v3 第 3.2 / 3.3 节的用户消息、工具状态、Markdown 令牌随 L1 扩展。**不输出全屏背景填充**：`bg` 只作文档参考令牌，渲染层不得输出清屏背景块，局部底色只用于用户消息、工具状态和自定义消息；非 TTY、管道、`NO_COLOR` 模式不输出背景 ANSI。
+- 终端背景跟随用户终端主题，不用 `bg` 铺满全屏；这是与 v2 方案差异最大的一条，回归时按「输出里没有背景 ANSI 与清屏序列」核对。
 
 ### 斜杠命令补全（阶段 I-A）
 
@@ -502,3 +634,4 @@ CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本
 - [v4 阶段 I 基础能力验收（补全/文件/shell/联网/记忆/快照）](docs/acceptance-phaseI.md)
 - [v4 阶段 II MCP / Skills / Prompts 验收](docs/acceptance-phaseII.md)
 - [v4 阶段 IV UI 第一批验收](docs/acceptance-phaseIV.md)
+- [v4 阶段 IV-L1 UI v3 行式渲染验收（初稿）](docs/acceptance-phaseIV-L1.md)
