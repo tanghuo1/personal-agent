@@ -62,10 +62,14 @@ WINDOWS_BUILTINS: frozenset[str] = frozenset(
 TIMEOUT_EXIT_CODE = 124
 
 
-def _project_root() -> Path:
-    """返回固定项目根：优先 config.PROJECT_ROOT，不可用时回退当前工作目录。"""
+def _workspace_root() -> Path:
+    """返回 shell 的工作目录与安全根：``config.workspace_root()``，不可用时回退 cwd。
+
+    开发态是源码仓库根，打包态默认是进程当前工作目录（可用 ``AGENT_WORKSPACE``
+    覆盖），因此 exe 从哪个目录启动就在那里执行命令。
+    """
     try:
-        root = _config.PROJECT_ROOT
+        root = _config.workspace_root()
         if isinstance(root, Path) and root.is_absolute():
             return root.resolve()
     except (AttributeError, OSError, RuntimeError):
@@ -199,7 +203,7 @@ def _run_shell_impl(params: dict) -> dict:
         )
 
     max_chars = _config.get_shell_max_output_chars()
-    root = _project_root()
+    root = _workspace_root()
     started = time.monotonic()
     try:
         completed = subprocess.run(  # noqa: S603 - argv 直启，不经 shell 解释

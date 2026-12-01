@@ -141,8 +141,11 @@ def first_run_hint() -> str | None:
     判定：``.env`` 不存在，或环境中缺少 ``MAGPIE_BASE_URL`` /
     ``DEFAULT_MODEL`` 时视为首次启动。命令行参数与环境变量优先——
     只要二者已通过环境变量提供（含 .env 加载后的值），就不再提示。
+
+    ``.env`` 路径取自 :func:`agent.config.env_file_path`：打包态在
+    ``%APPDATA%\\personal-agent``，不能用 ``PROJECT_ROOT``（那是安装目录）。
     """
-    env_file = config.PROJECT_ROOT / ".env"
+    env_file = config.env_file_path()
     base_url = os.environ.get("MAGPIE_BASE_URL", "").strip()
     default_model = os.environ.get("DEFAULT_MODEL", "").strip()
     if base_url and default_model:
