@@ -6,13 +6,48 @@
 from __future__ import annotations
 
 import copy
+import importlib
+import inspect
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from . import fail, ok
 from .example_tool import echo_params
 from .file_reader import read_text_file
+from .file_tools import edit_file, list_dir, write_file
+from .shell_tool import run_shell
 from .summarize import summarize_items
 from .todo_tools import add_todo, complete_todo, list_todos
+
+# 联网搜索 / URL 抓取由同事 C 的 tools/web_tools.py 提供。
+# 该文件尚未合并时降级：注册表照常登记工具条目，但调用时返回可读错误，
+# 不让注册表导入失败（否则内核会连带不可用）。
+# 用 importlib 动态导入，避免模块缺失时静态检查报未解析导入。
+def _load_web_tools() -> tuple[Any, Any, str]:
+    """尝试加载同事 C 的联网工具模块。
+
+    返回：(web_search 函数, fetch_url 函数, 错误说明)；
+          模块缺失或函数缺失时，函数为 None，错误说明非空。
+    """
+    # 模块名放在变量里：本模块是同包内的可选依赖（同事 C 的分支合并前不存在），
+    # 写死字符串常量会被静态检查当成第三方导入。
+    module_name = ".web_tools"
+    try:
+        module = importlib.import_module(module_name, __package__)
+    except Exception as exc:
+        return None, None, f"tools/web_tools.py 尚未就绪：{exc}"
+    search = getattr(module, "web_search", None)
+    fetch = getattr(module, "fetch_url", None)
+    missing = [
+        name
+        for name, value in (("web_search", search), ("fetch_url", fetch))
+        if not callable(value)
+    ]
+    error = f"tools/web_tools.py 缺少可调用函数：{', '.join(missing)}" if missing else ""
+    return (search if callable(search) else None, fetch if callable(fetch) else None, error)
+
+
+_web_search, _fetch_url, _WEB_TOOLS_ERROR = _load_web_tools()
 
 
 @dataclass(frozen=True)
@@ -43,6 +78,70 @@ def _object_schema(properties: dict[str, Any], required: list[str]) -> dict[str,
         "required": required,
         "additionalProperties": False,
     }
+
+
+# ---------------------------------------------------------------------------
+# 联网工具适配层（同事 C 的 tools/web_tools.py 尚未合并时可降级）
+# ---------------------------------------------------------------------------
+def _invoke_web_tool(func: Callable[..., Any], params: dict) -> Any:
+    """调用同事 C 的联网工具，兼容「收 dict」与「收具名参数」两种签名。
+
+    参数：func 为目标函数，params 为注册表收到的参数字典。
+    返回：目标函数的返回值。
+    """
+    try:
+        signature = inspect.signature(func)
+    except (TypeError, ValueError):
+        return func(params)
+    parameters = signature.parameters
+    accepts_kwargs = any(
+        item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values()
+    )
+    positional = [
+        item
+        for item in parameters.values()
+        if item.kind
+        in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    if len(positional) == 1 and not accepts_kwargs:
+        if positional[0].name in {"params", "arguments", "args", "payload"}:
+            return func(params)
+        filtered = {key: value for key, value in params.items() if key in parameters}
+        return func(**filtered)
+    if accepts_kwargs:
+        return func(**params)
+    filtered = {key: value for key, value in params.items() if key in parameters}
+    return func(**filtered)
+
+
+def _adapt_web_tool(func: Callable[..., Any] | None, tool_name: str) -> Callable[[dict], dict]:
+    """把同事 C 的联网工具包装成注册表约定的 func(params) -> dict。
+
+    参数：func 为原始工具函数（可为 None，表示尚未就绪），tool_name 为工具名。
+    返回：注册表可直接使用的 handler；未就绪时返回可读错误而非抛异常。
+    """
+
+    def handler(params: dict) -> dict:
+        if func is None:
+            reason = _WEB_TOOLS_ERROR or "联网工具模块尚未就绪"
+            return fail(f"{tool_name} 暂不可用：{reason}")
+        if not isinstance(params, dict):
+            return fail("params 必须是 dict 类型")
+        try:
+            result = _invoke_web_tool(func, params)
+        except TypeError as exc:
+            return fail(f"{tool_name} 参数不匹配：{exc}")
+        except Exception as exc:
+            return fail(f"{tool_name} 执行失败：{exc}")
+        if isinstance(result, dict):
+            return result
+        return ok({"result": result}, f"{tool_name} 执行完成")
+
+    return handler
+
+
+_WEB_SEARCH_HANDLER = _adapt_web_tool(_web_search, "web_search")
+_FETCH_URL_HANDLER = _adapt_web_tool(_fetch_url, "fetch_url")
 
 
 # 全部工具在此集中登记；新增工具只需追加一个 ToolSpec
@@ -116,6 +215,157 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             ["path"],
         ),
         handler=read_text_file,
+    ),
+    "write_file": ToolSpec(
+        name="write_file",
+        description=(
+            "在项目工作目录内新建或覆盖 UTF-8 文本文件（路径不得超出项目根）。"
+            "目标已存在且未指定 overwrite=true 时拒绝写入，需改用 edit_file 或显式要求覆盖。"
+            "当用户要求创建文件、写入内容、覆盖保存文档时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "项目根目录内的文件路径（相对路径或根内绝对路径），不允许 ../ 越界",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "要写入文件的 UTF-8 文本内容",
+                },
+                "overwrite": {
+                    "type": "boolean",
+                    "description": "可选：目标已存在时是否允许覆盖，默认 false",
+                },
+            },
+            ["path", "content"],
+        ),
+        handler=write_file,
+    ),
+    "edit_file": ToolSpec(
+        name="edit_file",
+        description=(
+            "对项目工作目录内的文本文件做精确字符串替换：old 必须唯一命中，"
+            "命中 0 次或多次都直接报错（多次命中时需补充更长且唯一的上下文，不会猜测）。"
+            "当用户要求修改文件中的某段内容、替换关键词时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "项目根目录内的文件路径（相对路径或根内绝对路径），不允许 ../ 越界",
+                },
+                "old": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "要替换的原文本（必须与文件内容完全一致且只出现一次）",
+                },
+                "new": {
+                    "type": "string",
+                    "description": "替换后的新文本",
+                },
+            },
+            ["path", "old", "new"],
+        ),
+        handler=edit_file,
+    ),
+    "list_dir": ToolSpec(
+        name="list_dir",
+        description=(
+            "列出项目工作目录内的目录树，包含每个条目的类型、字节大小与文本行数"
+            "（二进制文件行数显示为 -），最多递归 3 层，并排除 .git/.venv/__pycache__。"
+            "当用户需要查看有哪些文件、目录结构长什么样时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "path": {
+                    "type": "string",
+                    "description": "可选：要列出的目录（默认为项目根 \".\"），不允许 ../ 越界",
+                },
+                "depth": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 3,
+                    "description": "可选：展开深度，1 表示只列一层，最大 3，默认 1",
+                },
+            },
+            [],
+        ),
+        handler=list_dir,
+    ),
+    "run_shell": ToolSpec(
+        name="run_shell",
+        description=(
+            "在受控权限模式下执行一条命令。权限模式 readonly 一律拒绝；"
+            "ask 仅放行只读白名单命令（dir/ls/cat/type/head/tail/git status/git log/"
+            "git diff/python --version/where/which/echo）；auto 放行任意命令。"
+            "命令不经 shell 解释器执行（不支持管道与重定向），默认超时 30 秒、"
+            "输出超过 8000 字符自动截断。当用户要求执行命令、运行脚本、查看 git 状态时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "command": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "要执行的命令及其参数，例如 \"git status\"",
+                },
+                "timeout": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 600,
+                    "description": "可选：超时秒数，默认取配置 SHELL_TIMEOUT（30 秒）",
+                },
+            },
+            ["command"],
+        ),
+        handler=run_shell,
+    ),
+    "web_search": ToolSpec(
+        name="web_search",
+        description=(
+            "联网搜索：按查询词返回若干条结果的标题、链接、摘要与时间，可选限定时间范围。"
+            "当用户询问需要联网的信息、要求核实最新动态或事实时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "搜索关键词或问题",
+                },
+                "time_range": {
+                    "type": "string",
+                    "description": "可选：时间范围限定，例如 \"day\"、\"week\"、\"month\"、\"year\"",
+                },
+            },
+            ["query"],
+        ),
+        handler=_WEB_SEARCH_HANDLER,
+    ),
+    "fetch_url": ToolSpec(
+        name="fetch_url",
+        description=(
+            "抓取指定 URL 的正文内容（去除导航与广告，PDF 提取文本），返回标题与可读文本。"
+            "当用户给出具体网址并要求阅读、总结该页面内容时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "要抓取的 http/https 网址",
+                },
+                "max_chars": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "可选：返回正文的最大字符数，默认由工具内部决定",
+                },
+            },
+            ["url"],
+        ),
+        handler=_FETCH_URL_HANDLER,
     ),
     "echo_params": ToolSpec(
         name="echo_params",
