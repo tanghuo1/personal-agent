@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import importlib.util
 import unittest
@@ -178,6 +179,79 @@ class MetadataTests(CommandCompleterCase):
                     metadata,
                     f"``/{name}`` 的描述与 COMMAND_HELP 不同源：{metadata!r}",
                 )
+
+
+class InputControlTests(unittest.TestCase):
+    """v3 8.1：输入框本身是真实控件（圆角框 + 贴边补全菜单 + 底部工具栏）。"""
+
+    def setUp(self) -> None:
+        self.module = require_module(self, "cli.completion")
+        try:
+            importlib.import_module("prompt_toolkit")
+        except ModuleNotFoundError:
+            self.skipTest("prompt_toolkit 未安装，无法运行输入控件用例")
+        from prompt_toolkit.input import create_pipe_input
+        from prompt_toolkit.output import DummyOutput
+
+        self._stack = contextlib.ExitStack()
+        self.addCleanup(self._stack.close)
+        self._pipe = self._stack.enter_context(create_pipe_input())
+        self._output = DummyOutput()
+
+    def build(self, **kwargs: Any):
+        """构造输入控件 Application（管道输入 + 假输出，离线可跑）。"""
+        app = self.module.build_prompt_application(
+            input=self._pipe, output=self._output, **kwargs
+        )
+        return app, self._pipe
+
+    def test_frame_is_rounded_and_menu_is_a_float(self) -> None:
+        """输入框用圆角边框绘制，补全菜单是挂在输入控件旁的浮层。"""
+        app, _pipe = self.build()
+
+        container = app.layout.container
+        floats = getattr(container, "floats", None)
+        self.assertTrue(
+            floats, "补全菜单必须挂在 FloatContainer 上（不能再飘到屏幕底部）"
+        )
+
+        chars: set[str] = set()
+
+        def collect(node: Any) -> None:
+            char = getattr(node, "char", None)
+            if isinstance(char, str):
+                chars.add(char)
+            get_children: Any = getattr(node, "get_children", None)
+            if callable(get_children):
+                for child in get_children():  # type: ignore[union-attr]
+                    collect(child)
+
+        collect(container)
+        for expected in "╭╮╰╯─│":
+            self.assertIn(expected, chars, f"输入框缺少圆角框字符 {expected}")
+
+    def test_ctrl_d_exits_with_eof(self) -> None:
+        """Ctrl+D（空输入）退出 Application，语义与 ``input()`` 一致。"""
+        app, pipe = self.build()
+        pipe.send_text("\x04")
+        with self.assertRaises(EOFError):
+            app.run()
+
+    def test_ctrl_c_interrupts(self) -> None:
+        """Ctrl+C 中断当前输入。"""
+        app, pipe = self.build()
+        pipe.send_text("\x03")
+        with self.assertRaises(KeyboardInterrupt):
+            app.run()
+
+    def test_completion_menu_stays_next_to_input(self) -> None:
+        """补全菜单的浮层固定在输入框正下方（不是屏幕底部）。"""
+        app, _pipe = self.build()
+        floats = list(getattr(app.layout.container, "floats", []) or [])
+        self.assertEqual(len(floats), 1, "补全菜单应只有一个浮层")
+        top = getattr(floats[0], "top", None)
+        self.assertIsNotNone(top, "补全菜单浮层应固定在输入框下方（top）")
+        self.assertGreater(int(top or 0), 0, "补全菜单浮层不应贴在第 0 行")
 
 
 if __name__ == "__main__":

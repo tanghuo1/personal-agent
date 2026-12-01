@@ -68,8 +68,7 @@ _INPUT_FALSE_VALUES = {"0", "off", "false", "no", "plain", "input", "basic"}
 # 渲染层（cli/render.py）由同事并行改造，函数签名可能先变后合。本模块只按
 # “容器签名约定”调用：
 #   render_sections(sections)、render_warning_tree(warnings)、
-#   render_perf_strip(usage)、render_footer_bar(...) 新参数、
-#   render_editor(placeholder, working=False)。
+#   render_perf_strip(usage)、render_footer_bar(...) 新参数。
 # 为了在合并前后都能跑，下面统一用 :func:`_call_render` 按实际签名过滤参数，
 # 签名不匹配时逐级降级重试，而不是直接报错。
 _SIGNATURE_HINTS = (
@@ -128,23 +127,6 @@ def _call_render(func: Any, /, *args: Any, **kwargs: Any) -> Any:
     raise last_error or TypeError("渲染函数调用失败")
 
 
-def _editor_enabled() -> bool:
-    """是否绘制输入框边框（规格 UI-replica-v3 8.1：仅 TTY 画框）。
-
-    非 TTY、管道、一次性模式一律不画；单测环境下同样不画（避免污染断言）。
-    """
-    if (
-        "unittest" in sys.modules
-        or "pytest" in sys.modules
-        or os.environ.get("PYTEST_CURRENT_TEST")
-    ):
-        return False
-    try:
-        return bool(sys.stdin.isatty() and sys.stdout.isatty())
-    except Exception:  # noqa: BLE001 - 非常规流（已关闭/重定向）
-        return False
-
-
 def _interactive_input_enabled() -> bool:
     """是否启用 prompt_toolkit 输入（阶段 I-A，规格 6.5 第 3 步）。
 
@@ -171,41 +153,49 @@ def _interactive_input_enabled() -> bool:
 
 
 class _LineReader:
-    """REPL 行读取器：TTY 下走 prompt_toolkit，其余情况退回裸 ``input()``。
+    """REPL 行读取器：TTY 下走 prompt_toolkit 输入控件，其余情况退回裸 ``input()``。
 
-    prompt_toolkit 初始化或读取失败（Windows 控制台兼容问题等）时打 WARNING 并
+    TTY 下输入框本身就是真实控件（圆角框 + 贴边补全菜单 + 底部工具栏，见
+    :func:`cli.completion.build_prompt_application`），不再“先打印静态框、再画
+    真实输入行”。非 TTY / 管道 / 一次性模式仍走裸 ``input()``，也不画框。
+
+    prompt_toolkit 初始化或运行失败（Windows 控制台兼容问题等）时打 WARNING 并
     永久降级到 ``input()``，不打断 REPL。
     """
 
     def __init__(self) -> None:
-        self._session: Any = None
+        self._app: Any = None
         self.prompt_toolkit_active = False
         if _interactive_input_enabled():
             self._enable_prompt_toolkit()
 
     def _enable_prompt_toolkit(self) -> None:
         try:
-            from .completion import build_prompt_session
+            from .completion import build_prompt_application
 
-            self._session = build_prompt_session()
+            self._app = build_prompt_application(placeholder=EDITOR_PLACEHOLDER)
         except Exception as exc:  # noqa: BLE001 - 任何初始化失败都降级而非崩溃
             logger.warning("prompt_toolkit 初始化失败，已降级为裸 input()：%s", exc)
-            self._session = None
+            self._app = None
             self.prompt_toolkit_active = False
             return
         self.prompt_toolkit_active = True
-        logger.debug("REPL 输入使用 prompt_toolkit（含斜杠命令补全）")
+        logger.debug("REPL 输入使用 prompt_toolkit 输入控件（圆角框 + 贴边补全菜单）")
 
     def read(self, prompt_text: str = "你：") -> str:
         """读取一行输入；异常语义与 ``input()`` 一致（EOFError / KeyboardInterrupt）。"""
-        if self._session is not None:
+        if self._app is not None:
             try:
-                return self._session.prompt(prompt_text)
+                buffer = getattr(self._app, "current_buffer", None)
+                if buffer is not None:
+                    # 上一轮的输入不带到下一轮。
+                    buffer.reset()
+                return str(self._app.run() or "")
             except (EOFError, KeyboardInterrupt):
                 raise
             except Exception as exc:  # noqa: BLE001 - 读取失败降级，不打断循环
                 logger.warning("prompt_toolkit 读取输入失败，已降级为裸 input()：%s", exc)
-                self._session = None
+                self._app = None
                 self.prompt_toolkit_active = False
         return input(prompt_text)
 
@@ -764,78 +754,10 @@ def _footer_env_signature(branch: str) -> tuple[Any, ...]:
 # ---------------------------------------------------------------------------
 # 输入框（规格 UI-replica-v3 8.1）
 # ---------------------------------------------------------------------------
+# TTY 下输入框由 prompt_toolkit 真实控件绘制（见 cli/completion.py 的
+# build_prompt_application）：圆角边框里就是输入行，补全菜单贴在输入框下方，
+# 底部工具栏与输入框属于同一个 Application。这里不再预打印静态框。
 EDITOR_PLACEHOLDER = "输入消息，/help 查看命令"
-
-
-def _display_width(text: str) -> int:
-    """显示宽度（优先用渲染层的宽度工具，缺失时退到字符数）。"""
-    func: Any = getattr(render_module, "_text_width", None)
-    if callable(func):
-        try:
-            value: Any = func(text)
-            return int(value)
-        except Exception:  # noqa: BLE001 - 宽度工具异常时退到字符数
-            pass
-    return len(str(text or ""))
-
-
-def _terminal_width(default: int = 80) -> int:
-    """终端宽度（渲染层不可用时用缺省值）。"""
-    func: Any = getattr(render_module, "terminal_width", None)
-    if callable(func):
-        try:
-            value: Any = func()
-            return int(value)
-        except Exception:  # noqa: BLE001 - 宽度探测异常时用缺省值
-            pass
-    return default
-
-
-def _fallback_editor(placeholder: str, *, working: bool = False) -> str:
-    """输入框降级实现（渲染层的 ``render_editor`` 尚未合并时使用）。
-
-    形状对齐规格 8.1：圆角框 + ``>`` 提示符 + placeholder；不引入颜色，
-    避免在渲染层落地前写出零散色值。
-    """
-    width = max(30, min(120, _terminal_width()))
-    text = str(placeholder or "").strip()
-    label = f" {text} " if text else ""
-    if working:
-        label = f" ⠋ working {label}" if label else " ⠋ working "
-    head_prefix = f"╭─{label}"
-    head = head_prefix + "─" * max(0, width - _display_width(head_prefix) - 1) + "╮"
-    inner = max(4, width - 4)
-    body = "│ > " + " " * max(0, inner - 2) + " │"
-    foot = "╰" + "─" * max(0, width - 2) + "╯"
-    return "\n".join([head, body, foot])
-
-
-def _editor_frame(placeholder: str, *, working: bool = False) -> str:
-    """输入框（规格 8.1）。
-
-    优先用渲染层提供的 ``render_editor(placeholder, working=False)``；
-    渲染层还没有该函数时用内置降级实现，合并后自动切到正式实现。
-    """
-    func: Any = getattr(render_module, "render_editor", None)
-    if not callable(func):
-        return _fallback_editor(placeholder, working=working)
-    attempts = (
-        lambda: func(placeholder, working=working),
-        lambda: func(placeholder),
-        lambda: func(placeholder=placeholder, working=working),
-    )
-    for attempt in attempts:
-        try:
-            return str(attempt() or "")
-        except TypeError as exc:
-            if not any(hint in str(exc) for hint in _SIGNATURE_HINTS):
-                logger.debug("渲染输入框失败：%s", exc)
-                return ""
-            continue
-        except Exception as exc:  # noqa: BLE001 - 渲染异常不影响输入
-            logger.debug("渲染输入框失败，使用降级实现：%s", exc)
-            return ""
-    return _fallback_editor(placeholder, working=working)
 
 
 def _last_metrics() -> dict[str, Any]:
@@ -1088,8 +1010,6 @@ def _run_repl(style: Style) -> int:
     # footer 去重（规格 7.1）：记录上次打印时的环境签名，
     # 签名不变就只刷新状态行，不重复 cwd / 模型 / 环境行。
     footer_signature: tuple[Any, ...] | None = None
-    # 输入框只在 TTY 下画（非 TTY / 管道 / 一次性模式保持裸输入）。
-    editor_on = _editor_enabled()
     while True:
         branch = _git_branch()
         signature = _footer_env_signature(branch)
@@ -1124,12 +1044,8 @@ def _run_repl(style: Style) -> int:
                     with_context=False,
                 )
             )
-        if editor_on:
-            frame = _editor_frame(EDITOR_PLACEHOLDER)
-            if frame:
-                print(frame)
         try:
-            raw = reader.read("" if editor_on else "你：")
+            raw = reader.read("你：")
         except EOFError:  # Ctrl+D
             print("\n再见。")
             return 0
