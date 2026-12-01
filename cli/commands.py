@@ -136,26 +136,30 @@ def mask_key(value: str | None) -> str:
 
 
 def first_run_hint() -> str | None:
-    """首启检测：缺配置时返回一行引导，配置齐备返回 ``None``。
+    """首启检测：配置不全时返回一行提示，配置齐备返回 ``None``。
 
-    判定：``.env`` 不存在，或环境中缺少 ``MAGPIE_BASE_URL`` /
-    ``DEFAULT_MODEL`` 时视为首次启动。命令行参数与环境变量优先——
-    只要二者已通过环境变量提供（含 .env 加载后的值），就不再提示。
+    ``DEFAULT_MODEL`` 留空是设计允许的（由 ``data/config.json`` 或 Magpie Agents
+    页决定实际模型），所以只有真的缺 ``MAGPIE_BASE_URL`` 时才是“需要配置”；
+    仅模型为空时只给一句语气中性的提示，不说“缺少/请补全”。
 
-    ``.env`` 路径取自 :func:`agent.config.env_file_path`：打包态在
-    ``%APPDATA%\\personal-agent``，不能用 ``PROJECT_ROOT``（那是安装目录）。
+    判定依据是环境变量（.env 加载后也在其中）：
+    - 缺 ``MAGPIE_BASE_URL`` → 提示配置网关地址（默认值取自 ``agent.config``）；
+    - 仅 ``DEFAULT_MODEL`` 为空 → 提示可由 config.json / Magpie 决定；
+    - 两者都有 → ``None``（不提示）。
     """
-    env_file = config.env_file_path()
     base_url = os.environ.get("MAGPIE_BASE_URL", "").strip()
     default_model = os.environ.get("DEFAULT_MODEL", "").strip()
-    if base_url and default_model:
-        return None
-    if not env_file.exists():
+    if not base_url:
         return (
-            "提示：未检测到 .env，请复制 .env.example 并填写 "
-            "MAGPIE_BASE_URL 与 DEFAULT_MODEL，或通过环境变量启动。"
+            "提示：请配置 MAGPIE_BASE_URL"
+            f"（默认 {config.DEFAULT_MAGPIE_BASE_URL}）。"
         )
-    return "提示：.env 缺少 MAGPIE_BASE_URL 或 DEFAULT_MODEL，请补全后重启。"
+    if not default_model:
+        return (
+            "提示：DEFAULT_MODEL 未设置（留空时由 data/config.json 或 Magpie 选择"
+            "决定；也可在此填写固定模型）。"
+        )
+    return None
 
 
 # ---------------------------------------------------------------------------
