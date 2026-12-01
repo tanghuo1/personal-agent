@@ -15,6 +15,17 @@ from agent.graph import run_agent
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# 阶段 v2/v3 的 5 个业务工具：断言「包含它们」而不是「精确等于 5 个」。
+# 阶段 I 新增了文件写/编辑、目录浏览、受控 shell、联网搜索/抓取共 6 个工具，
+# 写死数量的旧断言会随工具集扩充而失效（P3-12 只要求这些业务工具对模型可见）。
+LEGACY_BUSINESS_TOOLS = (
+    "summarize_items",
+    "add_todo",
+    "list_todos",
+    "complete_todo",
+    "read_text_file",
+)
+
 
 class Phase3ToolTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -121,8 +132,9 @@ class Phase3ToolTests(unittest.TestCase):
         names = {schema["function"]["name"] for schema in get_tool_schemas()}
         # P3-12：echo_params 只保留注册与直接调用能力，不再下发给模型。
         self.assertNotIn("echo_params", names, "echo_params 不应出现在模型可见 schema")
-        self.assertEqual(
-            len(names), 5, f"模型可见工具应为 5 个业务工具：{sorted(names)}"
+        self.assertTrue(
+            set(LEGACY_BUSINESS_TOOLS) <= names,
+            f"模型可见工具缺少既有业务工具：{set(LEGACY_BUSINESS_TOOLS) - names}",
         )
         echoed_handler = get_handler("echo_params")
         if echoed_handler is None:
@@ -178,9 +190,16 @@ class Phase3ToolTests(unittest.TestCase):
 
         from tools.registry import get_tool_schemas
 
-        names = [schema["function"]["name"] for schema in get_tool_schemas()]
-        self.assertEqual(len(names), 5, f"模型可见工具应为 5 个：{sorted(names)}")
-        for name in names:
+        visible = [schema["function"]["name"] for schema in get_tool_schemas()]
+        self.assertTrue(
+            set(LEGACY_BUSINESS_TOOLS) <= set(visible),
+            f"模型可见工具缺少既有业务工具：{set(LEGACY_BUSINESS_TOOLS) - set(visible)}",
+        )
+        # 每个可见工具都必须能解析到 handler（阶段 I 新增工具的执行细节由各自用例覆盖）。
+        for name in visible:
+            with self.subTest(tool=name):
+                self.assertTrue(callable(get_handler(name)), f"工具 {name} 未解析到 handler")
+        for name in LEGACY_BUSINESS_TOOLS:
             handler = get_handler(name)
             if handler is None:
                 self.fail(f"工具 {name} 未解析到 handler")
