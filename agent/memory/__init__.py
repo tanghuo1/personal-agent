@@ -6,6 +6,13 @@
 
 from __future__ import annotations
 
+from .facts import (
+    add_fact,
+    facts_path,
+    forget_fact,
+    list_facts,
+    prompt_block as facts_prompt_block,
+)
 from .history import append_history, load_history
 from .paths import (
     data_dir,
@@ -15,10 +22,31 @@ from .paths import (
     todos_path,
 )
 from .preferences import DEFAULT_PREFERENCES, load_preferences, save_preferences
+from .sessions import (
+    list_sessions,
+    load_session,
+    restore_session,
+    save_session,
+    session_path,
+    sessions_dir,
+)
 from .todos import add_todo, load_todos, save_todos
 
 __all__ = [
     "DEFAULT_PREFERENCES",
+    # 事实记忆
+    "add_fact",
+    "list_facts",
+    "forget_fact",
+    "facts_path",
+    "facts_prompt_block",
+    # 会话快照
+    "save_session",
+    "load_session",
+    "list_sessions",
+    "restore_session",
+    "session_path",
+    "sessions_dir",
     # 偏好
     "load_preferences",
     "save_preferences",

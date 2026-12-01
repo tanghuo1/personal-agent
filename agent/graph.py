@@ -139,13 +139,17 @@ def _expression_rules(reply_length: str, structure: str) -> list[str]:
     return rules
 
 
-def _build_system_prompt(preferences: dict[str, Any], todos: list[dict[str, Any]]) -> str:
-    """组装系统提示（规格 CLI v2 5.5）。
+def _build_system_prompt(
+    preferences: dict[str, Any],
+    todos: list[dict[str, Any]],
+    facts: list[dict[str, Any]] | None = None,
+) -> str:
+    """组装系统提示（规格 CLI v2 5.5 / v4 P0 #6）。
 
     包含：助理定位、称呼来源、人设段落、表达规则、禁止项、回复结构偏好、
-    待办摘要与额外偏好。
+    待办摘要、``[长期记忆]`` 事实段落与额外偏好。
 
-    提示词只使用本地偏好内容，绝不写入任何 API Key、网关地址或鉴权信息。
+    提示词只使用本地偏好与事实内容，绝不写入任何 API Key、网关地址或鉴权信息。
     """
     name = preferences.get("name") or "你"
     tone = preferences.get("tone") or "简洁直接，像私人助理一样回应"
@@ -174,6 +178,11 @@ def _build_system_prompt(preferences: dict[str, Any], todos: list[dict[str, Any]
         )
         lines.append(f"当前待办（共 {len(pending_todos)} 条）：{summary}")
 
+    # P0 #6：事实记忆段落。取最近 N 条、每条截断 200 字；没有事实时整段不注入。
+    facts_block = memory.facts_prompt_block(facts or [])
+    if facts_block:
+        lines.append(facts_block)
+
     extra = preferences.get("extra")
     if isinstance(extra, dict):
         for key, value in extra.items():
@@ -185,10 +194,11 @@ def _build_messages(state: AgentState) -> list[dict[str, Any]]:
     """组装消息列表：系统提示 → 最近历史 → 当前用户消息。"""
     preferences = state.get("preferences") or {}
     todos = state.get("todos") or []
+    facts = state.get("facts") or []
     history = state.get("history") or []
 
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": _build_system_prompt(preferences, todos)}
+        {"role": "system", "content": _build_system_prompt(preferences, todos, facts)}
     ]
     for entry in history:
         if not isinstance(entry, dict):
@@ -486,21 +496,24 @@ def load_state(state: AgentState) -> dict[str, Any]:
     settings = config.get_settings()
     preferences = memory.load_preferences()
     todos = memory.load_todos()
+    facts = memory.list_facts()
     override = state.get("history")
     if isinstance(override, list):
         history: list[dict[str, Any]] = override
     else:
         history = memory.load_history(settings.history_limit)
     logger.info(
-        "状态已加载：待办 %d 条，历史 %d 条，称呼=%s",
+        "状态已加载：待办 %d 条，历史 %d 条，事实 %d 条，称呼=%s",
         len(todos),
         len(history),
+        len(facts),
         preferences.get("name"),
     )
     return {
         "messages": [],
         "preferences": preferences,
         "todos": todos,
+        "facts": facts,
         "history": history,
         "active_model": _active_model(),
         "pending_tool_calls": [],

@@ -43,6 +43,9 @@ _ENV_KEYS = (
     "LOG_LEVEL",
     "PERSONAL_AGENT_DEBUG",
     "NO_COLOR",
+    # G1/P2-4：``data/config.json`` 缺失时实现会回退 ``%APPDATA%\\personal-agent\\config.json``；
+    # 这里一并清空，由各用例显式指向临时目录，避免读到开发机真实配置。
+    "APPDATA",
 )
 
 # 调用方标识在 Settings 上可能使用的字段名（规格未给出准确命名）。
@@ -95,7 +98,13 @@ class _MockTransportCase(unittest.TestCase):
         self.provider = require_module(self, "agent.provider")
         self.tmp_dir = Path(tempfile.mkdtemp(prefix="agent-g1-"))
         self.addCleanup(shutil.rmtree, str(self.tmp_dir), True)
-        isolate_env(self, DATA_DIR=str(self.tmp_dir), NO_COLOR="1")
+        isolate_env(
+            self,
+            DATA_DIR=str(self.tmp_dir),
+            # P2-4：模型解析会回退 %APPDATA%\\personal-agent\\config.json，必须一并隔离。
+            APPDATA=str(self.tmp_dir / "appdata"),
+            NO_COLOR="1",
+        )
         self.requests: list = []
         self.client_kwargs: list[dict] = []
 
@@ -292,7 +301,14 @@ class IsConfiguredTests(unittest.TestCase):
         self.config = require_module(self, "agent.config")
         self.tmp_dir = Path(tempfile.mkdtemp(prefix="agent-g1-cfg-"))
         self.addCleanup(shutil.rmtree, str(self.tmp_dir), True)
-        isolate_env(self, DATA_DIR=str(self.tmp_dir), NO_COLOR="1")
+        isolate_env(
+            self,
+            DATA_DIR=str(self.tmp_dir),
+            # P2-4：只隔离 DATA_DIR 时，模型解析仍会读到开发机真实
+            # %APPDATA%\\personal-agent\\config.json，导致“未配模型”用例被污染。
+            APPDATA=str(self.tmp_dir / "appdata"),
+            NO_COLOR="1",
+        )
 
     def test_base_url_and_key_configured_is_true(self) -> None:
         """G1：只配置 base_url + key 时 ``is_configured`` 为 True。"""
@@ -541,6 +557,8 @@ class CommandDispatchTests(unittest.TestCase):
         isolate_env(
             self,
             DATA_DIR=str(self.tmp_dir),
+            # P2-4：持久化模型兜底路径也在 APPDATA 下，一并隔离。
+            APPDATA=str(self.tmp_dir / "appdata"),
             NO_COLOR="1",
             MAGPIE_BASE_URL=TEST_BASE_URL,
             MAGPIE_API_KEY=TEST_API_KEY,

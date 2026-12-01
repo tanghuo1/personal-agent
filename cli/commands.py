@@ -34,7 +34,9 @@ COMMAND_HELP: list[tuple[str, str]] = [
     ("model", "不带参数显示当前模型；带参数切换当前会话模型"),
     ("usage", "查看 token 用量汇总；/usage requests [n] 查看最近请求"),
     ("todos", "列出待办条目（id、内容、状态）"),
-    ("memory", "显示当前偏好与记忆文件条目计数"),
+    ("memory", "查看偏好与记忆计数；/memory add|list|forget 管理事实记忆"),
+    ("chat", "会话快照：/chat save <标签> 保存当前会话，/chat list 列出"),
+    ("resume", "恢复会话快照：/resume <标签> 写回历史、待办与模型"),
     ("config", "展示网关、模型、日志级别、数据目录等运行配置"),
     ("clear", "清空当前会话上下文（保留 data/history.json）"),
     ("exit", "退出 CLI"),
@@ -45,6 +47,11 @@ PROVIDER_UNAVAILABLE_MESSAGE = "模型网关模块暂不可用，无法执行该
 
 # 统计历史条目数量时使用的上限（load_history 按 limit 截断）。
 _HISTORY_COUNT_LIMIT = 1_000_000
+
+# 子命令用法提示（非法/缺失参数时展示）。
+_MEMORY_USAGE = "用法：/memory | /memory add <内容> | /memory list | /memory forget <id>"
+_CHAT_USAGE = "用法：/chat save <标签> | /chat list（标签限字母、数字、下划线、短横线，1-32 位）"
+_RESUME_USAGE = "用法：/resume <标签>（标签见 /chat list）"
 
 
 @dataclass
@@ -381,8 +388,28 @@ def cmd_todos(ctx: CommandContext, args: str = "") -> CommandOutcome:
 
 
 def cmd_memory(ctx: CommandContext, args: str = "") -> CommandOutcome:
-    """/memory：显示当前偏好与记忆文件条目计数。"""
+    """/memory：记忆概览，或 add/list/forget 管理事实记忆（P0 #6）。
+
+    子命令：
+    - ``/memory``：偏好 + 各类记忆条目计数（旧行为）；
+    - ``/memory add <内容>``：新增一条事实；
+    - ``/memory list``：列出全部事实（id + 时间 + 正文）；
+    - ``/memory forget <id>``：按 id 删除一条事实。
+    """
     from agent import memory
+
+    parts = (args or "").split(None, 1)
+    sub = parts[0].lower() if parts else ""
+    rest = parts[1].strip() if len(parts) > 1 else ""
+
+    if sub == "add":
+        return _memory_add(rest)
+    if sub == "list":
+        return _memory_list()
+    if sub == "forget":
+        return _memory_forget(rest)
+    if sub:
+        return CommandOutcome(output=_MEMORY_USAGE)
 
     try:
         preferences = memory.load_preferences()
@@ -397,6 +424,10 @@ def cmd_memory(ctx: CommandContext, args: str = "") -> CommandOutcome:
         history_count = len(memory.load_history(_HISTORY_COUNT_LIMIT))
     except Exception:  # noqa: BLE001 - 计数失败不影响其它信息
         history_count = -1
+    try:
+        facts_count = len(memory.list_facts())
+    except Exception:  # noqa: BLE001 - 计数失败不影响其它信息
+        facts_count = -1
 
     def _count(value: int) -> str:
         return str(value) if value >= 0 else "读取失败"
@@ -412,8 +443,210 @@ def cmd_memory(ctx: CommandContext, args: str = "") -> CommandOutcome:
         f"  偏好：{len(preferences)} 项",
         f"  待办：{_count(todos_count)} 条",
         f"  历史：{_count(history_count)} 条",
+        f"  事实：{_count(facts_count)} 条",
+        "用 /memory list 查看事实，/memory add <内容> 新增，/memory forget <id> 删除。",
     ]
     return CommandOutcome(output="\n".join(lines))
+
+
+def _memory_add(text: str) -> CommandOutcome:
+    """/memory add <内容>：新增一条事实记忆。"""
+    from agent import memory
+
+    if not text.strip():
+        return CommandOutcome(output="用法：/memory add <内容>（内容不能为空）。")
+    try:
+        entry = memory.add_fact(text)
+    except ValueError as exc:
+        return CommandOutcome(output=f"新增事实失败：{exc}")
+    except Exception as exc:  # noqa: BLE001 - 写入失败转可读提示
+        return CommandOutcome(output=f"新增事实失败：{_error_text(exc)}")
+    return CommandOutcome(
+        output=(
+            f"已记住（{entry.get('id')}）：{entry.get('text')}\n"
+            f"时间：{_fmt_time(entry.get('created_at'))}"
+        )
+    )
+
+
+def _memory_list() -> CommandOutcome:
+    """/memory list：列出全部事实条目。"""
+    from agent import memory
+
+    try:
+        facts = memory.list_facts()
+    except Exception as exc:  # noqa: BLE001 - 读取失败转可读提示
+        return CommandOutcome(output=f"读取事实失败：{_error_text(exc)}")
+    if not facts:
+        return CommandOutcome(
+            output="当前没有事实记忆条目。用 /memory add <内容> 新增。"
+        )
+    lines = [f"事实记忆（{len(facts)} 条）："]
+    for item in facts:
+        lines.append(
+            f"  {item.get('id')}  [{_fmt_time(item.get('created_at'))}]  {item.get('text')}"
+        )
+    return CommandOutcome(output="\n".join(lines))
+
+
+def _memory_forget(fact_id: str) -> CommandOutcome:
+    """/memory forget <id>：按 id 删除一条事实。"""
+    from agent import memory
+
+    target = (fact_id or "").strip()
+    if not target:
+        return CommandOutcome(output="用法：/memory forget <id>（id 见 /memory list）。")
+    try:
+        removed = memory.forget_fact(target)
+    except Exception as exc:  # noqa: BLE001 - 删除失败转可读提示
+        return CommandOutcome(output=f"删除事实失败：{_error_text(exc)}")
+    if not removed:
+        return CommandOutcome(
+            output=f"未找到事实 {target}（用 /memory list 查看现有 id）。"
+        )
+    return CommandOutcome(output=f"已忘记：{target}")
+
+
+def cmd_chat(ctx: CommandContext, args: str = "") -> CommandOutcome:
+    """/chat save <标签> | /chat list：会话快照（P0 #7）。"""
+    from agent import memory
+
+    parts = (args or "").split(None, 1)
+    sub = parts[0].lower() if parts else ""
+    rest = parts[1].strip() if len(parts) > 1 else ""
+
+    if sub == "save":
+        return _chat_save(rest)
+    if sub == "list":
+        return _chat_list()
+    return CommandOutcome(output=_CHAT_USAGE)
+
+
+def _chat_save(tag: str) -> CommandOutcome:
+    """/chat save <标签>：保存当前历史 + 待办 + 模型到快照。"""
+    from agent import memory
+
+    if not tag:
+        return CommandOutcome(output="用法：/chat save <标签>（标签见下）\n" "/chat save work-20261201")
+    try:
+        summary = memory.save_session(tag)
+    except ValueError as exc:  # 非法标签：直接拒绝，不写文件
+        return CommandOutcome(output=f"拒绝保存：{exc}")
+    except Exception as exc:  # noqa: BLE001 - 写入失败转可读提示
+        return CommandOutcome(output=f"保存会话快照失败：{_error_text(exc)}")
+
+    model = summary.get("model") or "(未设置)"
+    return CommandOutcome(
+        output=(
+            f"已保存会话快照「{summary.get('tag')}」（{_fmt_time(summary.get('saved_at'))}）：\n"
+            f"  历史：{summary.get('history_count')} 条 · "
+            f"待办：{summary.get('todos_count')} 条 · 模型：{model}\n"
+            f"  文件：{summary.get('path')}"
+        )
+    )
+
+
+def _chat_list() -> CommandOutcome:
+    """/chat list：列出全部会话快照。"""
+    from agent import memory
+
+    try:
+        items = memory.list_sessions()
+        directory = memory.sessions_dir()
+    except Exception as exc:  # noqa: BLE001 - 读取失败转可读提示
+        return CommandOutcome(output=f"读取会话快照失败：{_error_text(exc)}")
+    if not items:
+        return CommandOutcome(
+            output=f"还没有会话快照（目录：{directory}）。用 /chat save <标签> 保存当前会话。"
+        )
+
+    lines = [f"会话快照（{len(items)} 个，目录：{directory}）："]
+    for item in items:
+        broken = "  [文件损坏]" if not item.get("valid", True) else ""
+        model = item.get("model") or "(未设置)"
+        lines.append(
+            f"  {item.get('tag'):<20} {_fmt_time(item.get('saved_at'))}  "
+            f"历史 {item.get('history_count')} 条 · 待办 {item.get('todos_count')} 条 · "
+            f"模型 {model}{broken}"
+        )
+    return CommandOutcome(output="\n".join(lines))
+
+
+def cmd_resume(ctx: CommandContext, args: str = "") -> CommandOutcome:
+    """/resume <标签>：把快照的历史/待办写回数据目录，并把模型写回当前会话。"""
+    from agent import memory
+
+    tag = (args or "").strip()
+    if not tag:
+        return CommandOutcome(output=f"{_RESUME_USAGE}\n{_available_tags()}")
+
+    try:
+        summary = memory.restore_session(tag)
+    except ValueError as exc:  # 非法标签或快照损坏
+        return CommandOutcome(output=f"拒绝恢复：{exc}")
+    except FileNotFoundError as exc:
+        return CommandOutcome(output=f"恢复失败：{exc}")
+    except Exception as exc:  # noqa: BLE001 - 恢复失败转可读提示
+        return CommandOutcome(output=f"恢复会话快照失败：{_error_text(exc)}")
+
+    _sync_session_after_resume(ctx)
+
+    model = summary.get("model") or ""
+    if not model:
+        model_text = "快照未记录模型，当前会话模型保持不变"
+    elif summary.get("model_applied"):
+        model_text = f"{model}（已写入当前会话，未改动配置文件）"
+    else:
+        model_text = f"{model}（写回当前会话失败，沿用原模型）"
+
+    lines = [
+        f"已恢复会话快照「{summary.get('tag')}」（保存于 {_fmt_time(summary.get('saved_at'))}）：",
+        f"  历史：{summary.get('history_count')} 条 · 待办：{summary.get('todos_count')} 条",
+        f"  模型：{model_text}",
+    ]
+    backups = summary.get("backups") or []
+    if backups:
+        lines.append("  覆盖前备份：" + "、".join(str(item) for item in backups))
+    else:
+        lines.append("  覆盖前备份：无（原数据文件不存在）")
+    lines.append("  后续对话将按恢复后的历史与待办进行。")
+    return CommandOutcome(output="\n".join(lines))
+
+
+def _available_tags() -> str:
+    """列出可用快照标签（/resume 无参时提示用）。"""
+    from agent import memory
+
+    try:
+        items = memory.list_sessions()
+    except Exception:  # noqa: BLE001 - 提示失败不影响主流程
+        return ""
+    if not items:
+        return "当前没有可用快照（先用 /chat save <标签> 保存）。"
+    tags = ", ".join(str(item.get("tag")) for item in items[:20])
+    return f"可用快照：{tags}"
+
+
+def _sync_session_after_resume(ctx: CommandContext) -> None:
+    """恢复后清空会话内存消息，让后续轮次直接读恢复后的 history.json。
+
+    ``cli.app`` 的 ``Session`` 在 ``/clear`` 后会用内存消息覆盖文件历史；
+    恢复快照时要反过来，把覆盖标记和内存消息一并清掉。
+    """
+    session = getattr(ctx, "session", None)
+    if session is None:
+        return
+    try:
+        if hasattr(session, "clear"):
+            session.clear()
+        if hasattr(session, "cleared"):
+            session.cleared = False
+        if hasattr(session, "messages"):
+            session.messages = []
+    except Exception as exc:  # noqa: BLE001 - 会话同步失败不影响已恢复的数据
+        from agent.logging_setup import get_logger
+
+        get_logger("cli").warning("恢复后同步会话上下文失败：%s", exc)
 
 
 def cmd_clear(ctx: CommandContext, args: str = "") -> CommandOutcome:
@@ -448,6 +681,8 @@ _HANDLERS = {
     "config": cmd_config,
     "todos": cmd_todos,
     "memory": cmd_memory,
+    "chat": cmd_chat,
+    "resume": cmd_resume,
     "clear": cmd_clear,
     "exit": cmd_exit,
 }
@@ -490,6 +725,8 @@ __all__ = [
     "cmd_exit",
     "cmd_help",
     "cmd_memory",
+    "cmd_chat",
+    "cmd_resume",
     "cmd_model",
     "cmd_config",
     "cmd_usage",
