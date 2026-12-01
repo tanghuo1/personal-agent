@@ -934,10 +934,15 @@ def render_header(
     width: int | None = None,
     style: Style | None = None,
 ) -> str:
-    """Header：12 行圆角框，左右双列（SPEC-UI-replica-v3 第 4 节）。
+    """Header：圆角框，三档宽度分级（SPEC-UI-replica-v3 第 4 节 + 10.2）。
 
-    结构：``顶边框 1 + 内容 10 + 底边框 1``；左列为 Logo 7 行 + 标语 + 模型行 +
-    目录行（整块居中），右列为 Welcome 卡片（命令只列名称，最多 4 条）。
+    - ``W >= 100``：按 4.3 算法双列（``顶边框 1 + 内容 10 + 底边框 1 = 12`` 行）；
+      参考值 ``W=100 → right=27, left=68``。
+    - ``70 <= W < 100``：堆叠（10.2）——左列（Logo 7 行 + 标语 + 模型行 + 目录行）
+      整块在上，中间空 1 行，Welcome 卡片在下，不预留空白行。
+    - ``W < 70``：纯文本行序列，不画边框。
+
+    左列文字整块居中；右列为 Welcome 卡片（命令只列名称，最多 4 条）。
 
     参数：
         version 缺省取 :func:`read_version`；传空串则标题位不显示版本；
@@ -960,9 +965,10 @@ def render_header(
 
     if not box_enabled() or w < STACK_WIDTH:
         # v3 10.2：`<70` 列（或非 TTY / NO_COLOR 管道）退化为纯文本行序列，不画边框。
-        lines = [st.accent(row.rstrip()) for row in logo_rows if row.strip()]
+        # Logo 点阵宽 12 列，``w < 12`` 时无法成形，直接略去（避免折行错位）。
+        lines = [st.accent(row.rstrip()) for row in logo_rows if row.strip() and w >= 12]
         if tagline:
-            lines.append(st.bold(tagline))
+            lines.append(st.bold(_truncate(tagline, w)))
         if model_line:
             lines.append(st.muted(_truncate(model_line, w)))
         if cwd_text:
@@ -972,27 +978,41 @@ def render_header(
             lines.append(st.muted(_truncate(f"Ask {brand} anything", w)))
             lines.append(st.accent(_HEADER_BOX["h"] * max(8, min(w, 22))))
             lines.append(st.block("Commands", "accent", bold=True))
-            lines.append(st.muted(", ".join(f"/{n}" for n in command_names)))
+            lines.append(st.muted(_truncate(", ".join(f"/{n}" for n in command_names), w)))
         return "\n".join(lines)
 
     inner = max(0, w - 2)
-    left_width, right_width, use_tips = header_columns(inner)
-    if not use_tips or right_width <= 0:
-        left_width = inner
-    left_rows = _header_left_rows(tagline, model_line, cwd_text, logo_rows, left_width, st)
-    right_rows = (
-        _header_right_rows(brand, command_names, right_width, st) if use_tips else []
-    )
-    gap = st.accent(" " + _HEADER_BOX["v"] + " ") if use_tips else ""
-    body: list[str] = []
-    for index in range(HEADER_CONTENT_ROWS):
-        left = _pad(left_rows[index] if index < len(left_rows) else "", left_width)
-        if use_tips:
-            right = _pad(right_rows[index] if index < len(right_rows) else "", right_width)
-            body.append(left + gap + right)
-        else:
-            body.append(left)
     box = _HEADER_BOX
+    body: list[str] = []
+    if w >= WIDE_WIDTH:
+        # >=100：“4.3 列宽算法”双列（参考值 W=100 → right=27, left=68）。
+        left_width, right_width, use_tips = header_columns(inner)
+        if not use_tips or right_width <= 0:
+            left_width, right_width, use_tips = inner, 0, False
+        left_rows = _header_left_rows(tagline, model_line, cwd_text, logo_rows, left_width, st)
+        right_rows = (
+            _header_right_rows(brand, command_names, right_width, st) if use_tips else []
+        )
+        gap = st.accent(" " + box["v"] + " ") if use_tips else ""
+        for index in range(HEADER_CONTENT_ROWS):
+            left = _pad(left_rows[index] if index < len(left_rows) else "", left_width)
+            if use_tips:
+                right = _pad(right_rows[index] if index < len(right_rows) else "", right_width)
+                body.append(left + gap + right)
+            else:
+                body.append(left)
+    else:
+        # 70–99：“10.2 堆叠”：左列整块在上，中间空 1 行，Welcome 卡片在下。
+        left_rows = _header_left_rows(tagline, model_line, cwd_text, logo_rows, inner, st)
+        body.extend(_pad(row, inner) for row in left_rows)
+        card_rows = list(_header_right_rows(brand, command_names, inner, st)) if command_names else []
+        while card_rows and not card_rows[0].strip():
+            card_rows.pop(0)
+        while card_rows and not card_rows[-1].strip():
+            card_rows.pop()
+        if card_rows:
+            body.append(_pad("", inner))
+            body.extend(_pad(row, inner) for row in card_rows)
     return "\n".join(
         [
             _header_top_border(w, brand, resolved_version, st),
