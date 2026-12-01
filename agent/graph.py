@@ -287,17 +287,44 @@ def _resolve_handler(name: str) -> Callable[[dict], dict] | None:
         return None
 
 
-def _call_model(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, model: str = "") -> Any:
+def _state_callbacks(state: AgentState) -> llm.StreamCallbacks | None:
+    """从 state 取出回调注册表；未注入时返回 None（保持非流式兼容路径）。
+
+    回调形态由 :func:`agent.llm.normalize_callbacks` 统一；
+    没有注册表时不构造空对象，避免上层误以为“已开启流式”。
+    """
+    raw = state.get("callbacks")
+    if raw is None:
+        return None
+    return llm.normalize_callbacks(raw)
+
+
+def _call_model(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None,
+    model: str = "",
+    callbacks: llm.StreamCallbacks | None = None,
+    stream: bool = False,
+) -> Any:
     """调用模型并兜底：``llm.chat`` 若意外抛出异常，转为可读错误消息。
 
     ``model`` 由 :func:`_resolve_model` 解析（会话模型 → provider 默认模型）；
     解析失败时传空串，由 ``llm.chat`` 内部转成可读错误提示。
 
+    ``callbacks`` 是流式回调注册表（由 graph state 注入）；``stream`` 决定
+    本次是否走流式。两者都只做透传：llm 只调用回调，不持有 UI 引用。
+
     正常情况下异常已由 :mod:`agent.llm` 内部转换为 ``ChatMessage``；
     这里再加一层保护，保证模型层故障不会中断命令行主循环。
     """
     try:
-        return llm.chat(messages, model=model or None, tools=tools)
+        return llm.chat(
+            messages,
+            model=model or None,
+            tools=tools,
+            stream=stream,
+            callbacks=callbacks,
+        )
     except Exception as exc:
         logger.error("模型调用异常（已兜底）：%s", exc, exc_info=True)
         return llm.ChatMessage(content="模型服务暂时不可用，请稍后重试。")
@@ -414,18 +441,29 @@ def _validate_tool_params(name: str, params: dict[str, Any]) -> list[str]:
         return []
 
 
-def _execute_tool(name: str, params: dict[str, Any]) -> dict[str, Any]:
+def _execute_tool(
+    name: str,
+    params: dict[str, Any],
+    callbacks: llm.StreamCallbacks | None = None,
+) -> dict[str, Any]:
     """统一工具执行入口：按注册表取 handler，异常转为工具错误结构。
 
     返回固定结构 ``{"ok": bool, "data": dict, "message": str}``。
     未知工具、未注册 handler、参数校验失败、handler 异常、返回结构异常
     都不向上抛出。
+
+    工具状态通过 ``callbacks.on_tool_state`` 广播，顺序为
+    ``start`` → （``ok`` 或 ``error``）→ ``end``。
     """
     if not isinstance(params, dict):
-        return {"ok": False, "data": {}, "message": "工具参数格式错误，应为对象"}
+        result = {"ok": False, "data": {}, "message": "工具参数格式错误，应为对象"}
+        _notify_tool_state(callbacks, name, "error")
+        _notify_tool_state(callbacks, name, "end")
+        return result
 
     started = time.perf_counter()
     logger.info("工具执行开始 name=%s params=%s", name, _summarize_params(params))
+    _notify_tool_state(callbacks, name, "start")
     handler = _resolve_handler(name)
     if handler is None:
         logger.warning(
@@ -435,6 +473,8 @@ def _execute_tool(name: str, params: dict[str, Any]) -> dict[str, Any]:
         )
         result: dict[str, Any] = {"ok": False, "data": {}, "message": f"未知工具：{name}"}
         _notify_tool("tool_end", name, {"result": result})
+        _notify_tool_state(callbacks, name, "error")
+        _notify_tool_state(callbacks, name, "end")
         return result
 
     # P1-2：分发前按 schema 校验参数，不合法直接返回错误，不进入 handler。
@@ -447,6 +487,8 @@ def _execute_tool(name: str, params: dict[str, Any]) -> dict[str, Any]:
             "message": "参数校验失败：" + "；".join(errors),
         }
         _notify_tool("tool_end", name, {"result": result})
+        _notify_tool_state(callbacks, name, "error")
+        _notify_tool_state(callbacks, name, "end")
         return result
 
     _notify_tool("tool_start", name, {"params": params})
@@ -462,6 +504,8 @@ def _execute_tool(name: str, params: dict[str, Any]) -> dict[str, Any]:
         )
         result = {"ok": False, "data": {}, "message": f"工具执行失败：{exc}"}
         _notify_tool("tool_end", name, {"result": result})
+        _notify_tool_state(callbacks, name, "error")
+        _notify_tool_state(callbacks, name, "end")
         return result
 
     elapsed = time.perf_counter() - started
@@ -471,6 +515,8 @@ def _execute_tool(name: str, params: dict[str, Any]) -> dict[str, Any]:
 
     logger.info("工具执行完成 name=%s ok=%s duration=%.3fs", name, result.get("ok"), elapsed)
     _notify_tool("tool_end", name, {"result": result})
+    _notify_tool_state(callbacks, name, "ok" if result.get("ok") else "error")
+    _notify_tool_state(callbacks, name, "end")
     return result
 
 
@@ -483,6 +529,20 @@ def _notify_tool(event: str, name: str, payload: dict[str, Any]) -> None:
         observer(event, {"name": name, **payload})
     except Exception as exc:  # noqa: BLE001 - 展示层异常不得中断内核
         logger.warning("工具事件回调异常：%s", exc)
+
+
+def _notify_tool_state(
+    callbacks: llm.StreamCallbacks | None, name: str, state: str
+) -> None:
+    """广播工具状态给流式回调（``start`` / ``ok`` / ``error`` / ``end``）。
+
+    回调异常由 :meth:`agent.llm.StreamCallbacks.fire_tool_state` 兜住
+    （只记 WARNING），不得中断内核。
+    """
+    if callbacks is None:
+        return
+    callbacks.fire_tool_state(name, state)
+
 
 # ---------------------------------------------------------------------------
 # LangGraph 节点
@@ -529,6 +589,9 @@ def model_node(state: AgentState) -> dict[str, Any]:
     - 无 ``tool_calls``：取 ``content`` 作为最终回复。
     - 有 ``tool_calls`` 且未超过 ``TOOL_CALL_LIMIT``：放入 ``pending_tool_calls``。
     - 已有工具结果：按协议追加 tool 消息后再次调用模型，最多进行到调用上限。
+
+    流式：``state["callbacks"]`` 为回调注册表、``state["stream"]`` 为 True 时
+    本次模型请求走流式；工具回调后的下一轮模型回复同样走流式（同一份 state）。
     """
     messages = _build_messages(state)
     tool_results = state.get("tool_results") or []
@@ -541,7 +604,15 @@ def model_node(state: AgentState) -> dict[str, Any]:
     else:
         call_messages = messages
 
-    message = _call_model(call_messages, schemas, _resolve_model(state))
+    callbacks = _state_callbacks(state)
+    stream = bool(state.get("stream"))
+    message = _call_model(
+        call_messages,
+        schemas,
+        _resolve_model(state),
+        callbacks=callbacks,
+        stream=stream,
+    )
     new_calls = _parse_tool_calls(message)
 
     if new_calls:
@@ -583,6 +654,7 @@ def tool_node(state: AgentState) -> dict[str, Any]:
     settings = config.get_settings()
     limit = max(0, settings.tool_call_limit)
     error = state.get("error")
+    callbacks = _state_callbacks(state)
 
     # P2-6：单批多工具调用在进入循环前先按剩余额度截断。
     # limit <= 0 表示本轮不允许执行任何工具（与旧版循环内守卫一致）。
@@ -613,10 +685,19 @@ def tool_node(state: AgentState) -> dict[str, Any]:
         if call.get("parse_error"):
             logger.warning("工具参数无效 name=%s：%s", name, call["parse_error"])
             result = {"ok": False, "data": {}, "message": call["parse_error"]}
+            _notify_tool_state(callbacks, name, "start")
+            _notify_tool_state(callbacks, name, "error")
+            _notify_tool_state(callbacks, name, "end")
         elif not name:
             result = {"ok": False, "data": {}, "message": "工具名缺失"}
+            _notify_tool_state(callbacks, name, "error")
+            _notify_tool_state(callbacks, name, "end")
         else:
-            result = _execute_tool(name, params)
+            # 没有回调注册表时保持旧调用形态（不额外传参），兼容既有探针。
+            if callbacks is None:
+                result = _execute_tool(name, params)
+            else:
+                result = _execute_tool(name, params, callbacks=callbacks)
 
         results.append(
             {
@@ -791,22 +872,35 @@ def _active_model() -> str:
         return ""
 
 
-def run_agent(user_input: str, history: list[dict[str, Any]] | None = None) -> str:
+def run_agent(
+    user_input: str,
+    history: list[dict[str, Any]] | None = None,
+    callbacks: Any | None = None,
+    stream: bool | None = None,
+) -> str:
     """内核对外唯一入口：处理一轮用户输入，返回最终回复文本。
 
     参数：
         user_input 为本轮用户输入。
         history 为可选的会话上下文覆盖（CLI 的 ``/clear`` 用会话内消息替换文件历史）；
             为 None 时按配置从 ``data/history.json`` 读取最近若干条。
+        callbacks 为可选的流式回调注册表（``on_chunk`` / ``on_first_content`` /
+            ``on_tool_state``）；通过 graph state 注入，不直接传给 llm。
+        stream 为是否走流式；为 None 时“有回调注册表则流式”，
+            否则保持原有非流式行为。
     """
     # 阶段 II：首次调用前把 MCP 工具挂进注册表（幂等，失败静默降级）。
     _ensure_mcp_registered_once()
     graph = get_graph()
+    if stream is None:
+        stream = callbacks is not None
     initial: AgentState = {
         "user_input": user_input,
         "pending_tool_calls": [],
         "tool_results": [],
         "error": None,
+        "callbacks": callbacks,
+        "stream": bool(stream),
     }
     if history is not None:
         initial["history"] = history

@@ -48,3 +48,14 @@ class AgentState(TypedDict, total=False):
 
     active_model: str
     """当前会话模型；空则由 ``provider.resolve_model()`` 回退默认模型。"""
+
+    callbacks: Any
+    """流式回调注册表（L2.4）：由 ``run_agent`` 注入，经 state 传到节点。
+
+    形态可以是 :class:`agent.llm.StreamCallbacks`、字典
+    ``{"on_chunk", "on_first_content", "on_tool_state"}`` 或带同名属性的对象。
+    ``llm.chat`` 只调用回调，不持有 UI 引用；UI 不得轮询 llm 内部变量。
+    """
+
+    stream: bool
+    """本轮是否走流式模型请求（默认 False，保持非流式兼容路径）。"""
