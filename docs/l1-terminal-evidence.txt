@@ -1,0 +1,7 @@
+handle: term_300d7639-608d-4f0b-8cd5-2733fe7b079b
+status: exited
+source: stream
+cursor: 0
+oldest cursor: 0
+latest cursor: 0
+
