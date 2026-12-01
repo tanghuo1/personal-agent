@@ -10,3 +10,5 @@ httpx>=0.23,<1.0
 rich>=13,<14
 # 交互模式输入：斜杠命令补全下拉、历史回溯（非 TTY 时退回裸 input()）。
 prompt-toolkit>=3.0,<4
+# MCP 客户端：连接标准 MCP server（stdio / Streamable HTTP）并把工具接入注册表。
+mcp>=1.0,<2

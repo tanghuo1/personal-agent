@@ -8,6 +8,8 @@ from __future__ import annotations
 import copy
 import importlib
 import inspect
+import logging
+import threading
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -18,6 +20,12 @@ from .file_tools import edit_file, list_dir, write_file
 from .shell_tool import run_shell
 from .summarize import summarize_items
 from .todo_tools import add_todo, complete_todo, list_todos
+
+logger = logging.getLogger(__name__)
+
+# 运行时注册（阶段 II）：MCP 工具等外部能力在进程内动态登记/撤销。
+# 用锁保护字典读写，避免与主线程的 schema 下发并发时出现不一致。
+_REGISTRY_LOCK = threading.RLock()
 
 # 联网搜索 / URL 抓取由同事 C 的 tools/web_tools.py 提供。
 # 该文件尚未合并时降级：注册表照常登记工具条目，但调用时返回可读错误，
@@ -516,10 +524,57 @@ def get_handler(name: str) -> Callable[[dict], dict] | None:
     return spec.handler if spec is not None else None
 
 
+# ---------------------------------------------------------------------------
+# 运行时注册（阶段 II）：MCP 工具等外部能力在进程内动态登记/撤销
+# ---------------------------------------------------------------------------
+def register_tool(spec: ToolSpec, *, overwrite: bool = False) -> bool:
+    """运行时把一个工具登记进注册表。
+
+    与模块级的 ``TOOL_REGISTRY`` 静态登记等价，但可在进程运行期调用：
+    MCP 客户端在 ``init_mcp()`` 里用它把远端工具挂进同一条分发链路，
+    因此内核（``get_tool_schemas`` / ``get_handler``）无需任何改动。
+
+    参数：
+        spec 为待登记的 :class:`ToolSpec`（name 不得为空）。
+        overwrite 为 True 时允许覆盖同名既有工具；默认 False，重名即拒绝。
+    返回：登记成功返回 True；因重名被拒返回 False。
+    异常：spec 不是 ToolSpec 或工具名为空时抛 TypeError / ValueError。
+    """
+    if not isinstance(spec, ToolSpec):
+        raise TypeError("spec 必须是 ToolSpec 实例")
+    name = str(spec.name or "").strip()
+    if not name:
+        raise ValueError("工具名不能为空")
+    with _REGISTRY_LOCK:
+        if name in TOOL_REGISTRY and not overwrite:
+            logger.warning("工具已存在，跳过运行时注册：%s", name)
+            return False
+        TOOL_REGISTRY[name] = spec
+    logger.info("已运行时注册工具：%s", name)
+    return True
+
+
+def unregister_tool(name: str) -> bool:
+    """运行时撤销一个已登记的工具。
+
+    参数：name 为工具名。
+    返回：确实移除时返回 True；本来就不存在时返回 False。
+    """
+    if not isinstance(name, str) or not name:
+        return False
+    with _REGISTRY_LOCK:
+        removed = TOOL_REGISTRY.pop(name, None) is not None
+    if removed:
+        logger.info("已撤销运行时注册工具：%s", name)
+    return removed
+
+
 __all__ = [
     "ToolSpec",
     "TOOL_REGISTRY",
     "validate_params",
     "get_tool_schemas",
     "get_handler",
+    "register_tool",
+    "unregister_tool",
 ]

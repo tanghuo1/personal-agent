@@ -748,6 +748,28 @@ def build_graph() -> Any:
 
 _GRAPH: Any | None = None
 
+# 阶段 II：MCP 工具在首轮对话前挂载一次。
+# 标记位保证「首次调用前只挂一次」，且挂载失败静默降级（不影响纯对话）。
+_MCP_REGISTERED = False
+
+
+def _ensure_mcp_registered_once() -> None:
+    """首次调用前把 MCP 工具注册进工具注册表（失败静默降级）。
+
+    具体动作由 :func:`agent.mcp_bridge.ensure_mcp_registered` 完成，
+    本身幂等；这里再加一层进程级标记，避免每轮对话都去尝试连接。
+    """
+    global _MCP_REGISTERED
+    if _MCP_REGISTERED:
+        return
+    _MCP_REGISTERED = True
+    try:
+        from . import mcp_bridge
+
+        mcp_bridge.ensure_mcp_registered()
+    except Exception as exc:  # noqa: BLE001 - MCP 不可用不得影响主会话
+        logger.warning("MCP 工具注册失败（已忽略）：%s", exc)
+
 
 def get_graph() -> Any:
     """懒加载并缓存编译后的图（进程内复用）。"""
@@ -777,6 +799,8 @@ def run_agent(user_input: str, history: list[dict[str, Any]] | None = None) -> s
         history 为可选的会话上下文覆盖（CLI 的 ``/clear`` 用会话内消息替换文件历史）；
             为 None 时按配置从 ``data/history.json`` 读取最近若干条。
     """
+    # 阶段 II：首次调用前把 MCP 工具挂进注册表（幂等，失败静默降级）。
+    _ensure_mcp_registered_once()
     graph = get_graph()
     initial: AgentState = {
         "user_input": user_input,
