@@ -33,7 +33,7 @@ node --test magpie-plugin/personal-agent.test.mjs
 
 | 验证项 | 命令 | 实测结果 |
 | --- | --- | --- |
-| 单元测试 | `python -m unittest discover -s tests` | **261 项全部 OK**（57.7s，0 失败 0 错误） |
+| 单元测试 | `python -m unittest discover -s tests` | **338 项全部 OK**（约 29s，0 失败 0 错误；含阶段 II/IV 新增的 MCP / Skills / UI 用例） |
 | 源码编译 | `python -m compileall -q agent tools cli scripts tests main.py` | 退出 0，无输出 |
 | 离线干跑 | `python scripts/dry_run.py` | 退出 0，返回值 `ok: true` |
 | 离线 E2E | `python scripts/e2e_offline.py` | `E2E_OFFLINE_OK`，退出 0 |
@@ -55,7 +55,7 @@ node --test magpie-plugin/personal-agent.test.mjs
 | 参数态不误弹菜单 | 通过 | `FilterTests.test_argument_state_does_not_pop_command_menu`；实测 `'/memory add x'` → 无候选。 |
 | 非斜杠输入不触发 | 通过 | `TriggerTests.test_non_slash_input_has_no_command_candidates`。 |
 | 候选带 `/help` 同源说明 | 通过 | `MetadataTests.test_candidates_carry_help_descriptions`；实测候选第二列即 `COMMAND_HELP` 的描述文本。 |
-| 非 TTY 降级 | 通过（代码 + 既有回归） | `cli/app.py: _interactive_input_enabled()` 对管道/重定向、`unittest`/`pytest` 进程一律返回 False；`PERSONAL_AGENT_INPUT` 取 `plain` 或 `prompt` 可强制切换。全量 261 项用例都在裸 `input()` 路径下跑通。 |
+| 非 TTY 降级 | 通过（代码 + 既有回归） | `cli/app.py: _interactive_input_enabled()` 对管道/重定向、`unittest`/`pytest` 进程一律返回 False；`PERSONAL_AGENT_INPUT` 取 `plain` 或 `prompt` 可强制切换。全量 338 项用例都在裸 `input()` 路径下跑通。 |
 | prompt_toolkit 缺失降级 | 通过（代码路径） | `cli/app.py: _enable_prompt_toolkit()` 捕获 ImportError/任何异常，记 WARNING 后永久降级；该分支未单独建用例（`prompt-toolkit` 属声明依赖）。 |
 
 ## 2. 联网搜索 `web_search`（P0 #2，通过；真实提供商未联调）
