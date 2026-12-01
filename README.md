@@ -2,11 +2,11 @@
 
 私人助理 Agent
 
-本机命令行私人助理：通过 LangGraph 编排对话和工具，通过 OpenAI 兼容接口连接 Magpie 网关；记忆保存在本地 JSON 文件。交互模式首屏是 12 行 Header（品牌 + Logo + Welcome 卡片）、资源分区与每轮状态栏；用量按调用方标识归到 Magpie 用量页的 `personal-agent` 名下。
+本机命令行私人助理：通过 LangGraph 编排对话和工具，通过 OpenAI 兼容接口连接 Magpie 网关；记忆保存在本地 JSON 文件。交互模式（TTY）是四段全屏界面：12 行固定 Header、可滚动 Chat、3 行 Footer、底部圆角输入框；非 TTY / 一次性模式回退纯文本。用量按调用方标识归到 Magpie 用量页的 `personal-agent` 名下。
 
 阶段 I（2026-12）已补齐：斜杠命令补全（prompt_toolkit）、文件写/编辑/目录浏览、受控 shell、联网搜索与 URL 抓取、事实记忆 `/memory`、会话快照 `/chat` 与 `/resume`。逐条实测见 [阶段 I 验收](docs/acceptance-phaseI.md)。
 
-阶段 II 补上 MCP 客户端（`mcp.json` + `mcp__<server>__<tool>`）与技能/提示词模板（`/skills`、`/skill:<名称>`、`/prompts`、`/<模板名>`）；阶段 IV 第一批把首屏换成标题行 + Hero + 三列状态栏，并新增主题令牌层；UI v3 L1 再把首屏收敛为 12 行 Header（标题行与 Hero 合并）。见 [阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)、[阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)。
+阶段 II 补上 MCP 客户端（`mcp.json` + `mcp__<server>__<tool>`）与技能/提示词模板（`/skills`、`/skill:<名称>`、`/prompts`、`/<模板名>`）；阶段 IV 第一批把首屏换成标题行 + Hero + 三列状态栏，并新增主题令牌层；UI v3 L1 把首屏收敛为 12 行 Header（标题行与 Hero 合并），L2 再改成四段全屏 TUI（Header 固定 / Chat 滚动 / Footer 3 行 / Editor 底部）。见 [阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)、[阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)、[阶段 IV-L2 验收](docs/acceptance-phaseIV-L2.md)。
 
 ## 安装
 
@@ -68,7 +68,7 @@ CLI 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先使
 | `MCP_CONNECT_TIMEOUT` | 否 | `20` 秒 | 单个 MCP server 的连接超时；允许 1–300 秒，越界回退默认 |
 | `MCP_CALL_TIMEOUT` | 否 | `60` 秒 | 单次 MCP 工具调用超时；允许 1–600 秒，越界回退默认 |
 | `PERSONAL_AGENT_UI` | 否 | 空 | 布局/着色强制开关：`rich`（非 TTY 也画边框并着色，用于截图自检）、`plain`（强制纯文本）；留空按 TTY 自动判断 |
-| `PERSONAL_AGENT_TOOLBAR` | 否 | 空 | 输入框下方工具栏开关：`0/false/off/no` 关闭，其它值或留空保持启用（窄终端时可关掉多出来的那一行） |
+| `PERSONAL_AGENT_TOOLBAR` | 否 | 空 | 输入框下方工具栏开关（仅行内输入控件用，L2 全屏模式由 Footer 承担状态区、不画工具栏）：`0/false/off/no` 关闭，其它值或留空保持启用 |
 
 以上共 31 个变量，与 `agent/config.py`（含 `get_settings`、`get_permission_mode`、`get_shell_timeout`、`get_shell_max_output_chars`、`mcp_enabled`、`get_mcp_connect_timeout`、`get_mcp_call_timeout`）、`agent/logging_setup.py`、`agent/memory/history.py`、`tools/shell_tool.py`、`tools/web_tools.py`、`cli/render.py`、`cli/app.py`、`cli/completion.py` 实际读取的环境变量一致；Magpie 四项用于网关配置。`AGENT_MODEL` 的代码默认值是 `gpt-4o-mini`，而打包态首启生成的 `.env` 模板把兜底模型写成 Magpie 常驻的 `group/never-stuck`（见「Windows exe 打包」），`.env.example` 已与打包态口径对齐。
 
@@ -85,7 +85,7 @@ personal-agent "把这段内容总结成要点"
 
 ### 启动页、命令面板与状态栏
 
-UI v3 L1 起，交互首屏改为「Header（12 行双列）→ 资源分区 / 警告树 → 横幅 → 每轮状态行」，见下一节《界面布局》；本节记录的是 v3 的启动页与单行状态栏，对应 `cli/render.py` 的 `render_splash` / `render_status_bar`，REPL 已不再调用，仅保留给既有回归用例与外部调用。
+UI v3 L2 起，TTY 下的交互不再逐段打印；首屏是一个常驻的四段全屏 Application：Header 12 行 → Chat（欢迎消息 + 对话，可滚动）→ Footer 3 行 → Editor；非 TTY / 管道 / 一次性模式才走 L1 的纯文本打印路径。见下一页《界面布局》；本节记录的是 v3 的启动页与单行状态栏，对应 `cli/render.py` 的 `render_splash` / `render_status_bar`，REPL 已不再调用，仅保留给既有回归用例与外部调用。
 
 交互模式启动时先打一次启动页，再给一个命令面板，之后每轮输入前打印一行底部状态栏；一次性模式不打印启动页与状态栏，只输出回复。实测输出（终端宽度足够时）：
 
@@ -117,29 +117,49 @@ UI v3 L1 起，交互首屏改为「Header（12 行双列）→ 资源分区 / �
 - 状态栏字段顺序固定：助理标识 → 模型 → 工作目录（自动附 git 分支，非仓库时省略）→ 待办数 → token。`token` 已接通：拿到网关用量后显示本轮 token，会话有多轮时再带会话累计。实测单轮形如 `🤖 私人助理 | 模型: … | 目录: D:\私人agent (main) | 待办: 0 | tokens: 1186`，两轮后会话累计为 2374（形如 `tokens: 1117（会话 2223）`）；网关未返回用量时该字段自动省略，不显示假数字。
 - INFO 级日志只写 `data/agent.log`，控制台只出现启动页/面板/状态栏/工具摘要/回复/可读错误；看详情用 `PERSONAL_AGENT_DEBUG=1`。
 
-### 界面布局（UI v3 L1）
+### 界面布局（UI v3 L2 全屏）
 
-UI 按 `SPEC-UI-replica-v3.md` 分三层推进，三层的边界决定了本节只写哪一部分：
+UI 按 `SPEC-UI-replica-v3.md` 分三层推进，L1 与 L2 均已合入：
 
-- **L1 行式渲染（已合入）**：保留现有 print / scrollback 渲染模型（`cli/render.py` 返回字符串、`cli/app.py` 的 `_run_repl` 负责打印），只修主题令牌、Header、资源分区、消息样式、Editor 输入控件、指标与上下文上限、Footer 去重。
-- **L2 全屏 TUI 未做**：固定顶栏 + 中部滚动对话区 + 固定 3 行 Footer + 固定底部输入框；框架选型（prompt_toolkit 的 `Layout/Window/Buffer` 与 Textual）需单独评审，L1 稳定前不迁移。
+- **L1 行式渲染（已合入）**：`cli/render.py` 的字符串渲染层——主题令牌、Header 12 行双列、资源分区、消息样式、Footer 去重、指标口径；非 TTY / 管道仍走这条纯文本路径。
+- **L2 全屏 TUI（已合入）**：TTY 下改成一个 prompt_toolkit `Application` 管四段——Header 固定 12 行、Chat 可滚动、Footer 固定 3 行、Editor 固定底部；流式追加、后台线程重绘、缩放重排都在这一层。规格见 `SPEC-L2-v1.3.md`。
 - **L3 细节未做**：鼠标区域 Copy、工具折叠卡片与预览面板、thinking 分级色、Markdown 代码块标题栏内嵌 Copy、spinner / 滚动条 / 窄屏截断细节。
 
-本节描述 L1 已合入的行为，同时保留 L2 / L3 的目标描述（尚未实现）。第一批（标题行 + Hero 面板 + 三列状态栏 + 性能条骨架 + 主题令牌层）的实测快照保留在 [阶段 IV 验收](docs/acceptance-phaseIV.md)；L1 的逐条结果见 [阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)（14 条全部通过，附已知限制）。
+本节描述 L1 + L2 已合入的行为。第一批（标题行 + Hero + 三列状态栏）快照见 [阶段 IV 验收](docs/acceptance-phaseIV.md)，L1 逐条结果见 [阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)（14 条通过），L2 逐条结果见 [阶段 IV-L2 验收](docs/acceptance-phaseIV-L2.md)（六条 5 通过 / 1 部分，附遗留项）。
 
 #### 落地状态
 
 | 元素 | v3 依据 | 状态 |
 | --- | --- | --- |
 | 主题令牌 | 第 3 节 | **L1 完成**：v3 的用户消息 / 工具状态 / Markdown 三组令牌与规格逐项一致；Header / 分区 / 消息 / Footer / Editor 均不输出全屏背景 |
-| Header（12 行双列 + Logo） | 4.1–4.6 | **L1 完成**：12 行双列 + 三档宽度；第一批的独立标题行与 Hero 面板已合并进 Header |
-| 资源分区数据源 | 5.1–5.4 | **L1 完成**：`_meta_sections()` 接 `scan_skills()` / `scan_prompts()` / `list_mcp_servers()`；警告树接同名冲突 warnings |
-| 消息样式 | 6.1–6.4 | **L1 完成**：用户整行 `#213b49` 底色 + 右下 `[Copy]`；助手无标题头、不整体 bold；工具行次要色单行 |
-| Editor 输入框 | 8.1 | **L1 完成**：TTY 下是 prompt_toolkit 真实输入控件（圆角框包住输入缓冲、补全菜单浮层贴在框下方，↑↓/Tab/Enter/Esc 与 Ctrl+C/Ctrl+D 保留）；非 TTY / 管道仍裸 `input()` |
-| TTFT / TPS / 上下文上限 | 9.1–9.4 | **L1 完成（非流式 TTFT 省略）**：TPS 由输出 token / 生成耗时算出；TTFT 采集路径已留，当前客户端只发非流式请求故恒为空；上限只有 `CONTEXT_WINDOW` 一档，未设置时只显示已用 token |
-| Footer L1 去重 | 7.1 | **L1 完成**：环境签名不变时只刷新状态行，整块（cwd / 模型 / 环境行）只打印一次；状态变化同样只刷新首行 |
-| 全屏 TUI（L2） | 11 L2 / 15 L2 | **未做** |
+| Header（12 行双列 + Logo） | 4.1–4.6 | **L1 完成 / L2 固定**：12 行双列 + 三档宽度；L2 起由 `Window(height=D.exact(12))` 钉在顶部，消息再多也不滚走 |
+| 资源分区数据源 | 5.1–5.4 | **L1 完成（L2 首屏未展示）**：`_meta_sections()` 接 `scan_skills()` / `scan_prompts()` / `list_mcp_servers()`，警告树接同名冲突 warnings；但 L2 全屏首屏只有 Header + Chat + Footer + Editor，分区与警告树仅在非 TTY 的 L1 打印路径出现（全屏下用 `/skills`、`/prompts` 查，属已知差异） |
+| 消息样式 | 6.1–6.4 | **L1 完成 / L2 进 Chat 段**：用户整行 `#213b49` 底色 + 右下 `[Copy]`、助手无标题头；L2 由 `cli/messages.py` 的 `Message` / `Transcript` 驱动，追加后自动滚到底 |
+| Editor 输入框 | 8.1 / L2 5.4 | **L1 完成 / L2 固定底部**：真实 prompt_toolkit 控件（`Frame` + `BufferControl`、补全菜单 `FloatContainer`），L2 起固定在四段最下方，Enter 提交不退出，流式期间顶边框显示 `⠋ working` |
+| TTFT / TPS / 上下文上限 | 9.1–9.4 | **L1 完成 / L2 口径不变**：TTFT 只在流式时有值、且只存进消息 `usage` 不落屏；TPS 同样在 `usage` 里；上下文上限只有 `CONTEXT_WINDOW` 一档，未设置时 Footer 只显示 `≡ 已用` |
+| Footer L1 去重 | 7.1 | **L1 完成 / L2 三行常驻**：环境签名（含宽度）不变时只重算状态行，第 2–3 行读缓存（带 TTL）；不再每轮重复打印整块 |
+| 全屏 TUI（L2） | 11 L2 / 15 L2 | **已完成**：四段 HSplit、Chat 模型、后台线程 `call_soon_threadsafe`、流式追加、Footer 三行真实数据、独立性能条已删 |
 | L3 细节 | 11 L3 / 15 L3 | **未做** |
+
+#### 全屏四段布局（L2）
+
+TTY 下 REPL 不再是「打印一行、读一行」，而是一个常驻的 prompt_toolkit `Application`（`cli/completion.py::build_prompt_application(full_screen=True)`）：
+
+```text
+Header   12 行固定（render_header 字符串 → PT 片段）
+Chat     剩余行数，可滚动（只读 FormattedTextControl，贴底显示最新消息）
+Footer   3 行固定（状态行 / 模型行 / 环境行）
+Editor   固定底部（圆角框 + BufferControl + 补全菜单浮层）
+```
+
+- **尺寸与降级**：行数由 `cli/l2layout.py::plan_layout(width, height)` 统一算，四段高度都是 callable，单帧生效。`120×24` → Header 12 / Chat 6 / Footer 3 / Editor 3（含框）；`高度 12` → Header 隐藏、Footer 1 行、Editor 裸一行、Chat 10；`高度 14–19` → Header 单行、Footer 1 行。宽度只在布局层算一次（`_FullScreenLayout`），四段共享，渲染函数不各自调 `terminal_width()`。
+- **Chat**：数据源是 `cli/messages.py` 的 `Message`（`role` / `text` / `state` / `tool_name` / `usage` / `streaming` …）与 `Transcript`（唯一写入点，渲染取 `snapshot()`）；用户消息整行 `#213B49` 底色 + 右下 `[Copy]`，助手消息无标题头，工具为单行摘要，消息间空 1 行，追加后由 `get_vertical_scroll` 贴底。
+- **后台线程**：一轮对话在工作线程跑，工作线程只改锁保护的消息 / Footer 快照，重绘经 `loop.call_soon_threadsafe(handle.invalidate)` 排回主线程；退出前 `wait_for_turns()` 收尾。
+- **流式**：`agent/llm.py` 用 `stream=True` + `stream_options.include_usage`，算子拼接 `delta.content`、按 index 合并 `delta.tool_calls`，回调 `on_chunk` / `on_first_content` / `on_tool_state`；网关拒绝流式时降级重试并整段兜底（TTFT 留空，不伪造）。UI 侧由 `_ScreenRepl._stream_callbacks()` 追加到同一条消息，流式期间 Editor 顶边框显示 `⠋ working`，结束自动清除。
+- **Footer**：三行常驻（版本 / 分支 / 耗时 / 上下文 / token · provider/model · 权限/MCP/网关），缺数据就留白；环境行按签名 + TTL 缓存，不每帧重扫。
+- **缩放**：`before_render` 对比输出尺寸变化后重算 `LayoutPlan`（pt 3.0.53 无 `on_resize`），Windows 无 SIGWINCH 时靠 `terminal_size_polling_interval=0.5` 轮询；实测 70–200 列时 Header 始终 12 行且每行宽 = W，Footer 首行宽 = W。
+- **键位**：`Enter` 提交（不退出 Application）/ 菜单开时 `Enter`·`Tab` 选中 / `Esc` 关菜单 / `↑↓` 历史与候选移动 / `Ctrl+C` 中断 / `Ctrl+D`（空输入）退出 REPL。
+- **降级**：非 TTY、管道、一次性模式、`unittest` 进程内不进全屏（`_interactive_input_enabled()`），仍走 L1 纯文本打印；`NO_COLOR=1` 时 `_app_style()` 返回空规则，零 ANSI；prompt_toolkit 不可用时打 WARNING 并退回 L1。
 
 #### Header（12 行双列）
 
@@ -207,6 +227,8 @@ v3 候选点阵（7 行 × 12 列，图形行第 3–6 行）：
 
 #### 资源分区：Skills / Prompts / Extensions
 
+> L2 全屏布局没有分区段：四段固定为 Header / Chat / Footer / Editor，`[Skills]` / `[Prompts]` / `[Extensions]` 与警告树只在非 TTY 的 L1 打印路径出现；全屏下用 `/skills`、`/prompts` 查列表。下面的渲染规则与数据源仍适用于 L1 路径与后续 L3 首屏块。
+
 数据源必须接真实注册表，不再返回空列表：
 
 | 分区 | 数据源 | 展示字段 |
@@ -230,20 +252,19 @@ v3 候选点阵（7 行 × 12 列，图形行第 3–6 行）：
 
 #### Editor（输入框）
 
-TTY 下输入框不再是「先打印一个静态框、再读一行」，而是 prompt_toolkit 的真实控件（`cli/completion.py::build_prompt_application`）：圆角框里就是输入缓冲本身，补全菜单用 `FloatContainer` 浮层贴在框的下一行，底部工具栏与输入框同属一个 `Application`。形态：
+TTY 下输入框不是预打印的静态框，而是一个 prompt_toolkit 控件：L2 起它固定在四段布局最下方（`cli/completion.py::_build_full_screen_application`），圆角框里就是输入缓冲本身，补全菜单用 `FloatContainer` 浮层贴在 Footer 上方的预留行。形态：
 
 ```text
 ╭──────────────────────────────────────────────────────╮
 │ > 输入的文本                                          │
 ╰──────────────────────────────────────────────────────╯
- / 斜杠命令 · ↑↓ 选择 · Tab/Enter 确认 · Esc 关闭 · Ctrl+D 退出
 ```
 
-- 圆角边框 `╭ ╮ ╰ ╯ ─ │`，颜色走 `accent`；整体左缩进 2 列（`cli/completion.py` 的 `_EDITOR_LEFT_INSET`，渲染层对应 `EDITOR_FRAME_LEFT_INSET`）。
-- 框内提示符 `>` + 1 空格，走 `accent`；空输入显示 placeholder（默认「输入消息，/help 查看命令」），`BufferControl` 接管输入与折行，光标为终端原生块状光标。
-- 补全菜单：输入 `/` 弹候选，`↑/↓` 移动、`Tab`/`Enter` 选中、`Esc` 关闭；已进入参数态不再弹命令菜单。菜单打开时布局为其预留行数，不会盖住底部工具栏。
-- 键盘语义与 `input()` 一致：`Ctrl+C` 抛 `KeyboardInterrupt`、`Ctrl+D`（空输入）抛 `EOFError`（退出 REPL）；历史用 `↑/↓` 回溯。
-- 底部工具栏默认开，`PERSONAL_AGENT_TOOLBAR=0` 可关；非 TTY、管道、一次性模式仍走裸 `input()`，不画框；prompt_toolkit 初始化失败时打 WARNING 并永久降级。
+- 圆角边框 `╭ ╮ ╰ ╯ ─ │`，颜色走 `accent`；整体左缩进 2 列（`_EDITOR_LEFT_INSET`，渲染层对应 `EDITOR_FRAME_LEFT_INSET`）；高度不足时退化为裸一行输入。
+- 框内提示符 `>` + 1 空格，走 `accent`；空输入显示 placeholder（默认「输入消息，/help 查看命令」）；流式 / 工具执行期间上边框嵌 `⠋ working`，结束清除。
+- 补全菜单：输入 `/` 弹候选，`↑/↓` 移动、`Tab`/`Enter` 选中、`Esc` 关闭；菜单打开时 Chat 让出同等行数，不遮 Footer。
+- 键盘语义：`Enter` 提交（不退出 Application，主循环追加消息后重绘）、`Ctrl+C` 中断、`Ctrl+D`（空输入）退出；历史用 `↑/↓` 回溯。输入框当前是单行（`multiline=False`），`Shift+Enter` 换行与 `↑ n more` 边框未做。
+- 非 TTY、管道、一次性模式仍走裸 `input()`，不画框；prompt_toolkit 初始化失败时打 WARNING 并退回 L1 打印路径。
 - `render_editor()` 静态渲染函数保留：仍可单独渲染圆角框（非 TTY 快照、`tests/test_ui_v3_l1.py` 的 `EditorTests`、截图自检用），但 TTY 下的 REPL 不再调用它。
 
 #### 指标：TTFT / TPS / 上下文上限
@@ -251,17 +272,25 @@ TTY 下输入框不再是「先打印一个静态框、再读一行」，而是 
 - **TTFT**：记录模型请求发出时刻；收到首个流式文本块（或首个非工具结果内容）时记录首 token 时刻；`TTFT = 首 token 时刻 - 请求发出时刻`；非流式、没有首块事件时省略，不伪造。
 - **TPS**：`TPS = 输出 token 数 / 生成耗时`，生成耗时取回复完整返回后的本轮耗时；输出 token 缺失或耗时 ≤ 0 时省略。
 - **上下文上限**：优先模型元数据，其次 settings 显式配置，再次可配置的默认上下文窗口；上限未知时只显示已用 token，不显示百分比和 `/limit`；不得用历史条数或已用 token 反推假上限。
-- **性能条**（`render_perf_strip`）：L1 保留独立性能条并补齐 TPS / TTFT，形如 `(↻ TPS 41.2 tok/s | ⚡ TTFT 0.8s | ✓ 3.4s | ⬆ 1.2k | ⬇ 268)`；字段缺失即省略、全空不打印、不显示 0。L2 把性能字段并入 Footer 第 1 行，确认显示稳定后再删除独立性能条。
-- 费用：只在网关返回 cost 时展示 `$费用`，没有费用时省略整段、不补 0。
+- **性能字段去哪儿了**：L2.6 起独立性能条已从生产路径删除（`render_perf_strip()` 函数保留给 L1 快照 / 单测）；耗时与 `⬆入 ⬇出` token 进 Footer 第 1 行。TTFT / TPS 仍采集在后端指标快照里（流式才有），只存进消息 `usage`，**不落屏**——要在 Footer 显示需加字段。
+- 费用：只在网关返回 cost 时展示 `$费用`，没有费用时省略整段、不补 0；当前 `_footer_kwargs()` 传 `None`，所以 Footer 不显示费用。
 
-#### Footer（L1 去重规则）
+#### Footer（三行常驻）
 
-L1 不追求历史里只留一条 Footer，目标是：
+L2 起 Footer 固定在四段布局的第三段（`Window(height=D.exact(plan.footer_height))`，正常 3 行），内容由 `cli/app.py::_ScreenRepl.footer()` 提供：
 
-- 不在历史消息中堆叠多余的整块 Footer；
-- 字段归位为：面包屑 / 当前技能或扩展 → git 分支 → 状态耗时 → 待办（降为次要字段）→ 上下文进度 → token → 费用 → 模型 / 供应商 → 环境状态；
-- cwd 行、模型行、环境行只在状态变化时重复打印，不再每轮全量重打；
-- 输入框控件位于最新 Footer 下方。
+```text
+🤖 私人助理 v0.1.0  main  ✓ done 6s  ≡ 3.8k                    ⬆3.7k  ⬇57
+⌁ <provider> · <model>
+运行模式 交互 · 权限 确认 · 源码
+```
+
+- 第 1 行：面包屑 / 版本号 → git 分支 → 待办 → 状态与耗时 → 上下文占用（上半部分）+ `⬆入` / `⬇出`（贴右）；
+- 第 2 行：`⌁ <provider> · <model>`；
+- 第 3 行：运行模式 / 权限 / 打包态 / MCP 在线数 / 网关状态；
+- 缺数据就留白：上限未配置时只显示 `≡ <已用>`，无费用不写 `$0.00`，无 token 不显 0。
+- 去重与缓存：状态行每帧重算；第 2–3 行按 `_footer_env_signature(branch, width)` 缓存（含宽度，避免跨宽度复用），并带 TTL 限制重扫；环境变化才重算。
+- 宽度：≥70 列时第 1 行铺满 W；<70 列时收成单行状态行（模型行 / 环境行隐藏）。
 
 格式规则：字体 `dim`，分隔符 `●` / `|`；左右对齐用「左侧文本 + 至少 2 空格填充 + 右侧文本」；上下文占用 > 70% 走 `warning`、> 90% 走 `error`；超宽先截断右侧并以 `...` 结尾；所有字段使用本仓库真实数据，不照搬 Pi 的 LSP / RIK 概念：
 
@@ -276,19 +305,14 @@ L1 不追求历史里只留一条 Footer，目标是：
 | 扩展计数 | 待办数、Skills / Prompts 数量 |
 | 环境状态行 | 权限模式、打包态、MCP online / error 数、网关在线状态 |
 
-L2 的常驻 3 行形态（**未做**，仅记口径）：整块不换行、固定 3 行，无扩展字段时可只剩 1 行：
-
-```text
-● runtime · working 1s        ██████ 45.8% · 4.4k/9.6k  ● ⬆4.4k ⬇110  ● $0.00
-● provider · model · effort                               ● todo 1 · skills 3
-● permission ask · source · MCP 2 online · gateway online
-```
+L2 的 Footer 已按这套字段发布（第 2–3 行由 `_footer_tail()` 生成）：无扩展字段时只留 1 行，实际字段值与缺失省略规则见上。
 
 #### 宽度、降级与颜色
 
 - 显示宽度：所有 pad / center / truncate / wrap 都按显示宽度计算，中文与全角符号计 2 列、emoji 按终端宽度规则处理；`_text_width` / `_pad` / `_truncate` / `_wrap_text` 需覆盖中文、emoji、全角标点的用例，避免边框错位。
-- 宽度分级：≥100 列 Header 双列、命令名横向排列、进度条完整宽度；70–99 列 Header 堆叠、命令换行、路径缩写保留末两级；<70 列退化为纯文本行序列，边框 / 进度块 / 费用按优先级裁剪。
-- 降级：非 TTY、管道、日志重定向、`PERSONAL_AGENT_INPUT` 一次性模式一律纯文本 print，不进全屏布局、不画进度条与输入框边框；`NO_COLOR` 无 ANSI 颜色但布局文本可读；`PERSONAL_AGENT_UI=rich|plain` 保留为截图 / 粘贴自检开关；Windows 老 conhost 的 truecolor 降色需在 Windows Terminal / ConPTY 真机回归。
+- 宽度分级：≥100 列 Header 双列、命令名横向排列、进度条完整宽度；70–99 列 Header 堆叠、命令换行、路径缩写保留末两级；<70 列退化为纯文本行序列（Header 不再画框，布局仍按 12 行占位）。
+- 高度分级（L2，`plan_layout`）：≥21 行 Header 12 / Footer 3 / Editor 带框；17–20 行 Footer 压 1 行、Editor 裸一行；14–16 行 Header 退单行；<14 行隐藏 Header（Chat 仍至少 1 行）。
+- 降级：非 TTY、管道、日志重定向、`PERSONAL_AGENT_INPUT` 一次性模式一律不进全屏布局，走 L1 纯文本 print；`NO_COLOR` 无 ANSI 颜色但布局文本可读；`PERSONAL_AGENT_UI=rich|plain` 保留为截图 / 粘贴自检开关；Windows 老 conhost 的 truecolor 降色需在 Windows Terminal / ConPTY 真机回归。
 - 颜色：全部来自 `cli/theme.py` 令牌，渲染函数不写死色值。第一批已合入 `bg` / `surface` / `border` / `text` / `muted` / `accent` / `success` / `warning` / `error` / `link` 10 个深色基准令牌；v3 第 3.2 / 3.3 节的用户消息、工具状态、Markdown 令牌随 L1 扩展。**不输出全屏背景填充**：`bg` 只作文档参考令牌，渲染层不得输出清屏背景块，局部底色只用于用户消息、工具状态和自定义消息；非 TTY、管道、`NO_COLOR` 模式不输出背景 ANSI。
 - 终端背景跟随用户终端主题，不用 `bg` 铺满全屏；这是与 v2 方案差异最大的一条，回归时按「输出里没有背景 ANSI 与清屏序列」核对。
 
@@ -595,8 +619,10 @@ python scripts/build_exe.py --dry-run      # 只打印 PyInstaller 参数，不�
 ## 本地验证
 
 ```powershell
-python -m unittest discover -s tests -v       # 386 项
-python -m unittest tests.test_ui_v3_l1 tests.test_ui_v4 tests.test_splash_v3 -v   # UI v3/L1 用例（86 项）
+python -m unittest discover -s tests -v       # 547 项（63 个 subTest skip，全在 test_l2_acceptance）
+python -m unittest tests.test_l2_ui_layout tests.test_l2_ui_messages tests.test_l2_ui_footer -v   # L2 布局 / 消息 / Footer（74 项）
+python -m unittest tests.test_l2_stream tests.test_l2_ui_stream tests.test_l2_ui_keys tests.test_l2_ui_threads -v   # L2 流式 / 键位 / 线程（58 项）
+python -m unittest tests.test_ui_v3_l1 tests.test_ui_v4 tests.test_splash_v3 -v   # L1 UI 用例（86 项）
 python -m unittest tests.test_i_a_completion -v   # 补全与输入控件（12 项，含圆角框 / 浮层位置 / Ctrl+D / Ctrl+C 四条）
 python -m unittest tests.test_mcp_bridge tests.test_skills_prompts -v   # 阶段 II 用例（55 项）
 python -m compileall -q agent tools cli scripts tests main.py
@@ -608,7 +634,7 @@ python scripts/build_exe.py --dry-run   # 只看 exe 打包参数，不实际构
 node --test magpie-plugin/personal-agent.test.mjs   # 插件自检 5 项
 ```
 
-CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。最近一次全量回归（2026-12-01，Windows / Python 3.12.10）为 **386 项通过、0 失败**（含阶段 II/IV、UI v3 L1 与真实输入控件新增的 MCP / Skills / UI / 输入控件用例），`node --test` 为 5 项 pass；逐条结果见 [阶段 I 验收](docs/acceptance-phaseI.md)、[阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)、[阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)。
+CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。最近一次全量回归（2026-12-02，Windows / Python 3.12.10）为 **547 项：484 通过 / 63 个 subTest skip / 0 失败**（`Ran 547 tests ... OK (skipped=63)`；skip 全部在 `tests/test_l2_acceptance.py`，入口名探测未命中，见 [阶段 IV-L2 验收](docs/acceptance-phaseIV-L2.md)），`node --test` 为 5 项 pass；逐条结果见 [阶段 I 验收](docs/acceptance-phaseI.md)、[阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)、[阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)、[阶段 IV-L2 验收](docs/acceptance-phaseIV-L2.md)。
 
 ## 常见问题
 
@@ -640,3 +666,4 @@ CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本
 - [v4 阶段 II MCP / Skills / Prompts 验收](docs/acceptance-phaseII.md)
 - [v4 阶段 IV UI 第一批验收](docs/acceptance-phaseIV.md)
 - [v4 阶段 IV-L1 UI v3 行式渲染验收（已回填）](docs/acceptance-phaseIV-L1.md)
+- [v4 阶段 IV-L2 全屏 TUI 验收](docs/acceptance-phaseIV-L2.md)
