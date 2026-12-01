@@ -122,6 +122,26 @@ def app_data_dir() -> Path:
     return home / ".local" / "share" / APP_NAME
 
 
+def install_root() -> Path:
+    """返回打包态的安装根目录：exe 所在目录。
+
+    onedir 布局下即 ``dist/personal-agent/``；仓库的 ``skills/`` 与 ``prompts/``
+    由 ``scripts/build_exe.py`` 复制到这里随包分发，项目根因而回到安装目录，
+    项目技能根与用户技能根不再重合。
+
+    参数：无。
+    返回：安装目录路径；拿不到 ``sys.executable`` 或解析失败时退回应用数据目录
+          （只读资源于是落在用户目录，行为与旧版一致，不抛异常）。
+    """
+    executable = str(getattr(sys, "executable", "") or "").strip()
+    if not executable:
+        return app_data_dir()
+    try:
+        return Path(executable).resolve().parent
+    except (OSError, RuntimeError):  # pragma: no cover - 异常路径兜底
+        return app_data_dir()
+
+
 def default_data_dir() -> Path:
     """返回默认数据目录：打包态为应用数据目录，开发态为仓库内 ``data/``。
 
@@ -201,12 +221,12 @@ def ensure_app_files() -> bool:
     return True
 
 
-# 项目根目录：开发态为源码仓库根；打包态为应用数据目录，
-# 这样首启提示、.env 位置与数据目录都落在可写位置。
+# 项目根目录：开发态为源码仓库根；打包态为 exe 所在目录（onedir 安装目录）。
+# 只读资源（skills/、prompts/）从这里读取，随 dist 一起分发；
+# 内存数据、日志与 .env 始终落在 app_data_dir()（见 default_data_dir /
+# env_file_path），因此安装目录只读也能正常工作。
 PROJECT_ROOT = (
-    Path(__file__).resolve().parent.parent
-    if not is_frozen()
-    else app_data_dir()
+    Path(__file__).resolve().parent.parent if not is_frozen() else install_root()
 )
 
 # 缺少可用网关配置时入口打印的配置说明，集中在此避免多处硬编码。
