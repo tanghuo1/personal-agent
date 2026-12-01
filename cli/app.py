@@ -682,17 +682,24 @@ def _footer_kwargs(
     branch: str,
     with_context: bool,
     width: int | None = None,
+    env: dict[str, Any] | None = None,
+    cwd: Path | str | None = None,
 ) -> dict[str, Any]:
     """footer 入参（状态行必填，环境行可选）。
 
     ``with_context=False`` 时不传 cwd / 模型行 / 环境行，只保留状态行，
     用于“环境未变化时不再重复整块 footer”（规格 7.1）。
+
+    ``env`` 为 L2.5 的真实环境数据快照（版本/provider/skills/prompts/MCP 在线数/
+    网关/权限/打包态）；缺字段就不传，渲染层会自行省略（不填假数据）。
     """
     limit = _context_limit()
     todo_count = max(0, int(pending))
+    extras = dict(env or {})
+    show_cwd = _workspace_root() if cwd is None else cwd
     return {
         "model": _current_model(),
-        "cwd": _workspace_root() if with_context else "",
+        "cwd": show_cwd if with_context else "",
         "pending_todos": todo_count,
         "pending": todo_count,
         "todo_count": todo_count,
@@ -717,11 +724,18 @@ def _footer_kwargs(
         "input": input_tokens,
         "output_tokens": output_tokens,
         "output": output_tokens,
-        "cost_usd": None,
-        "cost": None,
         "model_line": _model_line() if with_context else "",
         "env_line": _env_line() if with_context else "",
         "width": width,
+        # L2.5：真实环境字段（无数据源的一律 None，渲染层省略）。
+        "version": extras.get("version"),
+        "provider": extras.get("provider"),
+        "skills": extras.get("skills"),
+        "prompts": extras.get("prompts"),
+        "mcp_online": extras.get("mcp_online"),
+        "gateway_online": extras.get("gateway_online"),
+        "permission": extras.get("permission"),
+        "packaged": extras.get("packaged"),
     }
 
 
@@ -737,12 +751,15 @@ def _footer_bar(
     branch: str | None = None,
     with_context: bool = True,
     width: int | None = None,
+    env: dict[str, Any] | None = None,
+    cwd: Path | str | None = None,
 ) -> str:
     """底部状态栏（规格 7.1 / 7.3）。
 
     ``with_context=True``  → 整块 footer（状态行 + cwd 行 + 模型行 + 环境行）；
     ``with_context=False`` → 只保留状态行（环境未变化时不重复整块）。
-    ``width`` 为显式宽度（全屏布局四段共享同一宽度，禁止渲染层再自算）。
+    ``width`` 为显式宽度（四段共享同一宽度，禁止渲染层再自算）。
+    ``env`` 为 L2.5 的环境数据快照（版本/计数/MCP/网关/权限/打包态）。
     """
     kwargs = _footer_kwargs(
         style=style,
@@ -755,6 +772,8 @@ def _footer_bar(
         branch=branch if branch is not None else _git_branch(),
         with_context=with_context,
         width=width,
+        env=env,
+        cwd=cwd,
     )
     return _call_render(render_module.render_footer_bar, **kwargs)
 
@@ -777,15 +796,19 @@ def _footer_signature(**kwargs: Any) -> tuple[Any, ...]:
     )
 
 
-def _footer_env_signature(branch: str) -> tuple[Any, ...]:
-    """当前 footer 的环境签名（与 :func:`_footer_signature` 同口径）。"""
+def _footer_env_signature(branch: str, width: int | None = None) -> tuple[Any, ...]:
+    """当前 footer 的环境签名（与 :func:`_footer_signature` 同口径）。
+
+    L2.5 把 ``width`` 一并纳入：同一环境在不同宽度下换行/截断不同，
+    缓存的环境行不能跨宽度复用。
+    """
     return _footer_signature(
         cwd=str(_workspace_root()),
         model_line=_model_line(),
         env_line=_env_line(),
         branch=branch,
         limit_tokens=_context_limit(),
-    )
+    ) + (width,)
 
 
 # ---------------------------------------------------------------------------
@@ -1030,6 +1053,11 @@ def _run_once(text: str, style: Style) -> int:
 # ---------------------------------------------------------------------------
 # L2.2：全屏 REPL 驱动（四段布局 + 消息模型，暂不流式）
 # ---------------------------------------------------------------------------
+#: Footer 环境数据的刷新间隔（秒）：扫描 skills/prompts、MCP 列表、网关探测
+#: 都是 IO，一律在工作线程上节流重算，渲染线程只读快照。
+_FOOTER_ENV_TTL = 2.0
+
+
 def _current_event_loop() -> Any:
     """当前 prompt_toolkit Application 的 asyncio 事件循环；不在应用内时返回 ``None``。
 
@@ -1102,6 +1130,12 @@ class _ScreenRepl:
         self._ttft_s: float | None = None
         self._request_started = 0.0
         self._tool_rows: dict[str, str] = {}
+        # Footer 环境数据快照（L2.5）：工作线程刷新，渲染线程只读。
+        self._footer_lock = threading.RLock()
+        self._footer_env: dict[str, Any] = {}
+        self._footer_env_at = 0.0
+        self._footer_cache: dict[tuple[Any, ...], list[str]] = {}
+        self._refresh_footer_env(force=True)
 
     # -- 状态快照（锁保护，工作线程写、主线程读）----------------------------
     @property
@@ -1192,9 +1226,21 @@ class _ScreenRepl:
         return _header_block(self.style, self.session, self.pending, width=width)
 
     def footer(self, width: int) -> str:
-        """Footer 文本（状态行 + cwd/模型/环境行，L2.5 再迁真实数据）。"""
+        """Footer 三段（L2.5）：状态行每帧重算，环境行按签名缓存。
+
+        - 第 1 行：面包屑/版本/分支/待办/状态耗时 + 上下文占用 + 本轮 token；
+        - 第 2 行：provider · model；
+        - 第 3 行：权限 / MCP 在线数 / 网关 / skills·prompts 计数 / 打包态。
+
+        ``_footer_env_signature`` 不变时只重算状态行（环境行直接复用缓存），
+        即 L1 的 footer 去重语义迁入固定 Footer；环境变化（模型/cwd/分支/上限/
+        宽度）或 TTL 到期才重算第 2–3 行。
+        """
         snapshot = self.footer_state()
-        return _footer_bar(
+        branch = _git_branch()
+        with self._footer_lock:
+            env = dict(self._footer_env)
+        status = _footer_bar(
             self.style,
             pending=snapshot["pending"],
             state=snapshot["state"],
@@ -1202,10 +1248,78 @@ class _ScreenRepl:
             used_tokens=snapshot["session_total"],
             input_tokens=snapshot["input_tokens"],
             output_tokens=snapshot["output_tokens"],
-            branch=_git_branch(),
+            branch=branch,
+            with_context=False,
+            width=width,
+            # 状态行左侧需要版本号；环境类字段（skills/MCP/网关）不用。
+            env={"version": env.get("version")},
+        )
+        tail = self._footer_tail(width, branch)
+        return "\n".join([status, *tail])
+
+    def _footer_env_data(self) -> dict[str, Any]:
+        """采集真实环境字段（只在工作线程/构造时调，不在渲染帧里跑）。
+
+        权限模式/打包态/运行模式已由 ``_env_line()`` 提供，这里不再重复传，
+        避免 Footer 第 3 行出现 ``权限 确认 · … · 权限 确认``。
+        """
+        model = _current_model()
+        provider, _, model_name = str(model or "").partition("/")
+        skills, _warnings = _scan_skills()
+        prompts, _prompt_warnings = _scan_prompts()
+        mcp_online = sum(
+            1 for item in _mcp_extensions() if "(online)" in str(item).lower()
+        )
+        return {
+            "version": read_version(),
+            "provider": provider if model_name else None,
+            "skills": len(skills),
+            "prompts": len(prompts),
+            "mcp_online": mcp_online,
+            "gateway_online": _online_state(),
+        }
+
+    def _refresh_footer_env(self, *, force: bool = False) -> None:
+        """重算 Footer 环境快照（带 TTL 节流）并清空环境行缓存。"""
+        now = time.monotonic()
+        with self._footer_lock:
+            if not force and (now - self._footer_env_at) < _FOOTER_ENV_TTL:
+                return
+        data = self._footer_env_data()
+        with self._footer_lock:
+            self._footer_env = data
+            self._footer_env_at = now
+            self._footer_cache.clear()
+
+    def _footer_tail(self, width: int, branch: str) -> list[str]:
+        """Footer 第 2–3 行（模型行 + 环境行），按环境签名缓存。"""
+        signature = _footer_env_signature(branch, width)
+        with self._footer_lock:
+            cached = self._footer_cache.get(signature)
+            if cached is not None:
+                return list(cached)
+            env = dict(self._footer_env)
+        block = _footer_bar(
+            self.style,
+            pending=0,
+            state=None,
+            elapsed_s=None,
+            used_tokens=None,
+            input_tokens=None,
+            output_tokens=None,
+            branch=branch,
             with_context=True,
             width=width,
+            env=env,
+            # 固定 Footer 只有 3 行（状态 / 模型 / 环境）：cwd 已在 Header，
+            # 这里不重复占一行，否则环境行会被裁掉。
+            cwd="",
         )
+        lines = block.splitlines()
+        tail = lines[1:] if lines else []
+        with self._footer_lock:
+            self._footer_cache = {signature: tail}
+        return list(tail)
 
     # -- 重绘 -------------------------------------------------------------
     @property
@@ -1309,6 +1423,8 @@ class _ScreenRepl:
         if output:
             self.transcript.append(Message(role="system", text=str(output)))
         self.pending = _pending_todo_count()
+        # 命令可能改模型/权限/待办：重算 Footer 环境段（/model、/clear 等）。
+        self._refresh_footer_env(force=True)
         self.refresh()
         if outcome.exit_requested:
             self.exit()
@@ -1421,6 +1537,8 @@ class _ScreenRepl:
         )
         self._close_tool_rows()
         self.pending = _pending_todo_count()
+        # L2.5：一轮结束后重算 Footer 环境快照（带 TTL，扫描/探测不在渲染帧里跑）。
+        self._refresh_footer_env()
         self.refresh()
         return reply
 
