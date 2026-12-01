@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field, replace
@@ -98,43 +99,55 @@ class Message:
 class Transcript:
     """消息列表容器：**唯一写入点**，渲染方只取 ``snapshot()`` 副本。
 
-    L2.3 起 :meth:`append` / :meth:`update` / :meth:`clear` 与 :meth:`snapshot`
-    之间加锁（工作线程写、主线程读）；L2.2 先固定这套 API，让接线不因加锁而改动。
+    线程模型（SPEC 3.5 / REVIEW 7.5）：
+
+    - 工作线程只调 :meth:`append` / :meth:`update` / :meth:`clear`；
+    - 主线程渲染前调 :meth:`snapshot` 拿副本，不在锁外持有可变列表；
+    - 消息本身按不可变方式更新（:meth:`Message.with_changes`），所以快照里的
+      对象即使被“更新”也不会在渲染过程中变脸；
+    - 锁用 ``RLock``：``update`` 内部不需要重入，但允许调用方在回调里再取快照。
     """
 
     def __init__(self, messages: Iterable[Message] | None = None) -> None:
+        self._lock = threading.RLock()
         self._messages: list[Message] = list(messages or ())
 
     def __len__(self) -> int:
-        return len(self._messages)
+        with self._lock:
+            return len(self._messages)
 
     def append(self, message: Message) -> Message:
         """追加一条消息，返回同一条（便于调用方拿 id 做后续更新）。"""
-        self._messages.append(message)
+        with self._lock:
+            self._messages.append(message)
         return message
 
     def extend(self, messages: Iterable[Message]) -> list[Message]:
         """批量追加。"""
         added = list(messages)
-        self._messages.extend(added)
+        with self._lock:
+            self._messages.extend(added)
         return added
 
     def update(self, message_id: str, **changes: Any) -> Message | None:
         """按 id 替换字段（生成新实例），返回替换后的消息。"""
-        for index, message in enumerate(self._messages):
-            if message.id == message_id:
-                updated = message.with_changes(**changes)
-                self._messages[index] = updated
-                return updated
+        with self._lock:
+            for index, message in enumerate(self._messages):
+                if message.id == message_id:
+                    updated = message.with_changes(**changes)
+                    self._messages[index] = updated
+                    return updated
         return None
 
     def clear(self) -> None:
         """清空（``/clear`` 用）。"""
-        self._messages.clear()
+        with self._lock:
+            self._messages.clear()
 
     def snapshot(self) -> list[Message]:
-        """只读快照（返回浅拷贝列表；消息本身按不可变方式更新）。"""
-        return list(self._messages)
+        """只读快照（浅拷贝列表；消息对象不可变更新）。"""
+        with self._lock:
+            return list(self._messages)
 
 
 # ---------------------------------------------------------------------------
