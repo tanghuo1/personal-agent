@@ -2,11 +2,11 @@
 
 私人助理 Agent
 
-本机命令行私人助理：通过 LangGraph 编排对话和工具，通过 OpenAI 兼容接口连接 Magpie 网关；记忆保存在本地 JSON 文件。交互模式有标题行、Hero 首屏、命令卡片与三列底部状态栏；用量按调用方标识归到 Magpie 用量页的 `personal-agent` 名下。
+本机命令行私人助理：通过 LangGraph 编排对话和工具，通过 OpenAI 兼容接口连接 Magpie 网关；记忆保存在本地 JSON 文件。交互模式首屏是 12 行 Header（品牌 + Logo + Welcome 卡片）、资源分区与每轮状态栏；用量按调用方标识归到 Magpie 用量页的 `personal-agent` 名下。
 
 阶段 I（2026-12）已补齐：斜杠命令补全（prompt_toolkit）、文件写/编辑/目录浏览、受控 shell、联网搜索与 URL 抓取、事实记忆 `/memory`、会话快照 `/chat` 与 `/resume`。逐条实测见 [阶段 I 验收](docs/acceptance-phaseI.md)。
 
-阶段 II 补上 MCP 客户端（`mcp.json` + `mcp__<server>__<tool>`）与技能/提示词模板（`/skills`、`/skill:<名称>`、`/prompts`、`/<模板名>`）；阶段 IV 第一批把首屏换成标题行 + Hero + 三列状态栏，并新增主题令牌层。见 [阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)。
+阶段 II 补上 MCP 客户端（`mcp.json` + `mcp__<server>__<tool>`）与技能/提示词模板（`/skills`、`/skill:<名称>`、`/prompts`、`/<模板名>`）；阶段 IV 第一批把首屏换成标题行 + Hero + 三列状态栏，并新增主题令牌层；UI v3 L1 再把首屏收敛为 12 行 Header（标题行与 Hero 合并）。见 [阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)、[阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)。
 
 ## 安装
 
@@ -84,7 +84,7 @@ personal-agent "把这段内容总结成要点"
 
 ### 启动页、命令面板与状态栏
 
-阶段 IV 第一批起，交互首屏改为「标题行 → Hero 面板 → 分区/提示 → 每轮三列状态栏」，见下一节《界面布局》；本节记录的是 v3 的启动页与单行状态栏，对应 `cli/render.py` 的 `render_splash` / `render_status_bar`，REPL 已不再调用，仅保留给既有回归用例与外部调用。
+UI v3 L1 起，交互首屏改为「Header（12 行双列）→ 资源分区 / 警告树 → 横幅 → 每轮状态行」，见下一节《界面布局》；本节记录的是 v3 的启动页与单行状态栏，对应 `cli/render.py` 的 `render_splash` / `render_status_bar`，REPL 已不再调用，仅保留给既有回归用例与外部调用。
 
 交互模式启动时先打一次启动页，再给一个命令面板，之后每轮输入前打印一行底部状态栏；一次性模式不打印启动页与状态栏，只输出回复。实测输出（终端宽度足够时）：
 
@@ -120,23 +120,23 @@ personal-agent "把这段内容总结成要点"
 
 UI 按 `SPEC-UI-replica-v3.md` 分三层推进，三层的边界决定了本节只写哪一部分：
 
-- **L1 行式渲染（本批目标）**：保留现有 print / scrollback 渲染模型（`cli/render.py` 返回字符串、`cli/app.py` 的 `_run_repl` 负责打印），只修主题令牌、Header、资源分区、消息样式、Editor 静态框、指标与上下文上限、Footer 去重。
+- **L1 行式渲染（已合入）**：保留现有 print / scrollback 渲染模型（`cli/render.py` 返回字符串、`cli/app.py` 的 `_run_repl` 负责打印），只修主题令牌、Header、资源分区、消息样式、Editor 静态框、指标与上下文上限、Footer 去重。
 - **L2 全屏 TUI 未做**：固定顶栏 + 中部滚动对话区 + 固定 3 行 Footer + 固定底部输入框；框架选型（prompt_toolkit 的 `Layout/Window/Buffer` 与 Textual）需单独评审，L1 稳定前不迁移。
 - **L3 细节未做**：鼠标区域 Copy、工具折叠卡片与预览面板、thinking 分级色、Markdown 代码块标题栏内嵌 Copy、spinner / 滚动条 / 窄屏截断细节。
 
-本节写 v3 的目标口径并逐项标注落地状态；第一批（标题行 + Hero 面板 + 三列状态栏 + 性能条骨架 + 主题令牌层）的实测快照保留在 [阶段 IV 验收](docs/acceptance-phaseIV.md)，L1 的逐条实测与结论见 [阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)（初稿，随实现合入回填）。
+本节描述 L1 已合入的行为，同时保留 L2 / L3 的目标描述（尚未实现）。第一批（标题行 + Hero 面板 + 三列状态栏 + 性能条骨架 + 主题令牌层）的实测快照保留在 [阶段 IV 验收](docs/acceptance-phaseIV.md)；L1 的逐条结果见 [阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)（14 条全部通过，附已知限制）。
 
 #### 落地状态
 
 | 元素 | v3 依据 | 状态 |
 | --- | --- | --- |
-| 主题令牌 | 第 3 节 | 第一批 10 个基础令牌已合入；v3 的用户消息 / 工具状态 / Markdown 令牌与「不输出全屏背景」改造 L1 进行中 |
-| Header（12 行双列 + Logo） | 4.1–4.6 | L1 进行中；第一批是标题行 + 独立 Hero 面板，未按 12 行双列拼接 |
-| 资源分区数据源 | 5.1–5.4 | 渲染层（`render_sections` / `render_warning_tree`）已合入；接真实 Skills / Prompts / MCP 数据 L1 进行中 |
-| 消息样式 | 6.1–6.4 | L1 进行中；第一批只有「用户行靠右」，底色、`[Copy]`、助手去标题头未落地 |
-| Editor 静态框 | 8.1 | L1 进行中；`render_editor()` 未合入，当前仍是 prompt_toolkit 的裸 `prompt()` |
-| TTFT / TPS / 上下文上限 | 9.1–9.4 | 性能条字段槽位已就绪；数据源接线 L1 进行中 |
-| Footer L1 去重 | 7.1 | L1 进行中 |
+| 主题令牌 | 第 3 节 | **L1 完成**：v3 的用户消息 / 工具状态 / Markdown 三组令牌与规格逐项一致；Header / 分区 / 消息 / Footer / Editor 均不输出全屏背景 |
+| Header（12 行双列 + Logo） | 4.1–4.6 | **L1 完成**：12 行双列 + 三档宽度；第一批的独立标题行与 Hero 面板已合并进 Header |
+| 资源分区数据源 | 5.1–5.4 | **L1 完成**：`_meta_sections()` 接 `scan_skills()` / `scan_prompts()` / `list_mcp_servers()`；警告树接同名冲突 warnings |
+| 消息样式 | 6.1–6.4 | **L1 完成**：用户整行 `#213b49` 底色 + 右下 `[Copy]`；助手无标题头、不整体 bold；工具行次要色单行 |
+| Editor 静态框 | 8.1 | **L1 完成**：`render_editor()` 静态圆角框、`>` 提示符、左缩进 2 列；非 TTY 不画框 |
+| TTFT / TPS / 上下文上限 | 9.1–9.4 | **L1 完成（非流式 TTFT 省略）**：TPS 由输出 token / 生成耗时算出；TTFT 采集路径已留，当前客户端只发非流式请求故恒为空；上限只有 `CONTEXT_WINDOW` 一档，未设置时只显示已用 token |
+| Footer L1 去重 | 7.1 | **L1 完成**：环境签名不变时只刷新状态行，整块（cwd / 模型 / 环境行）只打印一次；状态变化同样只刷新首行 |
 | 全屏 TUI（L2） | 11 L2 / 15 L2 | **未做** |
 | L3 细节 | 11 L3 / 15 L3 | **未做** |
 
@@ -214,7 +214,7 @@ v3 候选点阵（7 行 × 12 列，图形行第 3–6 行）：
 | Prompts | `agent.skills.scan_prompts()` | 模板名，映射为 `/<模板名>`；内置命令优先，同名模板不覆盖内置命令 |
 | Extensions | `agent.mcp_bridge.list_mcp_servers()` | server name + online / offline 状态；无启用 server 时隐藏 |
 
-- 标签写作 `[Skills]`、`[Prompts]`、`[Extensions]`，颜色 L1 先取 `dim`（真机核对后可切 `muted`）；资源名逗号分隔、一行排布、超宽自动换行，名称用 `accent`；分区之间空 1 行，标签与内容之间一个空格；文件路径、`(shaped)` / `(skipped)` 等括注用 `dim`。
+- 标签写作 `[Skills]`、`[Prompts]`、`[Extensions]`，颜色 L1 先取 `dim`（真机核对后可切 `muted`）；资源名逗号分隔、一行排布，超宽自动换行续排，两行仍放不下时以 `+N` 省略，名称用 `accent`；分区之间空 1 行，标签与内容之间一个空格；文件路径、`(shaped)` / `(skipped)` 等括注用 `dim`。
 - 只有对应注册表为空时整区隐藏，禁止输出空标题占位行。
 - Skill warnings：标签 `[Skill warnings]` 用 muted / dim；汇总行 `⚠ N skill warning:` 用 `warning`；明细行缩进 2 空格、`×` 开头，路径 dim、`(skipped)` dim；无同名冲突时整区隐藏。数据来自技能扫描的 warnings（项目版本优先、用户版本被忽略）。
 - 横幅复用 Package Updates 样式（warning 边框 + warning bold 标题 + text / muted 正文，链接走 `link`），用于版本更新、网关离线、配置缺失、待确认权限提示。
@@ -592,18 +592,19 @@ python scripts/build_exe.py --dry-run      # 只打印 PyInstaller 参数，不�
 ## 本地验证
 
 ```powershell
-python -m unittest discover -s tests -v       # 338 项
-python -m unittest tests.test_mcp_bridge tests.test_skills_prompts tests.test_ui_v4 -v   # 阶段 II/IV 用例（77 项）
+python -m unittest discover -s tests -v       # 382 项
+python -m unittest tests.test_ui_v3_l1 tests.test_ui_v4 tests.test_splash_v3 -v   # UI v3/L1 用例（86 项）
+python -m unittest tests.test_mcp_bridge tests.test_skills_prompts -v   # 阶段 II 用例（55 项）
 python -m compileall -q agent tools cli scripts tests main.py
 python scripts/dry_run.py
 python scripts/e2e_offline.py
 python scripts/fault_injection.py
 python scripts/selfcheck_provider.py
 python scripts/build_exe.py --dry-run   # 只看 exe 打包参数，不实际构建
-node --test magpie-plugin/personal-agent.test.mjs   # 插件自检 3 项
+node --test magpie-plugin/personal-agent.test.mjs   # 插件自检 5 项
 ```
 
-CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。最近一次全量回归（2026-12-01，Windows / Python 3.12.10）为 **338 项通过、0 失败**（含阶段 II/IV 新增的 MCP / Skills / UI 用例），`node --test` 为 3 项 pass；逐条结果见 [阶段 I 验收](docs/acceptance-phaseI.md)、[阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)。
+CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。最近一次全量回归（2026-12-01，Windows / Python 3.12.10）为 **382 项通过、0 失败**（含阶段 II/IV 与 UI v3 L1 新增的 MCP / Skills / UI 用例），`node --test` 为 5 项 pass；逐条结果见 [阶段 I 验收](docs/acceptance-phaseI.md)、[阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)、[阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)。
 
 ## 常见问题
 
@@ -634,4 +635,4 @@ CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本
 - [v4 阶段 I 基础能力验收（补全/文件/shell/联网/记忆/快照）](docs/acceptance-phaseI.md)
 - [v4 阶段 II MCP / Skills / Prompts 验收](docs/acceptance-phaseII.md)
 - [v4 阶段 IV UI 第一批验收](docs/acceptance-phaseIV.md)
-- [v4 阶段 IV-L1 UI v3 行式渲染验收（初稿）](docs/acceptance-phaseIV-L1.md)
+- [v4 阶段 IV-L1 UI v3 行式渲染验收（已回填）](docs/acceptance-phaseIV-L1.md)
