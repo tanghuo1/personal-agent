@@ -1,0 +1,359 @@
+"""文件写/编辑与目录浏览工具（阶段 I-B）。
+
+与 :mod:`tools.file_reader` 共用同一安全根：``agent.config.PROJECT_ROOT``。
+所有路径都必须落在该根目录内，越界（含 ``..`` 穿越）一律拒绝。
+
+三个工具统一返回 ``{"ok": bool, "data": dict, "message": str}``：
+- :func:`write_file` 新建或覆盖文本文件；
+- :func:`edit_file` 精确字符串替换（命中 0 次或多次都拒绝，不猜）；
+- :func:`list_dir` 输出目录树，带文件大小与文本行数（二进制以 ``-`` 表示）。
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from agent import config as _config
+
+from . import fail, ok, validate_params
+
+# 目录树递归的最大深度（list_dir 的 depth 参数上限）。
+MAX_TREE_DEPTH = 3
+# 计算文本行数时读取的最大字节数；超过视为大文件，行数以 "-" 表示。
+MAX_LINE_COUNT_BYTES = 2 * 1024 * 1024
+# 目录树最多输出的条目数，防止在超大目录上把上下文撑爆。
+MAX_TREE_ENTRIES = 500
+# 目录树中始终排除的目录名。
+EXCLUDED_DIRS = frozenset({".git", ".venv", "__pycache__"})
+
+
+def _project_root() -> Path:
+    """返回固定项目根：优先 config.PROJECT_ROOT，不可用时回退当前工作目录。"""
+    try:
+        root = _config.PROJECT_ROOT
+        if isinstance(root, Path) and root.is_absolute():
+            return root.resolve()
+    except (AttributeError, OSError, RuntimeError):
+        pass
+    return Path.cwd().resolve()
+
+
+def _resolve_in_root(raw_path: str) -> tuple[Path | None, str | None]:
+    """把用户给的路径解析到项目根内。
+
+    参数：raw_path 为用户传入的路径字符串。
+    返回：(目标绝对路径, None) 或 (None, 错误说明)。
+    """
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return None, "path 必须是非空字符串"
+    raw_path = raw_path.strip()
+
+    # 显式拒绝 .. 路径穿越
+    if ".." in Path(raw_path).parts:
+        return None, "检测到路径穿越（..），拒绝操作"
+
+    root = _project_root()
+    candidate = Path(raw_path)
+    if candidate.is_absolute():
+        target = candidate.resolve()
+    else:
+        try:
+            target = (root / raw_path).resolve()
+        except (OSError, RuntimeError) as exc:
+            return None, f"路径解析失败：{exc}"
+    try:
+        inside = target.is_relative_to(root)
+    except (OSError, RuntimeError):
+        inside = False
+    if not inside:
+        return None, "目标路径超出项目根目录，拒绝操作"
+    return target, None
+
+
+def _inside_root(path: Path) -> bool:
+    """判断路径（解析软链后）是否仍位于项目根目录内。
+
+    参数：path 为待判断的路径。
+    返回：在根内返回 True，否则返回 False。
+    """
+    root = _project_root()
+    try:
+        return path.resolve().is_relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _relative(path: Path) -> str:
+    """返回相对项目根的 posix 风格路径（解析失败时退回绝对路径字符串）。"""
+    root = _project_root()
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _looks_binary(sample: bytes) -> bool:
+    """判断字节样本是否像二进制（含 NUL 字节即视为二进制）。"""
+    return b"\x00" in sample
+
+
+def _count_lines(path: Path) -> int | str:
+    """返回文本文件行数；二进制或过大文件返回 "-"。
+
+    参数：path 为待统计的文件路径。
+    返回：行数（int）或 "-"（字符串，表示不可用）。
+    """
+    try:
+        size = path.stat().st_size
+        if size > MAX_LINE_COUNT_BYTES:
+            return "-"
+        data = path.read_bytes()
+    except OSError:
+        return "-"
+    if _looks_binary(data[:8192]):
+        return "-"
+    if not data:
+        return 0
+    # 以 "\n" 分行；末行无换行符时也算一行。
+    lines = data.count(b"\n")
+    if not data.endswith(b"\n"):
+        lines += 1
+    return lines
+
+
+def _describe_entry(path: Path, name: str, is_dir: bool) -> dict:
+    """构造目录树中单个条目的描述字典。"""
+    entry: dict = {"name": name, "type": "dir" if is_dir else "file"}
+    if is_dir:
+        entry["size"] = "-"
+        entry["lines"] = "-"
+        return entry
+    try:
+        entry["size"] = path.stat().st_size
+    except OSError:
+        entry["size"] = "-"
+    entry["lines"] = _count_lines(path)
+    return entry
+
+
+def write_file(params: dict) -> dict:
+    """在项目根目录内新建或覆盖文本文件。
+
+    参数：params = {"path": str, "content": str, "overwrite": bool（可选，默认 False）}。
+          path 为项目根内的相对路径（或根内绝对路径），content 为写入的 UTF-8 文本。
+    返回：成功时 data = {"path", "bytes", "created", "overwritten", "parent_created"}；
+          路径越界、已存在且未允许覆盖、写入失败时返回 ok: false。
+    """
+    checked, error = validate_params(params)
+    if error or checked is None:
+        return fail(error or "params 必须是 dict 类型")
+
+    raw_path = checked.get("path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return fail("path 必须是非空字符串")
+
+    content = checked.get("content")
+    if content is None:
+        content = ""
+    if not isinstance(content, str):
+        return fail("content 必须是字符串")
+
+    overwrite = checked.get("overwrite", False)
+    if not isinstance(overwrite, bool):
+        return fail("overwrite 必须是布尔值")
+
+    target, err = _resolve_in_root(raw_path)
+    if target is None or err:
+        return fail(err or "路径无效")
+    assert target is not None
+
+    existed = target.exists()
+    if existed and not overwrite:
+        return fail(
+            f"文件已存在：{_relative(target)}；如需覆盖请把 overwrite 设为 true，"
+            "或改用 edit_file 做精确替换"
+        )
+    if existed and target.is_dir():
+        return fail(f"目标是目录，无法写入：{_relative(target)}")
+
+    parent_created = False
+    try:
+        if not target.parent.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            parent_created = True
+        # 用 newline="" 保持内容原样（不自动转换换行符）
+        with open(target, "w", encoding="utf-8", newline="") as handle:
+            handle.write(content)
+    except OSError as exc:
+        return fail(f"写入文件失败：{exc}")
+
+    written = len(content.encode("utf-8"))
+    data = {
+        "path": _relative(target),
+        "bytes": written,
+        "created": not existed,
+        "overwritten": existed,
+        "parent_created": parent_created,
+    }
+    verb = "覆盖" if existed else "写入"
+    return ok(data, f"已{verb}文件：{_relative(target)}（{written} 字节）")
+
+
+def edit_file(params: dict) -> dict:
+    """对项目根目录内的文本文件做精确字符串替换。
+
+    参数：params = {"path": str, "old": str, "new": str}。
+          old 为要替换的原串（不可为空），new 为替换后的新串。
+    返回：成功时 data = {"path", "replacements", "old_length", "new_length", "bytes"}；
+          old 命中 0 次或多次时返回 ok: false（多次命中时要求补充上下文，不做猜测）。
+    """
+    checked, error = validate_params(params)
+    if error or checked is None:
+        return fail(error or "params 必须是 dict 类型")
+
+    raw_path = checked.get("path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return fail("path 必须是非空字符串")
+
+    old = checked.get("old")
+    if not isinstance(old, str):
+        return fail("old 必须是字符串")
+    if old == "":
+        return fail("old 不能为空字符串（无法定位替换位置）")
+
+    new = checked.get("new")
+    if new is None:
+        new = ""
+    if not isinstance(new, str):
+        return fail("new 必须是字符串")
+
+    target, err = _resolve_in_root(raw_path)
+    if target is None or err:
+        return fail(err or "路径无效")
+    assert target is not None
+
+    if not target.exists():
+        return fail(f"文件不存在：{_relative(target)}")
+    if not target.is_file():
+        return fail(f"路径不是文件：{_relative(target)}")
+
+    try:
+        # 严格解码：非法 UTF-8 不做静默替换，避免把文件改坏。
+        original = target.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return fail(f"文件不是合法 UTF-8 文本，拒绝编辑：{_relative(target)}")
+    except OSError as exc:
+        return fail(f"读取文件失败：{exc}")
+
+    occurrences = original.count(old)
+    if occurrences == 0:
+        return fail(
+            f"未找到待替换内容：文件 {_relative(target)} 中不存在 {old!r}；"
+            "请确认 old 与文件内容完全一致（含缩进与换行）"
+        )
+    if occurrences > 1:
+        return fail(
+            f"待替换内容在文件 {_relative(target)} 中出现 {occurrences} 次，拒绝猜测："
+            "请提供更长且唯一的上下文作为 old 再试"
+        )
+
+    updated = original.replace(old, new, 1)
+    try:
+        with open(target, "w", encoding="utf-8", newline="") as handle:
+            handle.write(updated)
+    except OSError as exc:
+        return fail(f"写入文件失败：{exc}")
+
+    data = {
+        "path": _relative(target),
+        "replacements": 1,
+        "old_length": len(old),
+        "new_length": len(new),
+        "bytes": len(updated.encode("utf-8")),
+    }
+    return ok(data, f"已替换 1 处内容：{_relative(target)}")
+
+
+def list_dir(params: dict) -> dict:
+    """列出项目根目录内的目录树。
+
+    参数：params = {"path": str（可选，默认 "."）, "depth": int（可选，默认 1，最大 3）}。
+          depth 为 1 表示只列一层；depth 为 2/3 表示递归展开，最大深度 3。
+    返回：成功时 data = {"path", "depth", "entries", "count", "truncated"}；
+          entries 中每项为 {"name", "type", "size", "lines"}（二进制文件 lines 为 "-"）。
+          路径越界、目标不是目录时返回 ok: false。
+    """
+    checked, error = validate_params(params)
+    if error or checked is None:
+        return fail(error or "params 必须是 dict 类型")
+
+    raw_path = checked.get("path", ".")
+    if raw_path is None:
+        raw_path = "."
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return fail("path 必须是非空字符串")
+
+    depth = checked.get("depth", 1)
+    if depth is None:
+        depth = 1
+    if isinstance(depth, bool) or not isinstance(depth, int):
+        return fail("depth 必须是整数")
+    if depth < 1:
+        return fail("depth 至少为 1")
+    if depth > MAX_TREE_DEPTH:
+        return fail(f"depth 最多为 {MAX_TREE_DEPTH}")
+
+    target, err = _resolve_in_root(raw_path)
+    if target is None or err:
+        return fail(err or "路径无效")
+    assert target is not None
+
+    if not target.exists():
+        return fail(f"目录不存在：{_relative(target)}")
+    if not target.is_dir():
+        return fail(f"路径不是目录：{_relative(target)}")
+
+    entries: list[dict] = []
+    truncated = False
+
+    def walk(directory: Path, level: int) -> None:
+        nonlocal truncated
+        try:
+            children = sorted(
+                directory.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower())
+            )
+        except OSError:
+            return
+        for child in children:
+            if truncated:
+                return
+            is_dir = child.is_dir()
+            if is_dir and child.name in EXCLUDED_DIRS:
+                continue
+            if is_dir and not _inside_root(child):
+                # 指向项目根外的符号链接：不展开，避免读到根外内容。
+                continue
+            entry = _describe_entry(child, child.name, is_dir)
+            entry["path"] = _relative(child)
+            # depth 表示相对目标目录的层级：1 = 直接子项，2 = 孙项，以此类推。
+            entry["depth"] = level
+            entries.append(entry)
+            if len(entries) >= MAX_TREE_ENTRIES:
+                truncated = True
+                return
+            if is_dir and level < depth:
+                walk(child, level + 1)
+
+    walk(target, 1)
+
+    data = {
+        "path": _relative(target),
+        "depth": depth,
+        "entries": entries,
+        "count": len(entries),
+        "truncated": truncated,
+    }
+    note = "（条目过多，已截断）" if truncated else ""
+    return ok(data, f"已列出目录 {_relative(target)}：共 {len(entries)} 个条目{note}")
+
+
+__all__ = ["write_file", "edit_file", "list_dir"]

@@ -39,6 +39,29 @@ DEFAULT_TEMPERATURE = 0.7
 DEFAULT_MAX_TOKENS = 1024
 DEFAULT_TOOL_CALL_LIMIT = 3
 DEFAULT_LOG_LEVEL = "INFO"
+
+# ---------------------------------------------------------------------------
+# 阶段 I-B：权限分级与受控 shell 默认值
+# ---------------------------------------------------------------------------
+# 权限模式三档：
+#   readonly —— 只读模式，文件写与 shell 一律拒绝；
+#   ask     —— 默认模式，仅放行白名单内的只读 shell 命令；
+#   auto    —— 放开 shell（写文件仍受项目根限制）。
+PERMISSION_MODE_READONLY = "readonly"
+PERMISSION_MODE_ASK = "ask"
+PERMISSION_MODE_AUTO = "auto"
+PERMISSION_MODES: tuple[str, ...] = (
+    PERMISSION_MODE_READONLY,
+    PERMISSION_MODE_ASK,
+    PERMISSION_MODE_AUTO,
+)
+DEFAULT_PERMISSION_MODE = PERMISSION_MODE_ASK
+# 受控 shell 默认超时（秒）与单次输出字符上限（超出部分截断并标注）。
+DEFAULT_SHELL_TIMEOUT = 30.0
+DEFAULT_SHELL_MAX_OUTPUT_CHARS = 8000
+# shell 超时的允许区间（秒）：太短无法执行，太长会拖住会话。
+MIN_SHELL_TIMEOUT = 1.0
+MAX_SHELL_TIMEOUT = 600.0
 # G3：Magpie 插件（magpie-plugin/）写入的数据目录配置文件。
 # 插件只声明路径与字段，实际写入由 Magpie 完成，例如 {"default_model": "<模型 id>"}。
 PERSISTED_CONFIG_FILENAME = "config.json"
@@ -242,6 +265,57 @@ def _resolve_data_dir(raw: str) -> Path:
     return path if path.is_absolute() else path.resolve()
 
 
+# ---------------------------------------------------------------------------
+# 阶段 I-B：权限模式与受控 shell 的运行期读取函数
+# ---------------------------------------------------------------------------
+def get_permission_mode() -> str:
+    """返回当前权限模式：``readonly`` / ``ask`` / ``auto``。
+
+    取值来自环境变量 ``PERMISSION_MODE``（或 .env），默认 ``ask``；
+    非法取值回退默认模式，不抛异常。
+
+    参数：无。
+    返回：三个合法模式之一。
+    """
+    mode = _env_str("PERMISSION_MODE", DEFAULT_PERMISSION_MODE).lower()
+    if mode in PERMISSION_MODES:
+        return mode
+    logger.warning("PERMISSION_MODE 取值非法（%s），回退默认 %s", mode, DEFAULT_PERMISSION_MODE)
+    return DEFAULT_PERMISSION_MODE
+
+
+def get_shell_timeout() -> float:
+    """返回受控 shell 的默认超时秒数。
+
+    取值来自环境变量 ``SHELL_TIMEOUT``，默认 30 秒；
+    非数字或超出允许区间时回退默认值。
+
+    参数：无。
+    返回：超时秒数（float）。
+    """
+    value = _env_float("SHELL_TIMEOUT", DEFAULT_SHELL_TIMEOUT)
+    if value < MIN_SHELL_TIMEOUT:
+        return DEFAULT_SHELL_TIMEOUT
+    if value > MAX_SHELL_TIMEOUT:
+        return MAX_SHELL_TIMEOUT
+    return value
+
+
+def get_shell_max_output_chars() -> int:
+    """返回受控 shell 单次输出的字符上限。
+
+    取值来自环境变量 ``SHELL_MAX_OUTPUT_CHARS``，默认 8000；
+    非数字或非正数时回退默认值。
+
+    参数：无。
+    返回：字符上限（int）。
+    """
+    value = _env_int("SHELL_MAX_OUTPUT_CHARS", DEFAULT_SHELL_MAX_OUTPUT_CHARS)
+    if value <= 0:
+        return DEFAULT_SHELL_MAX_OUTPUT_CHARS
+    return value
+
+
 def persisted_config_file(data_dir: Path | None = None) -> Path:
     """返回持久化配置文件路径：``<data_dir>/config.json``。
 
@@ -385,6 +459,10 @@ class Settings:
     # G3：持久化默认模型的来源（``env`` = .env/环境变量，``config`` = data/config.json，
     # 空字符串 = 没有持久化模型）。仅供展示与排查，不影响解析结果。
     default_model_source: str = ""
+    # 阶段 I-B：权限模式与受控 shell 默认值（readonly / ask / auto）。
+    permission_mode: str = DEFAULT_PERMISSION_MODE
+    shell_timeout: float = DEFAULT_SHELL_TIMEOUT
+    shell_max_output_chars: int = DEFAULT_SHELL_MAX_OUTPUT_CHARS
 
     @property
     def persisted_config_file(self) -> Path:
@@ -454,6 +532,9 @@ def get_settings() -> Settings:
         default_model=default_model,
         magpie_caller_id=_env_str("MAGPIE_CALLER_ID", DEFAULT_MAGPIE_CALLER_ID),
         default_model_source=model_source,
+        permission_mode=get_permission_mode(),
+        shell_timeout=get_shell_timeout(),
+        shell_max_output_chars=get_shell_max_output_chars(),
     )
 
 
