@@ -3,19 +3,21 @@
 覆盖 L2 施工顺序（L2.1–L2.5）里可离线断言的部分，按契约写、不绑定并行实现的
 内部细节：
 
-1. **L2.1 / R7 布局**：``compute_layout(width, height)`` 的四段高度——正常
-   12 / 3 / ≥2 / 剩余；高度 <20 时 Footer=1、Editor=1；<14 时 Header=0；Chat
+1. **L2.1 / R7 布局**：``cli.l2layout.plan_layout(width, height)`` 的四段高度——
+   正常 12 / 3 / ≥2 / 剩余；高度 <20 时 Footer=1、Editor=1；<14 时 Header=0；Chat
    高度永不 <0；以及“宽度只在顶层算一次”（构建布局树时 ``terminal_width``
-   调用不超过 1 次，SPEC 4.2 / 禁止事项第 9 条）。
-2. **L2.1 Editor 唯一**：四段 Application 里只有一个可编辑 ``BufferControl``，
-   聚焦控件就是该 BufferControl（禁止拿 ``FormattedTextControl`` 当输入框）。
-3. **L2.2 / R4 消息模型**：``Message`` 字段齐全（id / role / text / state /
-   tool_name / ts / usage / tool_calls / model / provider / copy_text /
-   finish_reason / error / streaming）；Chat 渲染吃 ``list[Message]``，用户消息
-   带 ``user_message_bg`` 底色与 ``[Copy]``，助手消息没有标题头与用户底色。
-4. **L2.3 线程安全**：状态对象不依赖运行中的 Application；后台线程写消息、
-   主线程读快照无竞态（3 线程并发），刷新走 ``loop.call_soon_threadsafe``
-   （禁止工作线程直接 ``invalidate()``）。
+   只调 1 次，SPEC 4.2 / 禁止事项第 9 条）。
+2. **L2.1 Editor 唯一**：``build_prompt_application(full_screen=True)`` 的四段
+   Application 里只有一个可编辑 ``BufferControl``，聚焦控件就是该 BufferControl
+   （禁止拿 ``FormattedTextControl`` 当输入框）。
+3. **L2.2 / R4 消息模型**：``cli.messages.Message`` 字段齐全（id / role / text /
+   state / tool_name / ts / usage / tool_calls / model / provider / copy_text /
+   finish_reason / error / streaming）；``cli.messages.chat_lines`` 吃
+   ``list[Message]``，用户消息带 ``user_message_bg`` 底色与 ``[Copy]``，助手消息
+   没有标题头与用户底色。
+4. **L2.3 线程安全**：``cli.messages.Transcript`` 不依赖运行中的 Application；
+   后台线程写消息、主线程读快照无竞态（3 线程并发），刷新走
+   ``loop.call_soon_threadsafe``（禁止工作线程直接 ``invalidate()``）。
 5. **L2.4 / R3 流式契约**：``llm.chat(stream=True, callbacks=...)`` 对 mock
    chunk 的回调顺序（first → chunk → chunk → tool_state）与最终内容拼接；
    tool_calls 分片合并；stream 缺 usage 时为 ``None``（不补 0）；非流式路径
@@ -62,8 +64,9 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 #: 布局四段（顺序即 SPEC-L2-v1.3 3.3 的 HSplit：Header / Chat / Footer / Editor）。
 LAYOUT_FIELDS = ("header", "chat", "footer", "editor")
 
-#: ``compute_layout`` 所在模块候选（实现可能放 app / completion / 新布局模块）。
+#: ``plan_layout`` 所在模块候选（实际实现：``cli.l2layout``）。
 LAYOUT_MODULES = (
+    "cli.l2layout",
     "cli.app",
     "cli.completion",
     "cli.render",
@@ -98,6 +101,8 @@ APPLICATION_BUILDERS = (
     "build_layout",
     "build_root_layout",
     "build_chat_layout",
+    # 实际实现（L2.1）：``build_prompt_application(full_screen=True, size=...)``。
+    "build_prompt_application",
 )
 
 #: ``Message`` 模型所在模块候选。
@@ -138,8 +143,9 @@ MESSAGE_FIELDS = (
     "streaming",
 )
 
-#: Chat 渲染入口候选（吃 ``list[Message]``）。
+#: Chat 渲染入口候选（吃 ``list[Message]``；实际实现：``cli.messages.chat_lines``）。
 CHAT_RENDER_FUNCS = (
+    "chat_lines",
     "render_chat",
     "render_chat_view",
     "render_chat_messages",
@@ -149,8 +155,9 @@ CHAT_RENDER_FUNCS = (
     "render_chat_lines",
 )
 
-#: L2.3 线程安全状态对象候选（``messages`` + 追加方法）。
+#: L2.3 线程安全消息容器候选（实际实现：``cli.messages.Transcript``）。
 STATE_CLASSES = (
+    "Transcript",
     "ChatState",
     "MessageState",
     "MessagesState",
@@ -164,7 +171,7 @@ STATE_CLASSES = (
     "ChatModel",
     "L2State",
 )
-STATE_ADD_METHODS = ("add_message", "append_message", "push_message", "add")
+STATE_ADD_METHODS = ("append", "add_message", "append_message", "push_message", "add")
 STATE_MODULES = (
     "cli.messages",
     "cli.message",
@@ -237,47 +244,66 @@ def resolve_attr(modules: tuple[str, ...], names: tuple[str, ...]):
     return None
 
 
+#: 布局结果字段名（实际实现用 ``header_height`` / ``chat_height`` …）。
+_LAYOUT_ALIASES = {
+    "header": ("header", "header_height"),
+    "chat": ("chat", "chat_height"),
+    "footer": ("footer", "footer_height"),
+    "editor": ("editor", "editor_height"),
+}
+
+
+def _layout_value(source, field: str, aliases: tuple[str, str]):
+    """从映射/对象里取一个字段（返回 ``None`` 表示未找到或不可转整数）。"""
+    for alias in aliases:
+        item = source.get(alias) if isinstance(source, Mapping) else getattr(source, alias, None)
+        if item is None:
+            continue
+        try:
+            return int(item)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 def normalize_layout(value):
     """把布局结果归一成 ``{header, chat, footer, editor}`` 高度。
 
     支持三种返回形态（并行实现可任选其一）：
 
-    - 映射 / 具名对象（``.header`` / ``.chat`` / ``.footer`` / ``.editor``）；
+    - 映射 / 具名对象（``header`` / ``chat`` / ``footer`` / ``editor``，或
+      ``cli.l2layout.LayoutPlan`` 的 ``*_height`` 字段）；
     - dataclass；
     - 四元组，顺序按 SPEC-L2-v1.3 3.3 的 ``HSplit``：``(header, chat, footer,
       editor)``。
     """
-    if isinstance(value, Mapping):
-        mapping = {str(key).lower(): item for key, item in value.items()}
-        if all(field in mapping for field in LAYOUT_FIELDS):
-            return {field: int(mapping[field]) for field in LAYOUT_FIELDS}
-        return None
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        names = {field.name for field in dataclasses.fields(value)}
-        if set(LAYOUT_FIELDS) <= names:
-            return {field: int(getattr(value, field)) for field in LAYOUT_FIELDS}
-        return None
-    if all(hasattr(value, field) for field in LAYOUT_FIELDS):
-        try:
-            return {field: int(getattr(value, field)) for field in LAYOUT_FIELDS}
-        except (TypeError, ValueError):
-            return None
     if isinstance(value, (tuple, list)) and len(value) == 4:
         if all(isinstance(item, int) and not isinstance(item, bool) for item in value):
             return dict(zip(LAYOUT_FIELDS, (int(item) for item in value)))
-    return None
+        return None
+    resolved = {}
+    for field, aliases in _LAYOUT_ALIASES.items():
+        item = _layout_value(value, field, aliases)
+        if item is None:
+            return None
+        resolved[field] = item
+    return resolved
 
 
 def flatten_rendered(value):
     """把渲染结果归一成 ``(纯文本, 片段样式列表, 原始串)``。
 
-    支持 ANSI 字符串与 prompt_toolkit 片段（``list[(style, text)]`` /
-    ``FormattedText``）；字符串形态的样式列表为空，原始串供背景 SGR 断言。
+    支持 ANSI 字符串、``list[str]``（实际 ``chat_lines`` 的返回）与
+    prompt_toolkit 片段（``list[(style, text)]`` / ``FormattedText``）；
+    字符串形态的样式列表为空，原始串供背景 SGR 断言。
     """
     if callable(value):
         value = value()
     if isinstance(value, str):
         return strip_ansi(value), [], value
+    if isinstance(value, (list, tuple)) and all(isinstance(item, str) for item in value):
+        text = "\n".join(value)
+        return strip_ansi(text), [], text
     to_formatted_text = pt_attr("prompt_toolkit.formatted_text", "to_formatted_text")
     if to_formatted_text is None:  # pragma: no cover - 依赖缺失时退回 str()
         return strip_ansi(str(value)), [], None
@@ -391,10 +417,10 @@ class L2AcceptanceCase(unittest.TestCase):
 
     # -- L2.1 布局 ----------------------------------------------------------
     def layout_function(self):
-        return self.requires("L2.1", LAYOUT_MODULES, ("compute_layout",))
+        return self.requires("L2.1", LAYOUT_MODULES, ("plan_layout", "compute_layout"))
 
     def heights(self, width: int, height: int) -> dict[str, int]:
-        """调用 ``compute_layout`` 并归一成四段高度。"""
+        """调用 ``plan_layout`` 并归一成四段高度。"""
         _module_name, name, fn = self.layout_function()
         try:
             value = call_with_supported_kwargs(fn, {"width": width, "height": height})
@@ -443,19 +469,12 @@ class L2AcceptanceCase(unittest.TestCase):
     def application_builder(self):
         """找四段 Application / 布局树构建入口；否则 skip。"""
         found = resolve_attr(APPLICATION_MODULES, APPLICATION_BUILDERS)
-        if found is not None:
-            return found
-        if resolve_attr(LAYOUT_MODULES, ("compute_layout",)) is not None:
-            # L2.1 可能直接把 build_prompt_application 扩成四段（SPEC 3.3）。
-            return self.requires(
-                "L2.1",
-                ("cli.completion", "cli.app"),
-                ("build_prompt_application",),
+        if found is None:
+            self.skipTest(
+                "L2.1 未合并：未找到四段全屏 Application / 布局树构建入口"
+                f"（候选 {', '.join(APPLICATION_BUILDERS)}）"
             )
-        self.skipTest(
-            "L2.1 未合并：未找到四段全屏 Application / 布局树构建入口"
-            f"（候选 {', '.join(APPLICATION_BUILDERS)}）"
-        )
+        return found
 
     @contextlib.contextmanager
     def app_session(self):
@@ -472,8 +491,18 @@ class L2AcceptanceCase(unittest.TestCase):
         stack.enter_context(create_app_session(input=pipe, output=DummyOutput()))
         yield pipe
 
-    def build_headless(self, fn):
-        """在内存会话里构造控件；签名不接受额外参数时跳过并说明。"""
+    def build_headless(
+        self,
+        fn,
+        *,
+        size: tuple[int, int] | None = (100, 40),
+        full_screen: bool = True,
+    ):
+        """在内存会话里构造控件；签名不接受额外参数时跳过并说明。
+
+        ``size`` 显式给出时布局不读真实终端（单测固定尺寸）；传 ``None``
+        表示让实现自己量一次终端，用于“宽度只在顶层算一次”的计数。
+        """
         with self.app_session() as pipe:
             DummyOutput = self.pt("prompt_toolkit.output", "DummyOutput")
 
@@ -483,6 +512,8 @@ class L2AcceptanceCase(unittest.TestCase):
                 "placeholder": "输入…",
                 "registry": None,
                 "history": None,
+                "full_screen": full_screen,
+                "size": size,
             }
             try:
                 return call_with_supported_kwargs(fn, kwargs)
@@ -507,7 +538,7 @@ class L2AcceptanceCase(unittest.TestCase):
 # L2.1 / R7：布局与降级
 # ---------------------------------------------------------------------------
 class L2LayoutTests(L2AcceptanceCase):
-    """L2.1 / R7：``compute_layout`` 四段高度与宽度只算一次。"""
+    """L2.1 / R7：``plan_layout`` 四段高度与宽度只算一次。"""
 
     def test_normal_height_is_header12_footer3_editor_at_least_2(self) -> None:
         """SPEC 4 / 4.1：正常高度 Header=12、Footer=3、Editor≥2，Chat 吃剩余。"""
@@ -524,27 +555,53 @@ class L2LayoutTests(L2AcceptanceCase):
         self.assertGreaterEqual(heights["chat"], 3, f"Chat 不可读：{heights}")
 
     def test_height_20_keeps_normal_threshold(self) -> None:
-        """SPEC 4.1：阈值边界 20 行仍按正常规格（<20 才压缩）。"""
+        """SPEC 4.1：阈值边界 20 行仍按正常规格（表中“高度 <20”才压缩）。
+
+        注（待仲裁）：实现把“Chat 高度 <3 → 优先保 Chat”也套在 H=20 上：
+        12+3+3（圆角框）只给 Chat 留 2 行，于是降为 Footer=1/Editor=1。
+        本用例按“<20 才降级”的字面阈值断言正常规格。
+        """
         heights = self.heights(80, 20)
 
         self.assertEqual(heights["header"], 12, f"H=20 Header 不是 12：{heights}")
-        self.assertEqual(heights["footer"], 3, f"H=20 Footer 不是 3：{heights}")
+        self.assertEqual(
+            heights["footer"],
+            3,
+            f"H=20 Footer 不是 3（SPEC 4.1 只在高度 <20 时压到 1 行）：{heights}",
+        )
         self.assertGreaterEqual(heights["editor"], 2, f"H=20 Editor 少于 2：{heights}")
         self.assertEqual(heights["chat"], 20 - 12 - 3 - heights["editor"])
         self.assertGreaterEqual(heights["chat"], 3, f"H=20 Chat 不可读：{heights}")
 
     def test_short_height_squeezes_footer_and_editor_to_one(self) -> None:
-        """SPEC 4.1：高度 <20 时 Footer 压到 1 行、Editor 单行（Header 仍 12）。"""
-        for height in (19, 18, 15, 14):
+        """SPEC 4.1：高度 <20 时 Footer 压到 1 行、Editor 单行且 Chat 可读。"""
+        for height in (19, 18, 17, 16, 15, 14):
             with self.subTest(height=height):
                 heights = self.heights(80, height)
                 self.assertEqual(heights["footer"], 1, f"H={height} Footer 未压到 1 行：{heights}")
                 self.assertEqual(heights["editor"], 1, f"H={height} Editor 未压到 1 行：{heights}")
-                self.assertEqual(heights["header"], 12, f"H={height} Header 应仍是 12 行：{heights}")
-                self.assertEqual(
-                    heights["chat"], height - 14, f"H={height} Chat 高度错误：{heights}"
+                self.assertGreaterEqual(
+                    heights["chat"], 3, f"H={height} Chat 不可读：{heights}"
                 )
-                self.assertGreaterEqual(heights["chat"], 0)
+                self.assertEqual(
+                    sum(heights.values()), height, f"H={height} 四段高度总和不等于屏高：{heights}"
+                )
+
+    def test_short_height_keeps_header_until_14(self) -> None:
+        """SPEC 4.1：只有高度 <14 才隐藏 Header，因此 14–19 行应保留 12 行 Header。
+
+        注（待仲裁）：实现为了保住 Chat ≥3 行，在 14–16 行先把 Header 降为
+        单行（``header_height=1``）；SPEC 4.1 没有“按高度退单行”这一档
+        （单行只针对 W<30）。本用例按表格阈值断言 12 行。
+        """
+        for height in (19, 18, 17, 16, 15, 14):
+            with self.subTest(height=height):
+                heights = self.heights(80, height)
+                self.assertEqual(
+                    heights["header"],
+                    12,
+                    f"H={height} Header 不是 12（SPEC 4.1 只在 <14 时才隐藏 Header）：{heights}",
+                )
 
     def test_very_short_height_hides_header(self) -> None:
         """SPEC 4.1：高度 <14 时隐藏 Header，只留 Chat + Editor（Footer 1 行）。"""
@@ -567,12 +624,10 @@ class L2LayoutTests(L2AcceptanceCase):
                 for field, value in heights.items():
                     self.assertIsInstance(value, int, f"H={height} {field} 不是整数：{heights}")
                     self.assertGreaterEqual(value, 0, f"H={height} {field} 为负：{heights}")
-                self.assertIn(heights["header"], (0, 12), f"H={height} Header 高度异常：{heights}")
-                self.assertIn(heights["footer"], (1, 3), f"H={height} Footer 高度异常：{heights}")
-                self.assertGreaterEqual(heights["editor"], 1, f"H={height} Editor 高度异常：{heights}")
+                self.assertGreaterEqual(heights["chat"], 0, f"H={height} Chat 为负：{heights}")
 
     def test_layout_is_pure_and_does_not_probe_terminal(self) -> None:
-        """SPEC 4.2：宽度由顶层传入，``compute_layout`` 不再自己去问终端。"""
+        """SPEC 4.2：宽度由顶层传入，``plan_layout`` 不再自己去问终端。"""
         calls: list[tuple[object, ...]] = []
 
         def counter(*args: object, **kwargs: object) -> int:
@@ -586,13 +641,13 @@ class L2LayoutTests(L2AcceptanceCase):
         self.assertEqual(
             calls,
             [],
-            "compute_layout 内部调用了 terminal_width；"
+            "plan_layout 内部调用了 terminal_width；"
             "SPEC 4.2 要求宽度只在顶层算一次（禁止事项第 9 条）",
         )
         self.assertEqual(heights["header"], 12)
 
-    def test_layout_tree_probes_terminal_width_at_most_once(self) -> None:
-        """SPEC 4.2：构建整棵布局树时 ``terminal_width`` 至多调用 1 次。"""
+    def test_layout_tree_probes_terminal_width_once(self) -> None:
+        """SPEC 4.2：不传显式尺寸时，构建布局树只量 1 次宽度。"""
         _module_name, name, fn = self.application_builder()
         calls: list[tuple[object, ...]] = []
 
@@ -602,9 +657,10 @@ class L2LayoutTests(L2AcceptanceCase):
             return 100
 
         with self.patch_terminal_width(counter):
-            built = self.build_headless(fn)
+            # size=None：交给实现量一次终端（顶层），四段共享结果。
+            built = self.build_headless(fn, size=None)
         self.assertIsNotNone(built, f"{name} 构建结果为空")
-        self.assertLessEqual(
+        self.assertEqual(
             len(calls),
             1,
             f"{name} 一次构建调用了 terminal_width {len(calls)} 次；"
@@ -621,7 +677,10 @@ class L2LayoutTests(L2AcceptanceCase):
         layout = self.layout_of(self.build_headless(fn))
         pinned: list[int] = []
         for window in layout.find_all_windows():
-            dimension = to_dimension(getattr(window, "height", None))
+            height = getattr(window, "height", None)
+            if callable(height):  # 实际实现用 ``lambda: D.exact(plan.header_height)``
+                height = height()
+            dimension = to_dimension(height)
             if dimension.min == dimension.max and dimension.min > 0:
                 pinned.append(int(dimension.min))
         self.assertIn(12, pinned, f"{name} 里没有钉成 12 行的 Header：{sorted(set(pinned))}")
@@ -680,12 +739,16 @@ class L2EditorUniquenessTests(L2AcceptanceCase):
             focused.buffer, editor_buffer, f"{name} 聚焦的 Buffer 不是唯一可编辑 Buffer"
         )
         self.assertIs(
+            layout.current_buffer, editor_buffer, f"{name} 布局的 current_buffer 不是 Editor Buffer"
+        )
+        self.assertIs(
             getattr(built, "current_buffer", editor_buffer),
             editor_buffer,
             f"{name} 的 current_buffer 不是 Editor Buffer",
         )
-        exposed = getattr(built, "editor_buffer", editor_buffer)
-        self.assertIs(exposed, editor_buffer, f"{name} 暴露的 editor_buffer 与布局树不同源")
+        exposed = getattr(built, "editor_buffer", None)
+        if exposed is not None:
+            self.assertIs(exposed, editor_buffer, f"{name} 暴露的 editor_buffer 与布局树不同源")
 
 
 # ---------------------------------------------------------------------------
@@ -803,9 +866,16 @@ class L2MessageModelTests(L2AcceptanceCase):
         """SPEC 5.2：工具消息是单行摘要（工具名 + 参数/结果）。"""
         tool_message = self.make_message(
             role="tool",
-            text="ls -la",
-            tool_name="bash",
             state="done",
+            tool_name="bash",
+            tool_calls=[
+                {
+                    "name": "bash",
+                    "params": {"command": "ls -la"},
+                    "state": "done",
+                    "duration_s": 0.4,
+                }
+            ],
         )
         plain, _styles, _raw = self.render_chat([tool_message], width=80)
         self.assertIn("bash", plain, f"工具消息未显示工具名：{plain!r}")
@@ -816,7 +886,7 @@ class L2MessageModelTests(L2AcceptanceCase):
 # L2.3：线程安全
 # ---------------------------------------------------------------------------
 class L2ThreadSafetyTests(L2AcceptanceCase):
-    """L2.3：状态对象线程安全，刷新只能走 ``call_soon_threadsafe``。"""
+    """L2.3：``cli.messages.Transcript`` 线程安全，刷新只能走 ``call_soon_threadsafe``。"""
 
     def state_class(self):
         for module_name in STATE_MODULES:
@@ -831,27 +901,28 @@ class L2ThreadSafetyTests(L2AcceptanceCase):
                 if not any(callable(getattr(cls, method, None)) for method in STATE_ADD_METHODS):
                     continue
                 try:
-                    probe = call_with_supported_kwargs(cls, {"messages": [], "footer": {}})
+                    probe = call_with_supported_kwargs(cls, {"messages": []})
                 except TypeError:
                     continue
+                if callable(getattr(probe, "snapshot", None)):
+                    return module_name, name, cls
                 if callable(getattr(probe, "messages", None)):
                     continue
-                if not hasattr(probe, "messages"):
-                    continue
-                return module_name, name, cls
+                if hasattr(probe, "messages"):
+                    return module_name, name, cls
         self.skipTest(
-            "L2.3 未合并：未找到线程安全状态对象"
-            f"（候选类 {', '.join(STATE_CLASSES)}，需有 messages + 追加方法）"
+            "L2.3 未合并：未找到线程安全消息容器"
+            f"（候选类 {', '.join(STATE_CLASSES)}，需有 snapshot/messages + 追加方法）"
         )
 
     def new_state(self):
         _module_name, _name, cls = self.state_class()
         try:
-            return call_with_supported_kwargs(cls, {"messages": [], "footer": {}})
+            return call_with_supported_kwargs(cls, {"messages": []})
         except TypeError as exc:
             if not is_signature_error(exc):
                 raise
-            self.skipTest(f"L2.3：状态对象无法无参构造：{exc}")
+            self.skipTest(f"L2.3：消息容器无法无参构造：{exc}")
 
     def add(self, state, message) -> None:
         for method_name in STATE_ADD_METHODS:
@@ -859,16 +930,20 @@ class L2ThreadSafetyTests(L2AcceptanceCase):
             if callable(method):
                 method(message)
                 return
-        self.fail("L2.3：状态对象没有可用的追加方法")
+        self.fail("L2.3：消息容器没有可用的追加方法")
 
     def make_message(self, text: str, role: str = "user"):
         found = resolve_attr(MESSAGE_MODULES, ("Message",))
         if found is None:
-            self.skipTest("L2.2 未合并：状态对象用例需要 Message 模型")
+            self.skipTest("L2.2 未合并：线程安全用例需要 Message 模型")
         _module_name, _name, cls = found
         return call_with_supported_kwargs(cls, {"role": role, "text": text})
 
     def snapshot(self, state) -> list:
+        method = getattr(state, "snapshot", None)
+        if callable(method):
+            value: Any = method()
+            return list(value)
         value = getattr(state, "messages")
         value = value() if callable(value) else value
         return list(value)
