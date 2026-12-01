@@ -2,9 +2,9 @@
 
 依据 `MASTER-PLAN-2026-12-01.md` 第 7 节（7.2 目标线框、7.3 元素对照、7.4 布局规则、7.5 配色令牌、7.8 降级规则、7.9 验收清单）。仓库没有 `SPEC-CLI-v4.md`，本阶段规格以该计划为准。
 
-本文只覆盖**第一批**：标题行、Hero、分区、三列底部状态栏、性能条、主题令牌、三种宽度降级。实测来自集成分支 `3cb39ca`（`cli/theme.py` 116 行、`cli/render.py` 新增约 1000 行、`cli/app.py` 接线），工作区 main 线尚未包含这些改动。
+本文只覆盖**第一批**：标题行、Hero、分区、三列底部状态栏、性能条、主题令牌、三种宽度降级。实测来自集成分支 `3cb39ca`（`cli/theme.py` 116 行、`cli/render.py` 新增约 1000 行、`cli/app.py` 接线）；这些改动现已随主线 `main` 合入，下列内容是当时的实测记录。
 
-**关于测试名的说明**：本阶段**没有新增自动化用例**（全部 `tanghuo1/*` 分支的 `tests/` 里都没有引用 `render_footer_bar` / `render_title_row` / `cli/theme.py`）。下面每条给可直接复现的渲染命令与实测输出。建议补的用例见文末。
+**自动化覆盖**：本阶段的回归用例已经补齐——`tests/test_ui_v4.py`（22 项）覆盖 120/90/60 三档下标题行、Hero、三列状态栏的字段与顺序、窄屏裁字段（仅留品牌 / 纯文本 / 去掉进度块与费用）、`NO_COLOR=1` 零 ANSI（并有「开启颜色后确实有 ANSI」的反向断言）、非 TTY 不画边框、`Style` 全部经 `cli.theme` 令牌（每方法一个令牌映射）、`cli/render.py` 只有 `_ANSI_RE` 一处转义字面量、主题令牌表完整性。全量 `python -m unittest discover -s tests` 为 **338 项通过、0 失败 0 跳过**；下列实测表作为用例之外的渲染快照证据保留。
 
 ## 一、元素与实测输出
 
@@ -48,8 +48,13 @@ python -c "from cli import render; s=render.render_title_row('0.1.0', True, '确
 python -c "from pathlib import Path; from cli import render; print(render.render_footer_bar('m/x', Path('D:/p'), 2, branch='main', state='待命', used_tokens=1186, limit_tokens=200000, input_tokens=900, output_tokens=286, cost_usd=0.0012, width=100)); print(render.render_perf_strip({'tps': 41.2, 'ttft_ms': 823, 'duration_s': 3.4, 'input': 1186, 'output': 268}))"
 ```
 
-## 四、建议补的回归用例（未做）
+## 四、回归用例与未覆盖项
 
-1. `test_iv_ui.py`：三种宽度（160/100/60）下标题行、Hero、footer 的字符快照；`<70` 时模型行/环境行必须缺席。
-2. 颜色与降级：`NO_COLOR=1` 与 `PERSONAL_AGENT_UI=plain` 下输出不含 ESC；`render_perf_strip({})` 返回空串。
-3. 主题约束：断言 `cli/render.py` 内不出现 `\x1b[` 字面量与十六进制色值（强制走 `cli/theme.py`）。
+`tests/test_ui_v4.py`（22 项，随主线合入）分成四组：
+
+1. `TitleRowTests`：120/90 列字段顺序（品牌 → 版本 → `● online` → 模式）、60 列只留品牌、离线/未知状态、非 TTY 无线框。
+2. `HeroTests`：`>=100` 双列（Logo 行与右侧卡片拐角同现）、`70–99` 上下堆叠与命令单行、`<70` 纯文本无线框、非 TTY 无线框、提示行可读。
+3. `FooterBarTests`：120 列三列顺序与四行结构、90 列保留进度块、`<70` 退化（无进度块/百分比、砍费用、隐藏模型行与环境行）、无用量不显示 token 列、待办为 0 不显示。
+4. `NoColorAndThemeTests`：`NO_COLOR=1` 三处渲染均无 ANSI（反向着色断言）、`Style` 每个语义方法映射到 `cli.theme` 对应令牌、`cli/render.py` 仅 `_ANSI_RE` 一处转义字面量、令牌表完整（未知令牌 `KeyError`、`token_table()` 覆盖全部令牌）。
+
+仍留手工验证（用例不覆盖）：字符级整行快照与真实截图、真 TTY 下的交互行为（用例只 patch `_is_tty`）、`render_perf_strip` 的字段省略规则（只在 REPL 手工核对）、以及 `_meta_sections()` / `_skill_warnings()` 接真实技能/MCP 数据后的分区与警告树展示（数据源未接，属下一批）。

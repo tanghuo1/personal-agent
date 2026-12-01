@@ -2,9 +2,9 @@
 
 依据 `MASTER-PLAN-2026-12-01.md` 第 4.1 节（Pi 包四类结构：skill / prompt / theme / 扩展）、第 4.3 节（MCP 作为跨厂商扩展层）、第 5 节 P0 #8（MCP 客户端最小闭环）、P1 #9（Skills 加载）、P1 #10（提示词模板目录）。仓库没有 `SPEC-CLI-v4.md`，本阶段的规格以该计划为准。
 
-本文的实测来自集成分支（MCP、Skills、UI 三条并行实现合入后的 `3cb39ca`）：`git show 3cb39ca:<文件>` 可对照，工作区 `tanghuo1/pi-docs` 的 main 线尚未包含这些模块。
+本文的实测来自集成分支（MCP、Skills 两条并行实现合入后的 `3cb39ca`），`git show 3cb39ca:<文件>` 仍可对照；这两个模块现已随主线 `main` 合入，下列表格是当时的实测记录。
 
-**关于测试名的说明**：本阶段**没有新增自动化用例**——`tests/` 下没有任何文件引用 `mcp_bridge` / `scan_skills` / `render_footer_bar`（对全部 `tanghuo1/*` 分支做过 `git grep` 核对）。因此下面每条都给**可直接复现的命令与实测输出**，不写不存在的用例名。需要补的两类用例记在文末。
+**自动化覆盖**：本阶段的回归用例已经补齐并进入主线——`tests/test_mcp_bridge.py`（22 项）覆盖 `mcp.json` 解析、离线降级、运行时注册与幂等初始化；`tests/test_skills_prompts.py`（33 项）覆盖 frontmatter、项目/用户优先级与冲突警告、`/skills` `/prompts` 输出、`/skill:<名称>` 一次性注入与 `$ARGUMENTS` 替换。全量 `python -m unittest discover -s tests` 为 **338 项通过、0 失败 0 跳过**；下列实测表作为用例之外的手工联调证据保留。
 
 ## 一、MCP 客户端（`agent/mcp_bridge.py`，717 行）
 
@@ -31,7 +31,7 @@
 | 同名冲突：项目优先 + 警告 | 通过 | 项目与用户目录各放一份 `example`：仍解析为 `[项目]`，`warnings` 里一条「技能 example 在项目目录与用户目录均存在；按项目优先使用 …\skills\example\SKILL.md，已忽略 …\AppData\Roaming\personal-agent\skills\example\SKILL.md」，CLI 控制台同步打印该 WARNING。 |
 | frontmatter 解析 | 通过 | 只认 `---` 块里的 `key: value`（`name`、`description`），不引入 pyyaml；解析失败跳过该条目并记 WARNING。 |
 | `/skills` 输出 | 通过 | `可用技能（1 个）：` + `example  [项目]  示例技能：…` + 提示「用 /skill:<名称> 载入该技能完整指令（一次性，本轮生效）。」 |
-| `/skill:<name>` 注入（一次性） | 通过 | 注入前系统提示 582 字符且不含技能正文；`/skill:example` 后 `_build_system_prompt` 变为 1061 字符，含 `[已加载技能 example]` 与正文「不要替用户编造事实」；下一次 `begin_input_line()` 后回到 582 字符（一次性生效，`/clear` 也会清空）。 |
+| `/skill:<name>` 注入（一次性） | 通过 | 注入前系统提示 582 字符且不含技能正文；`/skill:example` 后 `_build_system_prompt` 变为 1061 字符，含 `[已加载技能 example]` 与正文「不要替用户编造事实」；下一次 `begin_input_line()` 后回到 582 字符（一次性生效）。 |
 | 模型可见的技能清单 | 通过 | 系统提示里有 `[可用技能]` 段（最多 8 条、描述截断 120 字），并提示“需要完整指令时让用户输入 `/skill:<名称>`”。 |
 | 注入不改内核源码 | 通过 | `install_system_prompt_hook()` 在运行期包装 `graph._build_system_prompt`（带 `__wrapped__` 可撤销），`agent/skills.py` 导入即安装；`agent/graph.py` 未改动。 |
 | 目录缺省 | 通过 | 两个目录都不存在时不报错、无技能段，启动照常。 |
@@ -55,7 +55,11 @@ python -c "from agent import skills; print(skills.scan_skills()); print(skills.s
 python main.py   # 交互里依次输入 /skills、/skill:example、/prompts、/writing <文本>
 ```
 
-## 需要的回归用例（未做）
+## 已补齐的回归用例
 
-1. `test_ii_mcp.py`：假 server（进程内 stdio 桩 + 本地 HTTP 桩）验证 `mcp__<server>__<tool>` 注册、参数校验、单 server 失败隔离、`MCP_ENABLED` 三态；真实 filesystem server 仅在带 `npx` 的机器上跑。
-2. `test_ii_skills.py`：项目/用户同名冲突的 warning 文本、`/skill:<name>` 一次性注入与清空、模板 `$ARGUMENTS` 替换与追加、frontmatter 损坏时的跳过。
+| 文件 | 项数 | 覆盖内容 |
+| --- | --- | --- |
+| `tests/test_mcp_bridge.py` | 22 | `mcp.json` 缺文件 / 坏 JSON / 缺 `name` / 既无 command 又无 url；`MCP_ENABLED` 三态；连接不存在的命令 → `offline` 且其它 server 照常注册工具（`FakeSession` 替换 `request`，不启动子进程）；`register_tool`/`unregister_tool` 的 schema 与 handler 同步、同名不覆盖；`init_mcp` / `ensure_mcp_registered` 幂等；`mcp__<server>__<tool>` 命名；结果规整（文本块、`isError`、二进制截断）。 |
+| `tests/test_skills_prompts.py` | 33 | frontmatter 正常 / 无 / 缺结束符 / 坏行 / CRLF+BOM；坏条目（坏 frontmatter、空正文、非法名）跳过并记 warning；项目优先于用户目录且 warning 含两份路径；`/skills`、`/prompts` 输出名称/来源/描述；`/skill:<名称>` 注入一次、下一行输入清空（未使用时不清）；`/<模板名> 参数` 的 `$ARGUMENTS` 替换与追加、内置命令优先；系统提示 `[可用技能]` 注入与钩子幂等。 |
+
+仍然只能手工验证的部分（测试不联网、不起 MCP 子进程）：真实 `npx -y @modelcontextprotocol/server-filesystem` 的 16 个工具接入、本地 FastMCP（streamable-http）联调、以及模板命令触发真实模型回复的端到端效果——这些结果见上文实测表。
