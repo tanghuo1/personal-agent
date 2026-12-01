@@ -1,6 +1,7 @@
 """文件写/编辑与目录浏览工具（阶段 I-B）。
 
-与 :mod:`tools.file_reader` 共用同一安全根：``agent.config.PROJECT_ROOT``。
+与 :mod:`tools.file_reader` 共用同一安全根：``agent.config.workspace_root()``
+（开发态是源码仓库根，打包态是启动目录或 ``AGENT_WORKSPACE``）。
 所有路径都必须落在该根目录内，越界（含 ``..`` 穿越）一律拒绝。
 
 三个工具统一返回 ``{"ok": bool, "data": dict, "message": str}``：
@@ -26,10 +27,14 @@ MAX_TREE_ENTRIES = 500
 EXCLUDED_DIRS = frozenset({".git", ".venv", "__pycache__"})
 
 
-def _project_root() -> Path:
-    """返回固定项目根：优先 config.PROJECT_ROOT，不可用时回退当前工作目录。"""
+def _workspace_root() -> Path:
+    """返回写入工具的安全根：``config.workspace_root()``，不可用时回退当前目录。
+
+    开发态是源码仓库根，打包态默认是进程当前工作目录（可用 ``AGENT_WORKSPACE``
+    覆盖），因此 exe 从哪个目录启动就能在那里写文件。
+    """
     try:
-        root = _config.PROJECT_ROOT
+        root = _config.workspace_root()
         if isinstance(root, Path) and root.is_absolute():
             return root.resolve()
     except (AttributeError, OSError, RuntimeError):
@@ -51,7 +56,7 @@ def _resolve_in_root(raw_path: str) -> tuple[Path | None, str | None]:
     if ".." in Path(raw_path).parts:
         return None, "检测到路径穿越（..），拒绝操作"
 
-    root = _project_root()
+    root = _workspace_root()
     candidate = Path(raw_path)
     if candidate.is_absolute():
         target = candidate.resolve()
@@ -75,7 +80,7 @@ def _inside_root(path: Path) -> bool:
     参数：path 为待判断的路径。
     返回：在根内返回 True，否则返回 False。
     """
-    root = _project_root()
+    root = _workspace_root()
     try:
         return path.resolve().is_relative_to(root)
     except (OSError, RuntimeError, ValueError):
@@ -83,8 +88,8 @@ def _inside_root(path: Path) -> bool:
 
 
 def _relative(path: Path) -> str:
-    """返回相对项目根的 posix 风格路径（解析失败时退回绝对路径字符串）。"""
-    root = _project_root()
+    """返回相对安全根的 posix 风格路径（解析失败时退回绝对路径字符串）。"""
+    root = _workspace_root()
     try:
         return path.relative_to(root).as_posix()
     except ValueError:

@@ -9,10 +9,14 @@ from . import fail, ok, validate_params
 MAX_CHARS = 8000
 
 
-def _project_root() -> Path:
-    """返回固定项目根：优先 config.PROJECT_ROOT，不可用时回退当前工作目录。"""
+def _workspace_root() -> Path:
+    """返回读取工具的安全根：``config.workspace_root()``，不可用时回退当前目录。
+
+    开发态是源码仓库根，打包态默认是进程当前工作目录（可用 ``AGENT_WORKSPACE``
+    覆盖），因此 exe 从哪个目录启动就能读那里的文件。
+    """
     try:
-        root = _config.PROJECT_ROOT
+        root = _config.workspace_root()
         if isinstance(root, Path) and root.is_absolute():
             return root.resolve()
     except (AttributeError, OSError, RuntimeError):
@@ -23,7 +27,8 @@ def _project_root() -> Path:
 def read_text_file(params: dict) -> dict:
     """读取项目工作目录内的文本文件。
 
-    参数：params = {"path": str}，相对路径以 config.PROJECT_ROOT 为根（cwd 仅兜底）。
+    参数：params = {"path": str}，相对路径以 ``config.workspace_root()`` 为根
+          （开发态是仓库根，打包态是启动目录）。
     返回：成功时 data = {"path": str, "content": str, "truncated": bool,
                           "total_chars": int, "max_chars": int}；
           越界、路径穿越、文件不存在时返回 ok: false。
@@ -41,7 +46,7 @@ def read_text_file(params: dict) -> dict:
     if ".." in Path(raw_path).parts:
         return fail("检测到路径穿越（..），拒绝读取")
 
-    root = _project_root()
+    root = _workspace_root()
     try:
         target = (root / raw_path).resolve()
     except (OSError, RuntimeError) as exc:

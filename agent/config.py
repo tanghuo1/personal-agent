@@ -223,11 +223,42 @@ def ensure_app_files() -> bool:
 
 # 项目根目录：开发态为源码仓库根；打包态为 exe 所在目录（onedir 安装目录）。
 # 只读资源（skills/、prompts/）从这里读取，随 dist 一起分发；
-# 内存数据、日志与 .env 始终落在 app_data_dir()（见 default_data_dir /
-# env_file_path），因此安装目录只读也能正常工作。
 PROJECT_ROOT = (
     Path(__file__).resolve().parent.parent if not is_frozen() else install_root()
 )
+
+# 沙箱根环境变量：打包态下文件/shell 工具可访问的范围。
+# 为空时用进程当前工作目录（用户从哪个目录启动 exe 就在哪操作）。
+WORKSPACE_ENV = "AGENT_WORKSPACE"
+
+
+def workspace_root() -> Path:
+    """返回文件/shell 工具的沙箱根（可读写范围）。
+
+    判定顺序：
+    - 开发态：固定为 ``PROJECT_ROOT``（源码仓库根），不随 cwd 漂移；
+    - 打包态：环境变量 ``AGENT_WORKSPACE`` > 当前工作目录 > ``install_root()``。
+      即默认「用户从哪个目录启动 exe 就在哪操作」，安装目录只读也不影响使用。
+
+    参数：无。
+    返回：绝对路径形式的沙箱根；任何异常都退回一个可用目录，不抛错。
+    """
+    if not is_frozen():
+        return PROJECT_ROOT
+    configured = os.environ.get(WORKSPACE_ENV, "").strip()
+    if configured:
+        try:
+            return Path(configured).expanduser().resolve()
+        except (OSError, RuntimeError):
+            try:
+                return Path(configured).expanduser().absolute()
+            except (OSError, RuntimeError):  # pragma: no cover - 极度异常路径
+                logger.warning("环境变量 %s 无法解析，改用当前目录", WORKSPACE_ENV)
+    try:
+        return Path.cwd().resolve()
+    except (OSError, RuntimeError):
+        # cwd 被删除/无权限时退回安装目录，保证工具仍有一个绝对根。
+        return install_root()
 
 # 缺少可用网关配置时入口打印的配置说明，集中在此避免多处硬编码。
 # P3-11：改为 Magpie 网关口径——本机 Magpie 网关免 Key，OPENAI_API_KEY 不再是必填项。
