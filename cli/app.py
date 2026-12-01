@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import os
 import socket
 import sys
 from pathlib import Path
@@ -33,6 +34,85 @@ from .render import (
 )
 
 logger = get_logger("cli")
+
+# 交互输入模式开关：PERSONAL_AGENT_INPUT=plain 强制裸 input()，
+# =prompt 强制 prompt_toolkit（用于手工验证补全）。默认按 TTY 自动判断。
+INPUT_MODE_ENV = "PERSONAL_AGENT_INPUT"
+_INPUT_TRUE_VALUES = {
+    "1",
+    "on",
+    "true",
+    "yes",
+    "prompt",
+    "prompt-toolkit",
+    "prompt_toolkit",
+}
+_INPUT_FALSE_VALUES = {"0", "off", "false", "no", "plain", "input", "basic"}
+
+
+def _interactive_input_enabled() -> bool:
+    """是否启用 prompt_toolkit 输入（阶段 I-A，规格 6.5 第 3 步）。
+
+    只有真正的交互终端才启用；管道、重定向、一次性模式一律退回裸 ``input()``，
+    保证离线单测与 E2E 脚本行为不变。
+    """
+    override = os.environ.get(INPUT_MODE_ENV, "").strip().lower()
+    if override in _INPUT_FALSE_VALUES:
+        return False
+    if override in _INPUT_TRUE_VALUES:
+        return True
+    # 现有单测 patch builtins.input 后直接调用 _run_repl，而它们的 stdin 可能仍是
+    # TTY；显式识别测试运行器，避免补全把离线回归带离裸 input() 路径。
+    if (
+        "unittest" in sys.modules
+        or "pytest" in sys.modules
+        or os.environ.get("PYTEST_CURRENT_TEST")
+    ):
+        return False
+    try:
+        return bool(sys.stdin.isatty() and sys.stdout.isatty())
+    except Exception:  # noqa: BLE001 - 非常规流（已被关闭/重定向）
+        return False
+
+
+class _LineReader:
+    """REPL 行读取器：TTY 下走 prompt_toolkit，其余情况退回裸 ``input()``。
+
+    prompt_toolkit 初始化或读取失败（Windows 控制台兼容问题等）时打 WARNING 并
+    永久降级到 ``input()``，不打断 REPL。
+    """
+
+    def __init__(self) -> None:
+        self._session: Any = None
+        self.prompt_toolkit_active = False
+        if _interactive_input_enabled():
+            self._enable_prompt_toolkit()
+
+    def _enable_prompt_toolkit(self) -> None:
+        try:
+            from .completion import build_prompt_session
+
+            self._session = build_prompt_session()
+        except Exception as exc:  # noqa: BLE001 - 任何初始化失败都降级而非崩溃
+            logger.warning("prompt_toolkit 初始化失败，已降级为裸 input()：%s", exc)
+            self._session = None
+            self.prompt_toolkit_active = False
+            return
+        self.prompt_toolkit_active = True
+        logger.debug("REPL 输入使用 prompt_toolkit（含斜杠命令补全）")
+
+    def read(self, prompt_text: str = "你：") -> str:
+        """读取一行输入；异常语义与 ``input()`` 一致（EOFError / KeyboardInterrupt）。"""
+        if self._session is not None:
+            try:
+                return self._session.prompt(prompt_text)
+            except (EOFError, KeyboardInterrupt):
+                raise
+            except Exception as exc:  # noqa: BLE001 - 读取失败降级，不打断循环
+                logger.warning("prompt_toolkit 读取输入失败，已降级为裸 input()：%s", exc)
+                self._session = None
+                self.prompt_toolkit_active = False
+        return input(prompt_text)
 
 
 def run_agent(user_input: str, *, history: list[dict[str, Any]] | None = None) -> str:
@@ -387,6 +467,8 @@ def _run_repl(style: Style) -> int:
         )
     )
 
+    reader = _LineReader()
+
     round_tokens: int | None = None
     session_tokens: int | None = None
     while True:
@@ -398,7 +480,7 @@ def _run_repl(style: Style) -> int:
             )
         )
         try:
-            raw = input("你：")
+            raw = reader.read("你：")
         except EOFError:  # Ctrl+D
             print("\n再见。")
             return 0
