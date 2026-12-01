@@ -29,6 +29,7 @@ import importlib
 import importlib.util
 import json
 import pkgutil
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -38,6 +39,13 @@ from typing import Any
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PYPROJECT = PROJECT_ROOT / "pyproject.toml"
 ENTRY_SCRIPT = PROJECT_ROOT / "main.py"
+
+# 随包分发的只读资源目录（仓库 → 安装目录）。
+# 打包态 ``agent.config.PROJECT_ROOT`` 等于 exe 所在目录，``skills/`` 与
+# ``prompts/`` 从安装目录读取，因此必须复制到 ``dist/personal-agent/`` 下，
+# 否则 /skills、/prompts、/skill:<名> 在 exe 里都是空的。
+# 只读资源：写操作（记忆、日志、.env）仍落在 ``%APPDATA%\\personal-agent``。
+BUNDLED_DATA_DIRS = ("skills", "prompts")
 
 # 需要显式收集的包及其原因（PyInstaller 自带 hook 覆盖不到的那些）。
 #  - openai / httpx / python-dotenv：PyInstaller 6.x 没有对应 hook，
@@ -441,6 +449,34 @@ def build_command(
     return args
 
 
+def copy_data_dirs(target: Path, source_root: Path | None = None) -> list[tuple[str, int, int]]:
+    """把仓库里的只读资源目录复制到安装目录（每次构建覆盖）。
+
+    参数：target 为安装目录（``dist/personal-agent``）；
+          source_root 为仓库根，省略时用 ``PROJECT_ROOT``。
+    返回：``[(目录名, 文件数, 字节数)]``；仓库里不存在的目录直接跳过。
+    异常：复制失败时抛 :class:`OSError`（资源缺失会让 /skills 静默为空，不能静默放过）。
+    """
+    source_base = PROJECT_ROOT if source_root is None else Path(source_root)
+    copied: list[tuple[str, int, int]] = []
+    for name in BUNDLED_DATA_DIRS:
+        source = source_base / name
+        if not source.is_dir():
+            print(f"[资源跳过] 仓库没有 {name}/ 目录")
+            continue
+        destination = target / name
+        try:
+            if destination.exists():
+                # 先删后拷：源仓库里已移除的技能/模板不残留在 dist。
+                shutil.rmtree(destination)
+            shutil.copytree(source, destination)
+        except OSError as exc:
+            raise OSError(f"复制资源目录失败：{source} → {destination}（{exc}）") from exc
+        files = [item for item in destination.rglob("*") if item.is_file()]
+        copied.append((name, len(files), sum(item.stat().st_size for item in files)))
+    return copied
+
+
 def directory_size(path: Path) -> int:
     """统计目录占用字节数。
 
@@ -490,6 +526,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"hidden-imports 数量：{len(hidden)}")
     print(f"exe 名称：{meta['exe_name']}｜入口：{ENTRY_SCRIPT.name}")
     print("形态：onedir（目录分发）｜控制台窗口：保留")
+    print(f"随包资源目录：{'、'.join(BUNDLED_DATA_DIRS)}（复制到 {args.distpath}/{meta['exe_name']}/）")
     if args.dry_run:
         print("== dry-run：不构建 ==")
         print(" ".join(command[:40]) + " ...")
@@ -511,12 +548,20 @@ def main(argv: list[str] | None = None) -> int:
     if not exe_path.is_file():
         print(f"构建结束但未找到产物：{exe_path}", file=sys.stderr)
         return 1
+    # 只读资源（skills/、prompts/）复制进安装目录：打包态项目根 = exe 所在目录。
+    try:
+        copied = copy_data_dirs(distpath / meta["exe_name"])
+    except OSError as exc:
+        print(f"复制随包资源失败：{exc}", file=sys.stderr)
+        return 1
     exe_size = directory_size(exe_path)
     total_size = directory_size(distpath / meta["exe_name"])
     print("== 构建结果 ==")
     print(f"exe：{exe_path}")
     print(f"exe 体积：{exe_size / 1024 / 1024:.1f} MB")
     print(f"分发目录体积：{total_size / 1024 / 1024:.1f} MB")
+    for name, count, size in copied:
+        print(f"随包资源：{name}/（{count} 个文件，{size / 1024:.0f} KB）")
     print(f"版本：{meta['version']}（来自 pyproject.toml）")
     return 0
 

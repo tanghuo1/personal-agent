@@ -232,17 +232,42 @@ def _valid_name(name: str) -> bool:
     return bool(_NAME_PATTERN.match(name))
 
 
+def _physical_root(root: Path) -> Path:
+    """把扫描根归一成可用于去重比较的物理路径。
+
+    ``resolve()`` 能抹平 ``..``、大小写差异与符号链接；路径不存在时（Windows 上
+    解析卷标失败等）退回 ``absolute()``，再不济直接用原值：解析失败不得打断扫描。
+
+    参数：root 为扫描根目录。
+    返回：归一后的绝对路径（仅用于比较，不用于读文件）。
+    """
+    try:
+        return root.resolve()
+    except (OSError, RuntimeError):
+        try:
+            return root.absolute()
+        except (OSError, RuntimeError):  # pragma: no cover - 极度异常路径
+            return root
+
+
 def scan_skills(roots: Sequence[tuple[str, Path]] | None = None) -> SkillScan:
     """扫描技能目录，项目优先、用户目录兜底。
 
     参数：roots 为可选的 ``[(来源标记, 目录), ...]``（按优先级排列），
     省略时用 :func:`default_skill_roots`。
     返回：:class:`SkillScan`。任何单个技能的解析/读取失败只记 warning 并跳过。
+    去重：两个扫描根解析到同一物理目录时只扫一次（打包态项目根与用户根可能重合），
+    否则同名文件会被误判为「项目/用户两份」并产生重复告警。
     """
     result = SkillScan()
     seen: dict[str, Skill] = {}
+    scanned_roots: set[Path] = set()
     for source, root in list(roots) if roots is not None else default_skill_roots():
         directory = Path(root)
+        physical = _physical_root(directory)
+        if physical in scanned_roots:
+            logger.debug("技能目录与更高优先级目录是同一路径，跳过：%s（%s）", directory, source)
+            continue
         try:
             if not directory.is_dir():
                 logger.debug("技能目录不存在，跳过：%s", directory)
@@ -253,6 +278,7 @@ def scan_skills(roots: Sequence[tuple[str, Path]] | None = None) -> SkillScan:
             logger.warning(message)
             result.warnings.append(message)
             continue
+        scanned_roots.add(physical)
 
         for entry in entries:
             try:
@@ -372,11 +398,19 @@ class PromptScan:
 
 
 def scan_prompts(roots: Sequence[tuple[str, Path]] | None = None) -> PromptScan:
-    """扫描 ``prompts/*.md``，项目目录优先，用户目录兜底。"""
+    """扫描 ``prompts/*.md``，项目目录优先，用户目录兜底。
+
+    去重规则同 :func:`scan_skills`：两个根指向同一物理目录时只扫一次。
+    """
     result = PromptScan()
     seen: dict[str, PromptTemplate] = {}
+    scanned_roots: set[Path] = set()
     for source, root in list(roots) if roots is not None else default_prompt_roots():
         directory = Path(root)
+        physical = _physical_root(directory)
+        if physical in scanned_roots:
+            logger.debug("模板目录与更高优先级目录是同一路径，跳过：%s（%s）", directory, source)
+            continue
         try:
             if not directory.is_dir():
                 logger.debug("模板目录不存在，跳过：%s", directory)
@@ -387,6 +421,7 @@ def scan_prompts(roots: Sequence[tuple[str, Path]] | None = None) -> PromptScan:
             logger.warning(message)
             result.warnings.append(message)
             continue
+        scanned_roots.add(physical)
 
         for path in files:
             template = _load_prompt(path, source, result.warnings)
