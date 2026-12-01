@@ -716,6 +716,22 @@ class _FullScreenLayout:
         return max(1, self.plan.chat_height - _menu_rows())
 
 
+def _formatted_lines(lines: Any) -> Any:
+    """把“逐行 ANSI 文本”回调包成 ``FormattedTextControl`` 能吃的来源。
+
+    ``cli.fragments`` 保持纯字符串转换（不 import prompt_toolkit），这里把返回值
+    标注成 PT 的 ``OneStyleAndTextTuple`` 列表，避免递归别名在类型检查里对不上
+    （运行时就是普通 ``[(style, text), ...]``）。
+    """
+    from typing import cast
+
+    from prompt_toolkit.formatted_text import (  # pyright: ignore[reportMissingImports]
+        OneStyleAndTextTuple,
+    )
+
+    return lambda: cast(list[OneStyleAndTextTuple], ansi_lines_to_fragments(lines()))
+
+
 def _chat_scroll(window: Any, layout: _FullScreenLayout) -> int:
     """Chat 纵向滚动位置：始终贴底（追加消息后滚到底，SPEC 5.2）。
 
@@ -820,14 +836,14 @@ def _build_full_screen_application(
     )
 
     header_window = Window(
-        FormattedTextControl(lambda: ansi_lines_to_fragments(layout.header_lines())),
+        FormattedTextControl(_formatted_lines(layout.header_lines)),
         height=lambda: D.exact(layout.plan.header_height),
         wrap_lines=False,
         dont_extend_height=True,
         style="class:l2.header",
     )
     chat_window = Window(
-        FormattedTextControl(lambda: ansi_lines_to_fragments(layout.chat_lines())),
+        FormattedTextControl(_formatted_lines(layout.chat_lines)),
         height=lambda: D.exact(layout.chat_visible_rows()),
         wrap_lines=False,
         dont_extend_height=True,
@@ -835,7 +851,7 @@ def _build_full_screen_application(
         get_vertical_scroll=lambda window: _chat_scroll(window, layout),
     )
     footer_window = Window(
-        FormattedTextControl(lambda: ansi_lines_to_fragments(layout.footer_lines())),
+        FormattedTextControl(_formatted_lines(layout.footer_lines)),
         height=lambda: D.exact(layout.plan.footer_height),
         wrap_lines=False,
         dont_extend_height=True,

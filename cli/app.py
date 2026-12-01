@@ -37,7 +37,6 @@ from .render import (
     render_banner,
     render_footer_bar,
     render_hero,
-    render_perf_strip,
     render_sections,
     render_user_message,
     render_warning_tree,
@@ -69,7 +68,8 @@ _INPUT_FALSE_VALUES = {"0", "off", "false", "no", "plain", "input", "basic"}
 # 渲染层（cli/render.py）由同事并行改造，函数签名可能先变后合。本模块只按
 # “容器签名约定”调用：
 #   render_sections(sections)、render_warning_tree(warnings)、
-#   render_perf_strip(usage)、render_footer_bar(...) 新参数。
+#   render_footer_bar(...) 新参数。
+# L2.6 起独立性能条不再调用（render_perf_strip 仅保留给 L1 快照/单测）。
 # 为了在合并前后都能跑，下面统一用 :func:`_call_render` 按实际签名过滤参数，
 # 签名不匹配时逐级降级重试，而不是直接报错。
 _SIGNATURE_HINTS = (
@@ -1921,29 +1921,11 @@ def _run_repl(style: Style) -> int:
         session_total = _session_total(after)
         state = "✓ done"
         print(render_assistant_message(reply, style=style))
-        # 性能条（规格 9.1 / 9.2 / 9.4）：TTFT / TPS 来自 llm 指标快照，
-        # 缺失的字段留 None，由渲染层省略而不是显示 0。
-        metrics = _last_metrics()
-        duration = metrics.get("duration_s")
-        if (
-            not isinstance(duration, (int, float))
-            or isinstance(duration, bool)
-            or duration <= 0
-        ):
-            duration = elapsed_s
-        strip = _call_render(
-            render_perf_strip,
-            {
-                "duration_s": duration,
-                "input": input_tokens,
-                "output": output_tokens,
-                "tps": metrics.get("tps"),
-                "ttft_s": metrics.get("ttft_s"),
-            },
-            style=style,
-        )
-        if strip:
-            print(strip)
+        # L2.6：独立性能条已移除（TTFT/TPS/耗时不再单独打印一行）。
+        # 性能字段归入固定 Footer（L2.5：状态行有本轮耗时与 token，上下文占用
+        # 带进度块与百分比）；TTFT/TPS 仅保留在消息模型的 usage 里（不落屏），
+        # 需要时由后续 UI 步骤决定是否展示。旧 render_perf_strip() 保留给
+        # L1 快照/单价，交互路径无引用、不再调用。
 
 
 # ---------------------------------------------------------------------------
