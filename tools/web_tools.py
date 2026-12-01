@@ -29,7 +29,7 @@ from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urlsplit
 
-import httpx
+import httpx  # pyright: ignore[reportMissingImports]
 
 from . import fail, ok, validate_params
 

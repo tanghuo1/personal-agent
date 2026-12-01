@@ -175,7 +175,7 @@ class BackgroundTurnTests(unittest.TestCase):
         """后台线程跑完一轮：消息与 Footer 状态可见，且刷新全部排回主线程。"""
         release = threading.Event()
 
-        def slow_reply(text: str) -> str:
+        def slow_reply(text: str, **kwargs: Any) -> str:
             release.wait(5)
             return f"回复：{text}"
 
@@ -248,7 +248,7 @@ class ConcurrentTurnsTests(unittest.TestCase):
         """3 轮并发：每轮 user→assistant 成对，顺序稳定，无异常。"""
         errors: list[BaseException] = []
 
-        def reply(text: str) -> str:
+        def reply(text: str, **kwargs: Any) -> str:
             time.sleep(0.01)
             return f"答：{text}"
 

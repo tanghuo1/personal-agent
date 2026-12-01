@@ -144,6 +144,15 @@ class Transcript:
         with self._lock:
             self._messages.clear()
 
+    def remove(self, message_id: str) -> bool:
+        """按 id 删除一条（流式占位消息的失败回滚用）；返回是否删到。"""
+        with self._lock:
+            for index, message in enumerate(self._messages):
+                if message.id == message_id:
+                    del self._messages[index]
+                    return True
+        return False
+
     def snapshot(self) -> list[Message]:
         """只读快照（浅拷贝列表；消息对象不可变更新）。"""
         with self._lock:

@@ -37,7 +37,6 @@ from .render import (
     render_banner,
     render_footer_bar,
     render_hero,
-    render_perf_strip,
     render_sections,
     render_user_message,
     render_warning_tree,
@@ -69,7 +68,8 @@ _INPUT_FALSE_VALUES = {"0", "off", "false", "no", "plain", "input", "basic"}
 # 渲染层（cli/render.py）由同事并行改造，函数签名可能先变后合。本模块只按
 # “容器签名约定”调用：
 #   render_sections(sections)、render_warning_tree(warnings)、
-#   render_perf_strip(usage)、render_footer_bar(...) 新参数。
+#   render_footer_bar(...) 新参数。
+# L2.6 起独立性能条不再调用（render_perf_strip 仅保留给 L1 快照/单测）。
 # 为了在合并前后都能跑，下面统一用 :func:`_call_render` 按实际签名过滤参数，
 # 签名不匹配时逐级降级重试，而不是直接报错。
 _SIGNATURE_HINTS = (
@@ -201,17 +201,26 @@ class _LineReader:
         return input(prompt_text)
 
 
-def run_agent(user_input: str, *, history: list[dict[str, Any]] | None = None) -> str:
+def run_agent(
+    user_input: str,
+    *,
+    history: list[dict[str, Any]] | None = None,
+    callbacks: Any = None,
+) -> str:
     """调用内核处理一轮输入，返回回复文本。
 
     参数：
         user_input 为本轮用户输入；
-        history 为可选的会话上下文覆盖（``/clear`` 后由 CLI 传入会话内消息）。
+        history 为可选的会话上下文覆盖（``/clear`` 后由 CLI 传入会话内消息）；
+        callbacks 为可选的流式回调注册表（``llm.StreamCallbacks``）；
+            传了就由内核自动走流式，不传则保持非流式（旧行为逐字不变）。
     """
     # 延迟导入内核：避免缺少 langgraph 等依赖时导入阶段就失败。
     from agent.graph import run_agent as kernel_run_agent
 
-    return kernel_run_agent(user_input, history=history)
+    if callbacks is None:
+        return kernel_run_agent(user_input, history=history)
+    return kernel_run_agent(user_input, history=history, callbacks=callbacks)
 
 
 # 退出命令（忽略大小写；中文命令不受大小写影响）。
@@ -673,17 +682,24 @@ def _footer_kwargs(
     branch: str,
     with_context: bool,
     width: int | None = None,
+    env: dict[str, Any] | None = None,
+    cwd: Path | str | None = None,
 ) -> dict[str, Any]:
     """footer 入参（状态行必填，环境行可选）。
 
     ``with_context=False`` 时不传 cwd / 模型行 / 环境行，只保留状态行，
     用于“环境未变化时不再重复整块 footer”（规格 7.1）。
+
+    ``env`` 为 L2.5 的真实环境数据快照（版本/provider/skills/prompts/MCP 在线数/
+    网关/权限/打包态）；缺字段就不传，渲染层会自行省略（不填假数据）。
     """
     limit = _context_limit()
     todo_count = max(0, int(pending))
+    extras = dict(env or {})
+    show_cwd = _workspace_root() if cwd is None else cwd
     return {
         "model": _current_model(),
-        "cwd": _workspace_root() if with_context else "",
+        "cwd": show_cwd if with_context else "",
         "pending_todos": todo_count,
         "pending": todo_count,
         "todo_count": todo_count,
@@ -708,11 +724,18 @@ def _footer_kwargs(
         "input": input_tokens,
         "output_tokens": output_tokens,
         "output": output_tokens,
-        "cost_usd": None,
-        "cost": None,
         "model_line": _model_line() if with_context else "",
         "env_line": _env_line() if with_context else "",
         "width": width,
+        # L2.5：真实环境字段（无数据源的一律 None，渲染层省略）。
+        "version": extras.get("version"),
+        "provider": extras.get("provider"),
+        "skills": extras.get("skills"),
+        "prompts": extras.get("prompts"),
+        "mcp_online": extras.get("mcp_online"),
+        "gateway_online": extras.get("gateway_online"),
+        "permission": extras.get("permission"),
+        "packaged": extras.get("packaged"),
     }
 
 
@@ -728,12 +751,15 @@ def _footer_bar(
     branch: str | None = None,
     with_context: bool = True,
     width: int | None = None,
+    env: dict[str, Any] | None = None,
+    cwd: Path | str | None = None,
 ) -> str:
     """底部状态栏（规格 7.1 / 7.3）。
 
     ``with_context=True``  → 整块 footer（状态行 + cwd 行 + 模型行 + 环境行）；
     ``with_context=False`` → 只保留状态行（环境未变化时不重复整块）。
-    ``width`` 为显式宽度（全屏布局四段共享同一宽度，禁止渲染层再自算）。
+    ``width`` 为显式宽度（四段共享同一宽度，禁止渲染层再自算）。
+    ``env`` 为 L2.5 的环境数据快照（版本/计数/MCP/网关/权限/打包态）。
     """
     kwargs = _footer_kwargs(
         style=style,
@@ -746,6 +772,8 @@ def _footer_bar(
         branch=branch if branch is not None else _git_branch(),
         with_context=with_context,
         width=width,
+        env=env,
+        cwd=cwd,
     )
     return _call_render(render_module.render_footer_bar, **kwargs)
 
@@ -768,15 +796,19 @@ def _footer_signature(**kwargs: Any) -> tuple[Any, ...]:
     )
 
 
-def _footer_env_signature(branch: str) -> tuple[Any, ...]:
-    """当前 footer 的环境签名（与 :func:`_footer_signature` 同口径）。"""
+def _footer_env_signature(branch: str, width: int | None = None) -> tuple[Any, ...]:
+    """当前 footer 的环境签名（与 :func:`_footer_signature` 同口径）。
+
+    L2.5 把 ``width`` 一并纳入：同一环境在不同宽度下换行/截断不同，
+    缓存的环境行不能跨宽度复用。
+    """
     return _footer_signature(
         cwd=str(_workspace_root()),
         model_line=_model_line(),
         env_line=_env_line(),
         branch=branch,
         limit_tokens=_context_limit(),
-    )
+    ) + (width,)
 
 
 # ---------------------------------------------------------------------------
@@ -936,22 +968,32 @@ def _run_round(
     style: Style,
     *,
     observer: Any = None,
+    callbacks: Any = None,
 ) -> str:
     """调用内核处理一轮输入，返回回复文本。
 
     工具调用过程通过内核的观察者回调实时展示；``observer`` 缺省用打印版
     （L1 滚动区），全屏界面传自己的观察者把工具事件写进消息模型。
+    ``callbacks`` 非空时内核自动走流式（契约见 ``docs/l2-stream-backend-report.md``）。
     """
     from agent.graph import set_tool_observer
 
     previous = set_tool_observer(observer if observer is not None else _tool_observer(style))
     try:
         override = session.history_override()
-        # 只有 /clear 过才需要覆盖会话上下文；正常情况下按内核默认读取历史。
-        if override is None:
-            reply = run_agent(text)
+        # 非流式（callbacks=None）时保持旧调用形式逐字不变：旧用例/探针会断言
+        # 调用参数，也保证一次性模式与打印路径不受 L2.4 影响。
+        if callbacks is None:
+            if override is None:
+                reply = run_agent(text)
+            else:
+                reply = run_agent(text, history=override)
         else:
-            reply = run_agent(text, history=override)
+            # 只有 /clear 过才需要覆盖会话上下文；有回调就由内核自动走流式。
+            if override is None:
+                reply = run_agent(text, callbacks=callbacks)
+            else:
+                reply = run_agent(text, history=override, callbacks=callbacks)
     finally:
         set_tool_observer(previous)
 
@@ -1011,6 +1053,11 @@ def _run_once(text: str, style: Style) -> int:
 # ---------------------------------------------------------------------------
 # L2.2：全屏 REPL 驱动（四段布局 + 消息模型，暂不流式）
 # ---------------------------------------------------------------------------
+#: Footer 环境数据的刷新间隔（秒）：扫描 skills/prompts、MCP 列表、网关探测
+#: 都是 IO，一律在工作线程上节流重算，渲染线程只读快照。
+_FOOTER_ENV_TTL = 2.0
+
+
 def _current_event_loop() -> Any:
     """当前 prompt_toolkit Application 的 asyncio 事件循环；不在应用内时返回 ``None``。
 
@@ -1066,6 +1113,7 @@ class _ScreenRepl:
             "input_tokens": None,
             "output_tokens": None,
             "session_total": None,
+            "busy": False,
         }
         self._state["pending"] = _pending_todo_count()
         # 工作线程模型（L2.3）：threaded=True 时一轮对话在后台线程跑；
@@ -1076,7 +1124,18 @@ class _ScreenRepl:
         self._handle: Any = None
         self._main_thread: threading.Thread | None = None
         self._loop: Any = None
-        self._pending_tool: str | None = None
+        # 流式状态（L2.4）：chunk 累积、TTFT、工具行 id 映射。
+        self._stream_lock = threading.Lock()
+        self._stream_text = ""
+        self._ttft_s: float | None = None
+        self._request_started = 0.0
+        self._tool_rows: dict[str, str] = {}
+        # Footer 环境数据快照（L2.5）：工作线程刷新，渲染线程只读。
+        self._footer_lock = threading.RLock()
+        self._footer_env: dict[str, Any] = {}
+        self._footer_env_at = 0.0
+        self._footer_cache: dict[tuple[Any, ...], list[str]] = {}
+        self._refresh_footer_env(force=True)
 
     # -- 状态快照（锁保护，工作线程写、主线程读）----------------------------
     @property
@@ -1145,6 +1204,17 @@ class _ScreenRepl:
         with self._state_lock:
             self._state["session_total"] = value
 
+    @property
+    def busy(self) -> bool:
+        """本轮是否在跑（流式期间为 True：Editor 上边框 spinner / Footer working）。"""
+        with self._state_lock:
+            return bool(self._state["busy"])
+
+    @busy.setter
+    def busy(self, value: bool) -> None:
+        with self._state_lock:
+            self._state["busy"] = bool(value)
+
     def footer_state(self) -> dict[str, Any]:
         """Footer 渲染用的一致性快照（一次锁内取完，不与写入交错）。"""
         with self._state_lock:
@@ -1156,9 +1226,21 @@ class _ScreenRepl:
         return _header_block(self.style, self.session, self.pending, width=width)
 
     def footer(self, width: int) -> str:
-        """Footer 文本（状态行 + cwd/模型/环境行，L2.5 再迁真实数据）。"""
+        """Footer 三段（L2.5）：状态行每帧重算，环境行按签名缓存。
+
+        - 第 1 行：面包屑/版本/分支/待办/状态耗时 + 上下文占用 + 本轮 token；
+        - 第 2 行：provider · model；
+        - 第 3 行：权限 / MCP 在线数 / 网关 / skills·prompts 计数 / 打包态。
+
+        ``_footer_env_signature`` 不变时只重算状态行（环境行直接复用缓存），
+        即 L1 的 footer 去重语义迁入固定 Footer；环境变化（模型/cwd/分支/上限/
+        宽度）或 TTL 到期才重算第 2–3 行。
+        """
         snapshot = self.footer_state()
-        return _footer_bar(
+        branch = _git_branch()
+        with self._footer_lock:
+            env = dict(self._footer_env)
+        status = _footer_bar(
             self.style,
             pending=snapshot["pending"],
             state=snapshot["state"],
@@ -1166,10 +1248,78 @@ class _ScreenRepl:
             used_tokens=snapshot["session_total"],
             input_tokens=snapshot["input_tokens"],
             output_tokens=snapshot["output_tokens"],
-            branch=_git_branch(),
+            branch=branch,
+            with_context=False,
+            width=width,
+            # 状态行左侧需要版本号；环境类字段（skills/MCP/网关）不用。
+            env={"version": env.get("version")},
+        )
+        tail = self._footer_tail(width, branch)
+        return "\n".join([status, *tail])
+
+    def _footer_env_data(self) -> dict[str, Any]:
+        """采集真实环境字段（只在工作线程/构造时调，不在渲染帧里跑）。
+
+        权限模式/打包态/运行模式已由 ``_env_line()`` 提供，这里不再重复传，
+        避免 Footer 第 3 行出现 ``权限 确认 · … · 权限 确认``。
+        """
+        model = _current_model()
+        provider, _, model_name = str(model or "").partition("/")
+        skills, _warnings = _scan_skills()
+        prompts, _prompt_warnings = _scan_prompts()
+        mcp_online = sum(
+            1 for item in _mcp_extensions() if "(online)" in str(item).lower()
+        )
+        return {
+            "version": read_version(),
+            "provider": provider if model_name else None,
+            "skills": len(skills),
+            "prompts": len(prompts),
+            "mcp_online": mcp_online,
+            "gateway_online": _online_state(),
+        }
+
+    def _refresh_footer_env(self, *, force: bool = False) -> None:
+        """重算 Footer 环境快照（带 TTL 节流）并清空环境行缓存。"""
+        now = time.monotonic()
+        with self._footer_lock:
+            if not force and (now - self._footer_env_at) < _FOOTER_ENV_TTL:
+                return
+        data = self._footer_env_data()
+        with self._footer_lock:
+            self._footer_env = data
+            self._footer_env_at = now
+            self._footer_cache.clear()
+
+    def _footer_tail(self, width: int, branch: str) -> list[str]:
+        """Footer 第 2–3 行（模型行 + 环境行），按环境签名缓存。"""
+        signature = _footer_env_signature(branch, width)
+        with self._footer_lock:
+            cached = self._footer_cache.get(signature)
+            if cached is not None:
+                return list(cached)
+            env = dict(self._footer_env)
+        block = _footer_bar(
+            self.style,
+            pending=0,
+            state=None,
+            elapsed_s=None,
+            used_tokens=None,
+            input_tokens=None,
+            output_tokens=None,
+            branch=branch,
             with_context=True,
             width=width,
+            env=env,
+            # 固定 Footer 只有 3 行（状态 / 模型 / 环境）：cwd 已在 Header，
+            # 这里不重复占一行，否则环境行会被裁掉。
+            cwd="",
         )
+        lines = block.splitlines()
+        tail = lines[1:] if lines else []
+        with self._footer_lock:
+            self._footer_cache = {signature: tail}
+        return list(tail)
 
     # -- 重绘 -------------------------------------------------------------
     @property
@@ -1273,13 +1423,15 @@ class _ScreenRepl:
         if output:
             self.transcript.append(Message(role="system", text=str(output)))
         self.pending = _pending_todo_count()
+        # 命令可能改模型/权限/待办：重算 Footer 环境段（/model、/clear 等）。
+        self._refresh_footer_env(force=True)
         self.refresh()
         if outcome.exit_requested:
             self.exit()
         return outcome
 
     def run_turn(self, text: str) -> str | None:
-        """跑一轮对话（暂不流式）：用户消息 → 工具消息 → 助手消息。
+        """跑一轮对话：用户消息 → 流式助手消息 → 工具消息（L2.4）。
 
         并发保护：整轮串行在 ``_turn_lock`` 内 —— 内核的工具观察者是进程级全局
         （``agent.graph.set_tool_observer``），同时跑两轮会互相覆盖；串行也是
@@ -1289,14 +1441,37 @@ class _ScreenRepl:
             return self._run_turn_locked(text)
 
     def _run_turn_locked(self, text: str) -> str | None:
-        """已拿锁的一轮实现（工作线程执行）。"""
+        """已拿锁的一轮实现（工作线程执行；流式回调也在这个线程上）。"""
         from .messages import Message
 
         model = _current_model()
+        provider, _, model_name = str(model or "").partition("/")
         self.transcript.append(
-            Message(role="user", text=text, copy_text=text, model=model)
+            Message(
+                role="user",
+                text=text,
+                copy_text=text,
+                model=model_name or model,
+                provider=provider if model_name else "",
+            )
         )
+        # 流式占位：先建空助手消息，chunk 到达时在它身上追加（state=pending）。
+        assistant = Message(
+            role="assistant",
+            text="",
+            state="pending",
+            streaming=True,
+            model=model_name or model,
+            provider=provider if model_name else "",
+        )
+        self.transcript.append(assistant)
+        self._stream_lock = threading.Lock()
+        self._stream_text = ""
+        self._ttft_s: float | None = None
+        self._tool_rows.clear()
+        self._request_started = time.perf_counter()
         self.state = "⠋ working"
+        self.busy = True
         self.elapsed_s = None
         self.refresh()
 
@@ -1304,83 +1479,237 @@ class _ScreenRepl:
         started = time.monotonic()
         try:
             reply = _run_round(
-                text, self.session, self.style, observer=self._tool_observer()
+                text,
+                self.session,
+                self.style,
+                observer=self._tool_observer(),
+                callbacks=self._stream_callbacks(assistant.id),
             )
         except ImportError as exc:
             logger.error("内核加载失败（缺少依赖）：%s", exc, exc_info=True)
-            self._fail("内核加载失败：缺少依赖，请先执行 pip install -r requirements.txt。")
+            self._fail(
+                "内核加载失败：缺少依赖，请先执行 pip install -r requirements.txt。",
+                discard=assistant.id,
+            )
             return None
+        except KeyboardInterrupt:
+            # Ctrl+C（全屏里是退出 Application）：收尾 busy 后原样向上抛。
+            self._converge_stream(assistant.id, "已中断。")
+            raise
         except Exception as exc:  # noqa: BLE001 - 单轮异常不拆掉界面
             logger.error("单轮处理异常：%s", exc, exc_info=True)
-            self._fail("这一轮处理失败，已跳过，可以继续输入。")
+            self._fail("这一轮处理失败，已跳过，可以继续输入。", discard=assistant.id)
             return None
+        finally:
+            self.busy = False
 
         elapsed = max(0.0, time.monotonic() - started)
         after = _usage_snapshot()
-        self.input_tokens, self.output_tokens = _usage_pair(before, after)
+        input_tokens, output_tokens = _usage_pair(before, after)
+        self.input_tokens, self.output_tokens = input_tokens, output_tokens
         self.session_total = _session_total(after)
         self.elapsed_s = elapsed
         failed = _is_failure_reply(reply)
         self.state = "✗ error" if failed else "✓ done"
-        metrics = _last_metrics()
         usage = {
-            "input": self.input_tokens,
-            "output": self.output_tokens,
+            "input": input_tokens,
+            "output": output_tokens,
             "duration_s": elapsed,
         }
+        metrics = _last_metrics()
         if isinstance(metrics.get("tps"), (int, float)):
             usage["tps"] = metrics.get("tps")
-        if isinstance(metrics.get("ttft_s"), (int, float)):
+        # TTFT 只采信真实首块时刻（流式）；非流式/整段兜底留空，不伪造。
+        if self._ttft_s is not None:
+            usage["ttft_s"] = self._ttft_s
+        elif isinstance(metrics.get("ttft_s"), (int, float)):
             usage["ttft_s"] = metrics.get("ttft_s")
-        provider, _, model_name = str(model or "").partition("/")
-        self.transcript.append(
-            Message(
-                role="assistant",
-                text=reply,
-                copy_text=reply,
-                state="error" if failed else "done",
-                usage=usage,
-                model=model_name or model,
-                provider=provider if model_name else "",
-                finish_reason="stop",
-            )
+        # 用最终回复覆盖 chunk 累积（backend 契约：join(chunks) == message.content，
+        # 覆盖而不是再追加一份，避免重复渲染）。
+        self.transcript.update(
+            assistant.id,
+            text=reply,
+            copy_text=reply,
+            state="error" if failed else "done",
+            streaming=False,
+            usage=usage,
+            error=None if not failed else reply,
         )
+        self._close_tool_rows()
         self.pending = _pending_todo_count()
+        # L2.5：一轮结束后重算 Footer 环境快照（带 TTL，扫描/探测不在渲染帧里跑）。
+        self._refresh_footer_env()
         self.refresh()
         return reply
 
-    # -- 内部 -------------------------------------------------------------
-    def _fail(self, message: str) -> None:
-        """把失败信息作为错误态助手消息呈现（不抛、不退出）。"""
+    # -- 流式回调（L2.4）---------------------------------------------------
+    def _stream_callbacks(self, message_id: str) -> Any:
+        """构造 ``llm.StreamCallbacks``：chunk / 首块 / 工具状态 → 消息模型。
+
+        回调在工作线程上触发，只改锁保护的 Transcript / 状态快照，
+        刷新统一走 :meth:`refresh`（内部转 ``call_soon_threadsafe``）。
+        """
+        from agent import llm
+
+        def on_chunk(text: str) -> None:
+            chunk = str(text or "")
+            if not chunk:
+                return
+            with self._stream_lock:
+                self._stream_text += chunk
+                current = self._stream_text
+            self.transcript.update(message_id, text=current, streaming=True)
+            self.refresh()
+
+        def on_first_content(ts: float) -> None:
+            # 只认第一次（工具后的第二轮请求会再次触发，TTFT 不重置）。
+            if self._ttft_s is not None:
+                return
+            try:
+                self._ttft_s = max(0.0, float(ts) - self._request_started)
+            except (TypeError, ValueError):  # pragma: no cover - 后端契约外输入
+                return
+
+        def on_tool_state(name: str, state: str) -> None:
+            self._tool_state(str(name or ""), str(state or ""))
+
+        return llm.StreamCallbacks(
+            on_chunk=on_chunk,
+            on_first_content=on_first_content,
+            on_tool_state=on_tool_state,
+        )
+
+    def _tool_state(self, name: str, state: str) -> None:
+        """工具状态迁移：requested→pending 行，ok/error→终态，end→收尾。"""
         from .messages import Message
 
+        if not name:
+            return
+        message_id = self._tool_rows.get(name)
+        if state == "requested":
+            if message_id is not None:
+                current = self._find(message_id)
+                if current is not None and current.state == "pending":
+                    return
+            message = Message(
+                role="tool",
+                tool_name=name,
+                state="pending",
+                tool_calls=[{"name": name, "state": "pending"}],
+            )
+            self.transcript.append(message)
+            self._tool_rows[name] = message.id
+            self.refresh()
+            return
+        if message_id is None:
+            # 只收到 start/ok/end（没经过 requested）：补一行，避免丢事件。
+            message = Message(
+                role="tool",
+                tool_name=name,
+                state="pending",
+                tool_calls=[{"name": name, "state": "pending"}],
+            )
+            self.transcript.append(message)
+            message_id = message.id
+            self._tool_rows[name] = message_id
+        if state == "start":
+            self.refresh()
+            return
+        if state in ("ok", "error"):
+            self.transcript.update(
+                message_id,
+                state="done" if state == "ok" else "error",
+            )
+            self.refresh()
+            return
+        if state == "end":
+            # 兜底收敛：只收到 requested 没等到 start/ok/error 时也要关掉这一行。
+            current = self._find(message_id)
+            if current is not None and current.state == "pending":
+                self.transcript.update(message_id, state="done")
+            self._tool_rows.pop(name, None)
+            self.refresh()
+
+    def _close_tool_rows(self) -> None:
+        """整轮收尾：把还挂着的工具行收敛（异常/截断时不会永远转圈）。"""
+        for name, message_id in list(self._tool_rows.items()):
+            current = self._find(message_id)
+            if current is not None and current.state == "pending":
+                self.transcript.update(message_id, state="done")
+            self._tool_rows.pop(name, None)
+
+    def _find(self, message_id: str) -> Any:
+        """按 id 从快照里找消息（只读，不持有写句柄）。"""
+        for message in self.transcript.snapshot():
+            if message.id == message_id:
+                return message
+        return None
+
+    def _converge_stream(self, message_id: str, note: str) -> None:
+        """中途中断：把助手消息的流式占位收敛掉（不再転圈）。"""
+        with self._stream_lock:
+            current = self._stream_text
+        self.transcript.update(
+            message_id,
+            text=(current + ("\n" if current else "") + note),
+            streaming=False,
+            state="error",
+            error=note,
+        )
+        self._close_tool_rows()
+        self.refresh()
+
+    # -- 内部 -------------------------------------------------------------
+    def _fail(
+        self,
+        message: str,
+        *,
+        discard: str | None = None,
+    ) -> None:
+        """把失败信息作为错误态助手消息呈现（不抛、不退出）。
+
+        ``discard`` 用于去掉流式占位消息，避免空助手消息留在对话里。
+        """
+        from .messages import Message
+
+        self.busy = False
         self.state = "✗ error"
+        if discard is not None:
+            self.transcript.remove(discard)
         self.transcript.append(
             Message(role="assistant", text=message, state="error", error=message)
         )
+        self._close_tool_rows()
         self.refresh()
 
     def _tool_observer(self) -> Any:
-        """工具事件 → 追加/更新工具消息（单行摘要，不打断消息层级）。"""
+        """工具事件 → 追加/更新工具消息（单行摘要，不打断消息层级）。
+
+        与 ``on_tool_state`` 共用 ``_tool_rows`` 映射：``requested`` 先建行，
+        ``tool_start`` 只补参数（复用同一行），``tool_end`` 写结果与终态，
+        确保一次工具调用只占一行。
+        """
         from .messages import Message
 
         def observer(event: str, payload: dict[str, Any]) -> None:
             name = str(payload.get("name") or "")
             if event == "tool_start":
+                call = {
+                    "name": name,
+                    "state": "pending",
+                    "params": payload.get("params"),
+                }
+                message_id = self._tool_rows.get(name)
+                if message_id is not None and self.transcript.update(
+                    message_id, state="pending", tool_calls=[call]
+                ) is not None:
+                    self.refresh()
+                    return
                 message = Message(
-                    role="tool",
-                    tool_name=name,
-                    state="pending",
-                    tool_calls=[
-                        {
-                            "name": name,
-                            "state": "pending",
-                            "params": payload.get("params"),
-                        }
-                    ],
+                    role="tool", tool_name=name, state="pending", tool_calls=[call]
                 )
                 self.transcript.append(message)
-                self._pending_tool = message.id
+                self._tool_rows[name] = message.id
                 self.refresh()
                 return
             if event != "tool_end":
@@ -1390,10 +1719,9 @@ class _ScreenRepl:
             if isinstance(result, dict) and not result.get("ok", True):
                 state = "error"
             call = {"name": name, "state": state, "result": result}
-            pending = self._pending_tool
-            self._pending_tool = None
-            if pending is not None and self.transcript.update(
-                pending, state=state, tool_calls=[call]
+            message_id = self._tool_rows.get(name)
+            if message_id is not None and self.transcript.update(
+                message_id, state=state, tool_calls=[call]
             ) is not None:
                 self.refresh()
                 return
@@ -1434,6 +1762,8 @@ def _run_repl_screen(style: Style, session: Session, ctx: Any) -> int | None:
             screen=screen,
             on_submit=driver.on_submit,
             placeholder=EDITOR_PLACEHOLDER,
+            # L2.4：流式/工具执行期间 Editor 顶边框显示 ⠋ working，结束自动清除。
+            busy=lambda: driver.busy,
         )
     except Exception as exc:  # noqa: BLE001 - 全屏不可用时回退旧路径（含 PT 缺失）
         logger.warning("全屏界面初始化失败，已退回行内输入：%s", exc)
@@ -1591,29 +1921,11 @@ def _run_repl(style: Style) -> int:
         session_total = _session_total(after)
         state = "✓ done"
         print(render_assistant_message(reply, style=style))
-        # 性能条（规格 9.1 / 9.2 / 9.4）：TTFT / TPS 来自 llm 指标快照，
-        # 缺失的字段留 None，由渲染层省略而不是显示 0。
-        metrics = _last_metrics()
-        duration = metrics.get("duration_s")
-        if (
-            not isinstance(duration, (int, float))
-            or isinstance(duration, bool)
-            or duration <= 0
-        ):
-            duration = elapsed_s
-        strip = _call_render(
-            render_perf_strip,
-            {
-                "duration_s": duration,
-                "input": input_tokens,
-                "output": output_tokens,
-                "tps": metrics.get("tps"),
-                "ttft_s": metrics.get("ttft_s"),
-            },
-            style=style,
-        )
-        if strip:
-            print(strip)
+        # L2.6：独立性能条已移除（TTFT/TPS/耗时不再单独打印一行）。
+        # 性能字段归入固定 Footer（L2.5：状态行有本轮耗时与 token，上下文占用
+        # 带进度块与百分比）；TTFT/TPS 仅保留在消息模型的 usage 里（不落屏），
+        # 需要时由后续 UI 步骤决定是否展示。旧 render_perf_strip() 保留给
+        # L1 快照/单价，交互路径无引用、不再调用。
 
 
 # ---------------------------------------------------------------------------
