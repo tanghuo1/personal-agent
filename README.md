@@ -380,3 +380,5 @@ CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本
 - [CLI v3 阶段 G Magpie 用量验收](docs/acceptance-phaseG.md)
 - [CLI v3 阶段 H Windows exe 验收](docs/acceptance-phaseH.md)
 - [v4 阶段 I 基础能力验收（补全/文件/shell/联网/记忆/快照）](docs/acceptance-phaseI.md)
+- [v4 阶段 II MCP / Skills / Prompts 验收](docs/acceptance-phaseII.md)
+- [v4 阶段 IV UI 第一批验收](docs/acceptance-phaseIV.md)
