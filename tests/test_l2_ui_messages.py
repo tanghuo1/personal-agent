@@ -298,7 +298,14 @@ class ScreenReplTests(unittest.TestCase):
         """工具开始/结束 → 同一条工具消息从 pending 更新为 done（单行）。"""
         captured: dict[str, Any] = {}
 
-        def fake_round(text: str, session: Any, style: Any, *, observer: Any = None) -> str:
+        def fake_round(
+            text: str,
+            session: Any,
+            style: Any,
+            *,
+            observer: Any = None,
+            callbacks: Any = None,
+        ) -> str:
             captured["observer"] = observer
             observer("tool_start", {"name": "bash", "params": {"command": "ls"}})
             observer("tool_end", {"name": "bash", "result": {"ok": True, "message": "ok"}})
@@ -429,7 +436,8 @@ class FullScreenChatIntegrationTests(unittest.TestCase):
             output=self._output,
         )
         controls = self._collect_controls(app)
-        self.assertEqual(len(controls), 3, controls)
+        # 额外可能多出 Editor 顶边框的 working 标题控件（L2.4），前三段顺序不变。
+        self.assertGreaterEqual(len(controls), 3, controls)
         # 三段内容的取数出口都吃布局层给的同一宽度（按钮不各自调 terminal_width）。
         header_fragments = controls[0].text()
         chat_fragments_list = controls[1].text()

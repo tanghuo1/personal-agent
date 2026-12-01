@@ -451,19 +451,44 @@ def _app_style() -> PromptToolkitStyle | None:
     return PromptToolkitStyle(rules)
 
 
-def _rounded_frame(body: Any, *, style: str = "class:frame.border") -> Any:
-    """用圆角边框（╭ ╮ ╰ ╯ ─）包裹输入控件（v3 8.1）。"""
+def _rounded_frame(
+    body: Any,
+    *,
+    style: str = "class:frame.border",
+    title: Any = None,
+) -> Any:
+    """用圆角边框（╭ ╮ ╰ ╯ ─）包裹输入控件（v3 8.1）。
+
+    ``title`` 为可选的上边框标题（str 或 ``() -> str`` 可调用对象）：
+    L2.4 用它把 working spinner（``⠋ working``）嵌进顶边框，空闲时返回空串，
+    标题窗口宽度收敛为 0，边框总宽不变。
+    """
     fill = partial(Window, style=style)
     inset = partial(Window, width=_EDITOR_LEFT_INSET, char=" ")
-    top = VSplit(
-        [
-            inset(),
-            fill(width=1, height=1, char=_FRAME_TOP_LEFT),
-            fill(char=_FRAME_HORIZONTAL),
-            fill(width=1, height=1, char=_FRAME_TOP_RIGHT),
-        ],
-        height=1,
-    )
+
+    def _title_text() -> str:
+        value = title() if callable(title) else title
+        return str(value or "")
+
+    top_parts: list[Any] = [
+        inset(),
+        fill(width=1, height=1, char=_FRAME_TOP_LEFT),
+        fill(char=_FRAME_HORIZONTAL),
+    ]
+    if title is not None:
+        # 标题窗口宽度跟随文本（空串时 0 列），两侧横线均分剩余列。
+        top_parts.append(
+            Window(
+                FormattedTextControl(_title_text),
+                height=1,
+                width=lambda: D.exact(len(_title_text())),
+                style="class:editor.working",
+                dont_extend_width=True,
+            )
+        )
+        top_parts.append(fill(char=_FRAME_HORIZONTAL))
+    top_parts.append(fill(width=1, height=1, char=_FRAME_TOP_RIGHT))
+    top = VSplit(top_parts, height=1)
     middle = VSplit(
         [
             inset(),
@@ -623,13 +648,26 @@ class _FullScreenLayout:
         self,
         screen: ScreenContent,
         size: tuple[int, int] | None = None,
+        busy: Any = None,
     ) -> None:
         self.screen = screen
         self._fixed_size = size
+        self._busy = busy
         width, height = _measure_size(size)
         self.width = width
         self.height = height
         self.plan = plan_layout(width, height)
+
+    def busy(self) -> bool:
+        """本轮是否在跑（L2.4：Editor 顶边框 spinner / 状态行 working）。"""
+        provider = self._busy
+        if provider is None:
+            return False
+        try:
+            value = provider() if callable(provider) else provider
+        except Exception:  # noqa: BLE001 - 状态源异常不影响重绘
+            return False
+        return bool(value)
 
     @property
     def fixed_size(self) -> tuple[int, int] | None:
@@ -732,6 +770,7 @@ def _build_full_screen_application(
     screen: ScreenContent,
     on_submit: Any,
     size: tuple[int, int] | None,
+    busy: Any = None,
 ) -> Application[str]:
     """构建四段全屏 Application（Header / Chat / Footer / Editor）。
 
@@ -740,11 +779,14 @@ def _build_full_screen_application(
     - Header / Footer 复用 ``cli.render`` 的字符串渲染器，经
       :mod:`cli.fragments` 转成 prompt_toolkit 片段（R2 片段契约）；
     - Chat 是只读 ``FormattedTextControl``（不冒充编辑器，禁 7.1 第 1 条）；
-    - Editor 仍是 ``BufferControl`` + 圆角框，补全菜单以 Float 画在 Footer 上方；
+    - Editor 仍是 ``BufferControl`` + 圆角框，补全菜单占 Footer 上方一行段；
+      ``busy`` 为真时顶边框嵌 ``⠋ working``（L2.4 spinner），结束后自动清除；
     - ``before_render`` 对比输出尺寸、变化时重算分段（等效 on_resize + invalidate）；
     - ``mouse_support=True`` 与 ``full_screen=True`` 按 SPEC 3.3 骨架设置。
     """
-    layout = _FullScreenLayout(screen, size)
+    from .render import EDITOR_WORKING_LABEL
+
+    layout = _FullScreenLayout(screen, size, busy)
     handle = ScreenHandle()
 
     buffer = Buffer(
@@ -766,7 +808,12 @@ def _build_full_screen_application(
             ("class:editor.prompt", prompt)
         ],
     )
-    framed_editor = _rounded_frame(input_window)
+    framed_editor = _rounded_frame(
+        input_window,
+        title=lambda: (
+            f" {EDITOR_WORKING_LABEL} " if layout.busy() else ""
+        ),
+    )
     # 高度正常时圆角框（3 行），降级时裸一行输入（R7 的代码分支，不是文档描述）。
     editor = DynamicContainer(
         lambda: framed_editor if layout.plan.editor_frame else input_window
@@ -850,6 +897,7 @@ def build_prompt_application(
     screen: ScreenContent | None = None,
     on_submit: Any = None,
     size: tuple[int, int] | None = None,
+    busy: Any = None,
 ) -> Application[str]:
     """构建 REPL 输入控件（v3 8.1）；``full_screen=True`` 时是四段全屏布局。
 
@@ -887,7 +935,9 @@ def build_prompt_application(
         full_screen 为 True 时构建四段全屏布局（SPEC-L2-v1.3 3.2）；
         screen 为四段内容来源（缺省用空白的 :class:`StaticScreenContent`）；
         on_submit 为全屏模式的提交回调 ``(text, handle) -> None``；
-        size 为固定屏幕尺寸 ``(列, 行)``（单测用；缺省读一次终端尺寸）。
+        size 为固定屏幕尺寸 ``(列, 行)``（单测用；缺省读一次终端尺寸）；
+        busy 为 ``() -> bool`` 回调（全屏模式下为真时 Editor 顶边框显示
+            ``⠋ working`` spinner，L2.4）。
     返回：``prompt_toolkit.application.Application`` 实例。
     """
     if full_screen:
@@ -901,6 +951,7 @@ def build_prompt_application(
             screen=screen or StaticScreenContent(),
             on_submit=on_submit,
             size=size,
+            busy=busy,
         )
 
     if toolbar is None:

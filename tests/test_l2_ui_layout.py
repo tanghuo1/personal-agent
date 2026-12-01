@@ -370,7 +370,10 @@ class FullScreenApplicationTests(unittest.TestCase):
         buffers = [c for c in controls if isinstance(c, BufferControl)]
         formatted = [c for c in controls if isinstance(c, FormattedTextControl)]
         self.assertEqual(len(buffers), 1, f"Editor 只能有一份 BufferControl：{buffers!r}")
-        self.assertEqual(len(formatted), 3, f"Header/Chat/Footer 三段只读控件：{formatted!r}")
+        # Header / Chat / Footer 三段 + L2.4 的 Editor 顶边框 working 标题窗口（可能存在）。
+        self.assertGreaterEqual(
+            len(formatted), 3, f"Header/Chat/Footer 三段只读控件：{formatted!r}"
+        )
 
     def test_editor_frame_keeps_rounded_corners(self) -> None:
         """Editor 仍是圆角框（L1 的 Frame 复用，不换控件类型）。"""

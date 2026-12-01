@@ -201,17 +201,26 @@ class _LineReader:
         return input(prompt_text)
 
 
-def run_agent(user_input: str, *, history: list[dict[str, Any]] | None = None) -> str:
+def run_agent(
+    user_input: str,
+    *,
+    history: list[dict[str, Any]] | None = None,
+    callbacks: Any = None,
+) -> str:
     """调用内核处理一轮输入，返回回复文本。
 
     参数：
         user_input 为本轮用户输入；
-        history 为可选的会话上下文覆盖（``/clear`` 后由 CLI 传入会话内消息）。
+        history 为可选的会话上下文覆盖（``/clear`` 后由 CLI 传入会话内消息）；
+        callbacks 为可选的流式回调注册表（``llm.StreamCallbacks``）；
+            传了就由内核自动走流式，不传则保持非流式（旧行为逐字不变）。
     """
     # 延迟导入内核：避免缺少 langgraph 等依赖时导入阶段就失败。
     from agent.graph import run_agent as kernel_run_agent
 
-    return kernel_run_agent(user_input, history=history)
+    if callbacks is None:
+        return kernel_run_agent(user_input, history=history)
+    return kernel_run_agent(user_input, history=history, callbacks=callbacks)
 
 
 # 退出命令（忽略大小写；中文命令不受大小写影响）。
@@ -936,22 +945,32 @@ def _run_round(
     style: Style,
     *,
     observer: Any = None,
+    callbacks: Any = None,
 ) -> str:
     """调用内核处理一轮输入，返回回复文本。
 
     工具调用过程通过内核的观察者回调实时展示；``observer`` 缺省用打印版
     （L1 滚动区），全屏界面传自己的观察者把工具事件写进消息模型。
+    ``callbacks`` 非空时内核自动走流式（契约见 ``docs/l2-stream-backend-report.md``）。
     """
     from agent.graph import set_tool_observer
 
     previous = set_tool_observer(observer if observer is not None else _tool_observer(style))
     try:
         override = session.history_override()
-        # 只有 /clear 过才需要覆盖会话上下文；正常情况下按内核默认读取历史。
-        if override is None:
-            reply = run_agent(text)
+        # 非流式（callbacks=None）时保持旧调用形式逐字不变：旧用例/探针会断言
+        # 调用参数，也保证一次性模式与打印路径不受 L2.4 影响。
+        if callbacks is None:
+            if override is None:
+                reply = run_agent(text)
+            else:
+                reply = run_agent(text, history=override)
         else:
-            reply = run_agent(text, history=override)
+            # 只有 /clear 过才需要覆盖会话上下文；有回调就由内核自动走流式。
+            if override is None:
+                reply = run_agent(text, callbacks=callbacks)
+            else:
+                reply = run_agent(text, history=override, callbacks=callbacks)
     finally:
         set_tool_observer(previous)
 
@@ -1066,6 +1085,7 @@ class _ScreenRepl:
             "input_tokens": None,
             "output_tokens": None,
             "session_total": None,
+            "busy": False,
         }
         self._state["pending"] = _pending_todo_count()
         # 工作线程模型（L2.3）：threaded=True 时一轮对话在后台线程跑；
@@ -1076,7 +1096,12 @@ class _ScreenRepl:
         self._handle: Any = None
         self._main_thread: threading.Thread | None = None
         self._loop: Any = None
-        self._pending_tool: str | None = None
+        # 流式状态（L2.4）：chunk 累积、TTFT、工具行 id 映射。
+        self._stream_lock = threading.Lock()
+        self._stream_text = ""
+        self._ttft_s: float | None = None
+        self._request_started = 0.0
+        self._tool_rows: dict[str, str] = {}
 
     # -- 状态快照（锁保护，工作线程写、主线程读）----------------------------
     @property
@@ -1144,6 +1169,17 @@ class _ScreenRepl:
     def session_total(self, value: int | None) -> None:
         with self._state_lock:
             self._state["session_total"] = value
+
+    @property
+    def busy(self) -> bool:
+        """本轮是否在跑（流式期间为 True：Editor 上边框 spinner / Footer working）。"""
+        with self._state_lock:
+            return bool(self._state["busy"])
+
+    @busy.setter
+    def busy(self, value: bool) -> None:
+        with self._state_lock:
+            self._state["busy"] = bool(value)
 
     def footer_state(self) -> dict[str, Any]:
         """Footer 渲染用的一致性快照（一次锁内取完，不与写入交错）。"""
@@ -1279,7 +1315,7 @@ class _ScreenRepl:
         return outcome
 
     def run_turn(self, text: str) -> str | None:
-        """跑一轮对话（暂不流式）：用户消息 → 工具消息 → 助手消息。
+        """跑一轮对话：用户消息 → 流式助手消息 → 工具消息（L2.4）。
 
         并发保护：整轮串行在 ``_turn_lock`` 内 —— 内核的工具观察者是进程级全局
         （``agent.graph.set_tool_observer``），同时跑两轮会互相覆盖；串行也是
@@ -1289,14 +1325,37 @@ class _ScreenRepl:
             return self._run_turn_locked(text)
 
     def _run_turn_locked(self, text: str) -> str | None:
-        """已拿锁的一轮实现（工作线程执行）。"""
+        """已拿锁的一轮实现（工作线程执行；流式回调也在这个线程上）。"""
         from .messages import Message
 
         model = _current_model()
+        provider, _, model_name = str(model or "").partition("/")
         self.transcript.append(
-            Message(role="user", text=text, copy_text=text, model=model)
+            Message(
+                role="user",
+                text=text,
+                copy_text=text,
+                model=model_name or model,
+                provider=provider if model_name else "",
+            )
         )
+        # 流式占位：先建空助手消息，chunk 到达时在它身上追加（state=pending）。
+        assistant = Message(
+            role="assistant",
+            text="",
+            state="pending",
+            streaming=True,
+            model=model_name or model,
+            provider=provider if model_name else "",
+        )
+        self.transcript.append(assistant)
+        self._stream_lock = threading.Lock()
+        self._stream_text = ""
+        self._ttft_s: float | None = None
+        self._tool_rows.clear()
+        self._request_started = time.perf_counter()
         self.state = "⠋ working"
+        self.busy = True
         self.elapsed_s = None
         self.refresh()
 
@@ -1304,83 +1363,235 @@ class _ScreenRepl:
         started = time.monotonic()
         try:
             reply = _run_round(
-                text, self.session, self.style, observer=self._tool_observer()
+                text,
+                self.session,
+                self.style,
+                observer=self._tool_observer(),
+                callbacks=self._stream_callbacks(assistant.id),
             )
         except ImportError as exc:
             logger.error("内核加载失败（缺少依赖）：%s", exc, exc_info=True)
-            self._fail("内核加载失败：缺少依赖，请先执行 pip install -r requirements.txt。")
+            self._fail(
+                "内核加载失败：缺少依赖，请先执行 pip install -r requirements.txt。",
+                discard=assistant.id,
+            )
             return None
+        except KeyboardInterrupt:
+            # Ctrl+C（全屏里是退出 Application）：收尾 busy 后原样向上抛。
+            self._converge_stream(assistant.id, "已中断。")
+            raise
         except Exception as exc:  # noqa: BLE001 - 单轮异常不拆掉界面
             logger.error("单轮处理异常：%s", exc, exc_info=True)
-            self._fail("这一轮处理失败，已跳过，可以继续输入。")
+            self._fail("这一轮处理失败，已跳过，可以继续输入。", discard=assistant.id)
             return None
+        finally:
+            self.busy = False
 
         elapsed = max(0.0, time.monotonic() - started)
         after = _usage_snapshot()
-        self.input_tokens, self.output_tokens = _usage_pair(before, after)
+        input_tokens, output_tokens = _usage_pair(before, after)
+        self.input_tokens, self.output_tokens = input_tokens, output_tokens
         self.session_total = _session_total(after)
         self.elapsed_s = elapsed
         failed = _is_failure_reply(reply)
         self.state = "✗ error" if failed else "✓ done"
-        metrics = _last_metrics()
         usage = {
-            "input": self.input_tokens,
-            "output": self.output_tokens,
+            "input": input_tokens,
+            "output": output_tokens,
             "duration_s": elapsed,
         }
+        metrics = _last_metrics()
         if isinstance(metrics.get("tps"), (int, float)):
             usage["tps"] = metrics.get("tps")
-        if isinstance(metrics.get("ttft_s"), (int, float)):
+        # TTFT 只采信真实首块时刻（流式）；非流式/整段兜底留空，不伪造。
+        if self._ttft_s is not None:
+            usage["ttft_s"] = self._ttft_s
+        elif isinstance(metrics.get("ttft_s"), (int, float)):
             usage["ttft_s"] = metrics.get("ttft_s")
-        provider, _, model_name = str(model or "").partition("/")
-        self.transcript.append(
-            Message(
-                role="assistant",
-                text=reply,
-                copy_text=reply,
-                state="error" if failed else "done",
-                usage=usage,
-                model=model_name or model,
-                provider=provider if model_name else "",
-                finish_reason="stop",
-            )
+        # 用最终回复覆盖 chunk 累积（backend 契约：join(chunks) == message.content，
+        # 覆盖而不是再追加一份，避免重复渲染）。
+        self.transcript.update(
+            assistant.id,
+            text=reply,
+            copy_text=reply,
+            state="error" if failed else "done",
+            streaming=False,
+            usage=usage,
+            error=None if not failed else reply,
         )
+        self._close_tool_rows()
         self.pending = _pending_todo_count()
         self.refresh()
         return reply
 
-    # -- 内部 -------------------------------------------------------------
-    def _fail(self, message: str) -> None:
-        """把失败信息作为错误态助手消息呈现（不抛、不退出）。"""
+    # -- 流式回调（L2.4）---------------------------------------------------
+    def _stream_callbacks(self, message_id: str) -> Any:
+        """构造 ``llm.StreamCallbacks``：chunk / 首块 / 工具状态 → 消息模型。
+
+        回调在工作线程上触发，只改锁保护的 Transcript / 状态快照，
+        刷新统一走 :meth:`refresh`（内部转 ``call_soon_threadsafe``）。
+        """
+        from agent import llm
+
+        def on_chunk(text: str) -> None:
+            chunk = str(text or "")
+            if not chunk:
+                return
+            with self._stream_lock:
+                self._stream_text += chunk
+                current = self._stream_text
+            self.transcript.update(message_id, text=current, streaming=True)
+            self.refresh()
+
+        def on_first_content(ts: float) -> None:
+            # 只认第一次（工具后的第二轮请求会再次触发，TTFT 不重置）。
+            if self._ttft_s is not None:
+                return
+            try:
+                self._ttft_s = max(0.0, float(ts) - self._request_started)
+            except (TypeError, ValueError):  # pragma: no cover - 后端契约外输入
+                return
+
+        def on_tool_state(name: str, state: str) -> None:
+            self._tool_state(str(name or ""), str(state or ""))
+
+        return llm.StreamCallbacks(
+            on_chunk=on_chunk,
+            on_first_content=on_first_content,
+            on_tool_state=on_tool_state,
+        )
+
+    def _tool_state(self, name: str, state: str) -> None:
+        """工具状态迁移：requested→pending 行，ok/error→终态，end→收尾。"""
         from .messages import Message
 
+        if not name:
+            return
+        message_id = self._tool_rows.get(name)
+        if state == "requested":
+            if message_id is not None:
+                current = self._find(message_id)
+                if current is not None and current.state == "pending":
+                    return
+            message = Message(
+                role="tool",
+                tool_name=name,
+                state="pending",
+                tool_calls=[{"name": name, "state": "pending"}],
+            )
+            self.transcript.append(message)
+            self._tool_rows[name] = message.id
+            self.refresh()
+            return
+        if message_id is None:
+            # 只收到 start/ok/end（没经过 requested）：补一行，避免丢事件。
+            message = Message(
+                role="tool",
+                tool_name=name,
+                state="pending",
+                tool_calls=[{"name": name, "state": "pending"}],
+            )
+            self.transcript.append(message)
+            message_id = message.id
+            self._tool_rows[name] = message_id
+        if state == "start":
+            self.refresh()
+            return
+        if state in ("ok", "error"):
+            self.transcript.update(
+                message_id,
+                state="done" if state == "ok" else "error",
+            )
+            self.refresh()
+            return
+        if state == "end":
+            # 兜底收敛：只收到 requested 没等到 start/ok/error 时也要关掉这一行。
+            current = self._find(message_id)
+            if current is not None and current.state == "pending":
+                self.transcript.update(message_id, state="done")
+            self._tool_rows.pop(name, None)
+            self.refresh()
+
+    def _close_tool_rows(self) -> None:
+        """整轮收尾：把还挂着的工具行收敛（异常/截断时不会永远转圈）。"""
+        for name, message_id in list(self._tool_rows.items()):
+            current = self._find(message_id)
+            if current is not None and current.state == "pending":
+                self.transcript.update(message_id, state="done")
+            self._tool_rows.pop(name, None)
+
+    def _find(self, message_id: str) -> Any:
+        """按 id 从快照里找消息（只读，不持有写句柄）。"""
+        for message in self.transcript.snapshot():
+            if message.id == message_id:
+                return message
+        return None
+
+    def _converge_stream(self, message_id: str, note: str) -> None:
+        """中途中断：把助手消息的流式占位收敛掉（不再転圈）。"""
+        with self._stream_lock:
+            current = self._stream_text
+        self.transcript.update(
+            message_id,
+            text=(current + ("\n" if current else "") + note),
+            streaming=False,
+            state="error",
+            error=note,
+        )
+        self._close_tool_rows()
+        self.refresh()
+
+    # -- 内部 -------------------------------------------------------------
+    def _fail(
+        self,
+        message: str,
+        *,
+        discard: str | None = None,
+    ) -> None:
+        """把失败信息作为错误态助手消息呈现（不抛、不退出）。
+
+        ``discard`` 用于去掉流式占位消息，避免空助手消息留在对话里。
+        """
+        from .messages import Message
+
+        self.busy = False
         self.state = "✗ error"
+        if discard is not None:
+            self.transcript.remove(discard)
         self.transcript.append(
             Message(role="assistant", text=message, state="error", error=message)
         )
+        self._close_tool_rows()
         self.refresh()
 
     def _tool_observer(self) -> Any:
-        """工具事件 → 追加/更新工具消息（单行摘要，不打断消息层级）。"""
+        """工具事件 → 追加/更新工具消息（单行摘要，不打断消息层级）。
+
+        与 ``on_tool_state`` 共用 ``_tool_rows`` 映射：``requested`` 先建行，
+        ``tool_start`` 只补参数（复用同一行），``tool_end`` 写结果与终态，
+        确保一次工具调用只占一行。
+        """
         from .messages import Message
 
         def observer(event: str, payload: dict[str, Any]) -> None:
             name = str(payload.get("name") or "")
             if event == "tool_start":
+                call = {
+                    "name": name,
+                    "state": "pending",
+                    "params": payload.get("params"),
+                }
+                message_id = self._tool_rows.get(name)
+                if message_id is not None and self.transcript.update(
+                    message_id, state="pending", tool_calls=[call]
+                ) is not None:
+                    self.refresh()
+                    return
                 message = Message(
-                    role="tool",
-                    tool_name=name,
-                    state="pending",
-                    tool_calls=[
-                        {
-                            "name": name,
-                            "state": "pending",
-                            "params": payload.get("params"),
-                        }
-                    ],
+                    role="tool", tool_name=name, state="pending", tool_calls=[call]
                 )
                 self.transcript.append(message)
-                self._pending_tool = message.id
+                self._tool_rows[name] = message.id
                 self.refresh()
                 return
             if event != "tool_end":
@@ -1390,10 +1601,9 @@ class _ScreenRepl:
             if isinstance(result, dict) and not result.get("ok", True):
                 state = "error"
             call = {"name": name, "state": state, "result": result}
-            pending = self._pending_tool
-            self._pending_tool = None
-            if pending is not None and self.transcript.update(
-                pending, state=state, tool_calls=[call]
+            message_id = self._tool_rows.get(name)
+            if message_id is not None and self.transcript.update(
+                message_id, state=state, tool_calls=[call]
             ) is not None:
                 self.refresh()
                 return
@@ -1434,6 +1644,8 @@ def _run_repl_screen(style: Style, session: Session, ctx: Any) -> int | None:
             screen=screen,
             on_submit=driver.on_submit,
             placeholder=EDITOR_PLACEHOLDER,
+            # L2.4：流式/工具执行期间 Editor 顶边框显示 ⠋ working，结束自动清除。
+            busy=lambda: driver.busy,
         )
     except Exception as exc:  # noqa: BLE001 - 全屏不可用时回退旧路径（含 PT 缺失）
         logger.warning("全屏界面初始化失败，已退回行内输入：%s", exc)
