@@ -67,6 +67,30 @@ MAX_SHELL_TIMEOUT = 600.0
 PERSISTED_CONFIG_FILENAME = "config.json"
 PERSISTED_MODEL_KEY = "default_model"
 
+# ---------------------------------------------------------------------------
+# 阶段 II：MCP 客户端配置（MASTER-PLAN 4.3 / P0 #8）
+# ---------------------------------------------------------------------------
+# MCP server 声明文件：<data_dir>/mcp.json，结构示例：
+#   {"servers": [
+#       {"name": "filesystem", "command": "npx",
+#        "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/tmp"],
+#        "env": {}},
+#       {"name": "remote", "url": "https://example.com/mcp", "headers": {}}
+#   ]}
+# stdio 型用 command/args/env；Streamable HTTP 型用 url（可选 headers）。
+# 文件不存在 = 不启用 MCP（默认行为不受影响）。
+MCP_CONFIG_FILENAME = "mcp.json"
+# 单个 server 的连接超时（秒）：超过即标记离线，不阻塞其它 server。
+DEFAULT_MCP_CONNECT_TIMEOUT = 20.0
+MIN_MCP_CONNECT_TIMEOUT = 1.0
+MAX_MCP_CONNECT_TIMEOUT = 300.0
+# 单次 MCP 工具调用的超时（秒）。
+DEFAULT_MCP_CALL_TIMEOUT = 60.0
+MIN_MCP_CALL_TIMEOUT = 1.0
+MAX_MCP_CALL_TIMEOUT = 600.0
+# MCP 开关的关闭关键字（环境变量 MCP_ENABLED）。
+MCP_DISABLED_VALUES = frozenset({"0", "false", "off", "no", "disable", "disabled"})
+
 
 # ---------------------------------------------------------------------------
 # 运行期路径（打包态与开发态分离）
@@ -326,6 +350,74 @@ def persisted_config_file(data_dir: Path | None = None) -> Path:
     return Path(base) / PERSISTED_CONFIG_FILENAME
 
 
+# ---------------------------------------------------------------------------
+# 阶段 II：MCP 配置（MASTER-PLAN 4.3 / P0 #8）
+# ---------------------------------------------------------------------------
+def mcp_config_file(data_dir: Path | None = None) -> Path:
+    """返回 MCP server 声明文件路径：``<data_dir>/mcp.json``。
+
+    参数：data_dir 为数据目录，省略时用当前配置的数据目录。
+    返回：配置文件 Path（文件可能不存在；不存在即代表不启用 MCP）。
+    """
+    base = data_dir if data_dir is not None else get_settings().data_dir
+    return Path(base) / MCP_CONFIG_FILENAME
+
+
+def mcp_enabled(data_dir: Path | None = None) -> bool:
+    """返回当前是否启用 MCP 客户端。
+
+    判定规则：
+    - 环境变量 ``MCP_ENABLED`` 显式关闭（``0``/``false``/``off``/``no``）→ 关闭；
+    - 显式开启（``1``/``true``/``on``/``yes``）→ 开启；
+    - 未设置 → 仅当 ``<data_dir>/mcp.json`` 存在时开启（文件不存在 = 不启用）。
+
+    参数：data_dir 为数据目录，省略时用当前配置的数据目录。
+    返回：是否启用 MCP。
+    """
+    raw = _env_str("MCP_ENABLED", "").lower()
+    if raw:
+        if raw in MCP_DISABLED_VALUES:
+            return False
+        if raw in {"1", "true", "on", "yes", "enable", "enabled"}:
+            return True
+        logger.warning("MCP_ENABLED 取值无法识别（%s），按配置文件是否存在判断", raw)
+    return mcp_config_file(data_dir).is_file()
+
+
+def get_mcp_connect_timeout() -> float:
+    """返回单个 MCP server 的连接超时秒数。
+
+    取值来自环境变量 ``MCP_CONNECT_TIMEOUT``，默认 20 秒；
+    非数字或超出允许区间时回退默认值。
+
+    参数：无。
+    返回：超时秒数（float）。
+    """
+    value = _env_float("MCP_CONNECT_TIMEOUT", DEFAULT_MCP_CONNECT_TIMEOUT)
+    if value < MIN_MCP_CONNECT_TIMEOUT:
+        return DEFAULT_MCP_CONNECT_TIMEOUT
+    if value > MAX_MCP_CONNECT_TIMEOUT:
+        return DEFAULT_MCP_CONNECT_TIMEOUT
+    return value
+
+
+def get_mcp_call_timeout() -> float:
+    """返回单次 MCP 工具调用的超时秒数。
+
+    取值来自环境变量 ``MCP_CALL_TIMEOUT``，默认 60 秒；
+    非数字或超出允许区间时回退默认值。
+
+    参数：无。
+    返回：超时秒数（float）。
+    """
+    value = _env_float("MCP_CALL_TIMEOUT", DEFAULT_MCP_CALL_TIMEOUT)
+    if value < MIN_MCP_CALL_TIMEOUT:
+        return DEFAULT_MCP_CALL_TIMEOUT
+    if value > MAX_MCP_CALL_TIMEOUT:
+        return DEFAULT_MCP_CALL_TIMEOUT
+    return value
+
+
 def persisted_config_files(data_dir: Path | None = None) -> list[Path]:
     """返回持久化配置候选路径（按优先级）。
 
@@ -463,11 +555,18 @@ class Settings:
     permission_mode: str = DEFAULT_PERMISSION_MODE
     shell_timeout: float = DEFAULT_SHELL_TIMEOUT
     shell_max_output_chars: int = DEFAULT_SHELL_MAX_OUTPUT_CHARS
+    # 阶段 II：MCP 客户端开关（配置文件路径见 :attr:`mcp_config_file`）。
+    mcp_enabled: bool = False
 
     @property
     def persisted_config_file(self) -> Path:
         """Magpie 插件写入的持久化配置文件（``data/config.json``）。"""
         return self.data_dir / PERSISTED_CONFIG_FILENAME
+
+    @property
+    def mcp_config_file(self) -> Path:
+        """MCP server 声明文件（``<data_dir>/mcp.json``）。"""
+        return self.data_dir / MCP_CONFIG_FILENAME
 
     @property
     def preferences_file(self) -> Path:
@@ -535,6 +634,7 @@ def get_settings() -> Settings:
         permission_mode=get_permission_mode(),
         shell_timeout=get_shell_timeout(),
         shell_max_output_chars=get_shell_max_output_chars(),
+        mcp_enabled=mcp_enabled(data_dir),
     )
 
 
