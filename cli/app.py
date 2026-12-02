@@ -506,61 +506,6 @@ def _add_cost(current: float | None, round_cost: float | None) -> float | None:
         return current
 
 
-def _price_text(price: float | None) -> str:
-    """单价文本：``$0.15 / 1M tokens（$0.00000015 / token）``；未知返回「未知」。"""
-    if price is None:
-        return "未知"
-    per_token = f"{price:.10f}".rstrip("0")
-    if not per_token or per_token == "0":
-        per_token = "0"
-    return f"${price * 1_000_000:.2f} / 1M tokens（${per_token} / token）"
-
-
-def _config_meta_lines() -> list[str]:
-    """``/config`` 增补行：当前模型上下文窗口与单价（缺则「未知」）。"""
-    info = _model_meta()
-    if not info:
-        return [
-            "  上下文窗口：未知",
-            "  输入单价：未知",
-            "  输出单价：未知",
-        ]
-    window = info.get("context_window")
-    if isinstance(window, int) and not isinstance(window, bool) and window > 0:
-        window_text = f"{window:,} tokens"
-    else:
-        window_text = "未知"
-    return [
-        f"  上下文窗口：{window_text}",
-        f"  输入单价：{_price_text(_price_of(info, 'prompt_price'))}",
-        f"  输出单价：{_price_text(_price_of(info, 'completion_price'))}",
-    ]
-
-
-def _augment_config_output(name: str, output: str) -> str:
-    """``/config`` 输出增补模型元数据行（上下文窗口 / 单价）。
-
-    其它命令原样返回（不改动任何既有输出）。
-    """
-    if str(name or "").strip().lower() != "config":
-        return output
-    extra = _config_meta_lines()
-    if not extra:
-        return output
-    text = str(output or "").rstrip()
-    if not text:
-        return "\n".join(extra)
-    lines = text.splitlines()
-    # 末尾的“提示：”行仍保持最后一行：新增行插到它前面。
-    hint_index = next(
-        (index for index, line in enumerate(lines) if line.strip().startswith("提示：")),
-        None,
-    )
-    if hint_index is None:
-        return text + "\n" + "\n".join(extra)
-    return "\n".join(lines[:hint_index] + extra + lines[hint_index:])
-
-
 def _context_limit() -> int | None:
     """上下文窗口上限（token）（规格 UI-replica-v3 9.3）。
 
@@ -1857,8 +1802,6 @@ class _ScreenRepl:
             self.elapsed_s = None
             _reset_metrics()
         output = getattr(outcome, "output", "") or ""
-        # W5：/config 增补模型上下文窗口与单价。
-        output = _augment_config_output(name, output)
         if output:
             self.transcript.append(Message(role="system", text=str(output)))
         self.pending = _pending_todo_count()
@@ -2371,10 +2314,8 @@ def _run_repl(style: Style) -> int:
         if parsed is not None:
             name, args = parsed
             outcome = command_module.dispatch(name, args, ctx)
-            # W5：/config 增补模型上下文窗口与单价。
-            output = _augment_config_output(name, getattr(outcome, "output", "") or "")
-            if output:
-                print(output)
+            if outcome.output:
+                print(outcome.output)
             if outcome.session_cleared:
                 # /clear 已重置 llm 累计；同步清空本地展示变量与指标快照。
                 input_tokens = None

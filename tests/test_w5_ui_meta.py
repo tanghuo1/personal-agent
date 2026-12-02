@@ -262,33 +262,47 @@ class CostEstimateTests(UiMetaTestCase):
 class ConfigPanelTests(UiMetaTestCase):
     """4：``/config`` 增补上下文窗口与单价。"""
 
+    def setUp(self) -> None:
+        super().setUp()
+        os.environ["DEFAULT_MODEL"] = TEST_MODEL
+
+    def config_output(self) -> str:
+        """``cli.commands.dispatch_command("/config")`` 的输出。"""
+        commands = importlib.import_module("cli.commands")
+        return commands.dispatch_command("/config")
+
     def test_config_output_contains_window_and_prices(self) -> None:
         """有元数据时显示上下文窗口与单价。"""
         with self.with_meta(META):
-            text = self.app._augment_config_output("config", "运行配置：")
+            text = self.config_output()
 
-        self.assertIn("上下文窗口：262,144 tokens", text)
-        self.assertIn("输入单价：", text)
-        self.assertIn("输出单价：", text)
-        self.assertIn("$0.15 / 1M tokens", text)
-        self.assertIn("$0.60 / 1M tokens", text)
+        self.assertIn("模型上下文窗口：262,144 tokens", text)
+        self.assertIn("模型单价：", text)
+        self.assertIn("输入 $0.15 / 1M tokens（$0.00000015 / token）", text)
+        self.assertIn("输出 $0.60 / 1M tokens（$0.0000006 / token）", text)
 
     def test_config_output_unknown_without_metadata(self) -> None:
         """没有元数据时显示「未知」（不编造数字）。"""
         with self.with_meta(None):
-            text = self.app._augment_config_output("config", "运行配置：")
+            text = self.config_output()
 
-        self.assertIn("上下文窗口：未知", text)
-        self.assertIn("输入单价：未知", text)
-        self.assertIn("输出单价：未知", text)
+        self.assertIn("模型上下文窗口：未知", text)
+        self.assertIn("模型单价：未知", text)
         self.assertNotIn("$", text)
 
-    def test_other_commands_are_untouched(self) -> None:
-        """其它命令的输出原样返回。"""
-        self.assertEqual(self.app._augment_config_output("help", "帮助"), "帮助")
+    def test_config_output_survives_gateway_failure(self) -> None:
+        """网关不可用（抛异常）时只降级这两行，不影响命令本身。"""
+        with patch.object(
+            self.provider, "get_model_info", side_effect=RuntimeError("网关不可用")
+        ):
+            text = self.config_output()
 
-    def test_run_command_appends_meta_lines(self) -> None:
-        """REPL 里执行 ``/config`` 时输出带上新增行。"""
+        self.assertIn("模型上下文窗口：未知", text)
+        self.assertIn("模型单价：未知", text)
+        self.assertIn("运行配置：", text)
+
+    def test_repl_path_shows_same_lines(self) -> None:
+        """REPL 里执行 ``/config`` 时输出带上新增行（与 dispatch 路径一致）。"""
         session = self.app.Session(10)
         ctx = self.app.command_module.CommandContext(
             session=session, style=self.style
@@ -303,8 +317,8 @@ class ConfigPanelTests(UiMetaTestCase):
             if getattr(message, "role", "") == "system"
         ]
         joined = "\n".join(texts)
-        self.assertIn("上下文窗口：262,144 tokens", joined)
-        self.assertIn("输入单价：", joined)
+        self.assertIn("模型上下文窗口：262,144 tokens", joined)
+        self.assertIn("模型单价：", joined)
 
 
 if __name__ == "__main__":

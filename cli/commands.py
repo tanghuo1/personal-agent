@@ -378,6 +378,72 @@ def cmd_model(ctx: CommandContext, args: str = "") -> CommandOutcome:
     return CommandOutcome(output=f"已切换当前会话模型为：{args}{hint}")
 
 
+def _meta_price(value: object) -> float | None:
+    """模型单价：非数值 / 非正数返回 ``None``（不写 0，不编造默认值）。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return number
+
+
+def _price_text(price: float) -> str:
+    """单价文本：``$0.66 / 1M tokens（$0.00000066 / token）``。"""
+    per_token = f"{price:.10f}".rstrip("0")
+    if not per_token or per_token == "0":
+        per_token = "0"
+    return f"${price * 1_000_000:.2f} / 1M tokens（${per_token} / token）"
+
+
+def _model_meta_lines(model: str) -> list[str]:
+    """``/config`` 的模型元数据行：上下文窗口 + 单价（取不到显示「未知」）。
+
+    元数据来自 ``agent.provider.get_model_info()``（网关 ``GET /v1/models``）：
+    上下文窗口与单价都可能缺失，缺失一律显示「未知」，不编造数字。
+    惰性导入 + 函数内 try/except：网关不可用时只降级这两行，不影响命令本身。
+
+    参数：model 为当前会话模型 / 默认模型名。
+    返回：两行展示文本（``模型上下文窗口`` 与 ``模型单价``）。
+    """
+    name = str(model or "").strip()
+    info: Any = None
+    if name:
+        try:
+            from agent.provider import get_model_info
+
+            info = get_model_info(name)
+        except Exception as exc:  # noqa: BLE001 - 元数据取不到按未知处理
+            logger.debug("读取模型元数据失败（按未知处理）：%s", exc)
+            info = None
+
+    if not isinstance(info, dict):
+        return ["  模型上下文窗口：未知", "  模型单价：未知"]
+
+    window = info.get("context_window")
+    if isinstance(window, int) and not isinstance(window, bool) and window > 0:
+        window_text = f"{window:,} tokens"
+    else:
+        window_text = "未知"
+
+    prompt_price = _meta_price(info.get("prompt_price"))
+    completion_price = _meta_price(info.get("completion_price"))
+    if prompt_price is None and completion_price is None:
+        price_text = "未知"
+    else:
+        parts: list[str] = []
+        if prompt_price is not None:
+            parts.append(f"输入 {_price_text(prompt_price)}")
+        if completion_price is not None:
+            parts.append(f"输出 {_price_text(completion_price)}")
+        price_text = " · ".join(parts)
+
+    return [
+        f"  模型上下文窗口：{window_text}",
+        f"  模型单价：{price_text}",
+    ]
+
+
 def cmd_config(ctx: CommandContext, args: str = "") -> CommandOutcome:
     """/config：展示运行配置（敏感值掩码）。"""
     settings = config.get_settings()
@@ -395,12 +461,18 @@ def cmd_config(ctx: CommandContext, args: str = "") -> CommandOutcome:
     else:
         session_model = f"{default_model}（默认）"
 
+    # W5：当前模型的上下文窗口与单价（网关元数据；取不到显示「未知」）。
+    meta_lines = _model_meta_lines(
+        active or (settings.default_model or settings.model or "")
+    )
+
     lines = [
         "运行配置：",
         f"  网关地址：{settings.magpie_base_url}",
         f"  API Key：{mask_key(settings.magpie_api_key)}",
         f"  当前会话模型：{session_model}",
         f"  默认模型：{default_model}",
+        *meta_lines,
         f"  日志级别：{settings.log_level}",
         f"  数据目录：{settings.data_dir}",
         f"  历史上限：{settings.history_limit}",
