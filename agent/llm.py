@@ -14,6 +14,13 @@ L2.4 流式后端（规格 3.6）：``chat`` 新增可选 ``stream`` 与 ``callb
 - 回调只负责“被调用”：``on_chunk(text)`` / ``on_first_content(ts)`` /
   ``on_tool_state(name, state)``；本模块不持有任何 UI 引用；
 - 网关不支持流式时整段兜底返回，TTFT 留空（不伪造）。
+
+W2-B：thinking / reasoning 数据源。
+
+- 流式：OpenAI 兼容流的 ``delta.reasoning_content``（或 ``delta.reasoning``）
+  分片拼接成 ``reasoning_content``，并通过新回调 ``on_reasoning(text)`` 增量广播；
+- 非流式：返回的 message 上补一个 ``reasoning_content`` 属性（有则带，无则空串）；
+- usage：可选带 ``reasoning_tokens``（网关给了才有，没有就不出现这个键）。
 """
 
 from __future__ import annotations
@@ -67,6 +74,8 @@ class ChatMessage:
 #
 #   on_chunk(text)        收到一段增量文本（拼接后等于最终 message.content）
 #   on_first_content(ts)  首个内容 / 首个 tool_call 到达的时刻（perf_counter 秒）
+#   on_reasoning(text)    收到一段推理增量文本（thinking / reasoning），
+#                         拼接后等于最终 message.reasoning_content
 #   on_tool_state(name, state)
 #                         工具状态变化；state 取值：
 #                           "requested" —— 模型请求了该工具（llm 层发出）
@@ -78,11 +87,16 @@ class ChatMessage:
 
 @dataclass
 class StreamCallbacks:
-    """流式回调集合；三个回调都可为 None（表示不关心该事件）。"""
+    """流式回调集合；四个回调都可为 None（表示不关心该事件）。
+
+    ``on_reasoning`` 是 W2-B 新增的回调：只有模型返回推理内容时才会被调用，
+    默认 None 表示不关心该事件，既有调用方零改动。
+    """
 
     on_chunk: Callable[[str], None] | None = None
     on_first_content: Callable[[float], None] | None = None
     on_tool_state: Callable[[str, str], None] | None = None
+    on_reasoning: Callable[[str], None] | None = None
 
     def fire_chunk(self, text: str) -> None:
         """广播一段增量文本；回调异常只记 WARNING。"""
@@ -111,6 +125,15 @@ class StreamCallbacks:
         except Exception as exc:  # noqa: BLE001 - 展示层异常不得中断模型流
             logger.warning("流式工具状态回调异常 name=%s state=%s：%s", name, state, exc)
 
+    def fire_reasoning(self, text: str) -> None:
+        """广播一段推理增量文本；回调异常只记 WARNING。"""
+        if self.on_reasoning is None or not text:
+            return
+        try:
+            self.on_reasoning(text)
+        except Exception as exc:  # noqa: BLE001 - 展示层异常不得中断模型流
+            logger.warning("流式推理回调异常：%s", exc)
+
 
 def normalize_callbacks(source: Any) -> StreamCallbacks:
     """把各种形态的回调源规范化为 :class:`StreamCallbacks`。
@@ -135,6 +158,7 @@ def normalize_callbacks(source: Any) -> StreamCallbacks:
         on_chunk=cast("Callable[[str], None] | None", _pick("on_chunk")),
         on_first_content=cast("Callable[[float], None] | None", _pick("on_first_content")),
         on_tool_state=cast("Callable[[str, str], None] | None", _pick("on_tool_state")),
+        on_reasoning=cast("Callable[[str], None] | None", _pick("on_reasoning")),
     )
 
 
@@ -162,12 +186,18 @@ class StreamMessage:
     ``content`` 为所有 ``delta.content`` 拼接结果；``tool_calls`` 为合并后的
     工具调用列表（没有工具调用时为 ``None``）；``finish_reason`` 可能为 None
     （流式未给出时不做任何编造）。
+
+    W2-B：``reasoning_content`` 为所有推理分片（``delta.reasoning_content``
+    或 ``delta.reasoning``）的拼接结果，没有推理内容时是空串；
+    ``usage`` 为本次响应的用量快照（含可选 ``reasoning_tokens``），没有时为 None。
     """
 
     content: str | None = None
     role: str = "assistant"
     tool_calls: list[StreamToolCall] | None = None
     finish_reason: str | None = None
+    reasoning_content: str = ""
+    usage: dict[str, int | None] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -195,8 +225,33 @@ def _usage_number(usage: Any, *names: str) -> int | None:
     return None
 
 
+def _usage_reasoning_tokens(usage: Any) -> int | None:
+    """从 usage 中取推理 token 数；网关没给返回 None（不补 0）。
+
+    兼容两种位置：
+    - ``usage.reasoning_tokens``（部分兼容网关直接给）；
+    - ``usage.completion_tokens_details.reasoning_tokens``（OpenAI 标准位置）。
+    """
+    direct = _usage_number(usage, "reasoning_tokens")
+    if direct is not None:
+        return direct
+    for holder_name in ("completion_tokens_details", "output_tokens_details"):
+        holder = getattr(usage, holder_name, None)
+        if holder is None and isinstance(usage, dict):
+            holder = usage.get(holder_name)
+        if holder is None:
+            continue
+        value = _usage_number(holder, "reasoning_tokens")
+        if value is not None:
+            return value
+    return None
+
+
 def _extract_usage(response: Any) -> dict[str, int | None] | None:
-    """从模型响应中提取 usage；网关未返回任何 token 字段时返回 None。"""
+    """从模型响应中提取 usage；网关未返回任何 token 字段时返回 None。
+
+    ``reasoning_tokens`` 是可选键：网关给了才出现，没给就不出现（不编造）。
+    """
     usage = getattr(response, "usage", None)
     if usage is None and isinstance(response, dict):
         usage = response.get("usage")
@@ -209,8 +264,20 @@ def _extract_usage(response: Any) -> dict[str, int | None] | None:
     if total is None and input_tokens is not None and output_tokens is not None:
         total = input_tokens + output_tokens
     if input_tokens is None and output_tokens is None and total is None:
-        return None
-    return {"input": input_tokens, "output": output_tokens, "total": total}
+        # 没有普通 token 时，只要给了推理 token 也算“有 usage”。
+        reasoning_tokens = _usage_reasoning_tokens(usage)
+        if reasoning_tokens is None:
+            return None
+        return {"input": None, "output": None, "total": None, "reasoning_tokens": reasoning_tokens}
+    result: dict[str, int | None] = {
+        "input": input_tokens,
+        "output": output_tokens,
+        "total": total,
+    }
+    reasoning_tokens = _usage_reasoning_tokens(usage)
+    if reasoning_tokens is not None:
+        result["reasoning_tokens"] = reasoning_tokens
+    return result
 
 
 def _record_usage(response: Any) -> None:
@@ -427,6 +494,51 @@ def _field(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
+# ---------------------------------------------------------------------------
+# W2-B：推理（thinking / reasoning）内容提取
+# ---------------------------------------------------------------------------
+# 不同网关的字段名不统一：
+#   - OpenAI 兼容主流写法：``delta.reasoning_content``（DeepSeek 等）；
+#   - 部分网关/代理：``delta.reasoning``；
+#   - 非流式 message 上同名字段同样处理。
+# 取到第一个非空字符串即采用；都没有就是“没有推理内容”，不编造。
+REASONING_FIELDS: tuple[str, ...] = ("reasoning_content", "reasoning")
+
+
+def _extract_reasoning(obj: Any) -> str:
+    """从 delta / message 中取推理文本；没有则返回空串。"""
+    for name in REASONING_FIELDS:
+        value = _field(obj, name, None)
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+def _attach_reasoning(message: Any, text: str) -> None:
+    """给返回的 message 补上 ``reasoning_content`` 字段（有则带，无则空串）。
+
+    参数：
+        message 为返回给上层的 message 对象（可能是 openai 模型对象或 dict）；
+        text 为已取到的推理文本（可能为空串）。
+    返回：None。字段写不进去时静默忽略（不能因此让调用失败）。
+    """
+    if message is None:
+        return
+    try:
+        current = _field(message, "reasoning_content", None)
+    except Exception:  # noqa: BLE001 - 异常对象一律当作“没这个字段”
+        current = None
+    if isinstance(current, str):
+        return  # 已经有值（哪怕是空串），不覆盖。
+    try:
+        if isinstance(message, dict):
+            message["reasoning_content"] = text
+        else:
+            setattr(message, "reasoning_content", text)
+    except Exception as exc:  # noqa: BLE001 - 只读对象写不进去也不能失败
+        logger.debug("写入 reasoning_content 失败，已忽略：%s", exc)
+
+
 def _merge_tool_call_fragment(
     store: dict[int, dict[str, str]], fragment: Any
 ) -> str | None:
@@ -517,6 +629,7 @@ def _finalize_full_response(
 
     - 不触发 ``on_first_content``（TTFT 留空，不伪造）；
     - 整段内容作为一次 ``on_chunk`` 广播，保证只监听 chunk 的上层也能拿到文本；
+    - 若响应里带推理内容，作为一次 ``on_reasoning`` 广播（与流式行为一致）；
     - usage / 耗时照常记录。
     """
     elapsed = time.perf_counter() - started
@@ -535,6 +648,10 @@ def _finalize_full_response(
         usage=_extract_usage(response),
         first_content_at=None,
     )
+    reasoning = _extract_reasoning(message)
+    if reasoning:
+        callbacks.fire_reasoning(reasoning)
+    _attach_reasoning(message, reasoning)
     text = getattr(message, "content", None)
     if isinstance(text, str) and text:
         callbacks.fire_chunk(text)
@@ -548,10 +665,11 @@ def _finalize_full_response(
 
 
 class _StreamState:
-    """流式累积状态（文本、工具分片、finish_reason、usage、首内容时刻）。"""
+    """流式累积状态（文本、推理分片、工具分片、finish_reason、usage、首内容时刻）。"""
 
     def __init__(self) -> None:
         self.content_parts: list[str] = []
+        self.reasoning_parts: list[str] = []
         self.tool_store: dict[int, dict[str, str]] = {}
         self.finish_reason: str | None = None
         self.usage: Any = None
@@ -560,7 +678,7 @@ class _StreamState:
 
 
 def _apply_chunk(chunk: Any, state: _StreamState, callbacks: StreamCallbacks) -> None:
-    """处理一个 chunk：取 usage、拼接文本、合并工具分片、记 finish_reason。"""
+    """处理一个 chunk：取 usage、拼接文本与推理、合并工具分片、记 finish_reason。"""
     chunk_usage = _field(chunk, "usage", None)
     if chunk_usage is not None:
         state.usage = chunk_usage
@@ -569,6 +687,14 @@ def _apply_chunk(chunk: Any, state: _StreamState, callbacks: StreamCallbacks) ->
         delta = _field(choice, "delta", None)
         if delta is None:
             continue
+
+        # W2-B：推理增量（thinking / reasoning）。
+        # 推理先于正文到达很常见，但它不是“内容”：不触发 on_first_content，
+        # 以免 TTFT 被推理耗时污染；只拼接到 reasoning_content 并广播。
+        reasoning = _extract_reasoning(delta)
+        if reasoning:
+            state.reasoning_parts.append(reasoning)
+            callbacks.fire_reasoning(reasoning)
 
         text = _field(delta, "content", None)
         if isinstance(text, str) and text:
@@ -599,9 +725,11 @@ def _mark_first_content(state: _StreamState, callbacks: StreamCallbacks) -> None
 def _consume_stream(
     chunks: Any, model: str | None, started: float, callbacks: StreamCallbacks
 ) -> StreamMessage:
-    """消费流式 chunk，拼接文本、合并工具调用分片并组装成 message-like 返回。
+    """消费流式 chunk，拼接文本与推理、合并工具调用分片并组装成 message-like 返回。
 
     - ``delta.content`` 逐块拼接并广播 ``on_chunk``；
+    - ``delta.reasoning_content`` / ``delta.reasoning`` 逐块拼接并广播
+      ``on_reasoning``；
     - ``delta.tool_calls`` 按 index 合并（id / type / name / arguments）；
     - ``finish_reason`` 取最后一个非空值；
     - ``usage`` 流式可能缺失，缺失就是 None（不补 0）；缺失时也不写用量快照。
@@ -634,13 +762,15 @@ def _consume_stream(
         ]
 
     content = "".join(state.content_parts)
+    reasoning = "".join(state.reasoning_parts)
     logger.info(
         "模型流式请求完成 model=%s duration=%.3fs finish_reason=%s "
-        "content_len=%d tool_calls=%d has_usage=%s",
+        "content_len=%d reasoning_len=%d tool_calls=%d has_usage=%s",
         model,
         elapsed,
         state.finish_reason,
         len(content),
+        len(reasoning),
         len(tool_calls or []),
         usage is not None,
     )
@@ -649,6 +779,8 @@ def _consume_stream(
         role="assistant",
         tool_calls=tool_calls,
         finish_reason=state.finish_reason,
+        reasoning_content=reasoning,
+        usage=usage,
     )
 
 
@@ -669,11 +801,12 @@ def chat(
         tool_choice: 透传给接口的工具选择策略。
         stream: 是否走流式（默认 False，非流式路径与既有行为完全一致）。
         callbacks: 流式回调集合；支持 :class:`StreamCallbacks`、字典
-            ``{"on_chunk", "on_first_content", "on_tool_state"}`` 或带同名
-            属性的对象。本函数只调用回调，不持有任何 UI 引用。
+            ``{"on_chunk", "on_first_content", "on_tool_state", "on_reasoning"}``
+            或带同名属性的对象。本函数只调用回调，不持有任何 UI 引用。
 
     返回：
-        成功时为原始 ``message``（可读 ``content`` / ``tool_calls``）；
+        成功时为原始 ``message``（可读 ``content`` / ``tool_calls`` /
+            ``reasoning_content``）；
         流式时为内容等价的 :class:`StreamMessage`（字段同构）；
         失败时为 :class:`ChatMessage` 兜底对象，``content`` 为可读提示。
     """
@@ -738,14 +871,19 @@ def chat(
             first_content_at=None,
         )
         tool_calls = getattr(message, "tool_calls", None) or []
+        # W2-B：非流式也统一带上 reasoning_content 字段（有则带，无则空串），
+        # 这样上层不需要区分流式与非流式就能拿到推理文本。
+        reasoning = _extract_reasoning(message)
+        _attach_reasoning(message, reasoning)
         logger.info(
             "模型请求完成 model=%s duration=%.3fs finish_reason=%s "
-            "has_tool_calls=%s tool_calls=%d",
+            "has_tool_calls=%s tool_calls=%d has_reasoning=%s",
             use_model,
             elapsed,
             getattr(choice, "finish_reason", None),
             bool(tool_calls),
             len(tool_calls),
+            bool(reasoning),
         )
         return message
     except (AuthenticationError, PermissionDeniedError) as exc:
