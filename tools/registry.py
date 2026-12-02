@@ -2,6 +2,11 @@
 
 内核只通过 get_tool_schemas() / get_handler() 使用本模块，
 因此新增工具只需在此登记，无需修改 agent/graph.py 节点代码。
+
+阶段 III（P1 #12）新增两件事：
+- ``ToolSpec.mutating`` / ``ToolSpec.confirm_required``：工具级权限标注；
+- :func:`check_tool_permission`：统一分发前的全局权限闸门（只读 / 询问 / 只读模式
+  与计划模式的拦截全部集中在这里，handler 自身的检查保留不动）。
 """
 from __future__ import annotations
 
@@ -10,6 +15,7 @@ import importlib
 import inspect
 import logging
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -17,7 +23,7 @@ from . import fail, ok
 from .example_tool import echo_params
 from .file_reader import read_text_file
 from .file_tools import edit_file, list_dir, write_file
-from .shell_tool import run_shell
+from .shell_tool import is_readonly_command, run_shell
 from .skill_tool import load_skill
 from .summarize import summarize_items
 from .todo_tools import add_todo, complete_todo, list_todos
@@ -66,6 +72,14 @@ class ToolSpec:
     字段：name 为工具名，description 为供模型选择工具的用途说明，
     parameters 为参数 JSON Schema，handler 为 func(params: dict) -> dict 执行函数，
     hidden 为 True 时不应下发给模型（P3-12：仅保留注册与直接调用能力）。
+
+    阶段 III（P1 #12）新增权限分级标注：
+    - ``mutating``：True 表示会改动工作区或执行命令（write_file / edit_file /
+      run_shell / add_todo / complete_todo）。``readonly`` 权限与计划模式一律拒绝；
+    - ``confirm_required``：True 表示 ``ask`` 权限下必须带 ``confirm=true``
+      （写文件与 shell）；待办类低风险写为 False，不打断对话；
+    - ``readonly_call``：可选判定函数，返回 True 表示「这一次调用等价于只读」
+      （run_shell 复用它豁免 ask 模式下白名单内的只读命令确认）。
     """
 
     name: str
@@ -73,6 +87,9 @@ class ToolSpec:
     parameters: dict[str, Any]
     handler: Callable[[dict], dict]
     hidden: bool = False
+    mutating: bool = False
+    confirm_required: bool = False
+    readonly_call: Callable[[dict], bool] | None = None
 
 
 def _object_schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -153,6 +170,25 @@ _WEB_SEARCH_HANDLER = _adapt_web_tool(_web_search, "web_search")
 _FETCH_URL_HANDLER = _adapt_web_tool(_fetch_url, "fetch_url")
 
 
+def _shell_readonly_call(params: dict) -> bool:
+    """判断这次 run_shell 调用是否等价于只读（ask 模式免确认）。
+
+    参数：params 为工具参数；command 缺失或非字符串时按「非只读」处理。
+    返回：命令落在 ask 模式只读白名单内时返回 True。
+    """
+    command = params.get("command") if isinstance(params, dict) else None
+    return isinstance(command, str) and is_readonly_command(command)
+
+
+def _spawn_subagent_handler(params: dict) -> dict:
+    """spawn_subagent 的注册表包装：延迟导入，避免 register/agent 导入环。"""
+    try:
+        from agent.subagents import spawn_subagent as _impl  # 延迟导入避免循环
+    except Exception as exc:  # noqa: BLE001 - 子代理模块不可用时降级为可读错误
+        return fail(f"子代理模块不可用：{exc}")
+    return _impl(params)
+
+
 # 全部工具在此集中登记；新增工具只需追加一个 ToolSpec
 TOOL_REGISTRY: dict[str, ToolSpec] = {
     "summarize_items": ToolSpec(
@@ -182,6 +218,8 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             ["text"],
         ),
         handler=add_todo,
+        # 低风险写：readonly 拒绝，ask 不要求确认。
+        mutating=True,
     ),
     "list_todos": ToolSpec(
         name="list_todos",
@@ -206,6 +244,8 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             ["id"],
         ),
         handler=complete_todo,
+        # 低风险写：readonly 拒绝，ask 不要求确认。
+        mutating=True,
     ),
     "read_text_file": ToolSpec(
         name="read_text_file",
@@ -259,6 +299,9 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             ["path", "content"],
         ),
         handler=write_file,
+        # 阶段 III（P1 #12）：写文件属于 mutating，ask 模式必须确认。
+        mutating=True,
+        confirm_required=True,
     ),
     "edit_file": ToolSpec(
         name="edit_file",
@@ -295,6 +338,9 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             ["path", "old", "new"],
         ),
         handler=edit_file,
+        # 阶段 III（P1 #12）：编辑文件属于 mutating，ask 模式必须确认。
+        mutating=True,
+        confirm_required=True,
     ),
     "list_dir": ToolSpec(
         name="list_dir",
@@ -325,7 +371,8 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         description=(
             "在受控权限模式下执行一条命令。权限模式 readonly 一律拒绝；"
             "ask 仅放行只读白名单命令（dir/ls/cat/type/head/tail/git status/git log/"
-            "git diff/python --version/where/which/echo）；auto 放行任意命令。"
+            "git diff/python --version/where/which/echo），白名单外的命令需用户同意后带 "
+            "confirm=true 重试；auto 放行任意命令。"
             "命令不经 shell 解释器执行（不支持管道与重定向），默认超时 30 秒、"
             "输出超过 8000 字符自动截断。当用户要求执行命令、运行脚本、查看 git 状态时使用。"
         ),
@@ -342,10 +389,22 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
                     "maximum": 600,
                     "description": "可选：超时秒数，默认取配置 SHELL_TIMEOUT（30 秒）",
                 },
+                "confirm": {
+                    "type": "boolean",
+                    "description": (
+                        "可选：ask 模式下白名单外的命令需用户同意后置 true 才能执行；"
+                        "白名单内的只读命令与 auto 模式无需设置"
+                    ),
+                },
             },
             ["command"],
         ),
         handler=run_shell,
+        # 阶段 III（P1 #12）：shell 可能改动工作区，属 mutating；
+        # 白名单内的只读命令由 readonly_call 豁免，不必每次问用户。
+        mutating=True,
+        confirm_required=True,
+        readonly_call=_shell_readonly_call,
     ),
     "web_search": ToolSpec(
         name="web_search",
@@ -411,6 +470,32 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             ["name"],
         ),
         handler=load_skill,
+    ),
+    "spawn_subagent": ToolSpec(
+        name="spawn_subagent",
+        description=(
+            "派生一个轻量子代理：在独立上下文里完成一段研究/整理类子任务，"
+            "只把它的最终结论带回主对话。子代理只能用只读与汇总类工具"
+            "（read_text_file/list_dir/list_todos/web_search/fetch_url/"
+            "summarize_items/load_skill），不写文件、不执行命令，也不能再派生子代理；"
+            "最长 60 秒。当任务可以拆出一段独立的只读调研/整理，且希望不把中间过程"
+            "塞进主对话时使用；简单任务自己直接做即可。"
+        ),
+        parameters=_object_schema(
+            {
+                "task": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000,
+                    "description": (
+                        "交给子代理的完整任务描述（背景、要查什么、输出格式），"
+                        "子代理看不到主对话，必须写清楚"
+                    ),
+                }
+            },
+            ["task"],
+        ),
+        handler=_spawn_subagent_handler,
     ),
     "echo_params": ToolSpec(
         name="echo_params",
@@ -529,14 +614,23 @@ def validate_params(name: str, params: Any) -> list[str]:
     return errors
 
 
-def get_tool_schemas() -> list[dict[str, Any]]:
+def get_tool_schemas(
+    mode: str | None = None,
+    allowed: Iterable[str] | None = None,
+) -> list[dict[str, Any]]:
     """输出 OpenAI chat.completions 所需的 tools 参数。
 
-    参数：无。
+    参数：
+        mode 为会话模式（``normal`` / ``plan``）；``plan`` 时过滤掉所有
+            ``mutating`` 工具（写文件 / 执行命令 / 待办写入），模型看不到。
+        allowed 为可选的白名单；非 None 时只下发名单内的工具
+            （子代理的只读工具子集走这个参数）。
     返回：列表，每项为 {"type": "function", "function": {"name",
           "description", "parameters"}}；每次深拷贝，避免调用方污染注册表。
           ``hidden`` 工具（如 echo_params）不下发。
     """
+    plan = str(mode or "").strip().lower() == MODE_PLAN
+    allow = {str(item) for item in allowed} if allowed is not None else None
     return [
         {
             "type": "function",
@@ -548,6 +642,8 @@ def get_tool_schemas() -> list[dict[str, Any]]:
         }
         for spec in TOOL_REGISTRY.values()
         if not spec.hidden
+        and not (plan and spec.mutating)
+        and (allow is None or spec.name in allow)
     ]
 
 
@@ -559,6 +655,142 @@ def get_handler(name: str) -> Callable[[dict], dict] | None:
     """
     spec = TOOL_REGISTRY.get(name) if isinstance(name, str) else None
     return spec.handler if spec is not None else None
+
+
+# ---------------------------------------------------------------------------
+# 阶段 III（P1 #11/#12）：全局权限闸门（分发前统一拦截）
+# ---------------------------------------------------------------------------
+# 计划模式标识：会话级只读态（``/plan`` 进入，``/apply`` 退出）。
+# 它不是 PERMISSION_MODE 的取值，两者可以叠加（例如 auto + plan）。
+MODE_NORMAL = "normal"
+MODE_PLAN = "plan"
+
+# 需要用户确认时的协议字段（与 file_tools 保持一致，模型按这个协议重试）。
+_NEEDS_CONFIRM_MESSAGE = (
+    "需要用户确认后才能执行（当前 PERMISSION_MODE=ask）："
+    "请先向用户说明将要做什么（动作、目标、影响），用户明确同意后带 confirm=true 重新调用；"
+    "用户拒绝或未明确同意时放弃该操作，不要反复重试。"
+)
+
+
+def _denied(message: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
+    """构造权限拦截结果（与工具层同结构）。"""
+    return {"ok": False, "data": dict(data or {}), "message": message}
+
+
+def _call_is_readonly(spec: ToolSpec, params: dict[str, Any]) -> bool:
+    """判断一次调用是否等价于只读（run_shell 用命令白名单豁免确认）。"""
+    checker = spec.readonly_call
+    if checker is None:
+        return False
+    try:
+        return bool(checker(params))
+    except Exception as exc:  # noqa: BLE001 - 判定异常按「非只读」保守处理
+        logger.warning("工具只读判定异常 name=%s：%s", spec.name, exc)
+        return False
+
+
+def check_tool_permission(
+    name: str,
+    params: Any,
+    *,
+    permission_mode: str | None = None,
+    plan_mode: bool = False,
+    allowed_tools: Iterable[str] | None = None,
+) -> dict[str, Any] | None:
+    """分发前的全局权限闸门（readonly / ask / plan / 工具子集）。
+
+    只读工具（``mutating=False``）直接放行；只拦截 ``mutating`` 工具：
+
+    - ``allowed_tools`` 非空限制：不在子集内的工具一律拒绝（子代理用）；
+    - 计划模式（``plan_mode``）：一律拒绝（写文件/执行命令被禁用）；
+    - ``readonly`` 权限：一律拒绝；
+    - ``ask`` 权限 + ``confirm_required``：需 ``params["confirm"] is True``；
+      其中 ``readonly_call`` 判定为只读的调用（如白名单内 shell）免确认；
+    - ``auto``：不要求确认。
+
+    参数：
+        name 为工具名，params 为参数（非 dict 按空字典处理）。
+        permission_mode 为权限模式，缺省时读 ``config.get_permission_mode()``。
+        plan_mode 为 True 时按计划模式拦截。
+        allowed_tools 为可选工具子集（子代理）；None 表示不限制。
+    返回：拦截时的工具失败结果；放行时返回 ``None``。
+    """
+    spec = TOOL_REGISTRY.get(name) if isinstance(name, str) else None
+    if spec is None or not spec.mutating:
+        return None
+    values: dict[str, Any] = params if isinstance(params, dict) else {}
+
+    if allowed_tools is not None:
+        allow = {str(item) for item in allowed_tools}
+        if name not in allow:
+            return _denied(
+                f"工具 {name} 不在本次子任务的只读工具子集内，已拒绝执行。"
+                f"可用工具：{', '.join(sorted(allow)) or '（无）'}。",
+                {"permission_blocked": "allowed_tools", "tool": name},
+            )
+
+    if plan_mode:
+        return _denied(
+            f"计划模式下禁止调用 {name}：写文件与执行命令已被禁用，只有只读工具可用。"
+            "请先给出计划与步骤，等用户用 /apply 退出计划模式后再执行改动。",
+            {"permission_blocked": "plan", "tool": name, "mutating": True},
+        )
+
+    mode = (permission_mode or _current_permission_mode()).strip().lower()
+    if mode == "readonly":
+        return _denied(
+            f"当前为只读模式（PERMISSION_MODE=readonly），{name} 被拒绝："
+            "写文件与执行命令类工具一律不可用；如需执行请让用户切换权限模式（ask 或 auto）。",
+            {
+                "permission_blocked": "readonly",
+                "permission_mode": "readonly",
+                "tool": name,
+                "mutating": True,
+            },
+        )
+
+    if mode == "ask" and spec.confirm_required:
+        confirmed = values.get("confirm") is True
+        if not confirmed and not _call_is_readonly(spec, values):
+            data: dict[str, Any] = {
+                "needs_confirmation": True,
+                "action": name,
+                "tool": name,
+                "permission_mode": "ask",
+            }
+            if isinstance(values.get("path"), str):
+                data["path"] = values["path"]
+            if isinstance(values.get("command"), str):
+                data["command"] = values["command"]
+            return _denied(f"{name} {_NEEDS_CONFIRM_MESSAGE}", data)
+
+    return None
+
+
+def _current_permission_mode() -> str:
+    """读取当前权限模式；agent.config 不可用时回退 ``ask``（最保守的默认）。"""
+    try:
+        from agent import config as _config
+
+        return str(_config.get_permission_mode())
+    except Exception as exc:  # noqa: BLE001 - 配置读取失败按默认 ask 处理
+        logger.warning("读取权限模式失败，回退 ask：%s", exc)
+        return "ask"
+
+
+def readonly_tool_names(*, exclude: Iterable[str] = ()) -> list[str]:
+    """返回模型中可见的只读工具名（``mutating=False`` 且非 hidden）。
+
+    参数：exclude 为需要排除的工具名（例如 ``spawn_subagent`` 自身）。
+    返回：工具名列表，顺序与注册表一致。
+    """
+    blocked = {str(item) for item in exclude}
+    return [
+        spec.name
+        for spec in TOOL_REGISTRY.values()
+        if not spec.hidden and not spec.mutating and spec.name not in blocked
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -607,11 +839,15 @@ def unregister_tool(name: str) -> bool:
 
 
 __all__ = [
+    "MODE_NORMAL",
+    "MODE_PLAN",
     "ToolSpec",
     "TOOL_REGISTRY",
+    "check_tool_permission",
     "validate_params",
     "get_tool_schemas",
     "get_handler",
+    "readonly_tool_names",
     "register_tool",
     "unregister_tool",
 ]

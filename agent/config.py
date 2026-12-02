@@ -125,6 +125,18 @@ MAX_MCP_CALL_TIMEOUT = 600.0
 # MCP 开关的关闭关键字（环境变量 MCP_ENABLED）。
 MCP_DISABLED_VALUES = frozenset({"0", "false", "off", "no", "disable", "disabled"})
 
+# ---------------------------------------------------------------------------
+# 阶段 III：轻量子代理（MASTER-PLAN P1 #13）
+# ---------------------------------------------------------------------------
+# 子代理一次对话的最长等待时间（秒）：规格要求「最长 60s」，因此上限就是 60。
+DEFAULT_SUBAGENT_TIMEOUT = 60.0
+MIN_SUBAGENT_TIMEOUT = 1.0
+MAX_SUBAGENT_TIMEOUT = 60.0
+# 子代理最大嵌套深度（层）：1 表示子代理内不能再派生新的子代理。
+DEFAULT_SUBAGENT_MAX_DEPTH = 1
+MIN_SUBAGENT_MAX_DEPTH = 0
+MAX_SUBAGENT_MAX_DEPTH = 1
+
 
 # ---------------------------------------------------------------------------
 # 运行期路径（打包态与开发态分离）
@@ -490,6 +502,36 @@ def get_show_thinking() -> bool:
     """
     raw = _env_str(SHOW_THINKING_ENV, "1" if DEFAULT_SHOW_THINKING else "0").lower()
     return raw in SHOW_THINKING_ON_VALUES
+
+
+def get_subagent_timeout() -> float:
+    """返回子代理一次对话的最长等待秒数。
+
+    取值来自环境变量 ``SUBAGENT_TIMEOUT``，默认 60 秒；非数字或超出允许区间时
+    回退默认值。上限硬限在 60 秒（规格要求「最长 60s」）。
+
+    参数：无。
+    返回：超时秒数（float，1–60）。
+    """
+    value = _env_float("SUBAGENT_TIMEOUT", DEFAULT_SUBAGENT_TIMEOUT)
+    if value < MIN_SUBAGENT_TIMEOUT:
+        return DEFAULT_SUBAGENT_TIMEOUT
+    return min(value, MAX_SUBAGENT_TIMEOUT)
+
+
+def get_subagent_max_depth() -> int:
+    """返回子代理最大嵌套深度。
+
+    取值来自环境变量 ``SUBAGENT_MAX_DEPTH``，默认 1；非法或超出区间（0–1）时
+    回退默认值。0 表示禁止派生（子代理工具直接返回可读拒绝），1 表示允许一层。
+
+    参数：无。
+    返回：嵌泳深度（int）。
+    """
+    value = _env_int("SUBAGENT_MAX_DEPTH", DEFAULT_SUBAGENT_MAX_DEPTH)
+    if value < MIN_SUBAGENT_MAX_DEPTH or value > MAX_SUBAGENT_MAX_DEPTH:
+        return DEFAULT_SUBAGENT_MAX_DEPTH
+    return value
 
 
 def persisted_config_file(data_dir: Path | None = None) -> Path:
