@@ -137,6 +137,35 @@ DEFAULT_SUBAGENT_MAX_DEPTH = 1
 MIN_SUBAGENT_MAX_DEPTH = 0
 MAX_SUBAGENT_MAX_DEPTH = 1
 
+# ---------------------------------------------------------------------------
+# W4 阶段 V：后台任务 / 桌面通知 / 多会话（MASTER-PLAN P2 #14/#16/#18）
+# ---------------------------------------------------------------------------
+# 后台任务并发上限：环境变量 ``BG_MAX_TASKS``，默认 3；允许 1–10。
+# 超出的任务排队（状态 queued），不会丢弃。
+DEFAULT_BG_MAX_TASKS = 3
+MIN_BG_MAX_TASKS = 1
+MAX_BG_MAX_TASKS = 10
+# 后台任务超时（秒）：环境变量 ``BG_TIMEOUT``，默认 600。
+# 与受控 shell 的 MAX_SHELL_TIMEOUT 一致（单条命令最长 10 分钟）。
+DEFAULT_BG_TIMEOUT = 600.0
+MIN_BG_TIMEOUT = 1.0
+MAX_BG_TIMEOUT = 600.0
+# 后台任务记录里保留的输出尾部字符数（/tasks show 展示用）。
+BG_OUTPUT_TAIL_CHARS = 2000
+# 桌面通知开关：环境变量 ``NOTIFY_DESKTOP``，默认开；0/false/off/no 关闭。
+# 关闭后后台任务完成只插系统消息，不弹系统通知。
+DEFAULT_NOTIFY_DESKTOP = True
+NOTIFY_DISABLED_VALUES = frozenset({"0", "false", "off", "no", "disable", "disabled"})
+# 多会话：会话目录名与「当前会话」指针文件名（均在 DATA_DIR 下）。
+#   DATA_DIR/sessions/<id>/history.json —— 非默认会话的历史
+#   DATA_DIR/current_session.json       —— 当前会话 id（下次启动恢复用）
+SESSIONS_DIRNAME = "sessions"
+CURRENT_SESSION_FILENAME = "current_session.json"
+# 历史文件覆盖：环境变量 ``HISTORY_FILE``（相对路径按当前工作目录解析）。
+# 多会话切换时指向会话自己的 history.json；未设置时沿用
+# ``DATA_DIR/history.json``，默认会话行为完全不变。
+HISTORY_FILE_ENV = "HISTORY_FILE"
+
 
 # ---------------------------------------------------------------------------
 # 运行期路径（打包态与开发态分离）
@@ -453,6 +482,70 @@ def get_shell_max_output_chars() -> int:
     return value
 
 
+def get_bg_max_tasks() -> int:
+    """返回后台任务并发上限（默认 3）。
+
+    取值来自环境变量 ``BG_MAX_TASKS``；非数字或超出 1–10 时收敛到区间内。
+
+    参数：无。
+    返回：并发上限（int，1–10）。
+    """
+    value = _env_int("BG_MAX_TASKS", DEFAULT_BG_MAX_TASKS)
+    if value < MIN_BG_MAX_TASKS:
+        return MIN_BG_MAX_TASKS
+    if value > MAX_BG_MAX_TASKS:
+        return MAX_BG_MAX_TASKS
+    return value
+
+
+def get_bg_timeout() -> float:
+    """返回后台任务的单任务超时秒数（默认 600）。
+
+    取值来自环境变量 ``BG_TIMEOUT``；非数字或超出 1–600 时收敛到区间内。
+
+    参数：无。
+    返回：超时秒数（float）。
+    """
+    value = _env_float("BG_TIMEOUT", DEFAULT_BG_TIMEOUT)
+    if value < MIN_BG_TIMEOUT:
+        return MIN_BG_TIMEOUT
+    if value > MAX_BG_TIMEOUT:
+        return MAX_BG_TIMEOUT
+    return value
+
+
+def get_notify_desktop() -> bool:
+    """返回是否启用桌面通知（``NOTIFY_DESKTOP``，默认开）。
+
+    关闭写法与 MCP 开关同口径：``0/false/off/no/disable/disabled``。
+    未设置或取值无法识别时按默认（开）处理。
+
+    参数：无。
+    返回：启用返回 True，显式关闭返回 False。
+    """
+    raw = _env_str("NOTIFY_DESKTOP", "1" if DEFAULT_NOTIFY_DESKTOP else "0").strip().lower()
+    if not raw:
+        return DEFAULT_NOTIFY_DESKTOP
+    if raw in NOTIFY_DISABLED_VALUES:
+        return False
+    return True
+
+
+def get_session_history_file() -> Path | None:
+    """返回历史文件覆盖路径（``HISTORY_FILE``）；未设置时返回 ``None``。
+
+    多会话切换时由 ``cli.sessions`` 写入该变量，把内核读写的历史固定到会话
+    自己的 ``history.json``；默认会话会清掉该变量，回到 ``DATA_DIR/history.json``。
+
+    参数：无。
+    返回：绝对路径；未设置或为空串时返回 ``None``（沿用默认历史文件）。
+    """
+    raw = _env_str(HISTORY_FILE_ENV, "").strip()
+    if not raw:
+        return None
+    return _resolve_data_dir(raw)
+
+
 def get_context_window() -> int | None:
     """返回上下文窗口上限（token）；未配置时返回 ``None``。
 
@@ -756,6 +849,12 @@ class Settings:
     # W2-B：推理档位（空串 = 未知）与是否展示推理内容。
     thinking_level: str = DEFAULT_THINKING_LEVEL
     show_thinking: bool = DEFAULT_SHOW_THINKING
+    # W4 阶段 V：后台任务并发上限 / 超时、桌面通知开关。
+    bg_max_tasks: int = DEFAULT_BG_MAX_TASKS
+    bg_timeout: float = DEFAULT_BG_TIMEOUT
+    notify_desktop: bool = DEFAULT_NOTIFY_DESKTOP
+    # W4 阶段 V：历史文件覆盖（多会话）。``None`` = DATA_DIR/history.json。
+    session_history_file: Path | None = None
 
     @property
     def persisted_config_file(self) -> Path:
@@ -779,7 +878,14 @@ class Settings:
 
     @property
     def history_file(self) -> Path:
-        """对话历史文件路径。"""
+        """对话历史文件路径。
+
+        多会话（W4 阶段 V）切换时由 ``HISTORY_FILE`` 覆盖为
+        ``DATA_DIR/sessions/<id>/history.json``；未设置时仍是
+        ``DATA_DIR/history.json``（默认会话行为不变）。
+        """
+        if self.session_history_file is not None:
+            return self.session_history_file
         return self.data_dir / "history.json"
 
     @property
@@ -837,6 +943,10 @@ def get_settings() -> Settings:
         context_window=get_context_window(),
         thinking_level=get_thinking_level(),
         show_thinking=get_show_thinking(),
+        bg_max_tasks=get_bg_max_tasks(),
+        bg_timeout=get_bg_timeout(),
+        notify_desktop=get_notify_desktop(),
+        session_history_file=get_session_history_file(),
     )
 
 

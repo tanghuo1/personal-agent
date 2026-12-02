@@ -189,6 +189,15 @@ def _spawn_subagent_handler(params: dict) -> dict:
     return _impl(params)
 
 
+def _run_in_background_handler(params: dict) -> dict:
+    """run_in_background 的注册表包装：延迟导入，避免 registry/agent 导入环。"""
+    try:
+        from agent.tasks import run_in_background as _impl  # 延迟导入避免循环
+    except Exception as exc:  # noqa: BLE001 - 任务模块不可用时降级为可读错误
+        return fail(f"后台任务模块不可用：{exc}")
+    return _impl(params)
+
+
 # 全部工具在此集中登记；新增工具只需追加一个 ToolSpec
 TOOL_REGISTRY: dict[str, ToolSpec] = {
     "summarize_items": ToolSpec(
@@ -496,6 +505,37 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             ["task"],
         ),
         handler=_spawn_subagent_handler,
+    ),
+    "run_in_background": ToolSpec(
+        name="run_in_background",
+        description=(
+            "把一条命令放到后台线程池执行（最多 3 个并发，可配 BG_MAX_TASKS；"
+            "超时默认 600 秒），立即返回 task_id，不阻塞当前对话；"
+            "进度与输出尾部用 /tasks 查看。权限：只在 PERMISSION_MODE=auto 下可用；"
+            "ask 模式必须先征得用户同意并带 confirm=true 重试（readonly 一律拒绝）。"
+            "命令的解析、argv 直启、截断与白名单规则与 run_shell 完全一致。"
+            "当用户要跑一条耗时较长的命令（几十秒以上）、又不想等它跑完时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "command": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "要在后台执行的命令及其参数，例如 \"python build.py\"",
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "description": (
+                        "可选：ask 模式下需用户同意后置 true 才能提交；auto 模式无需设置"
+                    ),
+                },
+            },
+            ["command"],
+        ),
+        handler=_run_in_background_handler,
+        # 阶段 V（P2 #14）：会执行命令，属 mutating；ask 模式必须确认。
+        mutating=True,
+        confirm_required=True,
     ),
     "echo_params": ToolSpec(
         name="echo_params",
