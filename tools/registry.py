@@ -229,6 +229,8 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         name="write_file",
         description=(
             "在项目工作目录内新建或覆盖 UTF-8 文本文件（路径不得超出项目根）。"
+            "写操作受权限模式约束：readonly 一律拒绝；ask（默认）需用户同意后带 "
+            "confirm=true 重试，否则返回 needs_confirmation；auto 无需确认。"
             "目标已存在且未指定 overwrite=true 时拒绝写入，需改用 edit_file 或显式要求覆盖。"
             "当用户要求创建文件、写入内容、覆盖保存文档时使用。"
         ),
@@ -247,6 +249,12 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
                     "type": "boolean",
                     "description": "可选：目标已存在时是否允许覆盖，默认 false",
                 },
+                "confirm": {
+                    "type": "boolean",
+                    "description": (
+                        "可选：ask 模式下需用户同意后置 true 才能执行；auto 模式无需设置"
+                    ),
+                },
             },
             ["path", "content"],
         ),
@@ -257,6 +265,8 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         description=(
             "对项目工作目录内的文本文件做精确字符串替换：old 必须唯一命中，"
             "命中 0 次或多次都直接报错（多次命中时需补充更长且唯一的上下文，不会猜测）。"
+            "写操作受权限模式约束：readonly 一律拒绝；ask（默认）需用户同意后带 "
+            "confirm=true 重试，否则返回 needs_confirmation；auto 无需确认。"
             "当用户要求修改文件中的某段内容、替换关键词时使用。"
         ),
         parameters=_object_schema(
@@ -274,6 +284,12 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
                 "new": {
                     "type": "string",
                     "description": "替换后的新文本",
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "description": (
+                        "可选：ask 模式下需用户同意后置 true 才能执行；auto 模式无需设置"
+                    ),
                 },
             },
             ["path", "old", "new"],
