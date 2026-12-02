@@ -3,7 +3,8 @@
 按 ``agent.config`` 的权限模式分级放行：
 
 - ``readonly``：一律拒绝执行任何命令；
-- ``ask``（默认）：只放行白名单内的只读命令，其余拒绝并提示切到 ``auto``；
+- ``ask``（默认）：只放行白名单内的只读命令，其余需用户确认
+  （``confirm=true`` 重试）或切到 ``auto``；
 - ``auto``：放行任意命令，超时默认 30 秒、输出超限自动截断。
 
 实现要点：命令**不经 shell 解释器**执行，而是解析成 argv 后直接启动进程，
@@ -129,6 +130,20 @@ def _is_whitelisted(command: str, argv: list[str]) -> bool:
     return False
 
 
+def is_readonly_command(command: str) -> bool:
+    """判断命令是否落在 ask 模式的只读白名单内（含元字符检查）。
+
+    给 :func:`tools.registry.check_tool_permission` 复用：注册表需要知道
+    「这一次 shell 调用是否等价于只读」才能决定 ask 模式下要不要先问用户。
+
+    参数：command 为原始命令串。
+    返回：白名单内返回 True，否则 False（解析失败也算 False）。
+    """
+    if not isinstance(command, str) or not command.strip():
+        return False
+    return _is_whitelisted(command, _tokenize(command))
+
+
 def _build_argv(argv: list[str]) -> list[str]:
     """构造最终 argv：Windows 内建命令经 cmd.exe /c 转发。"""
     if os.name == "nt" and argv and _program_name(argv[0]) in WINDOWS_BUILTINS:
@@ -150,7 +165,8 @@ def _truncate(text: str, limit: int) -> tuple[str, bool]:
 def run_shell(params: dict) -> dict:
     """在受控权限模式下执行一条命令。
 
-    参数：params = {"command": str, "timeout": int|float（可选，单位秒）}。
+    参数：params = {"command": str, "timeout": int|float（可选，单位秒）,
+          "confirm": bool（可选，ask 模式下用户同意后置 true）}。
           timeout 省略时用 ``config.get_shell_timeout()``（默认 30 秒）。
     返回：执行完成时 ok 为 True，data = {"command", "exit_code", "stdout", "stderr",
           "truncated", "timed_out", "duration_ms", "cwd"}；
@@ -184,13 +200,17 @@ def _run_shell_impl(params: dict) -> dict:
     if not argv:
         return fail(f"命令无法解析为可执行参数：{command!r}")
 
+    # ask 模式：只读白名单内的命令直接放行；其余必须先经用户确认
+    # （注册表闸门返回 needs_confirmation，模型带 confirm=true 重试）。
+    confirmed = checked.get("confirm") is True
     if mode == _config.PERMISSION_MODE_ASK and not _is_whitelisted(command, argv):
-        return fail(
-            f"命令不在只读白名单内，已拒绝：{command!r}；"
-            "当前权限模式为 ask，只允许 dir/ls/cat/type/head/tail/git status/git log/"
-            "git diff/python --version/where/which/echo；"
-            "如需执行请把权限模式切换为 auto"
-        )
+        if not confirmed:
+            return fail(
+                f"命令不在只读白名单内，已拒绝：{command!r}；"
+                "当前权限模式为 ask，只允许 dir/ls/cat/type/head/tail/git status/git log/"
+                "git diff/python --version/where/which/echo；"
+                "用户同意后带 confirm=true 重试，或把权限模式切换为 auto"
+            )
 
     timeout = checked.get("timeout")
     if timeout is None:

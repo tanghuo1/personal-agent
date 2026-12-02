@@ -59,3 +59,23 @@ class AgentState(TypedDict, total=False):
 
     stream: bool
     """本轮是否走流式模型请求（默认 False，保持非流式兼容路径）。"""
+
+    mode: str
+    """会话模式（阶段 III P1 #11）：``normal`` 或 ``plan``。
+
+    计划模式下系统提示追加规划约束、mutating 工具 schema 不下发且调用被拒。
+    由 ``run_agent(mode=...)`` 注入，缺省按 ``normal`` 处理。
+    """
+
+    allowed_tools: list[str] | None
+    """工具白名单（阶段 III P1 #13）：非 None 时只下发且只放行其中的工具。
+
+    子代理的只读工具子集通过它传递；None 表示不限制（主会话）。
+    """
+
+    persist_history: bool
+    """是否写持久化对话历史（默认 True）。
+
+    子代理的独立对话为 False：不写 ``data/history.json``、不更新称呼偏好，
+    且默认不读主会话历史。
+    """

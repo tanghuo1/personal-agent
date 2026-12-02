@@ -50,6 +50,8 @@ COMMAND_HELP: list[tuple[str, str]] = [
     ("skills", "列出可用技能；/skill:<名称> 载入该技能指令（一次性）"),
     ("prompts", "列出提示词模板（prompts/*.md 映射为 /模板名）"),
     ("mcp", "MCP 面板：/mcp 看 server 状态，/mcp tools、/mcp prompts 细分"),
+    ("plan", "进入计划模式：只读规划，写文件与执行命令被禁用（/apply 退出）"),
+    ("apply", "退出计划模式，恢复写文件与执行命令"),
     ("clear", "清空当前会话上下文（保留 data/history.json）"),
     ("exit", "退出 CLI"),
 ]
@@ -72,6 +74,20 @@ _MEMORY_USAGE = "用法：/memory | /memory add <内容> | /memory list | /memor
 _CHAT_USAGE = "用法：/chat save <标签> | /chat list（标签限字母、数字、下划线、短横线，1-32 位）"
 _RESUME_USAGE = "用法：/resume <标签>（标签见 /chat list）"
 _MCP_USAGE = "用法：/mcp | /mcp tools | /mcp prompts"
+
+# ---------------------------------------------------------------------------
+# 阶段 III（P1 #11）：会话模式（normal / plan）
+# ---------------------------------------------------------------------------
+SESSION_MODE_NORMAL = "normal"
+SESSION_MODE_PLAN = "plan"
+SESSION_MODES: tuple[str, ...] = (SESSION_MODE_NORMAL, SESSION_MODE_PLAN)
+PLAN_ENTERED_MESSAGE = "已进入计划模式：只读工具可用，写文件/执行命令被禁用；/apply 退出"
+PLAN_APPLY_MESSAGE = (
+    "已退出计划模式：写文件与执行命令恢复可用（仍受 PERMISSION_MODE 约束）。"
+)
+# 没有 Session 对象时（一次性命令、自检脚本直接调 dispatch）退回进程级记录；
+# REPL 下以 ``session.mode`` 为准，两者不会互相覆盖出错。
+_FALLBACK_MODE = SESSION_MODE_NORMAL
 
 
 @dataclass
@@ -248,6 +264,51 @@ def cmd_help(ctx: CommandContext, args: str = "") -> CommandOutcome:
     for name, description in COMMAND_HELP:
         lines.append(f"  /{name:<7} {description}")
     return CommandOutcome(output="\n".join(lines))
+
+
+def current_session_mode(ctx: CommandContext | None = None) -> str:
+    """返回当前会话模式：``normal`` 或 ``plan``。
+
+    优先读 ``ctx.session.mode``（REPL 会话级状态）；没有可用 Session 时
+    退回进程级记录（一次性命令 / 自检脚本）。非法值按 ``normal`` 处理。
+
+    参数：ctx 为命令上下文（可为 None）。
+    返回：``normal`` 或 ``plan``。
+    """
+    session = getattr(ctx, "session", None)
+    mode = getattr(session, "mode", None)
+    if isinstance(mode, str) and mode.strip().lower() in SESSION_MODES:
+        return mode.strip().lower()
+    return _FALLBACK_MODE
+
+
+def _write_session_mode(ctx: CommandContext | None, mode: str) -> str:
+    """写入会话模式（同时更新进程级回退值），返回归一化后的模式。"""
+    global _FALLBACK_MODE
+    value = mode if mode in SESSION_MODES else SESSION_MODE_NORMAL
+    _FALLBACK_MODE = value
+    session = getattr(ctx, "session", None)
+    if session is not None:
+        try:
+            session.mode = value
+        except Exception as exc:  # noqa: BLE001 - 只读/自定义 Session 降级到回退值
+            logger.debug("会话不支持设置 mode，已使用进程级回退值：%s", exc)
+    return value
+
+
+def cmd_plan(ctx: CommandContext, args: str = "") -> CommandOutcome:
+    """/plan：进入计划模式（只读规划，写文件与执行命令被禁用）。"""
+    _write_session_mode(ctx, SESSION_MODE_PLAN)
+    return CommandOutcome(output=PLAN_ENTERED_MESSAGE)
+
+
+def cmd_apply(ctx: CommandContext, args: str = "") -> CommandOutcome:
+    """/apply：退出计划模式，恢复写文件与执行命令（仍受权限模式约束）。"""
+    if current_session_mode(ctx) == SESSION_MODE_NORMAL:
+        # 本来就在普通模式：不报错，只回显当前状态。
+        return CommandOutcome(output="当前不在计划模式，无需 /apply。")
+    _write_session_mode(ctx, SESSION_MODE_NORMAL)
+    return CommandOutcome(output=PLAN_APPLY_MESSAGE)
 
 
 def cmd_models(ctx: CommandContext, args: str = "") -> CommandOutcome:
@@ -1075,6 +1136,8 @@ _HANDLERS = {
     "mcp": cmd_mcp,
     "chat": cmd_chat,
     "resume": cmd_resume,
+    "plan": cmd_plan,
+    "apply": cmd_apply,
     "clear": cmd_clear,
     "exit": cmd_exit,
 }
@@ -1380,8 +1443,15 @@ def dispatch_command(text: str, ctx: CommandContext | None = None) -> str:
 __all__ = [
     "COMMAND_HELP",
     "UNKNOWN_COMMAND_MESSAGE",
+    "SESSION_MODE_NORMAL",
+    "SESSION_MODE_PLAN",
+    "PLAN_ENTERED_MESSAGE",
+    "PLAN_APPLY_MESSAGE",
     "CommandContext",
     "CommandOutcome",
+    "current_session_mode",
+    "cmd_apply",
+    "cmd_plan",
     "cmd_skills",
     "cmd_prompts",
     "cmd_mcp",

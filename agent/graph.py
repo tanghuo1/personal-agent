@@ -53,14 +53,26 @@ def set_tool_observer(observer: Callable[[str, dict[str, Any]], None] | None) ->
 
 # 工具注册表由 tools/ 并行开发；尚未合入时降级为“工具不可用”，不影响纯对话。
 try:
-    from tools.registry import get_handler, get_tool_schemas, validate_params
+    from tools.registry import (
+        check_tool_permission,
+        get_handler,
+        get_tool_schemas,
+        validate_params,
+    )
 except Exception:  # noqa: BLE001 - 注册表缺失属于并行开发期的预期状态
     get_handler = None  # type: ignore[assignment]
     get_tool_schemas = None  # type: ignore[assignment]
     validate_params = None  # type: ignore[assignment]
+    check_tool_permission = None  # type: ignore[assignment]
     _REGISTRY_AVAILABLE = False
 else:
     _REGISTRY_AVAILABLE = True
+
+# 会话模式（阶段 III P1 #11）：``normal`` 普通模式；``plan`` 计划模式（只读规划）。
+# 计划模式下系统提示追加规划约束、mutating 工具 schema 不下发且调用被拒。
+MODE_NORMAL = "normal"
+MODE_PLAN = "plan"
+SESSION_MODES: tuple[str, ...] = (MODE_NORMAL, MODE_PLAN)
 
 # 昵称设定识别（规格 CLI v2 P2-7）。
 # 只在明确的称呼语境下更新；“弱匹配”（单独出现“叫我”）不覆盖已有偏好。
@@ -150,11 +162,13 @@ def _build_system_prompt(
     preferences: dict[str, Any],
     todos: list[dict[str, Any]],
     facts: list[dict[str, Any]] | None = None,
+    mode: str | None = None,
 ) -> str:
     """组装系统提示（规格 CLI v2 5.5 / v4 P0 #6）。
 
     包含：助理定位、称呼来源、人设段落、表达规则、禁止项、回复结构偏好、
     待办摘要、``[长期记忆]`` 事实段落与额外偏好。
+    ``mode`` 为计划模式时追加「先给计划、不要执行改动」的约束段落。
 
     提示词只使用本地偏好与事实内容，绝不写入任何 API Key、网关地址或鉴权信息。
     """
@@ -188,6 +202,9 @@ def _build_system_prompt(
         "readonly 模式下写操作一律被拒绝，应告知用户切换权限模式，而不是重试。"
     )
 
+    if _is_plan_mode(mode):
+        lines.append(_PLAN_MODE_PROMPT)
+
     pending_todos = [
         item
         for item in todos
@@ -211,6 +228,24 @@ def _build_system_prompt(
     return "\n".join(lines)
 
 
+def _is_plan_mode(mode: Any) -> bool:
+    """判断会话模式是否为计划模式（大小写不敏感，非法值按普通模式）。"""
+    return str(mode or "").strip().lower() == MODE_PLAN
+
+
+# 计划模式系统提示段落（阶段 III P1 #11）：只规划，不改动。
+_PLAN_MODE_PROMPT = (
+    "当前处于计划模式（plan）：只读工具可用，写文件与执行命令工具已禁用。"
+    "请先给计划、不要执行改动：先输出可执行的计划（目标、步骤、涉及的文件与命令、风险点），"
+    "等用户用 /apply 退出计划模式后再动手执行。"
+)
+
+
+def _normalize_mode(mode: Any) -> str:
+    """归一化会话模式：``plan`` 保持，其余一律回退 ``normal``。"""
+    return MODE_PLAN if _is_plan_mode(mode) else MODE_NORMAL
+
+
 def _build_messages(state: AgentState) -> list[dict[str, Any]]:
     """组装消息列表：系统提示 → 最近历史 → 当前用户消息。"""
     preferences = state.get("preferences") or {}
@@ -219,7 +254,12 @@ def _build_messages(state: AgentState) -> list[dict[str, Any]]:
     history = state.get("history") or []
 
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": _build_system_prompt(preferences, todos, facts)}
+        {
+            "role": "system",
+            "content": _build_system_prompt(
+                preferences, todos, facts, mode=state.get("mode")
+            ),
+        }
     ]
     for entry in history:
         if not isinstance(entry, dict):
@@ -283,12 +323,22 @@ def _extract_content(message: Any, fallback: str = "模型未返回内容。") -
 # ---------------------------------------------------------------------------
 # 工具注册表访问与 tool_calls 解析
 # ---------------------------------------------------------------------------
-def _tool_schemas() -> list[dict[str, Any]] | None:
-    """返回 OpenAI tools schema；注册表不可用时返回 ``None``。"""
+def _tool_schemas(
+    mode: str | None = None,
+    allowed: list[str] | None = None,
+) -> list[dict[str, Any]] | None:
+    """返回 OpenAI tools schema；注册表不可用时返回 ``None``。
+
+    ``mode`` 为计划模式时不下发 mutating 工具；``allowed`` 非 None 时
+    只下发其中的工具（子代理的只读工具子集）。
+    """
     if get_tool_schemas is None:
         logger.warning("工具注册表不可用，本轮不向模型提供工具")
         return None
     try:
+        schemas = get_tool_schemas(mode=mode, allowed=allowed)
+    except TypeError:
+        # 兼容旧版注册表（只接受无参调用）：降级为完整 schema。
         schemas = get_tool_schemas()
     except Exception as exc:  # 注册表异常不应中断对话
         logger.error("读取工具 schema 失败：%s", exc, exc_info=True)
@@ -469,12 +519,19 @@ def _execute_tool(
     name: str,
     params: dict[str, Any],
     callbacks: llm.StreamCallbacks | None = None,
+    *,
+    mode: str | None = None,
+    allowed_tools: list[str] | None = None,
 ) -> dict[str, Any]:
     """统一工具执行入口：按注册表取 handler，异常转为工具错误结构。
 
     返回固定结构 ``{"ok": bool, "data": dict, "message": str}``。
-    未知工具、未注册 handler、参数校验失败、handler 异常、返回结构异常
-    都不向上抛出。
+    未知工具、未注册 handler、权限拦截、参数校验失败、handler 异常、
+    返回结构异常都不向上抛出。
+
+    阶段 III（P1 #12）：handler 之前先过全局权限闸门
+    ``tools.registry.check_tool_permission``（readonly / ask / plan / 工具子集）；
+    工具自身的权限检查保留不动（重复拦截无害）。
 
     工具状态通过 ``callbacks.on_tool_state`` 广播，顺序为
     ``start`` → （``ok`` 或 ``error``）→ ``end``。
@@ -500,6 +557,15 @@ def _execute_tool(
         _notify_tool_state(callbacks, name, "error")
         _notify_tool_state(callbacks, name, "end")
         return result
+
+    # 阶段 III：分发前的全局权限闸门（readonly / ask / plan / 工具子集）。
+    denial = _check_permission(name, params, mode=mode, allowed_tools=allowed_tools)
+    if denial is not None:
+        logger.warning("工具被权限闸门拦截 name=%s：%s", name, denial.get("message"))
+        _notify_tool("tool_end", name, {"result": denial})
+        _notify_tool_state(callbacks, name, "error")
+        _notify_tool_state(callbacks, name, "end")
+        return denial
 
     # P1-2：分发前按 schema 校验参数，不合法直接返回错误，不进入 handler。
     errors = _validate_tool_params(name, params)
@@ -544,6 +610,32 @@ def _execute_tool(
     return result
 
 
+def _check_permission(
+    name: str,
+    params: dict[str, Any],
+    *,
+    mode: str | None = None,
+    allowed_tools: list[str] | None = None,
+) -> dict[str, Any] | None:
+    """调用注册表权限闸门；注册表不可用或闸门异常时放行（不阻断主流程）。
+
+    参数：name 为工具名，params 为参数，mode 为会话模式，allowed_tools 为子集。
+    返回：拦截结果或 None；异常只记日志并返回 None。
+    """
+    if check_tool_permission is None:
+        return None
+    try:
+        return check_tool_permission(
+            name,
+            params,
+            plan_mode=_is_plan_mode(mode),
+            allowed_tools=allowed_tools,
+        )
+    except Exception as exc:  # noqa: BLE001 - 闸门异常不得阻断工具主流程
+        logger.error("权限闸门异常 name=%s：%s", name, exc, exc_info=True)
+        return None
+
+
 def _notify_tool(event: str, name: str, payload: dict[str, Any]) -> None:
     """向观察者广播工具事件；观察者异常不影响主流程。"""
     observer = _TOOL_OBSERVER
@@ -576,6 +668,8 @@ def load_state(state: AgentState) -> dict[str, Any]:
 
     ``history`` 允许由调用方覆盖（CLI 的 ``/clear`` 用会话内消息替换文件历史）；
     未覆盖时按配置从 ``data/history.json`` 读取最近若干条。
+    ``mode`` / ``allowed_tools`` / ``persist_history`` 由 :func:`run_agent` 注入，
+    这里原样带出以免在图中丢失（LangGraph 只保留声明过的通道）。
     """
     settings = config.get_settings()
     preferences = memory.load_preferences()
@@ -622,7 +716,8 @@ def model_node(state: AgentState) -> dict[str, Any]:
     tool_results = state.get("tool_results") or []
     settings = config.get_settings()
     limit = max(0, settings.tool_call_limit)
-    schemas = _tool_schemas()
+    mode = _normalize_mode(state.get("mode"))
+    schemas = _tool_schemas(mode=mode, allowed=state.get("allowed_tools"))
 
     if tool_results:
         call_messages = messages + _tool_results_to_messages(tool_results)
@@ -680,6 +775,9 @@ def tool_node(state: AgentState) -> dict[str, Any]:
     limit = max(0, settings.tool_call_limit)
     error = state.get("error")
     callbacks = _state_callbacks(state)
+    # 阶段 III：计划模式与工具子集限制随 state 传到分发入口。
+    mode = _normalize_mode(state.get("mode"))
+    allowed_tools = state.get("allowed_tools")
 
     # P2-6：单批多工具调用在进入循环前先按剩余额度截断。
     # limit <= 0 表示本轮不允许执行任何工具（与旧版循环内守卫一致）。
@@ -718,11 +816,17 @@ def tool_node(state: AgentState) -> dict[str, Any]:
             _notify_tool_state(callbacks, name, "error")
             _notify_tool_state(callbacks, name, "end")
         else:
-            # 没有回调注册表时保持旧调用形态（不额外传参），兼容既有探针。
+            # 普通模式且无工具子集时保持旧调用形态（不额外传参），
+            # 兼容既有探针/回归脚本对 _execute_tool(name, params, callbacks) 的 spy。
+            extra: dict[str, Any] = {}
+            if mode != MODE_NORMAL:
+                extra["mode"] = mode
+            if allowed_tools is not None:
+                extra["allowed_tools"] = allowed_tools
             if callbacks is None:
-                result = _execute_tool(name, params)
+                result = _execute_tool(name, params, **extra)
             else:
-                result = _execute_tool(name, params, callbacks=callbacks)
+                result = _execute_tool(name, params, callbacks=callbacks, **extra)
 
         results.append(
             {
@@ -744,19 +848,27 @@ def tool_node(state: AgentState) -> dict[str, Any]:
 
 
 def reply_node(state: AgentState) -> dict[str, Any]:
-    """确定最终回复并写入对话历史；顺带处理称呼设定。"""
+    """确定最终回复并写入对话历史；顺带处理称呼设定。
+
+    ``state["persist_history"]`` 为 False 时（子代理的独立对话）不写
+    ``data/history.json``、也不更新称呼偏好：子代理不得污染主会话的持久化状态。
+    """
     user_input = state.get("user_input") or ""
     reply = state.get("reply") or ""
     if not reply:
         reply = state.get("error") or "抱歉，这一轮没有得到有效回复，请再试一次。"
 
-    try:
-        memory.append_history({"role": "user", "content": user_input})
-        memory.append_history({"role": "assistant", "content": reply})
-    except Exception as exc:  # append_history 内部已兜底，这里再保险一层
-        logger.error("写入对话历史失败：%s", exc, exc_info=True)
+    persist = state.get("persist_history", True)
+    if persist:
+        try:
+            memory.append_history({"role": "user", "content": user_input})
+            memory.append_history({"role": "assistant", "content": reply})
+        except Exception as exc:  # append_history 内部已兜底，这里再保险一层
+            logger.error("写入对话历史失败：%s", exc, exc_info=True)
 
-    _maybe_update_preferences(user_input)
+        _maybe_update_preferences(user_input)
+    else:
+        logger.info("本轮为隔离对话（不写持久化历史），长度=%d", len(reply))
 
     logger.info("本轮回复完成，长度=%d", len(reply))
     return {"reply": reply}
@@ -902,6 +1014,10 @@ def run_agent(
     history: list[dict[str, Any]] | None = None,
     callbacks: Any | None = None,
     stream: bool | None = None,
+    *,
+    mode: str | None = None,
+    allowed_tools: list[str] | None = None,
+    persist_history: bool = True,
 ) -> str:
     """内核对外唯一入口：处理一轮用户输入，返回最终回复文本。
 
@@ -915,9 +1031,17 @@ def run_agent(
             照常工作。
         stream 为是否走流式；为 None 时“有回调注册表则流式”，
             否则保持原有非流式行为。
+        mode 为会话模式（``normal`` / ``plan``）；计划模式下系统提示追加规划约束、
+            mutating 工具 schema 不下发且调用被拒。
+        allowed_tools 为工具白名单（仅这些工具对本轮模型可见且可调用）；
+            子代理的只读工具子集走这个参数。
+        persist_history 为 False 时不写 ``data/history.json``、不更新称呼偏好，
+            且默认不读历史（子代理的独立对话）。
     """
     # 阶段 II：首次调用前把 MCP 工具挂进注册表（幂等，失败静默降级）。
-    _ensure_mcp_registered_once()
+    # 子代理（allowed_tools 非 None）不触发 MCP 注册，避免多一层网络等待。
+    if allowed_tools is None:
+        _ensure_mcp_registered_once()
     graph = get_graph()
     if stream is None:
         stream = callbacks is not None
@@ -928,8 +1052,14 @@ def run_agent(
         "error": None,
         "callbacks": callbacks,
         "stream": bool(stream),
+        "mode": _normalize_mode(mode),
+        "allowed_tools": list(allowed_tools) if allowed_tools is not None else None,
+        "persist_history": bool(persist_history),
     }
     if history is not None:
         initial["history"] = history
+    elif not persist_history:
+        # 子代理独立对话：不读主会话历史，也不让历史文件泄露进来。
+        initial["history"] = []
     result = graph.invoke(initial)
     return result.get("reply") or ""

@@ -262,6 +262,9 @@ class Session:
         self.cleared = False
         # 已完成的对话轮数（F3 面板展示用；不持久化）。
         self.turns = 0
+        # 阶段 III（P1 #11）：会话模式，``normal`` 或 ``plan``（/plan、/apply 切换）。
+        # 只在进程内存在，下一轮对话通过 ``run_agent(mode=...)`` 写进 graph state。
+        self.mode = "normal"
 
     def clear(self) -> None:
         """清空当前会话上下文（内存中的对话消息）。"""
@@ -413,6 +416,12 @@ def _model_line() -> str:
 _MODE_LABELS = {"readonly": "只读", "ask": "确认", "auto": "自动"}
 
 
+def _session_mode(session: Any) -> str:
+    """会话模式（``normal`` / ``plan``）：缺字段或非法值时按 ``normal``。"""
+    mode = str(getattr(session, "mode", "") or "").strip().lower()
+    return mode if mode in {"normal", "plan"} else "normal"
+
+
 def _mode_label() -> str:
     """权限/运行模式标签；配置层未提供时返回空串（标题行省略）。"""
     mode = str(getattr(config.get_settings(), "permission_mode", "") or "").strip()
@@ -427,12 +436,18 @@ def _packaging_label() -> str:
     return "源码" if (root / "pyproject.toml").is_file() else "已安装"
 
 
-def _env_line() -> str:
-    """最底环境行（7.3 #23）：运行模式、权限、打包态；无内容整行隐藏。"""
+def _env_line(mode: str | None = None) -> str:
+    """最底环境行（7.3 #23）：运行模式、会话模式、权限、打包态；无内容整行隐藏。
+
+    ``mode`` 为会话模式：计划模式下显示「计划模式」（/plan 进入、/apply 退出），
+    普通模式不额外出词，保持旧环境行不变。
+    """
     parts = ["运行模式 交互"]
-    mode = _mode_label()
-    if mode:
-        parts.append(f"权限 {mode}")
+    if str(mode or "").strip().lower() == "plan":
+        parts.append("计划模式")
+    mode_label = _mode_label()
+    if mode_label:
+        parts.append(f"权限 {mode_label}")
     parts.append(_packaging_label())
     return " · ".join(part for part in parts if part)
 
@@ -704,6 +719,7 @@ def _footer_kwargs(
     width: int | None = None,
     env: dict[str, Any] | None = None,
     cwd: Path | str | None = None,
+    mode: str | None = None,
 ) -> dict[str, Any]:
     """footer 入参（状态行必填，环境行可选）。
 
@@ -745,7 +761,7 @@ def _footer_kwargs(
         "output_tokens": output_tokens,
         "output": output_tokens,
         "model_line": _model_line() if with_context else "",
-        "env_line": _env_line() if with_context else "",
+        "env_line": _env_line(mode) if with_context else "",
         "width": width,
         # L2.5：真实环境字段（无数据源的一律 None，渲染层省略）。
         "version": extras.get("version"),
@@ -773,6 +789,7 @@ def _footer_bar(
     width: int | None = None,
     env: dict[str, Any] | None = None,
     cwd: Path | str | None = None,
+    mode: str | None = None,
 ) -> str:
     """底部状态栏（规格 7.1 / 7.3）。
 
@@ -780,6 +797,7 @@ def _footer_bar(
     ``with_context=False`` → 只保留状态行（环境未变化时不重复整块）。
     ``width`` 为显式宽度（四段共享同一宽度，禁止渲染层再自算）。
     ``env`` 为 L2.5 的环境数据快照（版本/计数/MCP/网关/权限/打包态）。
+    ``mode`` 为会话模式（``plan`` 时环境行显示「计划模式」）。
     """
     kwargs = _footer_kwargs(
         style=style,
@@ -794,6 +812,7 @@ def _footer_bar(
         width=width,
         env=env,
         cwd=cwd,
+        mode=mode,
     )
     return _call_render(render_module.render_footer_bar, **kwargs)
 
@@ -816,16 +835,20 @@ def _footer_signature(**kwargs: Any) -> tuple[Any, ...]:
     )
 
 
-def _footer_env_signature(branch: str, width: int | None = None) -> tuple[Any, ...]:
+def _footer_env_signature(
+    branch: str,
+    width: int | None = None,
+    mode: str | None = None,
+) -> tuple[Any, ...]:
     """当前 footer 的环境签名（与 :func:`_footer_signature` 同口径）。
 
     L2.5 把 ``width`` 一并纳入：同一环境在不同宽度下换行/截断不同，
-    缓存的环境行不能跨宽度复用。
+    缓存的环境行不能跨宽度复用。``mode`` 同理：计划模式切换时环境行要变。
     """
     return _footer_signature(
         cwd=str(_workspace_root()),
         model_line=_model_line(),
-        env_line=_env_line(),
+        env_line=_env_line(mode),
         branch=branch,
         limit_tokens=_context_limit(),
     ) + (width,)
@@ -995,25 +1018,33 @@ def _run_round(
     工具调用过程通过内核的观察者回调实时展示；``observer`` 缺省用打印版
     （L1 滚动区），全屏界面传自己的观察者把工具事件写进消息模型。
     ``callbacks`` 非空时内核自动走流式（契约见 ``docs/l2-stream-backend-report.md``）。
+    ``session.mode`` 为 ``plan`` 时把计划模式写进内核（普通模式保持旧调用形态）。
     """
     from agent.graph import set_tool_observer
 
     previous = set_tool_observer(observer if observer is not None else _tool_observer(style))
+    # 计划模式才需要多传一个参数：普通模式严格保持旧的 run_agent(text) 调用形态，
+    # 一次性模式与既有用例（断言调用参数）因此不受影响。
+    extra: dict[str, Any] = {}
+    if _session_mode(session) == "plan":
+        extra["mode"] = "plan"
     try:
         override = session.history_override()
         # 非流式（callbacks=None）时保持旧调用形式逐字不变：旧用例/探针会断言
         # 调用参数，也保证一次性模式与打印路径不受 L2.4 影响。
         if callbacks is None:
             if override is None:
-                reply = run_agent(text)
+                reply = run_agent(text, **extra)
             else:
-                reply = run_agent(text, history=override)
+                reply = run_agent(text, history=override, **extra)
         else:
             # 只有 /clear 过才需要覆盖会话上下文；有回调就由内核自动走流式。
             if override is None:
-                reply = run_agent(text, callbacks=callbacks)
+                reply = run_agent(text, callbacks=callbacks, **extra)
             else:
-                reply = run_agent(text, history=override, callbacks=callbacks)
+                reply = run_agent(
+                    text, history=override, callbacks=callbacks, **extra
+                )
     finally:
         set_tool_observer(previous)
 
@@ -1315,7 +1346,8 @@ class _ScreenRepl:
 
     def _footer_tail(self, width: int, branch: str) -> list[str]:
         """Footer 第 2–3 行（模型行 + 环境行），按环境签名缓存。"""
-        signature = _footer_env_signature(branch, width)
+        mode = _session_mode(self.session)
+        signature = _footer_env_signature(branch, width, mode)
         with self._footer_lock:
             cached = self._footer_cache.get(signature)
             if cached is not None:
@@ -1333,6 +1365,7 @@ class _ScreenRepl:
             with_context=True,
             width=width,
             env=env,
+            mode=mode,
             # 固定 Footer 只有 3 行（状态 / 模型 / 环境）：cwd 已在 Header，
             # 这里不重复占一行，否则环境行会被裁掉。
             cwd="",
@@ -1867,7 +1900,7 @@ def _run_repl(style: Style) -> int:
     footer_signature: tuple[Any, ...] | None = None
     while True:
         branch = _git_branch()
-        signature = _footer_env_signature(branch)
+        signature = _footer_env_signature(branch, mode=_session_mode(session))
         if footer_signature != signature:
             # 环境有变化（首轮也走这里）：打印整块 footer。
             print(
@@ -1881,6 +1914,7 @@ def _run_repl(style: Style) -> int:
                     output_tokens=output_tokens,
                     branch=branch,
                     with_context=True,
+                    mode=_session_mode(session),
                 )
             )
             footer_signature = signature
