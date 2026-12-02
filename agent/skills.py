@@ -221,10 +221,22 @@ class SkillScan:
         return [skill.name for skill in self.skills]
 
     def find(self, name: str) -> Skill | None:
-        """按名查找（大小写不敏感）。"""
-        target = str(name or "").strip().lstrip("/").lower()
+        """按名查找：先精确命中，再不区分大小写（casefold）。
+
+        参数：name 为技能名，允许带前导斜杠。
+        返回：命中的技能；都没命中时返回 ``None``。
+        说明：扫描时技能名已统一小写，精确命中优先只为保持“同名同大小写”
+              的确定性；casefold 让 ``Example`` / ``EXAMPLE`` 都能命中 ``example``。
+        """
+        target = str(name or "").strip().lstrip("/")
+        if not target:
+            return None
         for skill in self.skills:
-            if skill.name.lower() == target:
+            if skill.name == target:
+                return skill
+        folded = target.casefold()
+        for skill in self.skills:
+            if skill.name.casefold() == folded:
                 return skill
         return None
 
