@@ -98,8 +98,14 @@ HEADER_LOGO: tuple[str, ...] = (
 )
 #: Editor 左缩进列数（v3 8.1）。
 EDITOR_FRAME_LEFT_INSET = 2
-#: Editor 工作态 spinner 文案模板（v3 8.1）。
-EDITOR_WORKING_LABEL = "⠋ working"
+#: Working spinner 字符组（v3 14.3 待核对项 3；L3 固定 10 帧）。
+SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+#: Spinner 帧间隔（秒）：120ms 一帧。
+SPINNER_INTERVAL_S = 0.120
+#: Editor 工作态 spinner 文案模板（v3 8.1；首帧，向后兼容旧断言）。
+EDITOR_WORKING_LABEL = f"{SPINNER_FRAMES[0]} working"
+#: Thinking 隐藏原文时的单行摘要（L3：``thinking_off`` / debug 关闭时只看这行）。
+THINKING_SUMMARY_LABEL = "…thinking…"
 #: 上下文占用告警阈值（v3 7.3）：>70% warning，>90% error。
 CONTEXT_WARN_RATIO = 0.70
 CONTEXT_ERROR_RATIO = 0.90
@@ -259,6 +265,10 @@ def _truncate(text: str, limit: int, *, marker: str = _TRUNCATE_MARKER) -> str:
         used += width
         index += 1
     # 保留残余 ANSI 转义，避免丢复位后污染后续行。
+    # 先丢掉尾部零宽字符（ZWJ / 变体选择符）：截断点恰好落在 emoji 组合序列中间时
+    # 不能留下悬空的连接符，否则终端会把省略号拼进上一个 emoji（窄屏截断细节）。
+    while out and _char_width(out[-1]) == 0:
+        out.pop()
     for match in _ANSI_RE.finditer(raw, index):
         out.append(match.group(0))
     suffix = theme.ANSI_RESET if _ANSI_RE.search(raw) else ""
@@ -575,6 +585,25 @@ class Style:
             return text
         prefix = theme.ansi_block(token, bg_token, bold=bold)
         return f"{prefix}{text}{theme.ANSI_RESET}"
+
+    # -- L3：thinking 行（v3 3.5）-----------------------------------------
+    def thinking(self, text: str, level: str | None = None) -> str:
+        """thinking 行：级别色 + 斜体（v3 3.5，缺省回退 ``thinking_off`` 灰）。
+
+        关闭颜色时原样返回纯文本（非 TTY / ``NO_COLOR`` 零 ANSI）。
+        """
+        if not self.enabled or not text:
+            return text
+        token = theme.thinking_token(level)
+        return f"{theme.ansi(token, italic=True)}{text}{theme.ANSI_RESET}"
+
+    def code_block_border(self, text: str) -> str:
+        """代码框边线（v3 3.3 / 6.4：``md_code_block_border`` 边框色）。"""
+        return self.block(text, "md_code_block_border")
+
+    def code_block_body(self, text: str) -> str:
+        """代码行（v3 3.3：``md_code_block`` 绿色）。"""
+        return self.block(text, "md_code_block")
 
 
 # ---------------------------------------------------------------------------
@@ -1268,6 +1297,216 @@ _MD_QUOTE_RE = re.compile(r"^(\s*>+\s?)(.*)$")
 _MD_HR_RE = re.compile(r"^\s*([-*_])\1{2,}\s*$")
 
 
+#: Markdown 围栏行（``` / ~~~ 开头，可带语言名）。
+_MD_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})\s*([^\s`~]*)\s*$")
+
+
+@dataclass
+class MarkdownBlock:
+    """助手消息切出来的一个块（L3 代码块框线 / Copy 用）。
+
+    属性：
+        kind: ``text``（普通 Markdown 行）或 ``code``（围栏代码块）；
+        lines: 块内原始行（``code`` 不含围栏行）；
+        lang: 围栏的语言名（空串 = 无语言）。
+    """
+
+    kind: str = "text"
+    lines: list[str] = field(default_factory=list)
+    lang: str = ""
+
+    @property
+    def body(self) -> str:
+        """块的纯文本内容（代码块即复制原文，不含围栏）。"""
+        return "\n".join(self.lines)
+
+
+def split_markdown_blocks(text: str) -> list[MarkdownBlock]:
+    """把助手 Markdown 原文切成普通文本块与代码块（不重排、不改内容）。
+
+    围栏未闭合时把剩余行整体当代码块（不丢用户/模型内容）；
+    相邻普通行合并成一个 ``text`` 块，便于上层按块渲染。
+    """
+    blocks: list[MarkdownBlock] = []
+    pending: list[str] = []
+    in_code = False
+    fence = ""
+    code_lines: list[str] = []
+    lang = ""
+    for line in str(text or "").splitlines():
+        stripped = line.strip()
+        if not in_code and (stripped.startswith("```") or stripped.startswith("~~~")):
+            match = _MD_FENCE_RE.match(line)
+            if pending:
+                blocks.append(MarkdownBlock(kind="text", lines=pending))
+                pending = []
+            in_code = True
+            fence = (match.group(1)[0] if match else "`")
+            lang = (match.group(2) if match else "") or ""
+            code_lines = []
+            continue
+        if in_code:
+            if stripped.startswith(fence * 3):
+                blocks.append(MarkdownBlock(kind="code", lines=code_lines, lang=lang))
+                in_code = False
+                code_lines = []
+                continue
+            code_lines.append(line)
+            continue
+        pending.append(line)
+    if in_code:
+        blocks.append(MarkdownBlock(kind="code", lines=code_lines, lang=lang))
+    elif pending:
+        blocks.append(MarkdownBlock(kind="text", lines=pending))
+    return blocks
+
+
+def code_block_head(
+    lang: str = "",
+    *,
+    width: int,
+    style: Style | None = None,
+    label: str = COPY_LABEL,
+) -> str:
+    """代码块标题栏（v3 6.4 / L3）：``╭─ ts ───── [Copy] ╮``。
+
+    边框走 ``md_code_block_border``；语言名 ``md_code_block``；``[Copy]`` 默认 dim。
+    窄屏（<70 列）优先保留 ``[Copy]``：先丢语言名，再按**显示宽度**截断，
+    中文/emoji 不会被切开（:func:`_truncate` 按字符宽度收口）。
+    """
+    st = style or Style()
+    w = max(6, int(width))
+    label_text = f" {label} ╮"
+
+    def _lead(lang_value: str) -> str:
+        """标题栏左侧骨架：``╭─ lang ``（无语言名时只有 ``╭─ ``）。"""
+        return f"╭─ {lang_value} " if lang_value else "╭─ "
+
+    lang_text = str(lang or "")
+    lead = _lead(lang_text)
+    if w - _text_width(lead) - _text_width(label_text) < 1:
+        # 放不下语言名：只留 ``╭─ [Copy] ╮`` 骨架。
+        lang_text = ""
+        lead = _lead("")
+    fill = w - _text_width(lead) - _text_width(label_text)
+    if fill < 1:
+        # 极窄：先退成``╭[Copy]╮``，再不行只留 ``[Copy]``（按显示宽度截断）。
+        compact = f"╭{label}╮"
+        if _text_width(compact) > w:
+            compact = label
+        return st.code_block_border(_truncate(compact, w))
+    styled_lead = st.code_block_border("╭─ ")
+    if lang_text:
+        styled_lead += st.code_block_body(lang_text) + " "
+    return (
+        styled_lead
+        + st.code_block_border("─" * fill)
+        + " "
+        + st.faint(label)
+        + st.code_block_border(" ╮")
+    )
+
+
+def code_block_foot(*, width: int, style: Style | None = None) -> str:
+    """代码块底边框 ``╰──╯``（宽度与标题栏一致）。"""
+    st = style or Style()
+    w = max(2, int(width))
+    return st.code_block_border("╰" + "─" * max(0, w - 2) + "╯")
+
+
+def render_code_block(
+    lang: str,
+    code: str,
+    *,
+    width: int | None = None,
+    style: Style | None = None,
+) -> str:
+    """完整代码块（标题栏 + 代码行 + 底边框）；L1 无框路径的纯文本降级见下。"""
+    st = style or Style()
+    w = terminal_width() if width is None else max(10, int(width))
+    lines = [code_block_head(lang, width=w, style=st)]
+    for line in str(code or "").splitlines() or [""]:
+        lines.append(st.code_block_body(_truncate(line, w)))
+    lines.append(code_block_foot(width=w, style=st))
+    return "\n".join(lines)
+
+
+def render_thinking(
+    text: str,
+    level: str | None = None,
+    *,
+    width: int | None = None,
+    style: Style | None = None,
+    hidden: bool = False,
+) -> str:
+    """Thinking 行（v3 3.5 / L3）：置灰斜体 + 级别色。
+
+    - ``hidden=True``（``thinking_off`` 或 debug 关闭）时只留一行
+      ``…thinking…`` 摘要，不输出原文；
+    - 否则按显示宽度折行，每行都是级别色的斜体；
+    - 关闭颜色时是纯文本（非 TTY 零 ANSI）。
+    """
+    st = style or Style()
+    w = terminal_width() if width is None else max(10, int(width))
+    body = str(text or "").strip()
+    if hidden or not body:
+        return st.thinking(THINKING_SUMMARY_LABEL, level)
+    return "\n".join(
+        st.thinking(_truncate(line, w), level) for line in _wrap_text(body, w)
+    )
+
+
+#: 助手消息行的类型（L3：代码块头部/底部需要挂 Copy 鼠标区域）。
+ASSISTANT_ROW_TEXT = "text"
+ASSISTANT_ROW_CODE_HEAD = "code_head"
+ASSISTANT_ROW_CODE_BODY = "code_body"
+ASSISTANT_ROW_CODE_FOOT = "code_foot"
+
+
+def render_assistant_rows(
+    text: str,
+    *,
+    width: int | None = None,
+    style: Style | None = None,
+) -> list[tuple[str, str]]:
+    """助手消息逐行渲染，带行类型（``[(kind, ansi_line), ...]``）。
+
+    L3 起围栏代码块渲染成 ``╭─ lang ── [Copy] ╮`` + 代码行 + ``╰──╯``；
+    上层（:mod:`cli.messages`）据 ``code_head`` 行挂鼠标 Copy 区域，
+    复制文本从 :func:`split_markdown_blocks` 拿到（不含围栏）。
+    """
+    st = style or Style()
+    w = terminal_width() if width is None else max(10, int(width))
+    body = str(text or "").strip()
+    if not body:
+        return []
+    rows: list[tuple[str, str]] = []
+    for block in split_markdown_blocks(body):
+        if block.kind == "code":
+            rows.append(
+                (ASSISTANT_ROW_CODE_HEAD, code_block_head(block.lang, width=w, style=st))
+            )
+            for line in block.lines:
+                rows.append(
+                    (ASSISTANT_ROW_CODE_BODY, st.code_block_body(_truncate(line, w)))
+                )
+            rows.append((ASSISTANT_ROW_CODE_FOOT, code_block_foot(width=w, style=st)))
+            continue
+        for line in _wrap_text(block.body, w):
+            rows.append((ASSISTANT_ROW_TEXT, _style_md_line(st, line)))
+    return rows
+
+
+def spinner_char(index: int = 0) -> str:
+    """Spinner 第 ``index`` 帧字符（模 10 循环）。"""
+    return SPINNER_FRAMES[int(index) % len(SPINNER_FRAMES)]
+
+
+def working_label(index: int = 0) -> str:
+    """Editor 顶边框的工作态文案 ``⠙ working``（L3 spinner 帧）。"""
+    return f"{spinner_char(index)} working"
+
+
 def render_user_message(
     text: str,
     copy_label: bool = True,
@@ -1357,24 +1596,11 @@ def render_assistant_message(
 
     正文常规字重；Markdown 按 v3 3.3 令牌上色：标题 warning、行内代码 accent、
     代码块绿 + muted 边框、列表符号 accent、链接 link。关闭颜色时输出纯文本。
+    L3 起围栏代码块走标题栏 + ``[Copy]``（见 :func:`render_assistant_rows`）。
     """
-    st = style or Style()
-    w = terminal_width() if width is None else max(10, int(width))
-    body = str(text or "").strip()
-    if not body:
-        return ""
-    out: list[str] = []
-    in_code = False
-    for line in _wrap_text(body, w):
-        if line.strip().startswith("```"):
-            out.append(st.block(_truncate(line, w), "md_code_block_border"))
-            in_code = not in_code
-            continue
-        if in_code:
-            out.append(st.block(_truncate(line, w), "md_code_block"))
-            continue
-        out.append(_style_md_line(st, line))
-    return "\n".join(out)
+    return "\n".join(
+        line for _kind, line in render_assistant_rows(text, width=width, style=style)
+    )
 
 
 def _usage_number(usage: Any, *names: str) -> float | None:
@@ -1867,6 +2093,7 @@ def render_editor(
     *,
     width: int | None = None,
     style: Style | None = None,
+    frame: int = 0,
 ) -> str:
     """输入框静态圆角边框（v3 8.1）：返回整块字符串，由调用方打印。
 
@@ -1893,7 +2120,7 @@ def render_editor(
     box = _HEADER_BOX
     outer = max(16, w - EDITOR_FRAME_LEFT_INSET)
     inner = outer - 2
-    title = EDITOR_WORKING_LABEL if working else ""
+    title = working_label(frame) if working else ""
     if title:
         head = f"{box['h']} {title} "
         top = (
