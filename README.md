@@ -6,7 +6,7 @@
 
 阶段 I（2026-12）已补齐：斜杠命令补全（prompt_toolkit）、文件写/编辑/目录浏览、受控 shell、联网搜索与 URL 抓取、事实记忆 `/memory`、会话快照 `/chat` 与 `/resume`。逐条实测见 [阶段 I 验收](docs/acceptance-phaseI.md)。
 
-阶段 II 补上 MCP 客户端（`mcp.json` + `mcp__<server>__<tool>`）与技能/提示词模板（`/skills`、`/skill:<名称>`、`/prompts`、`/<模板名>`）；阶段 IV 第一批把首屏换成标题行 + Hero + 三列状态栏，并新增主题令牌层；UI v3 L1 把首屏收敛为 12 行 Header（标题行与 Hero 合并），L2 再改成四段全屏 TUI（Header 固定 / Chat 滚动 / Footer 3 行 / Editor 底部）。见 [阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)、[阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)、[阶段 IV-L2 验收](docs/acceptance-phaseIV-L2.md)。
+阶段 II 补上 MCP 客户端（`mcp.json` + `mcp__<server>__<tool>`）与技能/提示词模板（`/skills`、`/skill:<名称>`、`/prompts`、`/<模板名>`）；阶段 IV 第一批把首屏换成标题行 + Hero + 三列状态栏，并新增主题令牌层；UI v3 L1 把首屏收敛为 12 行 Header（标题行与 Hero 合并），L2 再改成四段全屏 TUI（Header 固定 / Chat 滚动 / Footer 3 行 / Editor 底部）。后续批次：W1 权限闸门 / MCP prompts / `load_skill`，W2 L3 细节（鼠标 Copy / 折叠卡 / thinking / spinner），阶段 III `/plan` 与只读子代理，阶段 V 后台任务 / 多会话 / 桌面通知 / 浏览器 MCP 入口。验收：[阶段 III](docs/acceptance-phaseIII.md)、[阶段 IV](docs/acceptance-phaseIV.md)、[阶段 IV-L1](docs/acceptance-phaseIV-L1.md)、[阶段 IV-L2](docs/acceptance-phaseIV-L2.md)、[阶段 V](docs/acceptance-phaseV.md)、[W1–W2](docs/acceptance-extra.md)。
 
 ## 安装
 
@@ -69,8 +69,15 @@ CLI 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先使
 | `MCP_CALL_TIMEOUT` | 否 | `60` 秒 | 单次 MCP 工具调用超时；允许 1–600 秒，越界回退默认 |
 | `PERSONAL_AGENT_UI` | 否 | 空 | 布局/着色强制开关：`rich`（非 TTY 也画边框并着色，用于截图自检）、`plain`（强制纯文本）；留空按 TTY 自动判断 |
 | `PERSONAL_AGENT_TOOLBAR` | 否 | 空 | 输入框下方工具栏开关（仅行内输入控件用，L2 全屏模式由 Footer 承担状态区、不画工具栏）：`0/false/off/no` 关闭，其它值或留空保持启用 |
+| `SHOW_THINKING` | 否 | `0` | 设为 `1/true/on` 时在 Chat 里显示模型推理原文；默认只留一行 `…thinking…` 摘要，且受 `THINKING_LEVEL=off` 抑制 |
+| `THINKING_LEVEL` | 否 | 空 | 推理档位：`off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`，决定 thinking 行的令牌色；非法值按未知处理 |
+| `NOTIFY_DESKTOP` | 否 | `1` | 后台任务完成时弹桌面通知（Windows toast / macOS osascript / Linux notify-send）；`0/false/off/no` 关闭，发送失败回退终端 bell |
+| `BG_TIMEOUT` | 否 | `600` 秒 | 单个后台任务超时；允许 1–600 秒，越界收敛到区间 |
+| `BG_MAX_TASKS` | 否 | `3` | 后台任务并发上限；允许 1–10，越界收敛到区间，超出的排队 |
+| `SUBAGENT_TIMEOUT` | 否 | `60` 秒 | 子代理执行超时；上限固定 60 秒，小于 1 回退默认 |
+| `SUBAGENT_MAX_DEPTH` | 否 | `1` | 子代理嵌套深度上限；只允许 0 或 1（1 = 主会话可派生一层，子代理内不能再派生） |
 
-以上共 31 个变量，与 `agent/config.py`（含 `get_settings`、`get_permission_mode`、`get_shell_timeout`、`get_shell_max_output_chars`、`mcp_enabled`、`get_mcp_connect_timeout`、`get_mcp_call_timeout`）、`agent/logging_setup.py`、`agent/memory/history.py`、`tools/shell_tool.py`、`tools/web_tools.py`、`cli/render.py`、`cli/app.py`、`cli/completion.py` 实际读取的环境变量一致；Magpie 四项用于网关配置。`AGENT_MODEL` 的代码默认值是 `gpt-4o-mini`，而打包态首启生成的 `.env` 模板把兜底模型写成 Magpie 常驻的 `group/never-stuck`（见「Windows exe 打包」），`.env.example` 已与打包态口径对齐。
+以上共 38 个变量，与 `agent/config.py`（含 `get_settings`、`get_permission_mode`、`get_shell_timeout`、`get_shell_max_output_chars`、`mcp_enabled`、`get_mcp_connect_timeout`、`get_mcp_call_timeout`、`get_show_thinking`、`get_thinking_level`、`get_notify_desktop`、`get_bg_timeout`、`get_bg_max_tasks`、`get_subagent_timeout`、`get_subagent_max_depth`）、`agent/logging_setup.py`、`agent/memory/history.py`、`agent/tasks.py`、`agent/subagents.py`、`tools/shell_tool.py`、`tools/web_tools.py`、`cli/render.py`、`cli/app.py`、`cli/completion.py`、`cli/notify.py` 实际读取的环境变量一致；Magpie 四项用于网关配置。`AGENT_MODEL` 的代码默认值是 `gpt-4o-mini`，而打包态首启生成的 `.env` 模板把兜底模型写成 Magpie 常驻的 `group/never-stuck`（见「Windows exe 打包」），`.env.example` 已与打包态口径对齐。
 
 `MAGPIE_CALLER_ID` 已接线：`/models`、对话请求与用量查询都带 `Authorization: Bearer magpie-<caller_id>`，同时把 `User-Agent` 设为同一标识供网关回退归类；改成别的值时用量会记到新的 Agent 名下。
 
@@ -139,7 +146,7 @@ UI 按 `SPEC-UI-replica-v3.md` 分三层推进，L1 与 L2 均已合入：
 | TTFT / TPS / 上下文上限 | 9.1–9.4 | **L1 完成 / L2 口径不变**：TTFT 只在流式时有值、且只存进消息 `usage` 不落屏；TPS 同样在 `usage` 里；上下文上限只有 `CONTEXT_WINDOW` 一档，未设置时 Footer 只显示 `≡ 已用` |
 | Footer L1 去重 | 7.1 | **L1 完成 / L2 三行常驻**：环境签名（含宽度）不变时只重算状态行，第 2–3 行读缓存（带 TTL）；不再每轮重复打印整块 |
 | 全屏 TUI（L2） | 11 L2 / 15 L2 | **已完成**：四段 HSplit、Chat 模型、后台线程 `call_soon_threadsafe`、流式追加、Footer 三行真实数据、独立性能条已删 |
-| L3 细节 | 11 L3 / 15 L3 | **未做** |
+| L3 细节 | 11 L3 / 15 L3 | **已完成**：鼠标 Copy（用户消息 / 代码块）、工具折叠卡（点击 / Ctrl+O，展开 ≤ 6 行）、代码块 Copy、thinking 分级色与 `SHOW_THINKING` / `THINKING_LEVEL`、spinner 10 帧 × 120ms、1 列滚动条 |
 
 #### 全屏四段布局（L2）
 
@@ -307,6 +314,18 @@ L2 起 Footer 固定在四段布局的第三段（`Window(height=D.exact(plan.fo
 
 L2 的 Footer 已按这套字段发布（第 2–3 行由 `_footer_tail()` 生成）：无扩展字段时只留 1 行，实际字段值与缺失省略规则见上。
 
+#### L3 细节（鼠标 Copy / 折叠卡 / thinking / spinner）
+
+全屏 TUI 上的 L3 交互（渲染层见 `cli/messages.py`，鼠标与按键见 `cli/completion.py`）：
+
+- **鼠标 Copy**：用户消息末行的 `[Copy]` 与代码块围栏行的 `[Copy]` 都是可点击区域；点击后把**纯文本**（`copy_body`，代码块不含围栏与语言标记）写入剪贴板，状态行给反馈并 TTL 过期。
+- **剪贴板后端**：Windows `clip`、macOS `pbcopy`、Linux `xclip` / `wl-copy`，全部不可用时退回 OSC52 转义（需终端支持）；失败不影响对话。
+- **工具折叠卡**：工具行默认单行摘要（`✓ bash · ls -la · 0.4s ▸`），点击或 `Ctrl+O` 展开/折叠参数与结果，展开最多 6 行（超出末行 `…`）；只有工具消息可折叠。
+- **thinking 分级色**：推理原文置灰斜体 + 按档位取色（`thinking_off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`）；`THINKING_LEVEL=off` 或 `SHOW_THINKING=0`（默认）时只留一行 `…thinking…` 摘要。数据来自 `agent/llm.py` 的 `on_reasoning` 增量回调。
+- **spinner**：`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` 10 帧 / 120ms，后台线程推进并经 `call_soon_threadsafe` 请求重绘，空闲停表；嵌在 Editor 顶边框。
+- **滚动条**：Chat 宽度预留 1 列，内容不足时隐藏。
+- 逐条证据见 [W1–W2 附加验收](docs/acceptance-extra.md) 第四节；L3 不做“选中任意区域复制”，只覆盖上述两个固定入口。
+
 #### 宽度、降级与颜色
 
 - 显示宽度：所有 pad / center / truncate / wrap 都按显示宽度计算，中文与全角符号计 2 列、emoji 按终端宽度规则处理；`_text_width` / `_pad` / `_truncate` / `_wrap_text` 需覆盖中文、emoji、全角标点的用例，避免边框错位。
@@ -315,6 +334,27 @@ L2 的 Footer 已按这套字段发布（第 2–3 行由 `_footer_tail()` 生�
 - 降级：非 TTY、管道、日志重定向、`PERSONAL_AGENT_INPUT` 一次性模式一律不进全屏布局，走 L1 纯文本 print；`NO_COLOR` 无 ANSI 颜色但布局文本可读；`PERSONAL_AGENT_UI=rich|plain` 保留为截图 / 粘贴自检开关；Windows 老 conhost 的 truecolor 降色需在 Windows Terminal / ConPTY 真机回归。
 - 颜色：全部来自 `cli/theme.py` 令牌，渲染函数不写死色值。第一批已合入 `bg` / `surface` / `border` / `text` / `muted` / `accent` / `success` / `warning` / `error` / `link` 10 个深色基准令牌；v3 第 3.2 / 3.3 节的用户消息、工具状态、Markdown 令牌随 L1 扩展。**不输出全屏背景填充**：`bg` 只作文档参考令牌，渲染层不得输出清屏背景块，局部底色只用于用户消息、工具状态和自定义消息；非 TTY、管道、`NO_COLOR` 模式不输出背景 ANSI。
 - 终端背景跟随用户终端主题，不用 `bg` 铺满全屏；这是与 v2 方案差异最大的一条，回归时按「输出里没有背景 ANSI 与清屏序列」核对。
+
+### 权限闸门与计划模式（阶段 III）
+
+权限由 `PERMISSION_MODE` 全局三档控制，闸门统一在分发前的 `tools/registry.py::check_tool_permission()`（不是各工具自查）：
+
+| 模式 | 写文件 / 编辑 | `run_shell` | 待办写入 | 后台任务 |
+| --- | --- | --- | --- | --- |
+| `readonly` | 一律拒绝 | 一律拒绝 | 拒绝 | 拒绝 |
+| `ask`（默认） | 需 `confirm=true` | 只读白名单免确认，其余需 `confirm=true` | 放行（非高风险写） | 需 `confirm=true` |
+| `auto` | 放行 | 放行 | 放行 | 放行 |
+
+- **确认协议（`ask`）**：工具先返回 `needs_confirmation`（带动作 / 目标 / 「用户同意后带 `confirm=true` 重试」），模型把要做什么告诉用户，用户明确同意后再带 `confirm=true` 重试同一工具；`confirm` 不是布尔一律拒。终端里没有单独的 y/n 弹窗，确认是“模型转述 + 二次调用”。
+- **风险分级**：写文件 / 编辑标 `confirm_required`，待办写入只标 `mutating`（不需确认）；`run_shell` 只读白名单（`readonly_call`）免确认。
+- **计划模式**（`/plan` 进、`/apply` 退）：会话级只读态，与权限模式**叠加**（`auto + plan` 仍只读）。进入后 mutating 工具从下发 schema 里消失，直接点名调用也会被闸门拒（`permission_blocked=plan`），系统提示要求先给计划与步骤；全屏 Footer 环境行会多出「计划模式」。会话态不落盘，重启回 `normal`。
+- 逐条结果见 [阶段 III 验收](docs/acceptance-phaseIII.md) 与 [W1–W2 附加验收](docs/acceptance-extra.md)。
+
+### 子代理（`spawn_subagent`）
+
+- 工具 `spawn_subagent(task)`：把一次**只读**子对话的最终回复作为工具结果返回主会话（参数只有 `task`，本身不是 mutating 工具，不触发权限确认）。
+- 限制：只读工具子集（`readonly_tool_names(exclude={"spawn_subagent"})`，不能写文件 / 跑命令 / 再派生）、最大深度 1（`SUBAGENT_MAX_DEPTH`）、超时 60 秒（`SUBAGENT_TIMEOUT`，上限固定 60）、不落主历史（`persist_history=False`）。
+- 失败 / 超时 / 空回复都转可读 `ok:false`，主对话继续；任务太大只能拆小重试。用例 `tests/test_w3_plan_subagent.py`（32 例），见 [阶段 III 验收](docs/acceptance-phaseIII.md)。
 
 ### 斜杠命令补全（阶段 I-A）
 
@@ -349,9 +389,20 @@ L2 的 Footer 已按这套字段发布（第 2–3 行由 `_footer_tail()` 生�
 | `/memory list` | 列出全部事实（id、时间、正文） |
 | `/memory forget <id>` | 按 id 删除一条事实 |
 | `/skills` | 列出可用技能（项目 `skills/` 优先，用户目录兜底，带来源标签与同名冲突警告） |
-| `/skill:<名称>` | 把该技能正文追加到本轮系统提示（一次性，下一行输入后清空） |
+| `/skill:<名称>` | 手动把该技能正文追加到本轮系统提示（一次性，下一行输入后清空）；也可让模型自己调 `load_skill` |
 | `/prompts` | 列出提示词模板（`prompts/*.md` → `/<模板名>`） |
 | `/<模板名> <参数>` | 执行提示词模板：`$ARGUMENTS` 替换为参数；无占位符时参数追加到末尾 |
+| `/mcp` | MCP 面板：server 状态 / 工具数 / prompt 数；无配置时给配置指引 |
+| `/mcp tools` | 已注册的 MCP 工具清单（`mcp__<server>__<tool>`） |
+| `/mcp prompts` | 各 server 的 prompt 及斜杠命令名（`/mcp__<server>__<prompt>`） |
+| `/mcp__<server>__<prompt> [参数=值 …]` | 取回该 MCP prompt 并作为本轮用户输入发送给模型 |
+| `/tasks` | 列后台任务（状态 / 耗时 / 命令摘要）；`/tasks show <id>` 看输出尾部 |
+| `/session` | 显示当前会话（id / 名称 / 历史条数） |
+| `/session new [名称]` | 新建并切换到新会话（独立历史与会话模型；待办/记忆共享） |
+| `/session list` | 列出全部会话，`*` 标当前 |
+| `/session switch <id 或 名称>` | 切换会话（恢复其历史与会话模型） |
+| `/plan` | 进入计划模式：只读规划，写文件与执行命令被禁用 |
+| `/apply` | 退出计划模式，恢复写文件与执行命令 |
 | `/chat save <标签>` | 保存会话快照（历史 + 待办 + 模型） |
 | `/chat list` | 列出会话快照 |
 | `/resume <标签>` | 恢复快照：写回历史与待办、会话模型；覆盖前自动备份 `*.bak` |
@@ -444,7 +495,7 @@ python -c "from agent import provider; print(provider.get_usage_summary())"
 
 ### 工具
 
-CLI 注册了十二个工具：`summarize_items`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file`，加上阶段 I 新增的 `write_file`、`edit_file`、`list_dir`、`run_shell`、`web_search`、`fetch_url`；另有示例工具 `echo_params`。`echo_params` 标为 `hidden`，所以实际下发给模型的只有前 11 个（实测 `get_tool_schemas()` 为 11 条，注册表 12 条）。待办写入统一走 `add_todo`；工具通过 `tools/registry.py` schema 供模型选择，并统一返回 `{ok, data, message}`。
+CLI 注册了十五个工具：`summarize_items`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file`，加上阶段 I 的 `write_file`、`edit_file`、`list_dir`、`run_shell`、`web_search`、`fetch_url`，以及后续新增的 `load_skill`（技能自动加载）、`spawn_subagent`（只读子代理）、`run_in_background`（后台任务）；另有示例工具 `echo_params`。`echo_params` 标为 `hidden`，所以实际下发给模型的是 14 个（实测 `get_tool_schemas()` 为 14 条，注册表 15 条）。待办写入统一走 `add_todo`；工具通过 `tools/registry.py` schema 供模型选择，并统一返回 `{ok, data, message}`；写操作与 shell 受全局权限闸门约束（见《权限闸门与计划模式》）。
 
 | 工具 | 用途 | 参数 | 结果重点 |
 | --- | --- | --- | --- |
@@ -460,6 +511,9 @@ CLI 注册了十二个工具：`summarize_items`、`add_todo`、`list_todos`、`
 | `web_search` | 联网搜索（Tavily / Brave，按 `SEARCH_PROVIDER`） | `query`、`time_range?`（day/week/month/year） | 标题、链接、摘要、时间 |
 | `fetch_url` | 抓取 URL 正文（HTML 去导航/广告；PDF 走可选 pypdf） | `url`、`max_chars?` | `title`、`content`、`chars`、`truncated` |
 | `echo_params` | 注册表插拔示例，仅用于测试/演示（`hidden`，不下发给模型） | JSON object | 回显的 data |
+| `load_skill` | 按名载入一个技能的完整正文（模型自动加载） | `name: str` | `name`、`description`、`source`、`body` |
+| `spawn_subagent` | 派生一个**只读**子对话并返回其最终回复 | `task: str` | `reply`、`depth`、`duration_ms`、`allowed_tools` |
+| `run_in_background` | 提交一条后台命令（受 `PERMISSION_MODE` 约束） | `command: str`、`confirm?` | `task_id`、`status`、`command`、`max_tasks` |
 
 工具参数由 registry schema 在 handler 前校验，非法参数不会进入 handler。新增工具须新增 handler 并登记 `ToolSpec`，不需要改 graph 节点。`save_note` 与待办写入重叠，已移除，由 `add_todo` 统一处理。
 
@@ -467,7 +521,7 @@ CLI 注册了十二个工具：`summarize_items`、`add_todo`、`list_todos`、`
 
 - 文件工具（`read_text_file`/`write_file`/`edit_file`/`list_dir`）一律限定在项目根内，拒绝 `../` 越界与根外绝对路径。
 - `run_shell` 受 `PERMISSION_MODE` 约束：`readonly` 拒绝全部命令；`ask`（默认）只放行 `dir/ls/cat/type/head/tail/where/which/echo`、`git status|log|diff`、`python --version`，且拒绝重定向、管道、命令串联、反引号与 `$` 等元字符；`auto` 放行任意命令。命令解析成 argv 直接启动进程，因此管道与重定向天然不生效。
-- 权限模式目前只拦 `run_shell`；`write_file`/`edit_file` 仍只受项目根限制（完整三档文件权限属阶段 III）。
+- 权限模式（`PERMISSION_MODE`）对**写类工具**同样生效（阶段 III）：`readonly` 全拒；`ask` 下 `write_file` / `edit_file` / `run_shell`（非只读白名单）需 `confirm=true` 重试；`auto` 放行。实现见 `tools/registry.py::check_tool_permission()` 与 `tools/file_tools.py::_permission_gate()`，详见《权限闸门与计划模式》。
 - `web_search` 未配置密钥时返回可读失败（「未配置搜索 API Key：请设置环境变量 `SEARCH_API_KEY`（当前提供商 tavily），或 `TAVILY_API_KEY`」）；对外 HTTP 失败、非 2xx、二进制内容、非法 scheme 都转成可读提示，不抛栈。
 
 实测样例（2026-12-01，工作目录与 `DATA_DIR` 均指向临时目录）：
@@ -480,7 +534,7 @@ run_shell "git log --oneline -1"    → exit_code 0，stdout 一行，duration_m
 fetch_url https://example.com       → 已抓取 example.com：Example Domain，正文 156 字符
 ```
 
-`echo_params` 是插拔验证用的示例工具，已在注册表里标为 `hidden=True`：仍可登记与直接调用（测试用），但**不再随 `get_tool_schemas()` 下发给模型**，模型实际可用的是上面 11 个工具。
+`echo_params` 是插拔验证用的示例工具，已在注册表里标为 `hidden=True`：仍可登记与直接调用（测试用），但**不随 `get_tool_schemas()` 下发给模型**，模型实际可用的是上面 14 个工具。
 
 ### 技能与提示词模板（阶段 II）
 
@@ -505,6 +559,7 @@ description: 一句话说明这个技能做什么
 ```
 
 - `/skill:<名称>`：把技能正文一次性附加到本轮系统提示（`[已加载技能 <名称>]` + 正文）；下一行输入自动清空，尚未使用前不会丢。系统提示另有一段 `[可用技能]`（最多 8 条、描述截断 120 字），供模型判断何时提示用户加载技能。
+- **自动加载（`load_skill` 工具）**：`[可用技能]` 段会把模型引向 `load_skill(name)` —— 模型遇到匹配的任务时直接调工具拿回完整正文继续作答，不要求用户先手动 `/skill:`；两者共用同一份扫描结果（大小写不敏感、精确名优先、同名按项目优先）。
 
 提示词模板：`prompts/<名称>.md`（项目）与 `%APPDATA%\personal-agent\prompts\<名称>.md`（用户），文件名即命令名；同样项目优先，同名冲突记 warning。
 
@@ -545,7 +600,40 @@ MCP server 声明放在 `<DATA_DIR>/mcp.json`（开发态仓库 `data/`，打包
 - 工具命名：`mcp__<server>__<tool>`（非法字符替换为 `_`，总长 ≤ 64）；description 取 MCP 的说明，`parameters` 取其 `inputSchema`。MCP 工具与内置工具走同一张注册表、同一套参数校验与 `{ok, data, message}` 返回；调用结果的文本块放在 `data.content`，`isError` 为真时 `ok=false`。
 - 失败只影响单个 server：命令不存在、URL 连不上、握手超时都会把该 server 标为 `offline` 并记 WARNING（`get_mcp_status()` 的 `errors` 里可查），其余 server 照常注册、主会话不中断。连接超时用 `MCP_CONNECT_TIMEOUT`（默认 20 秒），单次工具调用超时用 `MCP_CALL_TIMEOUT`（默认 60 秒）。
 - 开关：`MCP_ENABLED` 留空时**仅当 `mcp.json` 存在才启用**；`0/false/off/no` 强制关闭，`1/true/on/yes` 强制开启（仍需配置文件）。
-- 生命周期：首轮对话前注册一次（`ensure_mcp_registered()`，进程内幂等），退出时 `shutdown_mcp()` 关闭会话与 stdio 子进程。注册后模型可见工具 = 内置 11 个 + MCP 工具；实测接入官方 filesystem server（16 个工具）后为 27 个，工具名形如 `mcp__filesystem__read_text_file`。
+- 生命周期：首轮对话前注册一次（`ensure_mcp_registered()`，进程内幂等），退出时 `shutdown_mcp()` 关闭会话与 stdio 子进程。注册后模型可见工具 = 内置 14 个 + MCP 工具；实测接入官方 filesystem server（16 个工具）后为 30 个，工具名形如 `mcp__filesystem__read_text_file`。
+- **prompts（阶段 II / W1）**：除了 tools，MCP 的 prompt 能力也接入了：`list_prompts()` 聚合在线 server 的 prompt（离线 server 跳过，`get_mcp_status()` 带 prompt 计数），`get_prompt()` 把 messages 拼成纯文本；每个 prompt 映射成斜杠命令 `/mcp__<server>__<prompt>`，参数写 `key=value`，取回的内容作为本轮用户输入。`/mcp` 看总览、`/mcp tools` 看工具、`/mcp prompts` 看 prompt 及命令名；没有 `mcp.json` 时面板给配置指引。
+
+## 阶段 V：后台任务、多会话与桌面通知
+
+### 后台任务（`run_in_background` + `/tasks`）
+
+- 工具 `run_in_background(command, confirm?)` 提交一条后台命令，返回 `task_id` / `status` / `max_tasks`；权限口径与其它写类工具一致：`readonly` 拒绝、`ask` 需 `confirm=true`、`auto` 放行。
+- 并发上限 `BG_MAX_TASKS`（默认 3，范围 1–10），超出的排队（`queued`）；单任务超时 `BG_TIMEOUT`（默认 600 秒，范围 1–600），超时标失败；任务输出只保留尾部 2000 字符。
+- 状态：`queued` / `running` / `ok` / `error`（排队 / 运行中 / 完成 / 失败）。`/tasks` 列任务（状态 / 耗时 / 命令摘要），`/tasks show <id>` 看输出尾部；空列表会提示如何提交。
+- 任务完成会触发监听：刷新界面，并按 `NOTIFY_DESKTOP` 推一条桌面通知。
+
+### 多会话（`/session`）
+
+- `/session` 看当前会话（id / 名称 / 历史条数）；`/session new [名称]` 新建并切换；`/session list` 列出全部（`*` 标当前）；`/session switch <id 或 名称>` 切换。
+- **隔离**：历史文件（默认会话仍用 `DATA_DIR/history.json`，非默认用 `DATA_DIR/sessions/<id>/history.json`，靠 `HISTORY_FILE` 覆盖实现）、界面消息模型、会话模型（`active_model`）。
+- **共享**：待办 / 事实记忆 / 偏好仍然只有一份（`DATA_DIR/todos.json` 等），切会话不会拆开它们。
+- 当前会话指针落 `DATA_DIR/current_session.json`，下次启动回到该会话；全屏 Footer 只在切换过会话后显示会话名；`/clear` 只清当前会话上下文，不删会话。
+
+### 桌面通知（`NOTIFY_DESKTOP`）
+
+- 默认开启；触发点是后台任务完成（标题「私人助理 · 后台任务完成」，正文带任务 id / 状态 / 命令摘要）。
+- Windows 走 PowerShell `Windows.UI.Notifications` toast（脚本先检查通知设置是否为 `Enabled`）；macOS 用 `osascript display notification`；Linux 用 `notify-send`。
+- 任一通道失败（未安装 / 超时 / 非零退出 / 通知被关）一律回退终端 bell，不影响对话；`NOTIFY_DESKTOP=0` 关闭。
+
+### 浏览器自动化 MCP（入口）
+
+本仓库只提供**入口与文档**：[浏览器自动化 MCP 入口](docs/mcp-browser-example.md) 给出 Playwright MCP 的 `mcp.json` 示例（stdio + `npx`、`--headless`、`--isolated`、Windows `npx.cmd` 变体、`PLAYWRIGHT_BROWSERS_PATH=0`）。仓库不自动安装 Playwright、不打包浏览器内核；机器上没有 Node/npx 时该 server 直接离线（属预期降级），工具与 prompt 仍走 `mcp__<server>__<tool>` / `/mcp__<server>__<prompt>` 通道。
+
+### 模型元数据（`provider` 数据层）
+
+- `provider.list_model_details()`：解析网关 `/models` 的 `context_window`（兼容 `context_length`）、`max_output_tokens`、`pricing.prompt` / `pricing.completion`、`owned_by`；缺失字段一律 `None`（不补 0）。
+- `provider.get_model_info(model_id)`：按 id 精确匹配，其次 `provider/model` 前缀剥离后的唯一名；歧义或未知返回 `None`。缓存 60 秒 TTL，网关失败不抛栈。
+- **UI 尚未消费**：`/model`、Footer 上下文百分比与费用都还没接这层数据；详见每份验收文档的「已知限制」。
 
 ## Magpie 网关与代理
 
@@ -619,7 +707,10 @@ python scripts/build_exe.py --dry-run      # 只打印 PyInstaller 参数，不�
 ## 本地验证
 
 ```powershell
-python -m unittest discover -s tests -v       # 547 项（63 个 subTest skip，全在 test_l2_acceptance）
+python -m unittest discover -s tests -v       # 885 项（0 skip）
+python -m unittest tests.test_w1_permission tests.test_w1_mcp_prompts tests.test_w1_skill_tool -v   # W1 权限 / MCP prompts / Skills（69 项）
+python -m unittest tests.test_w2_l3_ui tests.test_w2_reasoning tests.test_w3_plan_subagent -v   # W2 L3 / reasoning / 阶段 III（109 项）
+python -m unittest tests.test_w4_stagev tests.test_w5_model_meta -v   # 阶段 V / 模型元数据（71 项）
 python -m unittest tests.test_l2_ui_layout tests.test_l2_ui_messages tests.test_l2_ui_footer -v   # L2 布局 / 消息 / Footer（74 项）
 python -m unittest tests.test_l2_stream tests.test_l2_ui_stream tests.test_l2_ui_keys tests.test_l2_ui_threads -v   # L2 流式 / 键位 / 线程（58 项）
 python -m unittest tests.test_ui_v3_l1 tests.test_ui_v4 tests.test_splash_v3 -v   # L1 UI 用例（86 项）
@@ -634,7 +725,7 @@ python scripts/build_exe.py --dry-run   # 只看 exe 打包参数，不实际构
 node --test magpie-plugin/personal-agent.test.mjs   # 插件自检 5 项
 ```
 
-CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。最近一次全量回归（2026-12-02，Windows / Python 3.12.10）为 **547 项：484 通过 / 63 个 subTest skip / 0 失败**（`Ran 547 tests ... OK (skipped=63)`；skip 全部在 `tests/test_l2_acceptance.py`，入口名探测未命中，见 [阶段 IV-L2 验收](docs/acceptance-phaseIV-L2.md)），`node --test` 为 5 项 pass；逐条结果见 [阶段 I 验收](docs/acceptance-phaseI.md)、[阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)、[阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)、[阶段 IV-L2 验收](docs/acceptance-phaseIV-L2.md)。
+CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。最近一次全量回归（2026-12-02，Windows / Python 3.12.10）为 **885 项全部通过、0 失败 0 skip**（`Ran 885 tests ... OK`，约 66s）；其余离线自检现状：`compileall` 退出码 0、`scripts/dry_run.py` 退出码 0、`scripts/e2e_offline.py` 退出码 0 并打 `E2E_OFFLINE_OK`、`scripts/fault_injection.py` 退出码 0 并打 `FAULT_INJECTION_OK`、`scripts/selfcheck_provider.py` 退出码 0、`scripts/build_exe.py --dry-run` 退出码 0（只打印参数不构建）、`node --test magpie-plugin/personal-agent.test.mjs` 为 **5 项 pass / 0 fail**。逐条结果见 [阶段 I 验收](docs/acceptance-phaseI.md)、[阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 III 验收](docs/acceptance-phaseIII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)、[阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)、[阶段 IV-L2 验收](docs/acceptance-phaseIV-L2.md)、[阶段 V 验收](docs/acceptance-phaseV.md)、[W1–W2 附加验收](docs/acceptance-extra.md)。
 
 ## 常见问题
 
@@ -649,6 +740,10 @@ CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本
 - **`run_shell` 提示权限模式：** 默认 `ask` 只放行只读白名单命令；要执行其它命令把 `PERMISSION_MODE` 设为 `auto`，`readonly` 一律拒绝。命令不经 shell 解释器，所以管道、重定向、`&&` 都不会生效。
 - **PDF 抓取失败：** `fetch_url` 的 PDF 文本提取靠可选依赖 `pypdf`，装一下再试：`python -m pip install pypdf`。
 - **补全没出现：** 确认是真正的交互终端（非管道/重定向），且 `PERSONAL_AGENT_INPUT` 不是 `plain`；非 TTY 下 CLI 主动降级为裸输入。
+- **写文件 / 执行命令一直被拒：** 先看 `PERMISSION_MODE`：`readonly` 全拒；`ask`（默认）需要模型先征得同意再带 `confirm=true` 重试（终端里没有 y/n 弹窗）；显式只读需求可用 `/plan` 临时进入计划模式。
+- **任务完成没看到系统通知：** Windows 的专注助手 / 通知开关会抑制 toast，macOS 需要“允许通知”；关闭状态一律回退终端 bell。检查 `NOTIFY_DESKTOP` 是否为 `0`。
+- **切了会话怎么待办还是同一份：** 多会话只隔离历史、界面消息与会话模型；待办 / 事实记忆 / 偏好是全局共享的一份。
+- **浏览器 MCP 一直离线：** 需要本机自行准备 Node/npx（`npx --version` 能跑），仓库不代装；配置示例见 [浏览器自动化 MCP 入口](docs/mcp-browser-example.md)。
 
 ## 验收记录
 
@@ -667,3 +762,6 @@ CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本
 - [v4 阶段 IV UI 第一批验收](docs/acceptance-phaseIV.md)
 - [v4 阶段 IV-L1 UI v3 行式渲染验收（已回填）](docs/acceptance-phaseIV-L1.md)
 - [v4 阶段 IV-L2 全屏 TUI 验收](docs/acceptance-phaseIV-L2.md)
+- [v4 阶段 III Plan 模式 / 权限分级 / 子代理验收](docs/acceptance-phaseIII.md)
+- [v4 阶段 V 后台任务 / 多会话 / 通知 / 浏览器 MCP / 模型元数据验收](docs/acceptance-phaseV.md)
+- [W1–W2 附加验收（权限闸门 / MCP prompts / Skills 自动加载 / L3）](docs/acceptance-extra.md)
