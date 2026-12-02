@@ -219,12 +219,16 @@ THINKING_TOKENS: Final[tuple[str, ...]] = (
     "thinking_bash",
 )
 
-#: Thinking 颜色是否启用：L1 恒为 ``False``（L3 打开）。
-THINKING_ENABLED: Final[bool] = False
+#: Thinking 颜色是否启用：L1 只定义不启用，L3 起启用（W2-A）。
+THINKING_ENABLED: Final[bool] = True
 
 #: ANSI 复位序列（唯一来源）。
 ANSI_RESET: Final[str] = "\033[0m"
 _ANSI_BOLD: Final[str] = "\033[1m"
+#: 斜体（thinking 置灰斜体行，v3 3.5 / L3）。
+_ANSI_ITALIC: Final[str] = "\033[3m"
+#: 变暗（thinking 缺省 dim 口径）。
+_ANSI_DIM: Final[str] = "\033[2m"
 
 
 def _resolve(token: str) -> str:
@@ -285,10 +289,24 @@ def ansi_bg(token: str) -> str:
     return f"\033[48;2;{red};{green};{blue}m"
 
 
-def ansi(token: str, *, bold: bool = False) -> str:
-    """返回组合后的 ANSI 前缀：可选加粗 + 令牌前景色。"""
+def ansi(
+    token: str,
+    *,
+    bold: bool = False,
+    italic: bool = False,
+    dim: bool = False,
+) -> str:
+    """返回组合后的 ANSI 前缀：可选加粗/斜体/变暗 + 令牌前景色。
+
+    ``italic`` / ``dim`` 供 L3 的 thinking 行使用（v3 3.5：置灰斜体），其余
+    调用点保持原行为（默认都不加）。
+    """
     _check(token)
     prefix = _ANSI_BOLD if bold else ""
+    if italic:
+        prefix += _ANSI_ITALIC
+    if dim:
+        prefix += _ANSI_DIM
     return prefix + ansi_fg(token)
 
 

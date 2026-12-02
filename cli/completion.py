@@ -19,9 +19,10 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, Iterable, Iterator, Mapping, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence, cast
 
 # prompt-toolkit 是声明依赖（requirements.txt / pyproject.toml）。
 # 缺失时的降级发生在 cli.app：它延迟导入本模块并捕获 ImportError，退回裸 input()。
@@ -40,7 +41,12 @@ from prompt_toolkit.layout.containers import ConditionalContainer, DynamicContai
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl  # pyright: ignore[reportMissingImports]
 from prompt_toolkit.layout.dimension import Dimension as D  # pyright: ignore[reportMissingImports]
 from prompt_toolkit.layout.menus import CompletionsMenu  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.layout.margins import (  # pyright: ignore[reportMissingImports]
+    ConditionalMargin,
+    ScrollbarMargin,
+)
 from prompt_toolkit.layout.processors import AfterInput, ConditionalProcessor  # pyright: ignore[reportMissingImports]
+from prompt_toolkit.mouse_events import MouseEventType  # pyright: ignore[reportMissingImports]
 from prompt_toolkit.shortcuts import CompleteStyle, PromptSession  # pyright: ignore[reportMissingImports]
 from prompt_toolkit.styles import Style as PromptToolkitStyle  # pyright: ignore[reportMissingImports]
 
@@ -58,6 +64,7 @@ __all__ = [
     "CommandRegistry",
     "CommandCompleter",
     "ScreenHandle",
+    "SpinnerAnimator",
     "build_app_key_bindings",
     "build_key_bindings",
     "build_prompt_application",
@@ -428,6 +435,8 @@ _EDITOR_LEFT_INSET = 2
 _FRAME_ROWS = 3
 # 补全菜单最多显示的行数。
 _MENU_MAX_ROWS = 16
+# Chat 右侧滚动条占用的列数（L3：内容超出时才显示，行宽固定预留）。
+_SCROLLBAR_COLUMNS = 1
 # 输入框提示符（accent 色）。
 _EDITOR_PROMPT = "> "
 
@@ -444,7 +453,12 @@ def _app_style() -> PromptToolkitStyle | None:
                 ("frame.border", theme.hex_of("accent")),
                 ("editor.prompt", theme.hex_of("accent")),
                 ("editor.placeholder", theme.hex_of("muted")),
+                ("editor.working", theme.hex_of("accent")),
                 ("toolbar.text", theme.hex_of("muted")),
+                # L3 滚动条（v3 3.1：轨道 border_muted、滑块 accent）。
+                ("scrollbar.background", theme.hex_of("border_muted")),
+                ("scrollbar.button", theme.hex_of("accent")),
+                ("scrollbar.arrow", theme.hex_of("dim")),
             ]
     except Exception:  # noqa: BLE001 - 主题不可用时用默认样式
         rules = []
@@ -591,6 +605,168 @@ def _measure_size(size: tuple[int, int] | None) -> tuple[int, int]:
     )
 
 
+class SpinnerAnimator:
+    """working spinner 帧推进器（L3：10 帧 / 120ms / 后台计时线程）。
+
+    设计要点（SPEC-UI-replica-v3 14.3 待核对项 3 + 本任务约定）：
+
+    - 帧序列固定在 :data:`cli.render.SPINNER_FRAMES`（``⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏``）；
+    - 每 120ms 推一帧，并且**通过工作线程 + ``call_soon_threadsafe`` 请求重绘**
+      （工作线程不直接碰 prompt_toolkit 控件：SPEC 3.5 / REVIEW 7.5）；
+    - 线程只在 ``busy`` 为真时存在：:meth:`ensure_running` 在主线程（每次重绘前）
+      调一次，空闲时自动停掉；测试可以不启动线程直接调 :meth:`tick`。
+
+    参数：
+        busy: ``() -> bool``，本轮是否在跑；
+        request_redraw: ``() -> None``，跨线程请求重绘（内部用 ``call_soon_threadsafe``）；
+        frames: 帧字符串（缺省 :data:`cli.render.SPINNER_FRAMES`）；
+        interval: 帧间隔秒数（缺省 0.120）；
+        can_run: ``() -> bool``，界面是否真的在跑（Application 未 ``run()``
+            时不起线程，避免 headless 测试/静态渲染泄漏后台线程）。
+    """
+
+    def __init__(
+        self,
+        busy: Any,
+        request_redraw: Any = None,
+        *,
+        frames: str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+        interval: float = 0.120,
+        can_run: Any = None,
+    ) -> None:
+        self._busy = busy
+        self._request_redraw = request_redraw
+        self._can_run = can_run
+        self.frames = frames or "⠋"
+        self.interval = max(0.01, float(interval))
+        self._lock = threading.Lock()
+        self._index = 0
+        self._generation = 0
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # -- 帧 ---------------------------------------------------------------
+    @property
+    def index(self) -> int:
+        """当前帧序号。"""
+        with self._lock:
+            return self._index
+
+    def char(self) -> str:
+        """当前帧字符。"""
+        with self._lock:
+            return self.frames[self._index % len(self.frames)]
+
+    def tick(self) -> str:
+        """推进一帧并返回新字符（线程与单测共用）。"""
+        with self._lock:
+            self._index = (self._index + 1) % len(self.frames)
+            return self.frames[self._index]
+
+    def reset(self) -> None:
+        """回到首帧（spinner 停后重新开始时用）。"""
+        with self._lock:
+            self._index = 0
+
+    def label(self) -> str:
+        """Editor 顶边框文案：忙碌时 ``⠙ working``，空闲时空串。"""
+        if not self.is_busy():
+            return ""
+        return f"{self.char()} working"
+
+    # -- 线程 -------------------------------------------------------------
+    def is_busy(self) -> bool:
+        """状态源包一层：异常按空闲处理（不拆界面）。"""
+        provider = self._busy
+        try:
+            value = provider() if callable(provider) else provider
+        except Exception:  # noqa: BLE001 - 状态源异常不影响重绘
+            return False
+        return bool(value)
+
+    def ensure_running(self) -> None:
+        """忙碌且无线程时启动计时线程；空闲时停掉（幂等，只主线程调）。"""
+        if not self.is_busy() or not self.can_run():
+            self.stop()
+            return
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop.clear()
+            self._generation += 1
+            generation = self._generation
+            thread = threading.Thread(
+                target=self._run, args=(generation,), name="l3-spinner", daemon=True
+            )
+            self._thread = thread
+        thread.start()
+
+    def can_run(self) -> bool:
+        """现在可以起线程吗（缺省总是可以；界面未运行时注入的守卫返回假）。"""
+        check = self._can_run
+        if check is None:
+            return True
+        try:
+            return bool(check())
+        except Exception:  # noqa: BLE001 - 守卫异常按“不能跑”处理
+            return False
+
+    def stop(self) -> None:
+        """请求计时线程退出（不 join：线程只等一个 interval 就结束）。"""
+        with self._lock:
+            self._generation += 1
+            self._stop.set()
+
+    @property
+    def running(self) -> bool:
+        """计时线程是否在跑（证据/测试用）。"""
+        thread = self._thread
+        return bool(thread is not None and thread.is_alive())
+
+    def _run(self, generation: int) -> None:
+        """计时循环：120ms 一帧，帧变了才请求重绘（空闲/换代就退出）。"""
+        try:
+            while not self._stop.wait(self.interval):
+                if generation != self._generation or not self.is_busy():
+                    break
+                self.tick()
+                self._redraw()
+        finally:
+            with self._lock:
+                if generation == self._generation:
+                    self._thread = None
+
+    def _redraw(self) -> None:
+        callback = self._request_redraw
+        if callback is None:
+            return
+        try:
+            callback()
+        except Exception:  # noqa: BLE001 - 重绘失败不能把计时线程炸掉
+            logging.getLogger(__name__).debug("spinner 重绘请求失败", exc_info=True)
+
+
+def _redraw_from_thread(app: Any) -> None:
+    """跨线程请求重绘：``loop.call_soon_threadsafe(app.invalidate)``。
+
+    Application 还没跑（``app.loop`` 为空）或已关闭时直接跳过：没有界面要画，
+    也不应该从工作线程直接碰控件（SPEC 3.5）。
+    """
+    if app is None:
+        return
+    invalidate = getattr(app, "invalidate", None)
+    if not callable(invalidate):
+        return
+    loop = getattr(app, "loop", None)
+    is_running = getattr(loop, "is_running", None)
+    if loop is None or not callable(is_running) or not is_running():
+        return
+    try:
+        loop.call_soon_threadsafe(invalidate)
+    except RuntimeError:  # 事件循环刚关掉：这一帧丢掉就行
+        return
+
+
 class ScreenHandle:
     """全屏 Application 与主循环之间的窄接口（``on_submit`` 回调收到的句柄）。
 
@@ -660,6 +836,8 @@ class _FullScreenLayout:
         self.screen = screen
         self._fixed_size = size
         self._busy = busy
+        #: L3 spinner 帧推进器（由 ``_build_full_screen_application`` 注入）。
+        self.spinner: SpinnerAnimator | None = None
         width, height = _measure_size(size)
         self.width = width
         self.height = height
@@ -707,6 +885,29 @@ class _FullScreenLayout:
             self.plan.header_height,
         )
 
+    @property
+    def chat_width(self) -> int:
+        """Chat 渲染宽度：**预留给右侧滚动条 1 列**（v3 10 / L3 滚动条）。
+
+        滚动条只在内容超出时可显示，但行宽固定预留：否则滚动条一出现就会
+        把每行右边界顶掉 1 列（``[Copy]`` 标签会被切）。
+        """
+        return max(10, self.width - _SCROLLBAR_COLUMNS)
+
+    def chat_overflow(self) -> bool:
+        """Chat 内容是否超出可见行数（滚动条据此自动隐藏）。"""
+        return len(self.chat_lines()) > self.chat_visible_rows()
+
+    def working_label(self) -> str:
+        """Editor 顶边框工作态文案（顺带推进 spinner 线程，L3）。"""
+        if not self.busy():
+            return ""
+        spinner = self.spinner
+        if spinner is None:
+            return "⠋ working"
+        spinner.ensure_running()
+        return spinner.label()
+
     def footer_lines(self) -> list[str]:
         """Footer 精确行数（不足补空行，超出裁掉尾部）。"""
         return clip_lines(
@@ -716,7 +917,7 @@ class _FullScreenLayout:
 
     def chat_lines(self) -> list[str]:
         """Chat 全部文本行（滚动到底由 ``get_vertical_scroll`` 负责）。"""
-        return list(self.screen.chat_lines(self.width))
+        return list(self.screen.chat_lines(self.chat_width))
 
     def chat_visible_rows(self) -> int:
         """Chat 可见行数（扣掉补全菜单占用的行数）。
@@ -756,6 +957,80 @@ def _chat_scroll(window: Any, layout: _FullScreenLayout) -> int:
     if not isinstance(visible, int) or visible <= 0:
         visible = layout.chat_visible_rows()
     return max(0, total - visible)
+
+
+class _ChatTextControl(FormattedTextControl):
+    """Chat 只读控件 + 整行点击区域（L3 鼠标 Copy / 工具折叠卡）。
+
+    为什么不用片段 3 元组 handler：prompt_toolkit 会把鼠标事件坐标翻译成控件内容
+    坐标（``position.y`` = 含滚动偏移的**内容行号**），所以用行号查表更直接，
+    片段保持 ``(style, text)`` 二元组（静态渲染、既有断言与缓存都不受影响）。
+
+    参数：
+        action_at: ``(row_index) -> ChatAction | None``，该行的点击语义；
+        on_action: ``(ChatAction) -> None``，命中后执行并请求重绘。
+    """
+
+    def __init__(
+        self,
+        text: Any = "",
+        *,
+        action_at: Any = None,
+        on_action: Any = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(text, **kwargs)
+        self._action_at = action_at
+        self._on_action = on_action
+
+    def mouse_handler(self, mouse_event: Any) -> Any:
+        """鼠标点击：命中行区域就执行动作；其余事件交回基类（不报错）。"""
+        lookup = self._action_at
+        trigger = self._on_action
+        if (
+            lookup is not None
+            and trigger is not None
+            and getattr(mouse_event, "event_type", None) == MouseEventType.MOUSE_UP
+        ):
+            action = None
+            try:
+                action = lookup(int(mouse_event.position.y))
+            except Exception:  # noqa: BLE001 - 坐标异常按“点空白”处理
+                action = None
+            if action is not None:
+                trigger(action)
+                return None
+        return super().mouse_handler(mouse_event)
+
+
+def _chat_action_lookup(screen: Any, layout: _FullScreenLayout) -> Any:
+    """行号 → ``ChatAction`` 查表函数（屏幕无 ``chat_rows`` 时返回 ``None``）。"""
+    rows_provider = getattr(screen, "chat_rows", None)
+    if not callable(rows_provider):
+        return None
+
+    def _lookup(row_index: int) -> Any:
+        rows: Sequence[Any] = cast("Sequence[Any]", rows_provider(layout.chat_width))
+        if 0 <= row_index < len(rows):
+            return rows[row_index][1]
+        return None
+
+    return _lookup
+
+
+def _chat_action_apply(screen: Any, redraw: Any) -> Any:
+    """执行 ``ChatAction`` 并请求重绘（“已复制”提示靠重绘后的状态行显示）。"""
+
+    def _apply(action: Any) -> None:
+        apply = getattr(screen, "apply_action", None)
+        if callable(apply):
+            try:
+                apply(action)
+            except Exception:  # noqa: BLE001 - 点击失败不拆界面
+                logging.getLogger(__name__).exception("Chat 点击处理失败")
+        redraw()
+
+    return _apply
 
 
 def _accept_screen(
@@ -811,10 +1086,37 @@ def _build_full_screen_application(
     - ``before_render`` 对比输出尺寸、变化时重算分段（等效 on_resize + invalidate）；
     - ``mouse_support=True`` 与 ``full_screen=True`` 按 SPEC 3.3 骨架设置。
     """
-    from .render import EDITOR_WORKING_LABEL
+    from .messages import COPY_STATUS_TTL
+    from .render import SPINNER_FRAMES, SPINNER_INTERVAL_S
 
     layout = _FullScreenLayout(screen, size, busy)
     handle = ScreenHandle()
+    holder: dict[str, Any] = {}
+
+    def _redraw_now() -> None:
+        """主线程重绘 + 为“已复制”提示排一个 TTL 到期重绘。"""
+        app_ref = holder.get("app")
+        invalidate = getattr(app_ref, "invalidate", None)
+        if not callable(invalidate):
+            return
+        invalidate()
+        loop = getattr(app_ref, "loop", None)
+        call_later = getattr(loop, "call_later", None)
+        if not callable(call_later):
+            return
+        try:
+            call_later(COPY_STATUS_TTL + 0.1, invalidate)
+        except Exception:  # noqa: BLE001 - 事件循环已关：提示就留在屏上
+            return
+
+    layout.spinner = SpinnerAnimator(
+        layout.busy,
+        lambda: _redraw_from_thread(holder.get("app")),
+        frames=SPINNER_FRAMES,
+        interval=SPINNER_INTERVAL_S,
+        # 界面没 run()（静态渲染 / headless 测试）不起后台线程。
+        can_run=lambda: bool(getattr(holder.get("app"), "is_running", False)),
+    )
 
     buffer = Buffer(
         completer=CommandCompleter(registry),
@@ -835,19 +1137,18 @@ def _build_full_screen_application(
             ("class:editor.prompt", prompt)
         ],
     )
-    framed_editor = _rounded_frame(
-        input_window,
-        title=lambda: (
-            f" {EDITOR_WORKING_LABEL} " if layout.busy() else ""
-        ),
-    )
+
+    def _working_title() -> str:
+        """Editor 顶边框标题：忙碌时 ``⠋ working``（L3 spinner 帧），空闲空串。"""
+        label = layout.working_label()
+        return f" {label} " if label else ""
+
+    framed_editor = _rounded_frame(input_window, title=_working_title)
     # Editor 三档（SPEC 4.1 的代码分支，不是文档描述）：
     # 完整圆角框 3 行 / 紧凑框（上边框 + 输入）2 行 / 裸输入 1 行。
     compact_editor = _rounded_frame(
         input_window,
-        title=lambda: (
-            f" {EDITOR_WORKING_LABEL} " if layout.busy() else ""
-        ),
+        title=_working_title,
         bottom=False,
     )
 
@@ -867,12 +1168,23 @@ def _build_full_screen_application(
         style="class:l2.header",
     )
     chat_window = Window(
-        FormattedTextControl(_formatted_lines(layout.chat_lines)),
+        _ChatTextControl(
+            _formatted_lines(layout.chat_lines),
+            action_at=_chat_action_lookup(screen, layout),
+            on_action=_chat_action_apply(screen, _redraw_now),
+        ),
         height=lambda: D.exact(layout.chat_visible_rows()),
         wrap_lines=False,
         dont_extend_height=True,
         style="class:l2.chat",
         get_vertical_scroll=lambda window: _chat_scroll(window, layout),
+        # L3 滚动条：内容不足时自动隐藏（ConditionalMargin 宽度转 0）。
+        right_margins=[
+            ConditionalMargin(
+                ScrollbarMargin(display_arrows=False),
+                filter=Condition(layout.chat_overflow),
+            )
+        ],
     )
     footer_window = Window(
         FormattedTextControl(_formatted_lines(layout.footer_lines)),
@@ -897,7 +1209,10 @@ def _build_full_screen_application(
         尺寸变化由它自己失效重绘；我们在每次绘制前对比输出尺寸，变化则重算
         ``LayoutPlan``（四段高度都是 callable，本帧就生效），等效于 on_resize。
         显式传入 ``size`` 时（单测）不跟随真实终端。
+        另外顺手推进 L3 spinner 线程：忙碌时启动、空闲时停掉。
         """
+        if layout.spinner is not None:
+            layout.spinner.ensure_running()
         if layout.fixed_size is not None:
             return
         try:
@@ -908,18 +1223,41 @@ def _build_full_screen_application(
         if (columns, rows) != (layout.width, layout.height):
             layout.resize(width=columns, height=rows)
 
+    def _on_reset(_app: Any = None) -> None:
+        """退出时停掉 spinner 计时线程（不留孤儿线程）。"""
+        if layout.spinner is not None:
+            layout.spinner.stop()
+
+    # L3 键盘备用：Ctrl+O 展开/折叠最后一条工具卡片。
+    screen_bindings = KeyBindings()
+
+    @screen_bindings.add("c-o")
+    def _toggle_last_tool(event: Any) -> None:
+        """Ctrl+O：切换最后一条工具卡片的展开态（鼠标点击的等效入口）。"""
+        toggle = getattr(screen, "toggle_last_tool", None)
+        if callable(toggle):
+            try:
+                toggle()
+            except Exception:  # noqa: BLE001 - 快捷键失败不拆界面
+                logging.getLogger(__name__).exception("Ctrl+O 切换工具卡片失败")
+        event.app.invalidate()
+
     app = Application(
         layout=Layout(container, focused_element=input_window),
-        key_bindings=merge_key_bindings([load_key_bindings(), build_app_key_bindings()]),
+        key_bindings=merge_key_bindings(
+            [load_key_bindings(), build_app_key_bindings(), screen_bindings]
+        ),
         style=_app_style(),
         full_screen=True,
         mouse_support=True,
         before_render=_before_render,
+        on_reset=_on_reset,
         # Windows 无 SIGWINCH：靠轮询拿尺寸，保证缩放后四段不裂。
         terminal_size_polling_interval=0.5,
         input=input,
         output=output,
     )
+    holder["app"] = app
     handle.bind(app, buffer, layout)
     return app
 
