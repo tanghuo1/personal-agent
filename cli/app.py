@@ -25,6 +25,7 @@ from agent.logging_setup import get_logger, setup_logging
 
 from . import commands as command_module
 from . import render as render_module
+from . import sessions as sessions_module
 from .render import (
     ASSISTANT_NAME,
     SPLASH_TAGLINE,
@@ -254,9 +255,18 @@ class Session:
 
     只保存在内存里：``/clear`` 清空这里的对话消息，
     ``data/history.json`` 不会被删除或改写。
+
+    W4 阶段 V（多会话）：``session_id`` / ``session_name`` 标识当前会话；
+    数据目录、历史文件与会话模型由 :mod:`cli.sessions` 管理，本类只持标识。
     """
 
-    def __init__(self, history_limit: int) -> None:
+    def __init__(
+        self,
+        history_limit: int,
+        *,
+        session_id: str = sessions_module.DEFAULT_SESSION_ID,
+        session_name: str = sessions_module.DEFAULT_SESSION_NAME,
+    ) -> None:
         self.history_limit = max(1, int(history_limit))
         self.messages: list[dict[str, Any]] = []
         self.cleared = False
@@ -265,11 +275,28 @@ class Session:
         # 阶段 III（P1 #11）：会话模式，``normal`` 或 ``plan``（/plan、/apply 切换）。
         # 只在进程内存在，下一轮对话通过 ``run_agent(mode=...)`` 写进 graph state。
         self.mode = "normal"
+        # W4 阶段 V：当前会话标识（Footer/命令展示与切换用）。
+        self.session_id = session_id
+        self.session_name = session_name
 
     def clear(self) -> None:
         """清空当前会话上下文（内存中的对话消息）。"""
         self.messages = []
         self.cleared = True
+
+    def apply_chat_session(self, chat: Any) -> None:
+        """切换到另一个会话（``/session new|switch``）：重置本会话的内存上下文。
+
+        非默认会话的历史由 ``cli.sessions`` 写到各自的 ``history.json``，
+        内核下一轮会从那里读；因此这里只清掉内存覆盖标记与消息。
+        """
+        self.session_id = str(getattr(chat, "id", "") or sessions_module.DEFAULT_SESSION_ID)
+        self.session_name = str(
+            getattr(chat, "label", "") or sessions_module.DEFAULT_SESSION_NAME
+        )
+        self.messages = []
+        self.cleared = False
+        self.turns = 0
 
     def record(self, role: str, content: str) -> None:
         """记录一条会话消息。"""
@@ -705,6 +732,107 @@ def _git_branch() -> str:
         return ""
 
 
+def _session_breadcrumb() -> str:
+    """Footer 面包屑：非默认会话追加会话名（W4 阶段 V）。
+
+    默认会话不加后缀，因此未切换多会话时 Footer 逐字不变。
+    """
+    label = _session_label()
+    return f"{ASSISTANT_NAME} · {label}" if label else ASSISTANT_NAME
+
+
+def _session_label() -> str:
+    """当前会话名（默认会话/读取失败返回空串）。"""
+    try:
+        return sessions_module.current_label()
+    except Exception as exc:  # noqa: BLE001 - 会话模块不可用时不标注
+        logger.debug("读取当前会话名失败：%s", exc)
+        return ""
+
+
+def _session_chat(manager: Any, session: Any) -> Any:
+    """CLI 会话对象对应的 :class:`cli.sessions.ChatSession`。
+
+    会话对象没有 ``session_id``（旧用例/裸构造）或 id 找不到时回退默认会话，
+    因此未使用多会话时行为与之前完全一致。
+    """
+    session_id = str(
+        getattr(session, "session_id", "") or sessions_module.DEFAULT_SESSION_ID
+    )
+    chat = manager.get(session_id)
+    if chat is not None:
+        return chat
+    return sessions_module.ChatSession(root=manager.root)
+
+
+# ---------------------------------------------------------------------------
+# W4 阶段 V：后台任务（完成消息 + 桌面通知）
+# ---------------------------------------------------------------------------
+def _tasks_manager() -> Any:
+    """后台任务管理器；任务模块不可用时返回 ``None``（功能降级）。"""
+    try:
+        from agent import tasks as tasks_module
+
+        return tasks_module.get_manager()
+    except Exception as exc:  # noqa: BLE001 - 模块不可用时不影响主流程
+        logger.debug("后台任务管理器不可用：%s", exc)
+        return None
+
+
+def _task_completion_text(task: Any) -> str:
+    """后台任务完成时插进会话的 system 消息文本。"""
+    try:
+        from agent import tasks as tasks_module
+
+        return tasks_module.completion_message(task)
+    except Exception:  # noqa: BLE001 - 模块/字段异常时退化为最小文本
+        task_id = str(getattr(task, "id", "?"))
+        return f"后台任务 {task_id} 已完成"
+
+
+def _notify_task_done(task: Any) -> None:
+    """后台任务完成时弹桌面通知（``NOTIFY_DESKTOP=0`` 时 notify 内部自动跳过）。"""
+    try:
+        from . import notify as notify_module
+
+        task_id = str(getattr(task, "id", "?"))
+        label = str(getattr(task, "status_label", "") or getattr(task, "status", ""))
+        command = " ".join(str(getattr(task, "command", "")).split())[:60]
+        notify_module.notify(
+            "私人助理 · 后台任务完成",
+            f"{task_id} {label}：{command}",
+        )
+    except Exception as exc:  # noqa: BLE001 - 通知失败不影响任务/会话
+        logger.debug("后台任务桌面通知失败：%s", exc)
+
+
+_PLAIN_TASK_LISTENER: Any = None
+"""L1 模式当前挂着的后台任务完成回调（重复进入 REPL 时先摘掉旧的）。"""
+
+
+def _install_plain_task_listener(notify_desktop: bool) -> Any:
+    """L1（逐行打印）模式的后台任务监听：完成后打印一行并（可选）通知。
+
+    重复调用会先摘掉上一次装的监听，避免同一进程内多次进入 REPL 时叠加重启。
+    """
+    global _PLAIN_TASK_LISTENER
+    manager = _tasks_manager()
+    if manager is None:
+        return None
+    if _PLAIN_TASK_LISTENER is not None:
+        manager.remove_listener(_PLAIN_TASK_LISTENER)
+        _PLAIN_TASK_LISTENER = None
+
+    def listener(task: Any) -> None:
+        print(_task_completion_text(task))
+        if notify_desktop:
+            _notify_task_done(task)
+
+    manager.add_listener(listener)
+    _PLAIN_TASK_LISTENER = listener
+    return listener
+
+
 def _footer_kwargs(
     *,
     style: Style,
@@ -772,6 +900,8 @@ def _footer_kwargs(
         "gateway_online": extras.get("gateway_online"),
         "permission": extras.get("permission"),
         "packaged": extras.get("packaged"),
+        # W4 阶段 V：多会话——非默认会话时面包屑带会话名（默认会话不带）。
+        "breadcrumb": _session_breadcrumb(),
     }
 
 
@@ -832,6 +962,7 @@ def _footer_signature(**kwargs: Any) -> tuple[Any, ...]:
         str(kwargs.get("env_line") or ""),
         str(kwargs.get("branch") or ""),
         kwargs.get("limit_tokens"),
+        str(kwargs.get("breadcrumb") or ""),
     )
 
 
@@ -851,6 +982,7 @@ def _footer_env_signature(
         env_line=_env_line(mode),
         branch=branch,
         limit_tokens=_context_limit(),
+        breadcrumb=_session_breadcrumb(),
     ) + (width,)
 
 
@@ -1151,9 +1283,23 @@ class _ScreenRepl:
         self.style = style
         self.session = session
         self.ctx = ctx
-        self.transcript = (
-            transcript if transcript is not None else Transcript(welcome_messages())
-        )
+        # W4 阶段 V：多会话——每个会话一个 Transcript，切换时整块换掉。
+        # 启动时总是新建当前界面的 Transcript 并登记到会话缓存：重复进入 REPL
+        # （以及同进程内的多个界面/测试）不会复用上一次的消息。
+        self.manager = sessions_module.get_manager()
+        chat = _session_chat(self.manager, session)
+        if transcript is not None:
+            self.transcript = transcript
+        else:
+            self.transcript = Transcript(welcome_messages())
+        self.manager.register_transcript(chat, self.transcript)
+        # 命令层靠这个回调换 Transcript / Footer（CommandContext 是共享对象）。
+        if ctx is not None:
+            try:
+                ctx.on_session_switch = self._on_session_switch
+                ctx.session_manager = self.manager
+            except Exception as exc:  # noqa: BLE001 - 上下文不可写时只记日志
+                logger.debug("绑定会话切换回调失败：%s", exc)
         # Footer 快照（每轮更新；渲染每帧读，不在这里做 IO）。
         # 工作线程写这几个字段，主线程渲染读，所以统一过 _state_lock。
         self._state_lock = threading.RLock()
@@ -1175,6 +1321,8 @@ class _ScreenRepl:
         self._handle: Any = None
         self._main_thread: threading.Thread | None = None
         self._loop: Any = None
+        # W4 阶段 V：全屏界面对象（切换会话时要换它读的 Transcript）。
+        self.screen: Any = None
         # 流式状态（L2.4）：chunk 累积、TTFT、工具行 id 映射。
         self._stream_lock = threading.Lock()
         self._stream_text = ""
@@ -1437,9 +1585,57 @@ class _ScreenRepl:
 
     def exit(self) -> None:
         """退出 Application（``/exit``、Ctrl+D 语义）。"""
+        self.close_background_listener()
         handle = self._handle
         if handle is not None:
             handle.exit()
+
+    # -- W4 阶段 V：多会话切换 / 后台任务完成回调 --------------------------
+    def _on_session_switch(self, chat: Any) -> None:
+        """``/session new|switch`` 后换成该会话的 Transcript 并重算 Footer。"""
+        try:
+            self.transcript = self.manager.transcript_for(chat)
+        except Exception as exc:  # noqa: BLE001 - 换 Transcript 失败时保留原消息
+            logger.warning("切换会话 Transcript 失败：%s", exc)
+        screen = self.screen
+        if screen is not None:
+            # 全屏渲染层持有 Transcript 引用，换会话必须同步，否则 Chat 不刷新。
+            try:
+                screen.transcript = self.transcript
+                if hasattr(screen, "_rows_key"):
+                    screen._rows_key = None  # noqa: SLF001 - 作废行缓存
+            except Exception as exc:  # noqa: BLE001 - 渲染层不可写时只记日志
+                logger.debug("同步渲染层 Transcript 失败：%s", exc)
+        self.pending = _pending_todo_count()
+        self._refresh_footer_env(force=True)
+        self.refresh()
+
+    def _on_background_task(self, task: Any) -> None:
+        """后台任务完成：会话里插一条 system 消息 + 弹桌面通知（工作线程上调用）。"""
+        from .messages import Message
+
+        text = _task_completion_text(task)
+        try:
+            self.transcript.append(Message(role="system", text=text))
+        except Exception as exc:  # noqa: BLE001 - 消息插入失败不影响任务
+            logger.warning("插入后台任务完成消息失败：%s", exc)
+        _notify_task_done(task)
+        self.refresh()
+
+    def attach_background_listener(self) -> Any:
+        """把本界面的完成回调挂到后台任务管理器（幂等）。"""
+        manager = _tasks_manager()
+        if manager is None:
+            return None
+        manager.add_listener(self._on_background_task)
+        return manager
+
+    def close_background_listener(self) -> None:
+        """摘掉本界面的完成回调（退出前调用，避免回调打到已销毁的控件）。"""
+        manager = _tasks_manager()
+        if manager is None:
+            return
+        manager.remove_listener(self._on_background_task)
 
     # -- 线程入口（L2.3）--------------------------------------------------
     def start_turn(self, text: str) -> threading.Thread:
@@ -1814,6 +2010,8 @@ def _run_repl_screen(style: Style, session: Session, ctx: Any) -> int | None:
     退回 L1 行内/打印路径（任何初始化问题都不应该把用户挡在外面）。
     """
     driver = _ScreenRepl(style, session, ctx, threaded=True)
+    # W4 阶段 V：任务完成时插系统消息 +（可配）桌面通知（仅交互模式下监听）。
+    driver.attach_background_listener()
     online = _online_state()
     notice = _startup_notice(online)
     if notice:
@@ -1831,6 +2029,8 @@ def _run_repl_screen(style: Style, session: Session, ctx: Any) -> int | None:
             header=driver.header,
             footer=driver.footer,
         )
+        # 切换会话时驱动层要能换掉渲染层持有的 Transcript 引用。
+        driver.screen = screen
         app = build_prompt_application(
             full_screen=True,
             screen=screen,
@@ -1852,6 +2052,7 @@ def _run_repl_screen(style: Style, session: Session, ctx: Any) -> int | None:
     finally:
         # 退出前收尾在跑的工作线程，避免它在控件销毁后再请求重绘。
         driver.wait_for_turns(5.0)
+        driver.close_background_listener()
     return 0
 
 
@@ -1861,8 +2062,19 @@ def _run_repl(style: Style) -> int:
         print(command_module.first_run_hint() or CONFIG_HELP)
         return 0
 
+    # W4 阶段 V：按 current_session.json 恢复上次会话（历史文件 + 会话模型）；
+    # 没有切换过多会话时指针就是默认会话，行为与之前完全一致。
+    manager = sessions_module.get_manager()
+    try:
+        chat = manager.restore()
+    except Exception as exc:  # noqa: BLE001 - 恢复失败时退回默认会话
+        logger.warning("恢复上次会话失败，使用默认会话：%s", exc)
+        chat = manager.current()
     session = Session(config.get_settings().history_limit)
-    ctx = command_module.CommandContext(session=session, style=style)
+    session.apply_chat_session(chat)
+    ctx = command_module.CommandContext(
+        session=session, style=style, session_manager=manager
+    )
 
     # L2：真正的交互终端才走四段全屏布局；管道/重定向/一次性模式保持 L1 行为。
     if _interactive_input_enabled():
@@ -1889,6 +2101,11 @@ def _run_repl(style: Style) -> int:
         print(render_banner(level, notice, title=ASSISTANT_NAME, style=style))
 
     reader = _LineReader()
+
+    # W4 阶段 V：L1（非全屏 TTY）也要能收到后台任务完成消息；
+    # 非 TTY（管道/一次性）不装监听：任务照常跑，但没有系统消息入口也不弹通知。
+    if _interactive_input_enabled():
+        _install_plain_task_listener(notify_desktop=True)
 
     input_tokens: int | None = None
     output_tokens: int | None = None
