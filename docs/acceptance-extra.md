@@ -2,7 +2,7 @@
 
 依据：W1、W2 两批提交（权限闸门、MCP prompts 与 `/mcp` 面板、`load_skill` 工具、L3 UI 细节、reasoning 数据源）及其用例 `tests/test_w1_*`、`tests/test_w2_*`；界面口径见 [阶段 IV-L1 验收](acceptance-phaseIV-L1.md) / [阶段 IV-L2 验收](acceptance-phaseIV-L2.md)。逐条结果均为回填值。
 
-文档状态：**已回填（2026-12-02）**。环境 Windows / Python 3.12.10；全量 `Ran 885 tests ... OK`（0 失败 0 错误）。结果列：通过 / 部分 / 不通过。
+文档状态：**已回填（2026-12-02）**。环境 Windows / Python 3.12.10；全量 `Ran 905 tests ... OK`（0 失败 0 错误；W5 UI 接线后复跑）。结果列：通过 / 部分 / 不通过。
 
 ## 一、权限闸门（W1）
 

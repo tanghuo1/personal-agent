@@ -69,6 +69,7 @@ CLI 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先使
 | `MCP_CALL_TIMEOUT` | 否 | `60` 秒 | 单次 MCP 工具调用超时；允许 1–600 秒，越界回退默认 |
 | `PERSONAL_AGENT_UI` | 否 | 空 | 布局/着色强制开关：`rich`（非 TTY 也画边框并着色，用于截图自检）、`plain`（强制纯文本）；留空按 TTY 自动判断 |
 | `PERSONAL_AGENT_TOOLBAR` | 否 | 空 | 输入框下方工具栏开关（仅行内输入控件用，L2 全屏模式由 Footer 承担状态区、不画工具栏）：`0/false/off/no` 关闭，其它值或留空保持启用 |
+| `CONTEXT_WINDOW` | 否 | 空 | 上下文窗口上限兜底（token）：**优先取模型元数据**（网关 `/models` 的 `context_window`），元数据没有才用这个值；两者都没有时为「未知」，Footer 只显示已用 token |
 | `SHOW_THINKING` | 否 | `0` | 设为 `1/true/on` 时在 Chat 里显示模型推理原文；默认只留一行 `…thinking…` 摘要，且受 `THINKING_LEVEL=off` 抑制 |
 | `THINKING_LEVEL` | 否 | 空 | 推理档位：`off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`，决定 thinking 行的令牌色；非法值按未知处理 |
 | `NOTIFY_DESKTOP` | 否 | `1` | 后台任务完成时弹桌面通知（Windows toast / macOS osascript / Linux notify-send）；`0/false/off/no` 关闭，发送失败回退终端 bell |
@@ -77,7 +78,7 @@ CLI 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先使
 | `SUBAGENT_TIMEOUT` | 否 | `60` 秒 | 子代理执行超时；上限固定 60 秒，小于 1 回退默认 |
 | `SUBAGENT_MAX_DEPTH` | 否 | `1` | 子代理嵌套深度上限；只允许 0 或 1（1 = 主会话可派生一层，子代理内不能再派生） |
 
-以上共 38 个变量，与 `agent/config.py`（含 `get_settings`、`get_permission_mode`、`get_shell_timeout`、`get_shell_max_output_chars`、`mcp_enabled`、`get_mcp_connect_timeout`、`get_mcp_call_timeout`、`get_show_thinking`、`get_thinking_level`、`get_notify_desktop`、`get_bg_timeout`、`get_bg_max_tasks`、`get_subagent_timeout`、`get_subagent_max_depth`）、`agent/logging_setup.py`、`agent/memory/history.py`、`agent/tasks.py`、`agent/subagents.py`、`tools/shell_tool.py`、`tools/web_tools.py`、`cli/render.py`、`cli/app.py`、`cli/completion.py`、`cli/notify.py` 实际读取的环境变量一致；Magpie 四项用于网关配置。`AGENT_MODEL` 的代码默认值是 `gpt-4o-mini`，而打包态首启生成的 `.env` 模板把兜底模型写成 Magpie 常驻的 `group/never-stuck`（见「Windows exe 打包」），`.env.example` 已与打包态口径对齐。
+以上共 39 个变量，与 `agent/config.py`（含 `get_settings`、`get_permission_mode`、`get_shell_timeout`、`get_shell_max_output_chars`、`mcp_enabled`、`get_mcp_connect_timeout`、`get_mcp_call_timeout`、`get_show_thinking`、`get_thinking_level`、`get_notify_desktop`、`get_bg_timeout`、`get_bg_max_tasks`、`get_subagent_timeout`、`get_subagent_max_depth`）、`agent/logging_setup.py`、`agent/memory/history.py`、`agent/tasks.py`、`agent/subagents.py`、`tools/shell_tool.py`、`tools/web_tools.py`、`cli/render.py`、`cli/app.py`、`cli/completion.py`、`cli/notify.py` 实际读取的环境变量一致；Magpie 四项用于网关配置。`AGENT_MODEL` 的代码默认值是 `gpt-4o-mini`，而打包态首启生成的 `.env` 模板把兜底模型写成 Magpie 常驻的 `group/never-stuck`（见「Windows exe 打包」），`.env.example` 已与打包态口径对齐。
 
 `MAGPIE_CALLER_ID` 已接线：`/models`、对话请求与用量查询都带 `Authorization: Bearer magpie-<caller_id>`，同时把 `User-Agent` 设为同一标识供网关回退归类；改成别的值时用量会记到新的 Agent 名下。
 
@@ -143,7 +144,7 @@ UI 按 `SPEC-UI-replica-v3.md` 分三层推进，L1 与 L2 均已合入：
 | 资源分区数据源 | 5.1–5.4 | **L1 完成（L2 首屏未展示）**：`_meta_sections()` 接 `scan_skills()` / `scan_prompts()` / `list_mcp_servers()`，警告树接同名冲突 warnings；但 L2 全屏首屏只有 Header + Chat + Footer + Editor，分区与警告树仅在非 TTY 的 L1 打印路径出现（全屏下用 `/skills`、`/prompts` 查，属已知差异） |
 | 消息样式 | 6.1–6.4 | **L1 完成 / L2 进 Chat 段**：用户整行 `#213b49` 底色 + 右下 `[Copy]`、助手无标题头；L2 由 `cli/messages.py` 的 `Message` / `Transcript` 驱动，追加后自动滚到底 |
 | Editor 输入框 | 8.1 / L2 5.4 | **L1 完成 / L2 固定底部**：真实 prompt_toolkit 控件（`Frame` + `BufferControl`、补全菜单 `FloatContainer`），L2 起固定在四段最下方，Enter 提交不退出，流式期间顶边框显示 `⠋ working` |
-| TTFT / TPS / 上下文上限 | 9.1–9.4 | **L1 完成 / L2 口径不变**：TTFT 只在流式时有值、且只存进消息 `usage` 不落屏；TPS 同样在 `usage` 里；上下文上限只有 `CONTEXT_WINDOW` 一档，未设置时 Footer 只显示 `≡ 已用` |
+| TTFT / TPS / 上下文上限 / 费用 | 9.1–9.4 / W5 | **已接线**：TTFT 只在流式时有值且只进消息 `usage`（不落屏）；上下文上限优先级 = 模型元数据 → `CONTEXT_WINDOW` → 未知；费用按网关单价估算并做会话累计 |
 | Footer L1 去重 | 7.1 | **L1 完成 / L2 三行常驻**：环境签名（含宽度）不变时只重算状态行，第 2–3 行读缓存（带 TTL）；不再每轮重复打印整块 |
 | 全屏 TUI（L2） | 11 L2 / 15 L2 | **已完成**：四段 HSplit、Chat 模型、后台线程 `call_soon_threadsafe`、流式追加、Footer 三行真实数据、独立性能条已删 |
 | L3 细节 | 11 L3 / 15 L3 | **已完成**：鼠标 Copy（用户消息 / 代码块）、工具折叠卡（点击 / Ctrl+O，展开 ≤ 6 行）、代码块 Copy、thinking 分级色与 `SHOW_THINKING` / `THINKING_LEVEL`、spinner 10 帧 × 120ms、1 列滚动条 |
@@ -278,21 +279,23 @@ TTY 下输入框不是预打印的静态框，而是一个 prompt_toolkit 控件
 
 - **TTFT**：记录模型请求发出时刻；收到首个流式文本块（或首个非工具结果内容）时记录首 token 时刻；`TTFT = 首 token 时刻 - 请求发出时刻`；非流式、没有首块事件时省略，不伪造。
 - **TPS**：`TPS = 输出 token 数 / 生成耗时`，生成耗时取回复完整返回后的本轮耗时；输出 token 缺失或耗时 ≤ 0 时省略。
-- **上下文上限**：优先模型元数据，其次 settings 显式配置，再次可配置的默认上下文窗口；上限未知时只显示已用 token，不显示百分比和 `/limit`；不得用历史条数或已用 token 反推假上限。
+- **上下文上限**：优先级 = 模型元数据（`agent.provider.get_model_info()` 的 `context_window`，60s 缓存）→ 显式配置 `CONTEXT_WINDOW` → 未知。上限已知时 Footer 显示 `≡ █░░ 0.3% · 3.3k/1M`；未知时只显示已用 token（`≡ 3.3k`），不显示百分比与 `/limit`，也不反推假上限。实测 `pdd/deepseek-v4.1-flash-1017` 为 1,000,000 tokens。
 - **性能字段去哪儿了**：L2.6 起独立性能条已从生产路径删除（`render_perf_strip()` 函数保留给 L1 快照 / 单测）；耗时与 `⬆入 ⬇出` token 进 Footer 第 1 行。TTFT / TPS 仍采集在后端指标快照里（流式才有），只存进消息 `usage`，**不落屏**——要在 Footer 显示需加字段。
-- 费用：只在网关返回 cost 时展示 `$费用`，没有费用时省略整段、不补 0；当前 `_footer_kwargs()` 传 `None`，所以 Footer 不显示费用。
+- **费用（估算，不是账单）**：每轮按网关价目 `prompt_price` × 输入 token + `completion_price` × 输出 token 估一次，再累加到会话；Footer 右侧显示累计值（如 `$0.00051`，4–6 位小数，小额不四舍五入成 0）。**这是按网关单价算的估算值，不是 Magpie 用量页的账单**；单价缺失或本轮 usage 缺失时整段省略，不显示 `$0.00`。
 
 #### Footer（三行常驻）
 
 L2 起 Footer 固定在四段布局的第三段（`Window(height=D.exact(plan.footer_height))`，正常 3 行），内容由 `cli/app.py::_ScreenRepl.footer()` 提供：
 
 ```text
-🤖 私人助理 v0.1.0  main  ✓ done 6s  ≡ 3.8k                    ⬆3.7k  ⬇57
-⌁ <provider> · <model>
+🤖 私人助理 v0.1.0  main  ✓ done 6s  ≡ █░░░░░░░░░ 0.3% · 3.3k/1M      ⬆3.3k  ⬇57  $0.00051
+⌁ pdd/deepseek-v4.1-flash-1017
 运行模式 交互 · 权限 确认 · 源码
 ```
 
-- 第 1 行：面包屑 / 版本号 → git 分支 → 待办 → 状态与耗时 → 上下文占用（上半部分）+ `⬆入` / `⬇出`（贴右）；
+上限未知时首行退化为 `≡ 3.3k`（无百分比、无 `/limit`）；单价或本轮 usage 缺失时不显示 `$` 段。
+
+- 第 1 行：面包屑 / 版本号 → git 分支 → 待办 → 状态与耗时 → 上下文占用（上半部分）+ `⬆入` / `⬇出` / `$费用`（贴右；费用按网关单价估算，缺失时省略）；
 - 第 2 行：`⌁ <provider> · <model>`；
 - 第 3 行：运行模式 / 权限 / 打包态 / MCP 在线数 / 网关状态；
 - 缺数据就留白：上限未配置时只显示 `≡ <已用>`，无费用不写 `$0.00`，无 token 不显 0。
@@ -629,11 +632,13 @@ MCP server 声明放在 `<DATA_DIR>/mcp.json`（开发态仓库 `data/`，打包
 
 本仓库只提供**入口与文档**：[浏览器自动化 MCP 入口](docs/mcp-browser-example.md) 给出 Playwright MCP 的 `mcp.json` 示例（stdio + `npx`、`--headless`、`--isolated`、Windows `npx.cmd` 变体、`PLAYWRIGHT_BROWSERS_PATH=0`）。仓库不自动安装 Playwright、不打包浏览器内核；机器上没有 Node/npx 时该 server 直接离线（属预期降级），工具与 prompt 仍走 `mcp__<server>__<tool>` / `/mcp__<server>__<prompt>` 通道。
 
-### 模型元数据（`provider` 数据层）
+### 模型元数据（上下文上限与费用）
 
-- `provider.list_model_details()`：解析网关 `/models` 的 `context_window`（兼容 `context_length`）、`max_output_tokens`、`pricing.prompt` / `pricing.completion`、`owned_by`；缺失字段一律 `None`（不补 0）。
-- `provider.get_model_info(model_id)`：按 id 精确匹配，其次 `provider/model` 前缀剥离后的唯一名；歧义或未知返回 `None`。缓存 60 秒 TTL，网关失败不抛栈。
-- **UI 尚未消费**：`/model`、Footer 上下文百分比与费用都还没接这层数据；详见每份验收文档的「已知限制」。
+- 数据源：`provider.list_model_details()` / `get_model_info(model_id)` 解析网关 `/models` 的 `context_window`（兼容 `context_length`）、`max_output_tokens`、`pricing.prompt` / `pricing.completion`、`owned_by`；缺失字段一律 `None`（不补 0），按 id 精确匹配 + `provider/model` 前缀剥离后的唯一名回退，缓存 60 秒 TTL，网关失败不抛栈。
+- **上下文上限**：`cli/app.py::_context_limit()` 的优先级是 **模型元数据 → `CONTEXT_WINDOW` → 未知**。实测 `pdd/deepseek-v4.1-flash-1017` 元数据给 1,000,000 tokens，Footer 显示 `≡ █░░ 0.3% · 3.3k/1M`；元数据与配置都没有时只显示 `≡ 3.3k`。
+- **费用**：`_estimate_round_cost()` 按 `prompt_price` / `completion_price` × 本轮输入 / 输出 token 估算，`_add_cost()` 做会话累计，Footer 右侧显示如 `$0.00051`。这是**按网关价目的估算，不是 Magpie 用量页的账单**；单价缺失、或本轮 usage 缺失时整段省略（不写 `$0.00`），4–6 位小数避免小额被抹成 0。
+- **`/config` 增两行**：`模型上下文窗口：1,000,000 tokens`（取不到显示「未知」）与 `模型单价：输入 $0.15 / 1M tokens（$0.00000015 / token） · 输出 $0.60 / 1M tokens（…）`（取不到显示「未知」）。网关不可用时只降级这两行，不影响命令本身。
+- 逐条证据见 [阶段 V 验收](docs/acceptance-phaseV.md) 第五节（`tests/test_w5_ui_meta.py` 20 例）。
 
 ## Magpie 网关与代理
 
@@ -707,10 +712,10 @@ python scripts/build_exe.py --dry-run      # 只打印 PyInstaller 参数，不�
 ## 本地验证
 
 ```powershell
-python -m unittest discover -s tests -v       # 885 项（0 skip）
+python -m unittest discover -s tests -v       # 905 项（0 skip）
 python -m unittest tests.test_w1_permission tests.test_w1_mcp_prompts tests.test_w1_skill_tool -v   # W1 权限 / MCP prompts / Skills（69 项）
 python -m unittest tests.test_w2_l3_ui tests.test_w2_reasoning tests.test_w3_plan_subagent -v   # W2 L3 / reasoning / 阶段 III（109 项）
-python -m unittest tests.test_w4_stagev tests.test_w5_model_meta -v   # 阶段 V / 模型元数据（71 项）
+python -m unittest tests.test_w4_stagev tests.test_w5_model_meta tests.test_w5_ui_meta -v   # 阶段 V / 模型元数据与 UI 接线（91 项）
 python -m unittest tests.test_l2_ui_layout tests.test_l2_ui_messages tests.test_l2_ui_footer -v   # L2 布局 / 消息 / Footer（74 项）
 python -m unittest tests.test_l2_stream tests.test_l2_ui_stream tests.test_l2_ui_keys tests.test_l2_ui_threads -v   # L2 流式 / 键位 / 线程（58 项）
 python -m unittest tests.test_ui_v3_l1 tests.test_ui_v4 tests.test_splash_v3 -v   # L1 UI 用例（86 项）
@@ -725,7 +730,7 @@ python scripts/build_exe.py --dry-run   # 只看 exe 打包参数，不实际构
 node --test magpie-plugin/personal-agent.test.mjs   # 插件自检 5 项
 ```
 
-CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。最近一次全量回归（2026-12-02，Windows / Python 3.12.10）为 **885 项全部通过、0 失败 0 skip**（`Ran 885 tests ... OK`，约 66s）；其余离线自检现状：`compileall` 退出码 0、`scripts/dry_run.py` 退出码 0、`scripts/e2e_offline.py` 退出码 0 并打 `E2E_OFFLINE_OK`、`scripts/fault_injection.py` 退出码 0 并打 `FAULT_INJECTION_OK`、`scripts/selfcheck_provider.py` 退出码 0、`scripts/build_exe.py --dry-run` 退出码 0（只打印参数不构建）、`node --test magpie-plugin/personal-agent.test.mjs` 为 **5 项 pass / 0 fail**。逐条结果见 [阶段 I 验收](docs/acceptance-phaseI.md)、[阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 III 验收](docs/acceptance-phaseIII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)、[阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)、[阶段 IV-L2 验收](docs/acceptance-phaseIV-L2.md)、[阶段 V 验收](docs/acceptance-phaseV.md)、[W1–W2 附加验收](docs/acceptance-extra.md)。
+CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。最近一次全量回归（2026-12-02，Windows / Python 3.12.10，W5 UI 接线后）为 **905 项全部通过、0 失败 0 skip**（`Ran 905 tests ... OK`，约 110s）；其余离线自检现状：`compileall` 退出码 0、`scripts/dry_run.py` 退出码 0、`scripts/e2e_offline.py` 退出码 0 并打 `E2E_OFFLINE_OK`、`scripts/fault_injection.py` 退出码 0 并打 `FAULT_INJECTION_OK`、`scripts/selfcheck_provider.py` 退出码 0、`scripts/build_exe.py --dry-run` 退出码 0（只打印参数不构建）、`node --test magpie-plugin/personal-agent.test.mjs` 为 **5 项 pass / 0 fail**。逐条结果见 [阶段 I 验收](docs/acceptance-phaseI.md)、[阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 III 验收](docs/acceptance-phaseIII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)、[阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)、[阶段 IV-L2 验收](docs/acceptance-phaseIV-L2.md)、[阶段 V 验收](docs/acceptance-phaseV.md)、[W1–W2 附加验收](docs/acceptance-extra.md)。
 
 ## 常见问题
 
@@ -744,6 +749,8 @@ CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本
 - **任务完成没看到系统通知：** Windows 的专注助手 / 通知开关会抑制 toast，macOS 需要“允许通知”；关闭状态一律回退终端 bell。检查 `NOTIFY_DESKTOP` 是否为 `0`。
 - **切了会话怎么待办还是同一份：** 多会话只隔离历史、界面消息与会话模型；待办 / 事实记忆 / 偏好是全局共享的一份。
 - **浏览器 MCP 一直离线：** 需要本机自行准备 Node/npx（`npx --version` 能跑），仓库不代装；配置示例见 [浏览器自动化 MCP 入口](docs/mcp-browser-example.md)。
+- **Footer 里的 `$` 和 Magpie 账单对不上：** Footer 是**本地估算**（网关返回的模型单价 × 本轮 token，再按会话累加），不含缓存折扣、阶梯价、汇率与网关账单口径；核对金额请看 `/usage` 或 Magpie 用量页。网关没给单价或本轮没有 usage 时 Footer 不显示 `$`。
+- **上下文百分比从哪来的 / 为什么有时没有：** 上限优先取网关 `/models` 的 `context_window`（实测 pdd 模型 1M），其次 `CONTEXT_WINDOW` 配置；两处都没有时视为未知，只显示 `≡ 已用 token`，不显示百分比与 `/limit`。
 
 ## 验收记录
 
