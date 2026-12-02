@@ -105,9 +105,52 @@ class GetSkillTests(SkillToolCase):
     def test_name_is_case_insensitive_and_accepts_slash_prefix(self) -> None:
         self.write_skill("demo", body="正文内容")
 
-        self.assertIsNotNone(self.skills.get_skill("DEMO"))
-        self.assertIsNotNone(self.skills.get_skill("/skill:demo"))
-        self.assertIsNotNone(self.skills.get_skill("  demo  "))
+        for variant in ("DEMO", "Demo", "dEmO", "/skill:demo", "/skill:DEMO", "  demo  "):
+            result = self.skills.get_skill(variant)
+            self.assertIsNotNone(result, f"{variant!r} 未能命中 demo")
+            self.assertEqual(result["name"], "demo")
+
+    def test_exact_name_wins_over_case_insensitive_match(self) -> None:
+        """先精确命中，再 casefold：大小写不同的两个条目都能被各自找到。"""
+        Skill = getattr(self.skills, "Skill")
+        scan = self.skills.SkillScan(
+            skills=[
+                Skill(name="demo", description="小写", body="小写正文", path=Path("a")),
+                Skill(name="Demo", description="大写", body="大写正文", path=Path("b")),
+            ]
+        )
+
+        self.assertEqual(scan.find("demo").name, "demo")
+        self.assertEqual(scan.find("Demo").name, "Demo")
+        # 既非精确命中的第三种子写法，落到大小写不敏感分支（首个匹配）。
+        self.assertEqual(scan.find("DEMO").name, "demo")
+        self.assertIsNone(scan.find(""), "空名不应命中任何技能")
+
+    def test_casefold_matches_upper_case_stored_name(self) -> None:
+        """存量名字未统一小写时（casefold 分支）也能命中。"""
+        Skill = getattr(self.skills, "Skill")
+        scan = self.skills.SkillScan(
+            skills=[Skill(name="MiXeD", description="", body="正文", path=Path("x"))]
+        )
+
+        self.assertEqual(scan.find("mixed").name, "MiXeD")
+        self.assertEqual(scan.find("MIXED").name, "MiXeD")
+
+    def test_duplicate_case_names_keep_project_priority(self) -> None:
+        """同名（忽略大小写）时仍按项目优先，用户目录那份只产生 warning。"""
+        project = self.write_skill("demo", body="项目正文")
+        user_dir = self.root / "appdata" / "personal-agent" / "skills" / "demo"
+        user_dir.mkdir(parents=True, exist_ok=True)
+        (user_dir / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: 用户版\n---\n用户正文\n", encoding="utf-8"
+        )
+
+        result = self.skills.get_skill("DEMO")
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result["body"], "项目正文")
+        self.assertEqual(Path(result["path"]), project)
+        self.assertTrue(self.skills.scan_skills().warnings, "重名冲突应当产生 warning")
 
     def test_missing_skill_returns_none(self) -> None:
         self.write_skill("demo", body="正文内容")
@@ -171,6 +214,16 @@ class LoadSkillToolTests(SkillToolCase):
         self.assertIn("先做 A", result["data"]["body"])
         self.assertIn("demo", result["message"])
         self.assertTrue(result["message"].strip())
+
+    def test_mixed_case_name_loads_body(self) -> None:
+        """验收要求：load_skill 的名字不区分大小写（Example → example）。"""
+        self.write_skill("example", body="# 步骤\n先做 A\n", description="演示技能")
+
+        for variant in ("Example", "EXAMPLE", "/skill:Example"):
+            result = self.skill_tool.load_skill({"name": variant})
+            self.assertTrue(result["ok"], f"{variant!r} 载入失败：{result}")
+            self.assertEqual(result["data"]["name"], "example")
+            self.assertIn("先做 A", result["data"]["body"])
 
     def test_missing_skill_lists_available_names(self) -> None:
         self.write_skill("alpha", body="正文 A")
