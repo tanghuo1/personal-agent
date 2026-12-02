@@ -49,6 +49,7 @@ COMMAND_HELP: list[tuple[str, str]] = [
     ("config", "展示网关、模型、日志级别、数据目录等运行配置"),
     ("skills", "列出可用技能；/skill:<名称> 载入该技能指令（一次性）"),
     ("prompts", "列出提示词模板（prompts/*.md 映射为 /模板名）"),
+    ("mcp", "MCP 面板：/mcp 看 server 状态，/mcp tools、/mcp prompts 细分"),
     ("clear", "清空当前会话上下文（保留 data/history.json）"),
     ("exit", "退出 CLI"),
 ]
@@ -56,9 +57,12 @@ COMMAND_HELP: list[tuple[str, str]] = [
 UNKNOWN_COMMAND_MESSAGE = "未识别的命令，输入 /help 查看列表。"
 PROVIDER_UNAVAILABLE_MESSAGE = "模型网关模块暂不可用，无法执行该命令。"
 SKILLS_UNAVAILABLE_MESSAGE = "技能模块暂不可用，无法执行该命令。"
+MCP_UNAVAILABLE_MESSAGE = "MCP 模块暂不可用，无法执行该命令。"
 
 # 技能命令前缀：``/skill:<name>``；模板命令直接用文件名。
 SKILL_COMMAND_PREFIX = "skill:"
+# MCP prompt 命令前缀：``/mcp__<server>__<prompt>``。
+MCP_COMMAND_PREFIX = "mcp__"
 
 # 统计历史条目数量时使用的上限（load_history 按 limit 截断）。
 _HISTORY_COUNT_LIMIT = 1_000_000
@@ -67,6 +71,7 @@ _HISTORY_COUNT_LIMIT = 1_000_000
 _MEMORY_USAGE = "用法：/memory | /memory add <内容> | /memory list | /memory forget <id>"
 _CHAT_USAGE = "用法：/chat save <标签> | /chat list（标签限字母、数字、下划线、短横线，1-32 位）"
 _RESUME_USAGE = "用法：/resume <标签>（标签见 /chat list）"
+_MCP_USAGE = "用法：/mcp | /mcp tools | /mcp prompts"
 
 
 @dataclass
@@ -166,14 +171,22 @@ def first_run_hint() -> str | None:
 # 各命令处理函数
 # ---------------------------------------------------------------------------
 def sync_completion_entries() -> list[str]:
-    """把技能与模板命令注入补全表（``cli.completion.register_commands``）。
+    """把技能、模板与 MCP prompt 命令注入补全表（``cli.completion.register_commands``）。
 
     命令表与补全同源：新增命令都经 ``register_commands`` 写入“默认候选表”，
-    REPL 的下拉因而与 ``/skills``、``/prompts`` 一致。``cli.completion`` 或
-    prompt_toolkit 不可用（非 TTY 环境、依赖缺失）时静默降级，返回空列表，
-    不影响命令本身执行。
-    返回：本次注入的命令名列表（带 ``skill:`` 前缀的也在其中）。
+    REPL 的下拉因而与 ``/skills``、``/prompts``、``/mcp prompts`` 一致。
+    ``cli.completion`` 或 prompt_toolkit 不可用（非 TTY 环境、依赖缺失）时静默
+    降级，返回空列表，不影响命令本身执行。
+    返回：本次注入的命令名列表（带 ``skill:`` 前缀与 ``mcp__`` 前缀的也在其中）。
     """
+    names: list[str] = []
+    names.extend(_sync_skill_completion_entries())
+    names.extend(sync_mcp_completion_entries())
+    return names
+
+
+def _sync_skill_completion_entries() -> list[str]:
+    """把技能与模板命令注入补全表（缺依赖时静默降级）。"""
     if skills is None:
         return []
     try:
@@ -194,6 +207,37 @@ def sync_completion_entries() -> list[str]:
         added = register_commands(entries)
     except Exception as exc:  # noqa: BLE001 - 注册异常不影响命令执行
         logger.warning("注入技能/模板命令到补全表失败：%s", exc)
+        return []
+    return [entry.name for entry in added]
+
+
+def sync_mcp_completion_entries() -> list[str]:
+    """把 MCP prompt 命令（``/mcp__<server>__<prompt>``）注入补全表。
+
+    与技能/模板走同一个注册接口（``cli.completion.register_commands``），
+    保证 REPL 下拉里能直接选到 MCP prompt 命令。
+
+    返回：本次注入的命令名列表；MCP 不可用或没有 prompt 时返回空列表。
+    """
+    bridge = _mcp_bridge_module()
+    if bridge is None:
+        return []
+    try:
+        entries = bridge.prompt_command_entries()
+    except Exception as exc:  # noqa: BLE001 - 枚举异常不影响其它候选
+        logger.debug("生成 MCP prompt 命令候选项失败：%s", exc)
+        return []
+    if not entries:
+        return []
+    try:
+        from .completion import register_commands
+    except Exception as exc:  # noqa: BLE001 - 补全模块/依赖缺失：降级
+        logger.debug("补全模块不可用，跳过 MCP 命令注入：%s", exc)
+        return []
+    try:
+        added = register_commands(entries)
+    except Exception as exc:  # noqa: BLE001 - 注册异常不影响命令执行
+        logger.warning("注入 MCP 命令到补全表失败：%s", exc)
         return []
     return [entry.name for entry in added]
 
@@ -286,6 +330,18 @@ def cmd_config(ctx: CommandContext, args: str = "") -> CommandOutcome:
     if hint:
         lines.append(hint)
     return CommandOutcome(output="\n".join(lines))
+
+
+def _safe_int(value: object) -> int:
+    """安全取整数：非数值/异常一律按 0 处理（面板计数不因脏数据报错）。"""
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return 0
 
 
 def _flatten(text: object) -> str:
@@ -493,6 +549,208 @@ def cmd_prompts(ctx: CommandContext, args: str = "") -> CommandOutcome:
         lines.append(f"警告（{len(scan.warnings)} 条）：")
         lines.extend(f"  ! {message}" for message in scan.warnings)
     return CommandOutcome(output="\n".join(lines))
+
+
+# ---------------------------------------------------------------------------
+# MCP 面板与 MCP prompt 命令（MASTER-PLAN 4.3 / 6.3）
+# ---------------------------------------------------------------------------
+def _mcp_bridge_module() -> Any:
+    """返回 MCP 桥接模块；不可用时返回 ``None``（命令降级为可读提示）。"""
+    try:
+        from agent import mcp_bridge
+    except Exception as exc:  # noqa: BLE001 - MCP 模块异常不影响其它命令
+        logger.debug("MCP 桥接模块不可用：%s", exc)
+        return None
+    return mcp_bridge
+
+
+def _mcp_sdk_available() -> bool:
+    """MCP SDK 是否已安装（缺失时面板给出安装提示）。"""
+    try:
+        import importlib
+
+        importlib.import_module("mcp")
+    except Exception:  # noqa: BLE001 - 缺依赖属于预期内的降级场景
+        return False
+    return True
+
+
+def _mcp_config_hint(path: Any) -> list[str]:
+    """没有 ``mcp.json`` 时的配置指引（可直接照着写）。"""
+    return [
+        f"未找到 MCP 配置文件：{path}",
+        "配置方法：新建该文件，写入 JSON（servers 数组）：",
+        '  {"servers": [{"name": "filesystem", "command": "npx",',
+        '    "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/tmp"]}]}',
+        "说明：文件存在即启用 MCP；也可用环境变量 MCP_ENABLED=1 强制开启、=0 关闭。",
+    ]
+
+
+def _ensure_mcp_started(bridge: Any) -> None:
+    """需要时触发一次幂等的 MCP 初始化（让 ``/mcp`` 能看到真实状态）。
+
+    失败只记日志：MCP 不可用时命令继续走降级路径，不抛栈。
+    """
+    try:
+        bridge.ensure_mcp_registered()
+    except Exception as exc:  # noqa: BLE001 - 初始化失败不影响命令展示
+        logger.warning("MCP 初始化失败（已忽略）：%s", exc)
+
+
+def _mcp_status_snapshot(bridge: Any, *, allow_init: bool = True) -> dict[str, Any]:
+    """读取 MCP 状态摘要；配置存在但尚未连接时先做一次幂等初始化。"""
+    try:
+        status = bridge.get_mcp_status()
+    except Exception as exc:  # noqa: BLE001 - 状态读取失败转可读提示
+        raise RuntimeError(str(exc)) from exc
+    servers = list(status.get("servers") or [])
+    if not servers and allow_init:
+        try:
+            if config.mcp_config_file().is_file():
+                _ensure_mcp_started(bridge)
+                status = bridge.get_mcp_status()
+                servers = list(status.get("servers") or [])
+        except Exception as exc:  # noqa: BLE001 - 初始化失败保留原状态
+            logger.warning("读取 MCP 状态后初始化失败（已忽略）：%s", exc)
+    return dict(status)
+
+
+def _mcp_overview(bridge: Any, status: dict[str, Any]) -> CommandOutcome:
+    """``/mcp``：server 状态 + 工具数 + prompts 数。"""
+    servers = list(status.get("servers") or [])
+    lines = ["MCP 面板："]
+    if not servers:
+        lines.append("  （没有已连接的 MCP server）")
+    else:
+        lines.append(f"  {'server':<16} {'状态':<8} {'工具':>4} {'prompts':>8}")
+        for server in servers:
+            name = str(server.get("name") or "?")
+            state = str(server.get("status") or "offline")
+            tool_count = len(server.get("tools") or [])
+            prompt_count = _safe_int(server.get("prompt_count"))
+            lines.append(
+                f"  {name:<16} {state:<8} {tool_count:>4} {prompt_count:>8}"
+            )
+            error = str(server.get("error") or "")
+            if error:
+                lines.append(f"      ! {error}")
+    online = sum(1 for item in servers if item.get("status") == "online")
+    lines.append(
+        f"共 {len(servers)} 个 server：在线 {online}，离线 {len(servers) - online}；"
+        f"工具 {_safe_int(status.get('tool_count'))} 个，"
+        f"prompts {_safe_int(status.get('prompt_count'))} 个。"
+    )
+    lines.append("细分：/mcp tools（工具清单）、/mcp prompts（prompt 清单与命令名）。")
+    return CommandOutcome(output="\n".join(lines))
+
+
+def _mcp_tools_panel(status: dict[str, Any]) -> CommandOutcome:
+    """``/mcp tools``：按 server 分组列出工具。"""
+    servers = list(status.get("servers") or [])
+    lines = ["MCP 工具："]
+    total = 0
+    for server in servers:
+        name = str(server.get("name") or "?")
+        state = str(server.get("status") or "offline")
+        tools = list(server.get("tools") or [])
+        total += len(tools)
+        lines.append(f"  {name}（{state}）")
+        if not tools:
+            lines.append("    （无工具）" if state == "online" else "    （离线，未加载工具）")
+            continue
+        for tool in tools:
+            lines.append(f"    - {tool}")
+    lines.append(f"共 {total} 个工具（MCP 工具由模型自动调用，不需要斜杠命令）。")
+    return CommandOutcome(output="\n".join(lines))
+
+
+def _mcp_prompts_panel(bridge: Any, status: dict[str, Any]) -> CommandOutcome:
+    """``/mcp prompts``：列出各 server 的 prompt 及其斜杠命令名。"""
+    try:
+        prompts = bridge.list_prompts()
+    except Exception as exc:  # noqa: BLE001 - 枚举失败转可读提示
+        return CommandOutcome(output=f"读取 MCP prompts 失败：{_error_text(exc)}")
+    lines = [f"MCP prompts（{len(prompts)} 个）："]
+    if not prompts:
+        offline = [
+            str(item.get("name") or "?")
+            for item in status.get("servers") or []
+            if item.get("status") != "online"
+        ]
+        if offline:
+            lines.append("  （没有可用 prompt；离线 server：" + "、".join(offline) + "）")
+        else:
+            lines.append("  （当前 server 没有提供 prompt）")
+    for item in prompts:
+        command = bridge.prompt_command_name(item.get("server"), item.get("name"))
+        description = (
+            item.get("description") or item.get("title") or "（无描述）"
+        )
+        arguments = list(item.get("arguments") or [])
+        argument_text = "、".join(
+            f"{arg.get('name')}{'*' if arg.get('required') else ''}"
+            for arg in arguments
+        )
+        suffix = f"（参数：{argument_text}）" if argument_text else ""
+        lines.append(
+            f"  /{command}  [{item.get('server')}]  {description}{suffix}"
+        )
+    if prompts:
+        lines.append(
+            "用法：/<命令名> [参数=值 ...]（取回的 prompt 会作为本轮用户输入发送给模型）。"
+        )
+    return CommandOutcome(output="\n".join(lines))
+
+
+def _mcp_empty_panel(config_path: Any) -> CommandOutcome:
+    """没有可用 server 时的面板（区分“未配置”与“配置里没有可用 server”）。"""
+    if not config_path.is_file():
+        lines = _mcp_config_hint(config_path)
+        if not _mcp_sdk_available():
+            lines.append("另外：未安装 MCP SDK（pip install mcp），安装后 MCP 功能才可用。")
+        return CommandOutcome(output="\n".join(lines))
+
+    lines = [f"MCP 配置文件存在但没有可用的 server：{config_path}"]
+    if not _mcp_sdk_available():
+        lines.append("未安装 MCP SDK（pip install mcp），MCP 功能当前不可用。")
+    lines.append("请检查 servers 数组：每个条目需要 name，且至少有 command 或 url。")
+    lines.extend(_mcp_config_hint(config_path)[2:])
+    return CommandOutcome(output="\n".join(lines))
+
+
+def cmd_mcp(ctx: CommandContext, args: str = "") -> CommandOutcome:
+    """``/mcp``：MCP 面板（server 状态 / 工具数 / prompts 数）。
+
+    子命令：``/mcp``（概览）、``/mcp tools``（工具清单）、``/mcp prompts``
+    （prompt 清单与对应的斜杠命令名）。
+    """
+    bridge = _mcp_bridge_module()
+    if bridge is None:
+        return CommandOutcome(output=MCP_UNAVAILABLE_MESSAGE)
+
+    parts = (args or "").split()
+    sub = parts[0].lower() if parts else ""
+    if sub and sub not in {"tools", "prompts", "servers", "status"}:
+        return CommandOutcome(output=_MCP_USAGE)
+
+    try:
+        status = _mcp_status_snapshot(bridge)
+    except RuntimeError as exc:
+        return CommandOutcome(output=f"读取 MCP 状态失败：{_flatten(_error_text(exc))}")
+
+    if not list(status.get("servers") or []):
+        return _mcp_empty_panel(config.mcp_config_file())
+
+    if sub == "tools":
+        return _mcp_tools_panel(status)
+    if sub == "prompts":
+        outcome = _mcp_prompts_panel(bridge, status)
+        sync_mcp_completion_entries()
+        return outcome
+    outcome = _mcp_overview(bridge, status)
+    # 面板打开后把 MCP prompt 命令补进补全表（与 /skills、/prompts 同一入口）。
+    sync_mcp_completion_entries()
+    return outcome
 
 
 def cmd_todos(ctx: CommandContext, args: str = "") -> CommandOutcome:
@@ -814,6 +1072,7 @@ _HANDLERS = {
     "memory": cmd_memory,
     "skills": cmd_skills,
     "prompts": cmd_prompts,
+    "mcp": cmd_mcp,
     "chat": cmd_chat,
     "resume": cmd_resume,
     "clear": cmd_clear,
@@ -874,6 +1133,183 @@ def _dispatch_prompt(template: Any, args: str, ctx: CommandContext) -> CommandOu
     return CommandOutcome(output=reply)
 
 
+def _mcp_server_prompt_missing(
+    bridge: Any, prompts: list[dict], server: dict, prompt_guess: str
+) -> CommandOutcome:
+    """server 已知，但对应 prompt 命令不可用时的可读提示。"""
+    server_label = str(server.get("name") or "")
+    state = str(server.get("status") or "offline")
+    if state != "online":
+        error = str(server.get("error") or "未连接")
+        return CommandOutcome(
+            output=(
+                f"MCP server「{server_label}」当前离线（{error}），其 prompt 暂不可用。"
+            )
+        )
+    available = [
+        bridge.prompt_command_name(item.get("server"), item.get("name"))
+        for item in prompts
+        if str(item.get("server") or "").lower() == server_label.lower()
+    ]
+    lines = [f"MCP server「{server_label}」上没有名为「{prompt_guess}」的 prompt。"]
+    if available:
+        lines.append(
+            "该 server 可用的 prompt 命令：" + "、".join(f"/{item}" for item in available)
+        )
+    else:
+        lines.append("该 server 当前没有可用 prompt（用 /mcp prompts 查看）。")
+    return CommandOutcome(output="\n".join(lines))
+
+
+def _mcp_prompt_not_found(bridge: Any, prompts: list[dict], name: str) -> CommandOutcome:
+    """MCP prompt 命令不存在时的可读提示（区分 server 不存在 / prompt 不存在）。"""
+    servers: list[dict] = []
+    try:
+        servers = list((bridge.get_mcp_status() or {}).get("servers") or [])
+    except Exception:  # noqa: BLE001 - 读不到状态时不阻塞提示
+        servers = []
+
+    parts = str(name or "").split("__")
+    server_guess = parts[1] if len(parts) >= 3 else ""
+    prompt_guess = parts[2] if len(parts) >= 3 else ""
+    matched_server = next(
+        (
+            item
+            for item in servers
+            if server_guess
+            and str(item.get("name") or "").lower() == server_guess.lower()
+        ),
+        None,
+    )
+    if matched_server is not None:
+        return _mcp_server_prompt_missing(
+            bridge, prompts, matched_server, prompt_guess
+        )
+
+    lines = [f"未找到 MCP prompt 命令 /{name}。"]
+    names = [str(item.get("name") or "") for item in servers if item.get("name")]
+    if names:
+        lines.append("已连接的 server：" + "、".join(names))
+    lines.append(
+        "用 /mcp prompts 查看可用的 prompt 命令"
+        "（MCP 工具由模型自动调用，不需要斜杠命令）。"
+    )
+    return CommandOutcome(output="\n".join(lines))
+
+
+def _parse_mcp_prompt_arguments(
+    spec: dict, args: str
+) -> tuple[dict[str, str], list[str]]:
+    """把命令参数解析成 MCP prompt 参数表。
+
+    规则：支持 ``key=value`` 形式（多个用空格分隔）；若 prompt 只声明了一个
+    参数（尤其是唯一的必填参数）且参数里没有 ``=``，则整段参数文本作为
+    该参数的值。
+
+    参数：spec 为 prompt 条目字典；args 为命令参数文本。
+    返回：``(参数表, 错误提示列表)``；错误提示非空时参数表无效。
+    """
+    text = str(args or "").strip()
+    if not text:
+        return {}, []
+
+    if "=" in text:
+        values: dict[str, str] = {}
+        for chunk in text.split():
+            if "=" not in chunk:
+                return {}, [f"参数格式应为 key=value，收到「{chunk}」。"]
+            key, _, value = chunk.partition("=")
+            key = key.strip()
+            if not key:
+                return {}, [f"参数名不能为空：「{chunk}」。"]
+            values[key] = value
+        return values, []
+
+    arguments = list(spec.get("arguments") or [])
+    required = [item for item in arguments if item.get("required")]
+    if len(arguments) == 1 and arguments:
+        return {str(arguments[0].get("name") or ""): text}, []
+    if len(required) == 1:
+        return {str(required[0].get("name") or ""): text}, []
+    return {}, ["参数格式应为 key=value（多个参数用空格分隔）。"]
+
+
+def _mcp_prompt_arguments(
+    spec: dict, args: str, canonical: str
+) -> tuple[dict[str, str] | None, str]:
+    """校验并解析 MCP prompt 的参数。
+
+    参数：spec 为 prompt 条目字典；args 为命令参数文本；canonical 为规范命令名。
+    返回：``(参数表, 错误提示)``；参数表为 ``None`` 时错误提示非空。
+    """
+    values, errors = _parse_mcp_prompt_arguments(spec, args)
+    if errors:
+        return None, f"{errors[0]}\n用法：/{canonical} 参数=值"
+    missing = [
+        str(item.get("name") or "")
+        for item in spec.get("arguments") or []
+        if item.get("required") and str(item.get("name") or "") not in values
+    ]
+    if missing:
+        usage = " ".join(f"{key}=值" for key in missing)
+        return None, f"缺少必填参数：{'、'.join(missing)}。\n用法：/{canonical} {usage}"
+    return values, ""
+
+
+def _dispatch_mcp_command(name: str, args: str, ctx: CommandContext) -> CommandOutcome:
+    """``/mcp__<server>__<prompt>``：取回 MCP prompt 并作为本轮用户输入送内核。
+
+    复用模板命令的执行路径（渲染 → 送内核 → 返回回复），只是正文来自 MCP
+    server 的 ``get_prompt``。
+    """
+    bridge = _mcp_bridge_module()
+    if bridge is None:
+        return CommandOutcome(output=MCP_UNAVAILABLE_MESSAGE)
+    try:
+        prompts = bridge.list_prompts()
+    except Exception as exc:  # noqa: BLE001 - 枚举失败转可读提示
+        return CommandOutcome(output=f"读取 MCP prompts 失败：{_error_text(exc)}")
+
+    wanted = str(name or "").strip().lower()
+    matched: dict | None = None
+    canonical = ""
+    for item in prompts:
+        command = str(bridge.prompt_command_name(item.get("server"), item.get("name")))
+        if command.lower() == wanted:
+            matched = item
+            canonical = command
+            break
+    if matched is None:
+        return _mcp_prompt_not_found(bridge, prompts, name)
+
+    values, error = _mcp_prompt_arguments(matched, args, canonical)
+    if values is None:
+        return CommandOutcome(output=error)
+
+    try:
+        text = bridge.get_prompt(
+            matched.get("server"), matched.get("name"), values
+        )
+    except Exception as exc:  # noqa: BLE001 - 调用失败转可读提示
+        return CommandOutcome(output=f"MCP prompt 调用失败：{_error_text(exc)}")
+
+    error_prefix = str(getattr(bridge, "PROMPT_ERROR_PREFIX", "MCP prompt 调用失败"))
+    if str(text or "").startswith(error_prefix):
+        return CommandOutcome(output=str(text))
+    if not str(text or "").strip():
+        return CommandOutcome(
+            output=f"MCP prompt /{canonical} 返回空内容，未发送给模型。"
+        )
+
+    sync_completion_entries()
+    reply, _ok = _run_kernel_turn(ctx, str(text))
+    if canonical != name:
+        reply = (
+            f"提示：命令名大小写与规范写法不同，规范写法为 /{canonical}。\n{reply}"
+        )
+    return CommandOutcome(output=reply)
+
+
 def _run_kernel_turn(ctx: CommandContext, text: str) -> tuple[str, bool]:
     """把文本作为本轮用户输入送内核，返回 ``(可展示文本, 是否成功)``。
 
@@ -908,8 +1344,8 @@ def dispatch(name: str, args: str, ctx: CommandContext) -> CommandOutcome:
     参数：name 为命令名（已小写），args 为参数文本，ctx 为执行上下文。
     返回：:class:`CommandOutcome`；未知命令返回可读提示。
 
-    优先级：内置命令（``_HANDLERS``）→ ``/skill:<名称>`` → ``prompts/*.md`` 模板。
-    同名时内置命令优先，避免模板文件盖掉内置命令。
+    优先级：内置命令（``_HANDLERS``）→ ``/skill:<名称>`` → ``/mcp__<server>__<prompt>``
+    → ``prompts/*.md`` 模板。同名时内置命令优先，避免模板文件盖掉内置命令。
     """
     handler = _HANDLERS.get(name)
     try:
@@ -917,6 +1353,8 @@ def dispatch(name: str, args: str, ctx: CommandContext) -> CommandOutcome:
             return handler(ctx, args)
         if skills is not None and name.startswith(SKILL_COMMAND_PREFIX):
             return _dispatch_skill(name, args, ctx)
+        if name.startswith(MCP_COMMAND_PREFIX):
+            return _dispatch_mcp_command(name, args, ctx)
         if skills is not None:
             template = skills.find_prompt(name)
             if template is not None:
@@ -946,6 +1384,7 @@ __all__ = [
     "CommandOutcome",
     "cmd_skills",
     "cmd_prompts",
+    "cmd_mcp",
     "cmd_clear",
     "cmd_exit",
     "cmd_help",
@@ -963,4 +1402,5 @@ __all__ = [
     "mask_key",
     "parse_command",
     "sync_completion_entries",
+    "sync_mcp_completion_entries",
 ]
