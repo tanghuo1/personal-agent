@@ -2,7 +2,7 @@
 
 依据 `SPEC-L2-v1.3.md` 第 8 节（8.1 L2 六条、8.2 补充验收、8.3 视觉）与 `SPEC-UI-replica-v3.md` 第 15 节「L2 验收」；L1 的逐条结果见 [阶段 IV-L1 验收](acceptance-phaseIV-L1.md)，第一批（L1 之前）见 [阶段 IV 验收](acceptance-phaseIV.md)。
 
-文档状态：**已回填（2026-12-02）**。环境 Windows / Python 3.12.10。证据分三类：真机（Windows 终端手工跑通一轮，协调者实测：顶栏钉住、`✓ done 6s`、`⬆3.7k`、`⬇57`、`≡ 3.8k`）、用例（`tests/test_l2_*.py` 132 个用例通过 + `test_l2_acceptance` 的 29 个方法 / 63 个 subTest 全部 skip）、可复现命令输出。结果列：通过 / 部分 / 不通过 / 不适用。
+文档状态：**已回填（2026-12-02）**。环境 Windows / Python 3.12.10。证据分三类：真机（Windows 终端手工跑通一轮，协调者实测：顶栏钉住、`✓ done 6s`、`⬆3.7k`、`⬇57`、`≡ 3.8k`）、用例（L2 相关 162 个用例全通过：`test_l2_ui_*`/`test_l2_stream` 132 + `test_l2_acceptance` 30）、可复现命令输出。结果列：通过 / 部分 / 不通过 / 不适用。
 
 ## 一、L2 六条（SPEC-L2 8.1 / v3 第 15 节 L2）
 
@@ -26,7 +26,7 @@
 | 后台线程并发 3 轮，无竞态、无光标错乱 | 通过 | `test_l2_ui_threads`（12 例）：`test_three_concurrent_turns`、`test_application_survives_background_turn`、`test_background_round_updates_state_without_direct_redraw`、`test_worker_thread_refresh_goes_through_loop`（工作线程只经 `loop.call_soon_threadsafe` 请求重绘）、`test_concurrent_appends_are_all_kept`、`test_snapshot_during_writes_never_raises`、`test_footer_is_safe_under_concurrent_state_updates` |
 | 非 TTY：`echo "你好" \| python main.py` 输出纯文本，无 ANSI、无全屏 | 通过 | 同第 5 条实测（用 `/exit` 避免真实模型调用）：22 行纯文本、ESC 0、无框、退出码 0 |
 | `NO_COLOR=1`：零 ANSI 转义 | 通过 | `cli/completion.py::_app_style()` 在 `color_enabled()` 为假时返回空规则（不注入任何颜色）；用例 `test_l2_ui_keys.test_no_color_chat_has_zero_ansi`、`test_l2_ui_layout.test_no_color_style_yields_plain_fragments`；管道实测 ESC 0 |
-| 全量测试全绿（L2 不能弄红 L1 用例） | 通过（含 skip） | `python -m unittest discover -s tests` → **`Ran 547 tests ... OK (skipped=63)`**（0 失败 0 错误，约 29s）：其中 L1 的 386 条全部保留，L2 新增 `test_l2_*` 共 161 个用例（`test_l2_acceptance` 的 29 个方法展开成 63 个 subTest、全部 skip，见「五」；其余 132 个用例全通过） |
+| 全量测试全绿（L2 不能弄红 L1 用例） | 通过 | 回填时 `python -m unittest discover -s tests` → `Ran 547 tests ... OK (skipped=63)`（L2 合同用例当时因入口名探测不符全 skip，见「五」）；**收口后复跑为 `Ran 885 tests ... OK`（0 skip）**，L1/L2 用例全部保留并通过 |
 
 ## 三、视觉（SPEC-L2 8.3）
 
@@ -51,9 +51,9 @@ Footer 三行实测形态（`W=120`，离线渲染，数值取自真机同一轮
 7. **兼容函数**：`render_editor()`（静态快照）与 `render_perf_strip()`（L1 单测）都保留但不在生产路径；改渲染时两套要分别维护。
 8. **资源分区不进全屏首屏**：`_meta_sections()` / `_skill_warnings()` 只在非 TTY 的 L1 打印路径渲染，L2 四段布局没有分区与警告树段；全屏下用 `/skills`、`/prompts` 查列表。若要把分区放进 Chat 首屏，需在 `cli/messages.py` 加一条 system 消息源。
 
-## 五、遗留问题：test_l2_acceptance 的 63 个 subTest 全 skip
+## 五、遗留问题（已收口）：test_l2_acceptance 入口名探测
 
-`tests/test_l2_acceptance.py` 有 29 个按 SPEC 8.1/8.2 写的合同用例方法，展开成 63 个 subTest 案例，当前**全部 skip**（每例都带 skip 记录，`skipped=63` 就是这个口径），原因都是入口名探测未命中（不是功能缺失）：
+回填当时 `tests/test_l2_acceptance.py` 的合同用例（29 个方法 / 63 个 subTest）**全部 skip**，原因都是入口名探测未命中（不是功能缺失）。**该问题已在后续批次收口**：探测模块表补上 `cli.l2layout`、入口名改为 `plan_layout`，用例收敛为 30 个并全部通过（`Ran 30 tests ... OK`），全量为 `Ran 885 tests ... OK`（0 skip）。当时的不一致清单留作记录：
 
 | 探测名（测试侧） | 实现实际入口 |
 | --- | --- |
@@ -62,12 +62,12 @@ Footer 三行实测形态（`W=120`，离线渲染，数值取自真机同一轮
 | `build_fullscreen_application` 等构建入口 | `build_prompt_application(full_screen=True)` |
 | 状态对象 `ChatState` / `MessageState` / … | `cli.messages.Transcript` |
 
-这批 subTest 覆盖的同一批行为已由 132 个 `test_l2_*` 用例覆盖并通过。收口方式二选一：给实现补别名 / 导出，或把测试契约改为真实入口名（改测试需另开任务，本次只改文档）。
+这批 subTest 覆盖的同一批行为已由 132 个 `test_l2_*` 用例覆盖并通过；收口采用的是第二种方式（测试契约改成真实入口名并补上 `cli.l2layout` 候选模块），现在 30 个合同用例也直接通过。
 
 ## 六、复现命令
 
 ```powershell
-# 全量离线回归（547 项；skipped=63 全是 test_l2_acceptance 的 subTest）
+# 全量离线回归（收口后 885 项，0 skip）
 python -m unittest discover -s tests -q
 
 # L2 各层用例
@@ -86,10 +86,10 @@ printf '/exit\n' | python main.py | more
 
 | 项 | 命令 | 结果 |
 | --- | --- | --- |
-| 全量单测 | `python -m unittest discover -s tests` | **Ran 547 tests ... OK (skipped=63)**（0 失败 0 错误，约 29s） |
+| 全量单测 | `python -m unittest discover -s tests` | **Ran 885 tests ... OK**（0 失败 0 错误 0 skip，约 66s；回填当时是 547 项含 63 个 subTest skip） |
 | L2 布局 / 消息 / Footer | `tests.test_l2_ui_layout` 32 + `tests.test_l2_ui_messages` 27 + `tests.test_l2_ui_footer` 15 | 74 项通过 |
 | L2 流式 / 键位 / 线程 | `tests.test_l2_stream` 21 + `tests.test_l2_ui_stream` 16 + `tests.test_l2_ui_keys` 9 + `tests.test_l2_ui_threads` 12 | 58 项通过 |
-| L2 合同用例 | `tests.test_l2_acceptance` | 29 个方法 / 63 个 subTest 全 skip（入口名不一致，见「五」） |
+| L2 合同用例 | `tests.test_l2_acceptance` | **30 项通过**（入口名已对齐，见「五」） |
 | 非 TTY 冒烟 | `printf '/exit\n' \| python main.py` | 22 行纯文本、ESC 0、退出码 0 |
 | 真机 | Windows 终端，一轮真实对话 | 顶栏钉住、`✓ done 6s`、`⬆3.7k`、`⬇57`、`≡ 3.8k` |
 
