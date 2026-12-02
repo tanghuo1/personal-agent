@@ -18,6 +18,7 @@ from .example_tool import echo_params
 from .file_reader import read_text_file
 from .file_tools import edit_file, list_dir, write_file
 from .shell_tool import run_shell
+from .skill_tool import load_skill
 from .summarize import summarize_items
 from .todo_tools import add_todo, complete_todo, list_todos
 
@@ -374,6 +375,26 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             ["url"],
         ),
         handler=_FETCH_URL_HANDLER,
+    ),
+    "load_skill": ToolSpec(
+        name="load_skill",
+        description=(
+            "按名称载入一个技能的完整说明（步骤、约束、输出格式）。"
+            "当系统提示的 [可用技能] 段里某个技能的描述与当前任务匹配时调用它，"
+            "取回正文后按正文继续处理；同一轮内可自行调用，无需用户手动加载。"
+            "名称必须是 [可用技能] 中列出的技能名。"
+        ),
+        parameters=_object_schema(
+            {
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "要载入的技能名，例如 example",
+                }
+            },
+            ["name"],
+        ),
+        handler=load_skill,
     ),
     "echo_params": ToolSpec(
         name="echo_params",

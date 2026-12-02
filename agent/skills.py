@@ -41,6 +41,7 @@ __all__ = [
     "default_skill_roots",
     "find_prompt",
     "find_skill",
+    "get_skill",
     "install_system_prompt_hook",
     "parse_frontmatter",
     "pending_skill_name",
@@ -356,6 +357,41 @@ def _load_skill(directory: Path, source: str, warnings: list[str]) -> Skill | No
 def find_skill(name: str, scan: SkillScan | None = None) -> Skill | None:
     """按名查找技能（大小写不敏感），省略 scan 时重新扫描。"""
     return (scan or scan_skills()).find(name)
+
+
+def get_skill(name: str) -> dict[str, Any] | None:
+    """按名读取单个技能的完整内容（供 ``load_skill`` 工具使用）。
+
+    参数：name 为技能名（大小写不敏感，允许 ``/skill:`` 形式的前导斜杠）。
+    返回：``{"name", "description", "body", "source", "path"}`` 字典；
+          技能名非法、技能不存在或扫描/读取失败时返回 ``None``。
+    说明：复用 :func:`scan_skills` 的目录优先级与 frontmatter 解析，不重复实现；
+          任何异常都吞掉（技能是增强项，不能打断工具分发）。
+    """
+    if not isinstance(name, str):
+        return None
+    target = name.strip().lstrip("/")
+    if target.lower().startswith("skill:"):
+        # 容忍用户抄来的 ``/skill:<名称>`` 写法。
+        target = target[len("skill:") :].strip()
+    if not target or not _valid_name(target.lower()):
+        logger.debug("技能名非法，忽略：%r", name)
+        return None
+    try:
+        skill = find_skill(target)
+    except Exception as exc:  # noqa: BLE001 - 扫描异常不抛给工具层
+        logger.warning("读取技能 %s 失败：%s", target, exc)
+        return None
+    if skill is None:
+        logger.debug("技能不存在：%s", target)
+        return None
+    return {
+        "name": skill.name,
+        "description": skill.description,
+        "body": skill.body,
+        "source": skill.source,
+        "path": str(skill.path),
+    }
 
 
 # ---------------------------------------------------------------------------
