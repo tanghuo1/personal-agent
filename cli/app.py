@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import inspect
+import math
 import os
 import re
 import socket
@@ -406,17 +407,124 @@ def _session_total(after: dict[str, int]) -> int | None:
     return total if total > 0 else None
 
 
+# ---------------------------------------------------------------------------
+# W5：模型元数据接线（上下文窗口 + 单价）
+#
+# 数据源是 ``agent.provider`` 的模型元数据（网关 ``GET /v1/models``）：
+# ``get_model_info(模型)`` 返回上下文窗口与输入/输出单价，缺失字段为 None。
+# 这里的口径：
+# - 上下文上限：元数据 → ``CONTEXT_WINDOW`` 配置 → None（未知）；
+# - 费用：按网关价目**估算**（不是 Magpie 账单），单价缺失就不显示费用；
+# - 任何取数失败都降级为“未知”，不编造数字。
+# ---------------------------------------------------------------------------
+def _provider_module() -> Any:
+    """``agent.provider`` 模块（懒加载）；不可用时返回 ``None``。"""
+    try:
+        from agent import provider
+
+        return provider
+    except Exception as exc:  # noqa: BLE001 - provider 缺失时降级为未知
+        logger.debug("provider 模块不可用：%s", exc)
+        return None
+
+
+def _model_meta(model: str | None = None) -> dict[str, Any] | None:
+    """当前（或指定）模型的元数据；取不到返回 ``None``。
+
+    元数据来自 ``agent.provider.get_model_info()``（内部带 60s 缓存）；
+    网关不可用 / 模型未知时返回 None，不抛异常、不编造默认值。
+
+    参数：model 为模型 id；None 表示用当前会话模型。
+    返回：归一化后的元数据 dict，或 ``None``（未知）。
+    """
+    name = str(model or "").strip() or _current_model()
+    if not name:
+        return None
+    provider_module = _provider_module()
+    if provider_module is None:
+        return None
+    try:
+        info = provider_module.get_model_info(name)
+    except Exception as exc:  # noqa: BLE001 - 取数失败按未知处理
+        logger.debug("读取模型元数据失败（按未知处理）：%s", exc)
+        return None
+    return info if isinstance(info, dict) else None
+
+
+def _price_of(info: dict[str, Any] | None, key: str) -> float | None:
+    """元数据里的单价；缺失 / 非正数 / 不可解析返回 ``None``（不写 0）。"""
+    if not isinstance(info, dict):
+        return None
+    value = info.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return number
+
+
+def _estimate_round_cost(
+    input_tokens: int | None, output_tokens: int | None
+) -> float | None:
+    """按模型单价估算本轮费用；单价缺失返回 ``None``（不写 $0.00）。
+
+    这是按网关价目（``prompt_price`` / ``completion_price``）的**估算**，
+    不是 Magpie 账单；网关未提供单价时不显示费用，也不累加。
+
+    参数：input_tokens / output_tokens 为本轮输入 / 输出 token。
+    返回：本轮估算费用（美元）；单价或元数据缺失时返回 ``None``。
+    """
+    info = _model_meta()
+    if not info:
+        return None
+    prompt_price = _price_of(info, "prompt_price")
+    completion_price = _price_of(info, "completion_price")
+    if prompt_price is None and completion_price is None:
+        return None
+    if input_tokens is None and output_tokens is None:
+        # 网关没给本轮 usage：费用未知（不写 $0.0000 顶替）。
+        return None
+    total = 0.0
+    try:
+        if input_tokens and prompt_price is not None:
+            total += int(input_tokens) * prompt_price
+        if output_tokens and completion_price is not None:
+            total += int(output_tokens) * completion_price
+    except (TypeError, ValueError):
+        return None
+    return total
+
+
+def _add_cost(current: float | None, round_cost: float | None) -> float | None:
+    """累计会话费用；本轮没有费用数据时保持原值（None 仍是 None）。"""
+    if round_cost is None:
+        return current
+    try:
+        return float(current or 0.0) + float(round_cost)
+    except (TypeError, ValueError):
+        return current
+
+
 def _context_limit() -> int | None:
     """上下文窗口上限（token）（规格 UI-replica-v3 9.3）。
 
-    优先级：模型元数据 → 显式配置（``CONTEXT_WINDOW``）→ 可配置默认值。
-    本仓库暂无模型元数据来源，因此先读配置层：``Settings.context_window``
-    （环境变量 ``CONTEXT_WINDOW``），并兼容 ``context_limit`` /
+    优先级（W5）：模型元数据 ``get_model_info(当前模型).context_window``
+    → 显式配置（环境变量 ``CONTEXT_WINDOW``）→ ``None``（未知）。
+
+    元数据来自网关 ``GET /v1/models``（内部 60s 缓存）；取不到时回落到配置层：
+    ``Settings.context_window``，并兼容 ``context_limit`` /
     ``context_window`` / ``max_context_tokens`` 三个旧字段名。
 
     上限未知时返回 ``None``：状态栏只显示已用 token，不显示百分比与
     ``used/limit``，也不反推假上限。
     """
+    info = _model_meta()
+    if info:
+        value = info.get("context_window")
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+
     settings = config.get_settings()
     for name in (
         "context_window",
@@ -848,6 +956,7 @@ def _footer_kwargs(
     env: dict[str, Any] | None = None,
     cwd: Path | str | None = None,
     mode: str | None = None,
+    cost_usd: float | None = None,
 ) -> dict[str, Any]:
     """footer 入参（状态行必填，环境行可选）。
 
@@ -888,6 +997,8 @@ def _footer_kwargs(
         "input": input_tokens,
         "output_tokens": output_tokens,
         "output": output_tokens,
+        # W5：会话累计费用（按网关价目估算）；None 时渲染层整段省略。
+        "cost_usd": cost_usd,
         "model_line": _model_line() if with_context else "",
         "env_line": _env_line(mode) if with_context else "",
         "width": width,
@@ -920,6 +1031,7 @@ def _footer_bar(
     env: dict[str, Any] | None = None,
     cwd: Path | str | None = None,
     mode: str | None = None,
+    cost_usd: float | None = None,
 ) -> str:
     """底部状态栏（规格 7.1 / 7.3）。
 
@@ -928,6 +1040,7 @@ def _footer_bar(
     ``width`` 为显式宽度（四段共享同一宽度，禁止渲染层再自算）。
     ``env`` 为 L2.5 的环境数据快照（版本/计数/MCP/网关/权限/打包态）。
     ``mode`` 为会话模式（``plan`` 时环境行显示「计划模式」）。
+    ``cost_usd`` 为会话累计费用（按网关价目估算）；None 时不显示费用。
     """
     kwargs = _footer_kwargs(
         style=style,
@@ -943,6 +1056,7 @@ def _footer_bar(
         env=env,
         cwd=cwd,
         mode=mode,
+        cost_usd=cost_usd,
     )
     return _call_render(render_module.render_footer_bar, **kwargs)
 
@@ -1310,6 +1424,8 @@ class _ScreenRepl:
             "input_tokens": None,
             "output_tokens": None,
             "session_total": None,
+            # W5：会话累计费用（按网关价目估算；None = 未知/无单价）。
+            "session_cost": None,
             "busy": False,
         }
         self._state["pending"] = _pending_todo_count()
@@ -1406,6 +1522,17 @@ class _ScreenRepl:
             self._state["session_total"] = value
 
     @property
+    def session_cost(self) -> float | None:
+        """会话累计费用（美元，按网关价目估算）；未知时为 ``None``。"""
+        with self._state_lock:
+            return self._state.get("session_cost")
+
+    @session_cost.setter
+    def session_cost(self, value: float | None) -> None:
+        with self._state_lock:
+            self._state["session_cost"] = value
+
+    @property
     def busy(self) -> bool:
         """本轮是否在跑（流式期间为 True：Editor 上边框 spinner / Footer working）。"""
         with self._state_lock:
@@ -1454,6 +1581,8 @@ class _ScreenRepl:
             width=width,
             # 状态行左侧需要版本号；环境类字段（skills/MCP/网关）不用。
             env={"version": env.get("version")},
+            # W5：会话累计费用（未知时 None，渲染层整段省略）。
+            cost_usd=snapshot.get("session_cost"),
         )
         tail = self._footer_tail(width, branch)
         return "\n".join([status, *tail])
@@ -1667,6 +1796,8 @@ class _ScreenRepl:
             self.input_tokens = None
             self.output_tokens = None
             self.session_total = None
+            # W5：/clear 重置会话，费用累计也清零。
+            self.session_cost = None
             self.state = None
             self.elapsed_s = None
             _reset_metrics()
@@ -1763,6 +1894,10 @@ class _ScreenRepl:
         input_tokens, output_tokens = _usage_pair(before, after)
         self.input_tokens, self.output_tokens = input_tokens, output_tokens
         self.session_total = _session_total(after)
+        # W5：按模型单价估算本轮费用并累计到会话（估算，非 Magpie 账单）。
+        self.session_cost = _add_cost(
+            self.session_cost, _estimate_round_cost(input_tokens, output_tokens)
+        )
         self.elapsed_s = elapsed
         failed = _is_failure_reply(reply)
         self.state = "✗ error" if failed else "✓ done"
@@ -2110,6 +2245,8 @@ def _run_repl(style: Style) -> int:
     input_tokens: int | None = None
     output_tokens: int | None = None
     session_total: int | None = None
+    # W5：会话累计费用（按网关价目估算；None = 未知/无单价）。
+    session_cost: float | None = None
     state: str | None = None
     elapsed_s: float | None = None
     # footer 去重（规格 7.1）：记录上次打印时的环境签名，
@@ -2132,6 +2269,7 @@ def _run_repl(style: Style) -> int:
                     branch=branch,
                     with_context=True,
                     mode=_session_mode(session),
+                    cost_usd=session_cost,
                 )
             )
             footer_signature = signature
@@ -2148,6 +2286,7 @@ def _run_repl(style: Style) -> int:
                     output_tokens=output_tokens,
                     branch=branch,
                     with_context=False,
+                    cost_usd=session_cost,
                 )
             )
         try:
@@ -2182,6 +2321,8 @@ def _run_repl(style: Style) -> int:
                 input_tokens = None
                 output_tokens = None
                 session_total = None
+                # W5：/clear 重置会话，费用累计也清零。
+                session_cost = None
                 state = None
                 elapsed_s = None
                 _reset_metrics()
@@ -2211,6 +2352,10 @@ def _run_repl(style: Style) -> int:
         after = _usage_snapshot()
         input_tokens, output_tokens = _usage_pair(before, after)
         session_total = _session_total(after)
+        # W5：按模型单价估算本轮费用并累计到会话（估算，非 Magpie 账单）。
+        session_cost = _add_cost(
+            session_cost, _estimate_round_cost(input_tokens, output_tokens)
+        )
         state = "✓ done"
         print(render_assistant_message(reply, style=style))
         # L2.6：独立性能条已移除（TTFT/TPS/耗时不再单独打印一行）。

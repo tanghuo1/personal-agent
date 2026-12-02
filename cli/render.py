@@ -28,7 +28,7 @@ import tomllib
 import unicodedata
 from dataclasses import dataclass, field
 from itertools import zip_longest
-from math import ceil
+from math import ceil, isfinite
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
@@ -378,6 +378,30 @@ def _positive(value: Any) -> int | None:
     except (TypeError, ValueError):
         return None
     return number if number > 0 else None
+
+
+def _format_cost_usd(value: Any) -> str:
+    """费用格式化：``$0.0012``（4–6 位小数）；不可用返回空串（调用方省略）。
+
+    小数位口径：正常量级 4 位；小于 $0.001 时用 5 位；更小时用 6 位
+    （避免真实费用被四舍五入成 $0.0000）。金额为 0 时显示 ``$0.0000``。
+    """
+    if value is None or isinstance(value, bool):
+        return ""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return ""
+    if not isfinite(number):
+        return ""
+    if number <= 0:
+        return "$0.0000"
+    magnitude = abs(number)
+    if magnitude >= 0.001:
+        return f"${number:.4f}"
+    if magnitude >= 0.00001:
+        return f"${number:.5f}"
+    return f"${number:.6f}"
 
 
 def _progress_bar(ratio: float, width: int = 10) -> str:
@@ -1794,7 +1818,10 @@ def render_footer_bar(
         if take_out is not None:
             parts.append(f"⬇{_format_count(take_out)}")
         if include_cost and cost_usd is not None:
-            parts.append(f"${float(cost_usd):.3f}")
+            # 价格缺失时整段省略（不写 $0.00）；有真实金额才显示。
+            cost_text = _format_cost_usd(cost_usd)
+            if cost_text:
+                parts.append(cost_text)
         return "  ".join(parts)
 
     def _columns(left: str, mid: str, right: str) -> str:
