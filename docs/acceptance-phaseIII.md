@@ -55,3 +55,9 @@
 2. `ask` 模式的确认是**模型驱动**的两步调用（`needs_confirmation` → `confirm=true`），终端里没有独立的 y/n 弹窗；模型若不复述就重试，闸门会一直拒绝。
 3. 子代理只有只读子集、深度 1、60 秒上限：它更像“只读调研助手”，不能替主会话写文件或跑命令；任务过大时只能拆小重试。
 4. 子代理结果只以工具结果回主会话（不落历史、不参与后续轮次上下文），需要保留时让主会话自己摘录。
+
+## 六、与 W4 / W5 的共存口径
+
+- **上限与费用（W5）**：上下文上限优先级 = 模型元数据 `context_window` → `CONTEXT_WINDOW` → 未知（未知只显示已用 token）；费用按网关单价估算并做会话累计，单价或 usage 缺失时省略。Plan 模式只拦 mutating 工具，**不改上限与费用的计算**；子代理走同一模型、同一上限与同一费用口径。
+- **权限与 Plan 无需为 W4/W5 改代码**：`run_in_background` 在注册表里标 `mutating=True` + `confirm_required=True`，因此与其它写类工具一样受 `readonly` / `ask`（需 `confirm=true`）/ `plan`（一律拒绝）三道闸门约束；多会话共享同一份全局 `PERMISSION_MODE`（会话只隔离历史、界面消息与会话模型），切换会话不改变权限态；子代理的 `allowed_tools` 只读白名单与权限 / Plan 叠加判定，不另开旁路。换句话说，阶段 III 的权限、Plan、子代理与阶段 V 的后台任务、多会话共存时**不需要改实现**，只需要用户按需组合开关（例如 `PERMISSION_MODE=readonly` + 多会话，或 `auto` + `/plan`）。
+- 验证：`tests/test_w4_stagev.py::registry_permission_gate` / `readonly_rejected` / `ask_requires_confirm` / `auto_allows_without_confirm` 覆盖后台任务的权限口径；`tests/test_w3_plan_subagent.py` 的 `plan_mode_blocks_mutating_but_not_readonly`、`allowed_tools_restriction_blocks_other_tools` 覆盖 Plan 与子代理子集。

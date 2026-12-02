@@ -40,11 +40,11 @@ Footer 三行实测形态（`W=120`，离线渲染，数值取自真机同一轮
 运行模式 交互 · 权限 确认 · 源码
 ```
 
-## 四、已知限制
+## 四、已知限制（W5 接线后已更新）
 
-1. **TTFT / TPS 不落屏**：流式后端已记录（`agent/llm.py` 指标快照 → `Message.usage["ttft_s"]` / `["tps"]`），但 Footer / Chat 都不展示它们，独立性能条也已删除；产品若要显示，需要在 Footer 加字段（`_footer_tail()` / `render_footer_bar()` 增参）。
-2. **费用无源**：`_footer_kwargs()` 固定 `cost_usd=None`，Footer 不显示 `$`；有网关费用后接一行即可。
-3. **上下文上限单档**：只读 `CONTEXT_WINDOW`，模型元数据未接；未设置时 Footer 只显示 `≡ <已用>`，不显示百分比与 `/limit`。
+1. **TTFT / TPS 不落屏（仍如此）**：流式后端已记录（`agent/llm.py` 指标快照 → `Message.usage["ttft_s"]` / `["tps"]`），但 Footer / Chat 都不展示，独立性能条也已删除；要显示需在 Footer 加字段（`_footer_tail()` / `render_footer_bar()` 增参）。另外 TTFT 只对流式请求有值（非流式恒为空、不伪造），TPS 也只在有输出 token 与生成耗时时才算得出来。
+2. **费用已接（按网关单价估算，不是账单）**：W5 起 `_estimate_round_cost()` 用 `prompt_price` × 输入 token + `completion_price` × 输出 token 估每轮，`_add_cost()` 做会话累计，Footer 右侧显示如 `$0.00051`（4–6 位小数）。**这是估算值，不等于 Magpie 用量页账单**；单价缺失或本轮 usage 缺失时整段省略（不写 `$0.00`）。
+3. **上限已接（模型元数据优先）**：`_context_limit()` 优先级 = `agent.provider.get_model_info().context_window`（60s 缓存）→ `CONTEXT_WINDOW` → 未知。实测 `pdd/deepseek-v4.1-flash-1017` 为 1M，Footer 显示 `≡ █░░ 0.3% · 3.3k/1M`；两者都没有时只显示 `≡ <已用>`，不显示百分比与 `/limit`。
 4. **真机回归缺口**：PyInstaller 打包产物与 Windows 老 conhost（truecolor 降色、光标形状）未回归，需在 Windows Terminal / ConPTY 与打包后 exe 上各跑一轮。
 5. **L3 未做**：鼠标区域 `[Copy]`、工具折叠卡片 / 预览面板、thinking 分级色、代码块标题栏内嵌 Copy、spinner 字符组与滚动条细节。
 6. **窄屏 Header**：宽度 < 70 时 Header 退化纯文本（L1 三档规则未改），布局仍按 12 行占位，因此该宽度下窄屏会留空白；多行输入（`Shift+Enter` / `↑ n more`）也未做，Editor 仍 `multiline=False`。
