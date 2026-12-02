@@ -478,6 +478,9 @@ class SystemPromptInjectionTests(SkillsCase):
 
         self.assertTrue(additions.startswith("[可用技能]"), additions)
         self.assertIn("- demo：演示技能", additions)
+        # W1：模型可自主加载（load_skill），用户也可手动 /skill:<名称> 加载。
+        self.assertIn("load_skill", additions)
+        self.assertIn("name=<技能名>", additions)
         self.assertIn("/skill:<名称>", additions)
 
     def test_system_prompt_contains_skills_block(self) -> None:
