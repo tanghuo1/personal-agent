@@ -25,7 +25,9 @@ L3 细节（SPEC-UI-replica-v3 6.3 / 6.4 / 12）：
 - 助手消息里的围栏代码块渲染成 ``╭─ lang ── [Copy] ╮`` +
   代码行 + ``╰──╯``，点击标题行复制不含围栏的代码原文；
 - thinking 行（``Message.thinking`` / ``thinking_level``）：置灰斜体 + 级别色，
-  ``thinking_off`` 或 debug 关闭时只留一行 ``…thinking…`` 摘要。
+  数据由 :mod:`cli.app` 把 llm 的 ``on_reasoning`` 增量写进 ``Message.thinking``；
+  ``thinking_off``、或 ``SHOW_THINKING=0`` 且 debug 关时，只留一行
+  ``…thinking…`` 摘要（见 :func:`thinking_hidden`）。
 
 渲染口径（v3 第 6 节）：
 
@@ -62,6 +64,7 @@ __all__ = [
     "chat_rows",
     "message_lines",
     "message_rows",
+    "show_thinking_enabled",
     "thinking_hidden",
     "tool_summary",
     "welcome_messages",
@@ -275,15 +278,46 @@ def tool_summary(message: Message) -> str:
     return " · ".join(parts)
 
 
-def thinking_hidden(level: str | None, *, debug: bool | None = None) -> bool:
-    """thinking 原文是否隐藏（v3 3.5 / L3）。
+def show_thinking_enabled() -> bool:
+    """是否展示推理原文（W2-B 的 ``SHOW_THINKING``，默认 0 = 不展示）。
 
-    隐藏条件：级别为 ``off``，**或** debug 未开启（原文属调试信息，
-    默认只留一行 ``…thinking…`` 摘要；级别色仍生效）。
+    配置层不可读（如单测缺环境）时按“不展示”处理：宁可只给一行摘要，
+    也不把推理原文误倒到屏幕上。
+    """
+    try:
+        from agent import config
+
+        return bool(getattr(config.get_settings(), "show_thinking", False))
+    except Exception:  # noqa: BLE001 - 配置不可用按不展示处理
+        return False
+
+
+def thinking_hidden(
+    level: str | None,
+    *,
+    show: bool | None = None,
+    debug: bool | None = None,
+) -> bool:
+    """thinking 原文是否隐藏（v3 3.5 / L3 + W2-B 配置）。
+
+    隐藏条件（任一成立）：
+
+    1. 级别为 ``off``（``Settings.thinking_level`` 或消息上的 ``thinking_level``）；
+    2. ``SHOW_THINKING`` 为关（默认）**且** debug 也关：推理原文属调试信息，
+       默认只留一行 ``…thinking…`` 摘要（级别色仍生效）。
+
+    参数：
+        level: 消息的 thinking 级别（``None`` = 未知，不当作 ``off``）；
+        show: ``SHOW_THINKING`` 的显式值（缺省读配置层，测试可注入）；
+        debug: debug 开关（缺省读 ``PERSONAL_AGENT_DEBUG``）。
     """
     key = str(level or "").strip().lower().replace("-", "_")
     if key in ("off", "none", "disabled"):
         return True
+    if show is None:
+        show = show_thinking_enabled()
+    if show:
+        return False
     if debug is None:
         debug = render.debug_enabled()
     return not debug
@@ -544,7 +578,7 @@ class MessageScreen(l2layout.ScreenContent):
         self.style = style or render.Style()
         self._header = header
         self._footer = footer
-        self._copy = copier or clipboard.copy_text
+        self._copy = copier
         self._clock = clock or time.monotonic
         #: 最后一次操作的状态文案（“已复制” / 失败原因）；过期自动隐藏。
         self.status: str = ""
@@ -587,6 +621,18 @@ class MessageScreen(l2layout.ScreenContent):
         return [("", None), (line, None)]
 
     # -- 交互行为 -------------------------------------------------------
+    def _copy_text(self, text: str) -> bool:
+        """写入剪贴板（未注入 copier 时**现查** ``cli.clipboard.copy_text``）。
+
+        现查而不是构造时绑定：便于运行期替换后端（测试/降级），也避免
+        模块级长引用把 monkeypatch 屏蔽掉。
+        """
+        copy = self._copy if self._copy is not None else clipboard.copy_text
+        payload = str(text or "")
+        if not payload:
+            return False
+        return bool(copy(payload))
+
     def apply_action(self, action: ChatAction) -> str:
         """执行一行的点击语义，返回状态文案（不抛异常）。"""
         if action.kind == ACTION_TOGGLE_TOOL:
@@ -594,7 +640,7 @@ class MessageScreen(l2layout.ScreenContent):
             return ""
         ok = False
         try:
-            ok = bool(self._copy(action.text))
+            ok = self._copy_text(action.text)
         except Exception:  # noqa: BLE001 - 剪贴板异常不影响界面
             ok = False
         self.status = COPY_OK_TEXT if ok else COPY_FAIL_TEXT

@@ -307,6 +307,26 @@ def _current_model() -> str:
         return config.get_settings().model
 
 
+def _thinking_level() -> str | None:
+    """当前推理档位（``Settings.thinking_level``）。
+
+    W2-B 的配置口径：``THINKING_LEVEL`` 取值 ``off``/``minimal``/``low``/
+    ``medium``/``high``/``xhigh``/``max``，未设置/非法时是空串（未知）。
+    空串（或读配置失败）一律归一成 ``None``：渲染端就不会去猜级别色，
+    也不会把“未知”当成 ``off`` 而隐藏原文。
+
+    参数：无。
+    返回：合法档位字符串，或 ``None``（未知）。
+    """
+    try:
+        level = str(getattr(config.get_settings(), "thinking_level", "") or "")
+    except Exception as exc:  # noqa: BLE001 - 配置不可读时按未知处理
+        logger.warning("读取 thinking_level 失败，按未知处理：%s", exc)
+        return None
+    cleaned = level.strip().lower()
+    return cleaned or None
+
+
 def _pending_todo_count() -> int:
     """待办中 pending 状态的条目数（经记忆层读取，不直接操作 JSON）。"""
     try:
@@ -1127,6 +1147,8 @@ class _ScreenRepl:
         # 流式状态（L2.4）：chunk 累积、TTFT、工具行 id 映射。
         self._stream_lock = threading.Lock()
         self._stream_text = ""
+        # W2-A：推理增量累积（on_reasoning → Message.thinking）。
+        self._reasoning_text = ""
         self._ttft_s: float | None = None
         self._request_started = 0.0
         self._tool_rows: dict[str, str] = {}
@@ -1456,6 +1478,8 @@ class _ScreenRepl:
             )
         )
         # 流式占位：先建空助手消息，chunk 到达时在它身上追加（state=pending）。
+        # ``thinking_level`` 来自 Settings（空串 → None）：渲染端据此选级别色，
+        # ``off``/``SHOW_THINKING=0`` 只留「…thinking…」摘要。
         assistant = Message(
             role="assistant",
             text="",
@@ -1463,10 +1487,12 @@ class _ScreenRepl:
             streaming=True,
             model=model_name or model,
             provider=provider if model_name else "",
+            thinking_level=_thinking_level(),
         )
         self.transcript.append(assistant)
         self._stream_lock = threading.Lock()
         self._stream_text = ""
+        self._reasoning_text = ""
         self._ttft_s: float | None = None
         self._tool_rows.clear()
         self._request_started = time.perf_counter()
@@ -1544,10 +1570,13 @@ class _ScreenRepl:
 
     # -- 流式回调（L2.4）---------------------------------------------------
     def _stream_callbacks(self, message_id: str) -> Any:
-        """构造 ``llm.StreamCallbacks``：chunk / 首块 / 工具状态 → 消息模型。
+        """构造 ``llm.StreamCallbacks``：chunk / 首块 / 工具状态 / 推理 → 消息模型。
 
         回调在工作线程上触发，只改锁保护的 Transcript / 状态快照，
         刷新统一走 :meth:`refresh`（内部转 ``call_soon_threadsafe``）。
+        ``on_reasoning`` 是 W2-B 新增的推理增量回调：文本累加进
+        ``Message.thinking``，是否展示原文由渲染端按
+        ``SHOW_THINKING``/``thinking_level`` 决定（这里只负责存）。
         """
         from agent import llm
 
@@ -1559,6 +1588,17 @@ class _ScreenRepl:
                 self._stream_text += chunk
                 current = self._stream_text
             self.transcript.update(message_id, text=current, streaming=True)
+            self.refresh()
+
+        def on_reasoning(text: str) -> None:
+            """推理增量：拼进 ``Message.thinking``（无数据时消息上保持空串）。"""
+            chunk = str(text or "")
+            if not chunk:
+                return
+            with self._stream_lock:
+                self._reasoning_text += chunk
+                current = self._reasoning_text
+            self.transcript.update(message_id, thinking=current)
             self.refresh()
 
         def on_first_content(ts: float) -> None:
@@ -1577,6 +1617,7 @@ class _ScreenRepl:
             on_chunk=on_chunk,
             on_first_content=on_first_content,
             on_tool_state=on_tool_state,
+            on_reasoning=on_reasoning,
         )
 
     def _tool_state(self, name: str, state: str) -> None:
