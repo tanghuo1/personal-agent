@@ -166,6 +166,10 @@ def _build_system_prompt(
     lines.append(f"回复风格要求：{tone}。")
     lines.append("回答使用简体中文，信息准确、可执行；不确定时如实说明。")
     lines.append("需要汇总信息或管理待办时，可以调用已注册的工具；不需要时直接自然对话。")
+    lines.append(
+        "如果系统提示末尾列出了可用技能，需要某个技能的详细步骤时调用 "
+        "load_skill 获取它的完整说明，再按说明继续本轮回答。"
+    )
 
     pending_todos = [
         item
