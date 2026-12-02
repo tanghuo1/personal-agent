@@ -47,7 +47,13 @@ class FileToolCase(unittest.TestCase):
 
         env = patch.dict(
             os.environ,
-            {"DATA_DIR": str(self.root / "data"), "NO_COLOR": "1"},
+            {
+                "DATA_DIR": str(self.root / "data"),
+                "NO_COLOR": "1",
+                # 本文件验收的是文件工具本身的契约（路径边界/替换语义/目录树），
+                # 与写操作权限闸门无关；固定为 auto，避免默认 ask 模式要求 confirm。
+                "PERMISSION_MODE": "auto",
+            },
             clear=False,
         )
         env.start()

@@ -170,6 +170,16 @@ def _build_system_prompt(
         "如果系统提示末尾列出了可用技能，需要某个技能的详细步骤时调用 "
         "load_skill 获取它的完整说明，再按说明继续本轮回答。"
     )
+    # R9：文件写操作的确认规则。工具在 ask 模式下未获同意时返回
+    # data.needs_confirmation=true，模型必须先把动作告知用户并征求同意。
+    lines.append(
+        "文件写操作（write_file/edit_file）的确认规则："
+        "当工具结果中的 data.needs_confirmation 为 true 时，说明当前是 ask 模式、"
+        "你尚未获得用户同意；此时必须先向用户说明将要做什么（动作、目标文件、"
+        "改动要点）并请求同意，等用户明确同意后再带 confirm=true 重新调用同一工具；"
+        "用户拒绝或未明确同意时放弃该操作，不要反复重试。"
+        "readonly 模式下写操作一律被拒绝，应告知用户切换权限模式，而不是重试。"
+    )
 
     pending_todos = [
         item
