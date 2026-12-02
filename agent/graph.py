@@ -10,6 +10,13 @@
   ``tool_node`` 通过 ``get_handler(name)`` 取执行函数，未知工具返回错误结果。
 - 工具结果按 OpenAI function calling 协议以 ``role: "tool"`` 消息回传，再调模型。
 - 单轮工具调用次数受 ``TOOL_CALL_LIMIT`` 限制，达到上限后让模型基于已有结果回复。
+
+W2-B：thinking / reasoning 透传。
+- 回调注册表（``on_chunk`` / ``on_first_content`` / ``on_tool_state`` /
+  ``on_reasoning``）原样注入 state，经 :func:`agent.llm.normalize_callbacks`
+  统一后交给 llm；graph 不解析、不缓存、不改写推理文本。
+- 注册表向后兼容：旧的对象（没有 ``on_reasoning``）照常工作，不报错。
+- 工具轮之后的下一轮模型请求用同一份注册表，推理回调同样继续生效。
 """
 
 from __future__ import annotations
@@ -306,6 +313,9 @@ def _state_callbacks(state: AgentState) -> llm.StreamCallbacks | None:
 
     回调形态由 :func:`agent.llm.normalize_callbacks` 统一；
     没有注册表时不构造空对象，避免上层误以为“已开启流式”。
+
+    W2-B：``on_reasoning`` 与其它回调一样原样透传（推理文本由 llm 拼接，
+    graph 不解析也不缓存）。
     """
     raw = state.get("callbacks")
     if raw is None:
@@ -605,7 +615,8 @@ def model_node(state: AgentState) -> dict[str, Any]:
     - 已有工具结果：按协议追加 tool 消息后再次调用模型，最多进行到调用上限。
 
     流式：``state["callbacks"]`` 为回调注册表、``state["stream"]`` 为 True 时
-    本次模型请求走流式；工具回调后的下一轮模型回复同样走流式（同一份 state）。
+    本次模型请求走流式；工具回调后的下一轮模型回复同样走流式（同一份 state），
+    推理回调（``on_reasoning``）在下一轮同样生效。
     """
     messages = _build_messages(state)
     tool_results = state.get("tool_results") or []
@@ -899,7 +910,9 @@ def run_agent(
         history 为可选的会话上下文覆盖（CLI 的 ``/clear`` 用会话内消息替换文件历史）；
             为 None 时按配置从 ``data/history.json`` 读取最近若干条。
         callbacks 为可选的流式回调注册表（``on_chunk`` / ``on_first_content`` /
-            ``on_tool_state``）；通过 graph state 注入，不直接传给 llm。
+            ``on_tool_state`` / ``on_reasoning``）；通过 graph state 注入，
+            不直接传给 llm。注册表向后兼容：没有 ``on_reasoning`` 的旧对象
+            照常工作。
         stream 为是否走流式；为 None 时“有回调注册表则流式”，
             否则保持原有非流式行为。
     """

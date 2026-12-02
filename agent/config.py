@@ -78,6 +78,30 @@ PERSISTED_CONFIG_FILENAME = "config.json"
 PERSISTED_MODEL_KEY = "default_model"
 
 # ---------------------------------------------------------------------------
+# W2-B：thinking / reasoning 展示配置
+# ---------------------------------------------------------------------------
+# THINKING_LEVEL：推理档位（供 UI 选色与显示）。
+#   合法取值：off / minimal / low / medium / high / xhigh / max；
+#   默认空串 = “未知”——网关与模型没报档位时不猜，UI 自行决定怎么画。
+#   注意 ``off`` 是“显式关闭”的合法档位，与空串（未知）不同。
+THINKING_LEVEL_ENV = "THINKING_LEVEL"
+THINKING_LEVELS: tuple[str, ...] = (
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)
+DEFAULT_THINKING_LEVEL = ""
+# SHOW_THINKING：是否把推理内容展示给用户；0/1，默认 0（不展示）。
+SHOW_THINKING_ENV = "SHOW_THINKING"
+DEFAULT_SHOW_THINKING = False
+# 视为“开”的写法（与 MCP 开关的口径一致）。
+SHOW_THINKING_ON_VALUES = frozenset({"1", "true", "on", "yes", "enable", "enabled"})
+
+# ---------------------------------------------------------------------------
 # 阶段 II：MCP 客户端配置（MASTER-PLAN 4.3 / P0 #8）
 # ---------------------------------------------------------------------------
 # MCP server 声明文件：<data_dir>/mcp.json，结构示例：
@@ -434,6 +458,40 @@ def get_context_window() -> int | None:
     return DEFAULT_CONTEXT_WINDOW
 
 
+def get_thinking_level() -> str:
+    """返回当前推理档位（thinking level）。
+
+    取值来自环境变量 ``THINKING_LEVEL``（或 .env 中同名变量）：
+    ``off`` / ``minimal`` / ``low`` / ``medium`` / ``high`` / ``xhigh`` / ``max``；
+    未设置时返回空串（未知），非法取值也回退为空串（不猜、不报错）。
+
+    参数：无。
+    返回：合法档位或空串（未知）。
+    """
+    level = _env_str(THINKING_LEVEL_ENV, DEFAULT_THINKING_LEVEL).lower()
+    if not level:
+        return DEFAULT_THINKING_LEVEL
+    if level in THINKING_LEVELS:
+        return level
+    logger.warning(
+        "THINKING_LEVEL 取值非法（%s），回退为未知（空串）", level
+    )
+    return DEFAULT_THINKING_LEVEL
+
+
+def get_show_thinking() -> bool:
+    """返回是否展示推理内容（thinking）。
+
+    取值来自环境变量 ``SHOW_THINKING``（或 .env 中同名变量），默认 0（不展示）；
+    ``1`` / ``true`` / ``on`` / ``yes`` 视为开，其余（含未设置）视为关。
+
+    参数：无。
+    返回：是否展示推理内容。
+    """
+    raw = _env_str(SHOW_THINKING_ENV, "1" if DEFAULT_SHOW_THINKING else "0").lower()
+    return raw in SHOW_THINKING_ON_VALUES
+
+
 def persisted_config_file(data_dir: Path | None = None) -> Path:
     """返回持久化配置文件路径：``<data_dir>/config.json``。
 
@@ -653,6 +711,9 @@ class Settings:
     mcp_enabled: bool = False
     # 上下文窗口上限（token）：``None`` 表示未知上限（规格 UI-replica-v3 9.3）。
     context_window: int | None = DEFAULT_CONTEXT_WINDOW
+    # W2-B：推理档位（空串 = 未知）与是否展示推理内容。
+    thinking_level: str = DEFAULT_THINKING_LEVEL
+    show_thinking: bool = DEFAULT_SHOW_THINKING
 
     @property
     def persisted_config_file(self) -> Path:
@@ -732,6 +793,8 @@ def get_settings() -> Settings:
         shell_max_output_chars=get_shell_max_output_chars(),
         mcp_enabled=mcp_enabled(data_dir),
         context_window=get_context_window(),
+        thinking_level=get_thinking_level(),
+        show_thinking=get_show_thinking(),
     )
 
 
