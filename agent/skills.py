@@ -631,7 +631,10 @@ def prompt_additions() -> str:
         hidden = len(scan.skills) - _MAX_SKILLS_IN_PROMPT
         if hidden > 0:
             lines.append(f"- 另有 {hidden} 个技能未列出，用户可用 /skills 查看。")
-        lines.append("需要某个技能的完整指令时，请让用户输入 /skill:<名称> 加载（一次性生效）。")
+        lines.append(
+            "需要某个技能的详细步骤时，调用 load_skill 工具（name=<技能名>）获取正文；"
+            "用户也可以 /skill:<名称> 手动加载（一次性生效）。"
+        )
         blocks.append("\n".join(lines))
 
     try:
