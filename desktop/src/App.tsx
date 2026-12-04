@@ -11,19 +11,13 @@ import {
   type SessionState,
   type ToolCard,
 } from "./state";
-import { newRequestId } from "./protocol";
+import { newRequestId, type PermissionMode, type SessionConfigPatch } from "./protocol";
 import { redactSecrets, renderMarkdown, setRedactionSecrets } from "./markdown";
+import { catalogFromFetch, initialCatalog, modelLabel, withSelectedModel, type ModelCatalog } from "./models";
+import { configFromSummary, isPermissionMode } from "./sessionConfig";
 import { useWsClient } from "./ws";
 
-const MODEL_OPTIONS = [
-  "workbuddy/deepseek-v4.1-flash",
-  "pdd/deepseek-v4.1-flash-1017",
-  "maas-qianwenaiapi/deepseek-v4.1-flash-1017",
-  "minimax-code/MiniMax-M3",
-  "jet-hub-officeace/deepseek-v4.1-flash",
-  "group/never-stuck",
-];
-const PERMISSION_LABELS: Record<string, string> = {
+const PERMISSION_LABELS: Record<PermissionMode, string> = {
   readonly: "只读",
   ask: "询问",
   auto: "自动",
@@ -147,15 +141,75 @@ export default function App() {
   }, [ws.conn.token]);
 
   const [draft, setDraft] = useState("");
-  const [model, setModel] = useState(MODEL_OPTIONS[0]);
-  const [permission, setPermission] = useState<"readonly" | "ask" | "auto">("ask");
+  const [catalog, setCatalog] = useState<ModelCatalog>(initialCatalog);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [model, setModel] = useState<string>(() => catalog.models[0]?.id ?? "");
+  const [permission, setPermission] = useState<PermissionMode>("ask");
   const [planMode, setPlanMode] = useState(false);
+  const [configWarning, setConfigWarning] = useState<string | null>(null);
+  /** 已按摘要初始化的会话：避免 session.updated 覆盖用户正在修改的控件。 */
+  const appliedConfigRef = useRef<{ id: string; hadSummary: boolean } | null>(null);
 
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const active = state.sessions.find((s) => s.info.id === state.activeId) ?? null;
   const canStop = Boolean(active?.isStreaming && active.activeRequestId);
+
+  const loadModels = useCallback(async () => {
+    setModelsLoading(true);
+    const result = await ws.fetchModels();
+    if (result.aborted) return; // 已被更新的一次请求取代
+    setCatalog(catalogFromFetch(result.models, result.error));
+    setModelsLoading(false);
+  }, [ws.fetchModels]);
+
+  // welcome / 重连后刷新模型目录（daemon 可能换了网关或模型集）。
+  const prevReady = useRef(false);
+  useEffect(() => {
+    if (ws.ready && !prevReady.current) void loadModels();
+    prevReady.current = ws.ready;
+  }, [ws.ready, loadModels]);
+
+  // 切换会话时用摘要初始化控件；快照先于 /api/sessions 到达时，
+  // 同一会话的摘要首次可用后再补一次。之后 session.updated 不再覆盖控件。
+  useEffect(() => {
+    const s = sessionsRef.current.find((x) => x.info.id === activeIdRef.current);
+    if (!s) return;
+    const hasSummary =
+      s.info.model != null || s.info.permissionMode != null || s.info.mode != null;
+    const previous = appliedConfigRef.current;
+    if (previous && previous.id === s.info.id && (previous.hadSummary || !hasSummary)) return;
+    const next = configFromSummary(s.info, {
+      model,
+      permission,
+      mode: planMode ? "plan" : "normal",
+    });
+    setModel(next.model);
+    setPermission(next.permission);
+    setPlanMode(next.mode === "plan");
+    setConfigWarning(null);
+    appliedConfigRef.current = { id: s.info.id, hadSummary: hasSummary };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.activeId, active?.info.model, active?.info.permissionMode, active?.info.mode]);
+
+  /** 已落库的会话立即 PATCH；本地草稿等首次 prompt 建会话后再生效。 */
+  const patchConfig = (patch: SessionConfigPatch) => {
+    const target = active;
+    if (!target || target.local) return;
+    void ws.updateSessionConfig(target.info.id, patch).then((result) => {
+      if (result.error) {
+        setConfigWarning(result.error);
+        return;
+      }
+      setConfigWarning(null);
+      if (result.session) {
+        dispatch({ type: "session-summary", sessionId: target.info.id, summary: result.session });
+      }
+    });
+  };
+
+  const modelOptions = useMemo(() => withSelectedModel(catalog.models, model), [catalog.models, model]);
 
   // 自动滚动到底部。
   useEffect(() => {
@@ -197,6 +251,22 @@ export default function App() {
 
   const newSession = () => {
     dispatch({ type: "new-session", sessionId: newSessionId() });
+  };
+
+  const changeModel = (id: string) => {
+    setModel(id);
+    patchConfig({ model: id });
+  };
+
+  const changePermission = (value: string) => {
+    if (!isPermissionMode(value)) return;
+    setPermission(value);
+    patchConfig({ permissionMode: value });
+  };
+
+  const changePlan = (checked: boolean) => {
+    setPlanMode(checked);
+    patchConfig({ mode: checked ? "plan" : "normal" });
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -291,26 +361,36 @@ export default function App() {
             disabled={!ws.ready}
           />
           <div className="controls">
-            <select value={model} onChange={(e) => setModel(e.target.value)} title="模型">
-              {MODEL_OPTIONS.map((m) => (
-                <option key={m} value={m}>
-                  {m}
+            <select
+              value={model}
+              onChange={(e) => changeModel(e.target.value)}
+              title={catalog.warning ?? "模型"}
+              disabled={!ws.ready || modelsLoading}
+            >
+              {modelOptions.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {modelLabel(m)}
                 </option>
               ))}
             </select>
-            <select
-              value={permission}
-              onChange={(e) => setPermission(e.target.value as "readonly" | "ask" | "auto")}
-              title="权限模式"
+            <button
+              type="button"
+              className="reload-models"
+              onClick={() => void loadModels()}
+              disabled={!ws.ready || modelsLoading}
+              title="刷新模型列表"
             >
-              {Object.entries(PERMISSION_LABELS).map(([v, label]) => (
+              {modelsLoading ? "…" : "↻"}
+            </button>
+            <select value={permission} onChange={(e) => changePermission(e.target.value)} title="权限模式">
+              {(Object.keys(PERMISSION_LABELS) as PermissionMode[]).map((v) => (
                 <option key={v} value={v}>
-                  权限：{label}
+                  权限：{PERMISSION_LABELS[v]}
                 </option>
               ))}
             </select>
             <label className="plan-toggle">
-              <input type="checkbox" checked={planMode} onChange={(e) => setPlanMode(e.target.checked)} />
+              <input type="checkbox" checked={planMode} onChange={(e) => changePlan(e.target.checked)} />
               计划模式
             </label>
             <span className="spacer" />
@@ -324,6 +404,20 @@ export default function App() {
               </button>
             )}
           </div>
+          {(catalog.warning || configWarning) && (
+            <div className="composer-warnings">
+              {catalog.warning && (
+                <span className="models-warning" title={catalog.warning}>
+                  {catalog.warning}
+                </span>
+              )}
+              {configWarning && (
+                <span className="config-warning" title={configWarning}>
+                  {configWarning}
+                </span>
+              )}
+            </div>
+          )}
           <div className="hint">
             {!ws.ready
               ? `正在连接 ${ws.conn.wsUrl} …`

@@ -516,6 +516,41 @@ button {
   color: var(--error);
 }
 
+.composer .reload-models {
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-muted);
+  background: transparent;
+  color: var(--link);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.composer .reload-models:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.composer-warnings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.models-warning,
+.config-warning {
+  font-size: 11px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.models-warning { color: var(--warning); }
+.config-warning { color: var(--error); }
+
 .hint {
   margin-top: 6px;
   font-size: 11px;

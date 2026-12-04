@@ -105,6 +105,7 @@ export type Action =
   | { type: "new-session"; sessionId: string }
   | { type: "switch"; sessionId: string }
   | { type: "sessions"; sessions: SessionSummary[]; error?: string }
+  | { type: "session-summary"; sessionId: string; summary: SessionSummary }
   | { type: "error"; message: string; code?: string };
 
 // ---------------------------------------------------------------------------
@@ -299,6 +300,16 @@ export function reducer(state: AppState, action: Action): AppState {
       return next;
     }
 
+    case "session-summary": {
+      // PATCH /api/sessions/{id} 的响应：只更新元数据，不动转录。
+      const next = { ...state, sessions: state.sessions.map(cloneSession) };
+      const s = findSession(next, action.sessionId);
+      if (!s) return state;
+      s.info = { ...s.info, ...action.summary };
+      s.local = false;
+      return next;
+    }
+
     case "snapshot":
       return applySnapshot(state, action.msg);
 
@@ -401,7 +412,9 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
       const name = String(data.name ?? "工具");
       const callId = typeof data.callId === "string" ? data.callId : undefined;
       let card = callId ? a.tools.find((t) => t.callId === callId) : undefined;
-      if (!card) {
+      // 只有缺 callId 的旧事件才按“上一个同名待执行卡片”归并；带 callId 时
+      // 必须精确匹配，否则同名多次调用（A、B）会被错误合并成一张卡。
+      if (!card && !callId) {
         const last = lastTool(s);
         if (last && last.status === "pending" && last.name === name) card = last;
       }
@@ -427,7 +440,19 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
       const callId = typeof data.callId === "string" ? data.callId : undefined;
       const ok = data.error == null && data.ok !== false;
       let target = callId ? a.tools.find((t) => t.callId === callId) : undefined;
-      if (!target) target = lastTool(s);
+      if (!target) {
+        // 仅在事件缺 callId（或卡片还没有 callId）时按同名未完成卡片回退，
+        // 避免结束事件串到另一个同名调用上。
+        const last = lastTool(s);
+        if (
+          last &&
+          last.name === name &&
+          (!callId || !last.callId) &&
+          (last.status === "pending" || last.status === "running")
+        ) {
+          target = last;
+        }
+      }
       if (target) {
         target.status = ok ? "success" : "error";
         if (callId) target.callId = callId;

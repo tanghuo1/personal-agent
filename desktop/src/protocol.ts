@@ -152,6 +152,35 @@ export interface SessionsResponse {
   sessions: SessionSummary[];
 }
 
+/** 会话可落库的权限模式（daemon/server.py PATCH /api/sessions/{id}）。 */
+export type PermissionMode = "readonly" | "ask" | "auto";
+
+/** 会话模式：普通对话或计划模式。 */
+export type SessionMode = "normal" | "plan";
+
+/** GET /api/models 的条目（P1 契约）。 */
+export interface ModelInfo {
+  id: string;
+  displayName: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  reasoning?: boolean;
+  toolCall?: boolean;
+}
+
+export interface ModelsResponse {
+  models: ModelInfo[];
+  /** 网关来源，例如 "magpie"。 */
+  source?: string;
+}
+
+/** PATCH /api/sessions/{id} 的请求体。 */
+export interface SessionConfigPatch {
+  model?: string;
+  permissionMode?: PermissionMode;
+  mode?: SessionMode;
+}
+
 /** 前端会话视图里的信息：daemon 摘要 + 本地推导的标题。 */
 export interface SessionInfo extends SessionSummary {
   title?: string;

@@ -11,11 +11,12 @@ npm run dev     # 开发服务器 http://localhost:5173（默认连 mock：ws://
 npm run mock    # 本地 mock：同一端口提供 WS /ws 与 HTTP /api/sessions
 npm run build   # tsc --noEmit + vite build（产物在 desktop/dist，daemon 会自动挂载）
 npm run preview # 预览 dist
-npm test        # vitest：markdown 净化 + 快照/游标归并
+npm test        # vitest：markdown 净化、事件归并、模型目录回退、会话设置、callId 关联
 ```
 
 先 `npm run mock`，再开一个终端 `npm run dev`；在页面里发一条消息即可看到流式文本、
-工具卡片与审批条（点「允许一次」后回合收尾）。
+工具卡片与审批条（点「允许一次」后回合收尾）。mock 同时提供 `GET /api/models` 与
+`PATCH /api/sessions/{id}`，改模型/权限/计划模式会立即落库并广播 `session.updated`。
 
 环境变量（可选）：
 
@@ -49,10 +50,18 @@ daemon 绑定随机端口后把真实值写进 `<data_dir>\daemon\port` / `token
   `updatedAt` 与排序。快照里 `lastSeq` 回退时清空该会话转录并按新游标重建。
 - `{"type":"subscribe","sessionId":…,"lastSeq":…}` → 服务端先回 `snapshot`，再补发 `seq > lastSeq` 的 `event`。
 - `GET /api/sessions`（头 `X-PA-Token`）→ `{sessions:[{id,model,permissionMode,mode,stateVersion,createdAt,updatedAt}]}`。
+- `GET /api/models`（头 `X-PA-Token`）→ `{models:[{id,displayName,contextWindow,maxOutputTokens,reasoning,toolCall}],source}`。
+  失败（401/502/网络错误）时下拉回退到内置列表并显示小字警告；未连接或加载中时下拉禁用；
+  welcome/重连后自动刷新，也可点下拉旁的 `↻` 手动刷新。
+- `PATCH /api/sessions/{id}`（头 `X-PA-Token`，体 `{model?,permissionMode?,mode?}`）→
+  `{session: summary}`。切换已落库会话时，模型/权限/计划模式控件用摘要初始化；
+  改动即时 PATCH。本地新建草稿在首次 prompt 落库前跳过 PATCH。
 - 事件按 `(sessionId, seq)` 去重；重连后用 hello 的 `sessionId`+`lastSeq` 续传，
   其余会话在列表刷新后逐个补订阅。
+- 工具事件按 `data.callId` 关联 start/end；同名多次调用会生成多张卡片，状态互不串台。
 - 模型/工具输出经 `marked` → DOMPurify（`src/markdown.ts`）净化后才进入
   `dangerouslySetInnerHTML`；daemon 令牌会被替换为 `***`。
 
 `npm run mock` 是唯一的前端联调后端，形状与 `daemon/protocol.py` 及
-`tests/fixtures/desktop/*.json` 一致；它保留会话内存状态以支持 `/api/sessions` 与重放。
+`tests/fixtures/desktop/*.json` 一致；它保留会话内存状态以支持 `/api/sessions`、
+`/api/models`、`PATCH /api/sessions/{id}` 与重放。

@@ -287,6 +287,12 @@ class Runtime:
                         self._active.pop(active.session_id, None)
                 lock.release()
 
+    def clear_session_grants(self, session_id: str) -> None:
+        """Drop in-memory and persisted ``allow_always`` grants for one session."""
+        with self._state_lock:
+            self._always_allowed.pop(session_id, None)
+        self.store.clear_session_always_allowed(session_id)
+
     def _publish_session_updated(
         self,
         active: ActiveTurn,

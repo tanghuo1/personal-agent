@@ -1,4 +1,7 @@
-// 本地开发用 mock：同一端口同时提供 WS /ws 与 HTTP /api/sessions（X-PA-Token 鉴权）。
+// 本地开发用 mock：同一端口同时提供 WS /ws 与 HTTP（X-PA-Token 鉴权）。
+//   GET  /api/sessions          会话列表
+//   GET  /api/models            模型目录（P1 契约，source=magpie）
+//   PATCH /api/sessions/{id}    保存模型/权限/模式并广播 session.updated
 // 形状取自 daemon/protocol.py 与 tests/fixtures/desktop/*.json。启动：npm run mock（默认 :8765）。
 //
 // 流程：hello → welcome + snapshot →（prompt）→ turn.start → reasoning.delta →
@@ -18,6 +21,58 @@ const PORT = Number(process.env.MOCK_PORT ?? 8765);
 const HOST = process.env.MOCK_HOST ?? "127.0.0.1";
 // 开发令牌；与 src/protocol.ts 的默认回退一致（可用 MOCK_TOKEN 覆盖）。
 const TOKEN = process.env.MOCK_TOKEN ?? "dev-token";
+
+/** GET /api/models 的固定目录（P1 契约的 camelCase 形状）。 */
+const MODELS = [
+  {
+    id: "workbuddy/deepseek-v4.1-flash",
+    displayName: "DeepSeek V4.1 Flash (Workbuddy)",
+    contextWindow: 131072,
+    maxOutputTokens: 8192,
+    reasoning: true,
+    toolCall: true,
+  },
+  {
+    id: "pdd/deepseek-v4.1-flash-1017",
+    displayName: "DeepSeek V4.1 Flash (PDD)",
+    contextWindow: 131072,
+    maxOutputTokens: 8192,
+    reasoning: true,
+    toolCall: true,
+  },
+  {
+    id: "maas-qianwenaiapi/deepseek-v4.1-flash-1017",
+    displayName: "DeepSeek V4.1 Flash (Qianwen API)",
+    contextWindow: 131072,
+    maxOutputTokens: 8192,
+    reasoning: true,
+    toolCall: true,
+  },
+  {
+    id: "minimax-code/MiniMax-M3",
+    displayName: "MiniMax M3 (Code)",
+    contextWindow: 200000,
+    maxOutputTokens: 8192,
+    reasoning: true,
+    toolCall: true,
+  },
+  {
+    id: "jet-hub-officeace/deepseek-v4.1-flash",
+    displayName: "DeepSeek V4.1 Flash (Jet Hub)",
+    contextWindow: 131072,
+    maxOutputTokens: 8192,
+    reasoning: true,
+    toolCall: true,
+  },
+  {
+    id: "group/never-stuck",
+    displayName: "Never Stuck (Group)",
+    contextWindow: 65536,
+    maxOutputTokens: 4096,
+    reasoning: false,
+    toolCall: true,
+  },
+];
 
 function fixture(name) {
   return JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), "utf8"));
@@ -80,6 +135,8 @@ function ensureSession(id, { model, permissionMode, mode } = {}) {
       createdAt: now,
       updatedAt: now,
       seq: 0,
+      /** allow_always 授权（权限模式变化时清空，与 daemon P1 契约一致）。 */
+      grants: new Set(),
       /** 已发布事件（重放用）：{seq, turnId, name, ts, data} */
       log: [],
     };
@@ -100,6 +157,34 @@ function summary(session) {
   };
 }
 
+/** 活跃 WS 连接：{subscriptions:Set<string>, send(frame)}。 */
+const connections = new Set();
+
+function bump(session) {
+  session.stateVersion += 1;
+  session.updatedAt = Date.now() / 1000;
+}
+
+/** 记录事件并推送给订阅了该会话的连接（HTTP PATCH 也复用它）。 */
+function publish(session, turnId, name, data) {
+  session.seq += 1;
+  bump(session);
+  const frame = makeEvent(session.seq, turnId, session.id, name, data);
+  // 与 daemon 一致：approval.request 事件同时以顶层帧下发。
+  if (name === "approval.request") {
+    for (const client of connections) {
+      if (client.subscriptions.has(session.id)) {
+        client.send({ ...APPROVAL_SAMPLE, sessionId: session.id });
+      }
+    }
+  }
+  session.log.push({ seq: frame.seq, turnId, name, ts: frame.ts, data: frame.data });
+  for (const client of connections) {
+    if (client.subscriptions.has(session.id)) client.send(frame);
+  }
+  return frame;
+}
+
 // 预置 SNAPSHOT 里的会话，模拟 daemon 里已有历史。
 ensureSession(SNAPSHOT.sessionId);
 const seed = sessions.get(SNAPSHOT.sessionId);
@@ -110,14 +195,28 @@ seed.seq = SNAPSHOT.lastSeq;
 // HTTP + WS 同端口
 // ---------------------------------------------------------------------------
 
-const server = createServer((req, res) => {
+async function readJsonBody(req, limit = 64 * 1024) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new Error("body too large");
+    chunks.push(chunk);
+  }
+  if (size === 0) return {};
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+const SESSION_PATH = /^\/api\/sessions\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})$/;
+
+const server = createServer(async (req, res) => {
   const sendJson = (status, payload) => {
     const body = JSON.stringify(payload);
     res.writeHead(status, {
       "Content-Type": "application/json; charset=utf-8",
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Headers": "X-PA-Token",
-      "Access-Control-Allow-Methods": "GET, OPTIONS",
+      "Access-Control-Allow-Headers": "X-PA-Token, Content-Type",
+      "Access-Control-Allow-Methods": "GET, PATCH, OPTIONS",
     });
     res.end(body);
   };
@@ -127,9 +226,13 @@ const server = createServer((req, res) => {
     return;
   }
   const path = (req.url ?? "/").split("?")[0];
-  if (path === "/api/sessions" && req.method === "GET") {
+  if ((path === "/api/sessions" || path === "/api/models") && req.method === "GET") {
     if (req.headers["x-pa-token"] !== TOKEN) {
       sendJson(401, { error: "unauthorized" });
+      return;
+    }
+    if (path === "/api/models") {
+      sendJson(200, { models: MODELS, source: "magpie" });
       return;
     }
     const list = [...sessions.values()]
@@ -138,13 +241,72 @@ const server = createServer((req, res) => {
     sendJson(200, { sessions: list });
     return;
   }
+
+  const patchMatch = SESSION_PATH.exec(path);
+  if (patchMatch && req.method === "PATCH") {
+    if (req.headers["x-pa-token"] !== TOKEN) {
+      sendJson(401, { error: "unauthorized" });
+      return;
+    }
+    const session = sessions.get(patchMatch[1]);
+    if (!session) {
+      sendJson(404, { error: "session_not_found" });
+      return;
+    }
+
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      sendJson(400, { error: "invalid_json" });
+      return;
+    }
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      sendJson(400, { error: "invalid_body" });
+      return;
+    }
+
+    // 先整体校验，任何非法字段都不写入（与 daemon P1 契约一致）。
+    if (body.model !== undefined && !MODELS.some((m) => m.id === body.model)) {
+      sendJson(400, { error: "invalid_model" });
+      return;
+    }
+    if (
+      body.permissionMode !== undefined &&
+      !["readonly", "ask", "auto"].includes(body.permissionMode)
+    ) {
+      sendJson(400, { error: "invalid_permissionMode" });
+      return;
+    }
+    if (body.mode !== undefined && !["normal", "plan"].includes(body.mode)) {
+      sendJson(400, { error: "invalid_mode" });
+      return;
+    }
+
+    if (body.model !== undefined) session.model = body.model;
+    if (body.permissionMode !== undefined) {
+      if (body.permissionMode !== session.permissionMode) session.grants.clear();
+      session.permissionMode = body.permissionMode;
+    }
+    if (body.mode !== undefined) session.mode = body.mode;
+
+    // publish 内会 bump stateVersion/updatedAt，再把摘要广播给订阅者。
+    publish(session, "config", "session.updated", { ...summary(session) });
+    const updated = summary(session);
+    sendJson(200, { session: updated });
+    console.log(
+      `[mock] PATCH ${session.id} → model=${updated.model} permission=${updated.permissionMode} mode=${updated.mode}`,
+    );
+    return;
+  }
+
   sendJson(404, { error: "not_found" });
 });
 
 const wss = new WebSocketServer({ server, path: "/ws" });
 
 server.listen(PORT, HOST, () => {
-  console.log(`[mock] HTTP http://${HOST}:${PORT}/api/sessions（X-PA-Token: ${TOKEN}）`);
+  console.log(`[mock] HTTP http://${HOST}:${PORT}/api/sessions、/api/models、PATCH /api/sessions/{id}（X-PA-Token: ${TOKEN}）`);
   console.log(`[mock] WS   ws://${HOST}:${PORT}/ws`);
 });
 
@@ -163,10 +325,9 @@ wss.on("connection", (ws) => {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
   };
 
-  const bump = (session) => {
-    session.stateVersion += 1;
-    session.updatedAt = Date.now() / 1000;
-  };
+  /** 供 HTTP PATCH 等全局发布路径复用。 */
+  const client = { subscriptions, send };
+  connections.add(client);
 
   const snapshotOf = (session) => ({
     ...SNAPSHOT,
@@ -187,18 +348,8 @@ wss.on("connection", (ws) => {
     }
   };
 
-  const emit = (session, turnId, name, data) => {
-    session.seq += 1;
-    bump(session);
-    const frame = makeEvent(session.seq, turnId, session.id, name, data);
-    // 与 daemon 一致：approval.request 事件同时以顶层帧下发。
-    if (name === "approval.request") {
-      send({ ...APPROVAL_SAMPLE, sessionId: session.id });
-    }
-    session.log.push({ seq: frame.seq, turnId, name, ts: frame.ts, data: frame.data });
-    if (subscriptions.has(session.id)) send(frame);
-    return frame;
-  };
+  /** 回合事件：记录后广播给所有订阅了该会话的连接。 */
+  const emit = (session, turnId, name, data) => publish(session, turnId, name, data);
 
   ws.on("message", async (raw) => {
     let msg;
@@ -325,12 +476,17 @@ wss.on("connection", (ws) => {
     }
     if (aborted) return finishTurn(session, turnId);
 
-    // 一次工具调用 + 一次审批。
-    emit(session, turnId, "tool.start", { name: "run_shell", params: { command: "git status" } });
+    // 一次工具调用 + 一次审批。callId 是 start/end 关联键（与 daemon 一致）。
+    emit(session, turnId, "tool.start", {
+      name: "run_shell",
+      callId: "call-1",
+      params: { command: "git status" },
+    });
     await sleep(150);
     emit(session, turnId, "approval.request", {
       id: APPROVAL_SAMPLE.id,
       tool: APPROVAL_SAMPLE.tool,
+      callId: "call-1",
       params: APPROVAL_SAMPLE.params,
       risk: APPROVAL_SAMPLE.risk,
     });
@@ -341,7 +497,7 @@ wss.on("connection", (ws) => {
     emit(session, turnId, "approval.resolved", { id: APPROVAL_SAMPLE.id, decision });
 
     if (decision === "deny") {
-      emit(session, turnId, "tool.end", { name: "run_shell", error: "用户拒绝了该操作" });
+      emit(session, turnId, "tool.end", { name: "run_shell", callId: "call-1", error: "用户拒绝了该操作" });
       emit(session, turnId, "assistant.delta", { text: "\n\n该操作已被你拒绝，我先不执行。" });
       return finishTurn(session, turnId);
     }
@@ -349,6 +505,7 @@ wss.on("connection", (ws) => {
     await sleep(300);
     emit(session, turnId, "tool.end", {
       name: "run_shell",
+      callId: "call-1",
       result: "On branch desktop/w0-w1\nChanges not staged for commit:\n  modified: desktop/src/App.tsx",
     });
 
@@ -380,6 +537,7 @@ wss.on("connection", (ws) => {
   }
 
   ws.on("close", () => {
+    connections.delete(client);
     if (waitApproval) {
       const w = waitApproval;
       waitApproval = null;

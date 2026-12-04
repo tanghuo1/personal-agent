@@ -4,6 +4,8 @@
 // - 首帧 hello；服务端回 welcome，随后自动订阅 hello.sessionId（默认 "default"）。
 // - subscribe {sessionId, lastSeq} → 先回该会话快照，再补发 seq > lastSeq 的事件。
 // - GET /api/sessions + X-PA-Token → {sessions:[…]}。
+// - GET /api/models + X-PA-Token → {models:[…], source}（失败时前端回退静态列表）。
+// - PATCH /api/sessions/{id} + X-PA-Token → {session: summary}（模型/权限/模式）。
 //
 // 只有在主动请求过（hello.sessionId 或 subscribe）的会话才会被接纳：
 // 服务端在没带 sessionId 时总会订阅 "default"，那个快照不能变成活动会话。
@@ -21,7 +23,9 @@ import {
   resolveConnection,
   type ApprovalRespondMessage,
   type ConnectionInfo,
+  type ModelInfo,
   type ServerMessage,
+  type SessionConfigPatch,
   type SessionSummary,
 } from "./protocol";
 
@@ -35,6 +39,21 @@ const POLICY_VIOLATION = 1008;
 export interface SessionListResult {
   sessions: SessionSummary[];
   /** 拉取失败时的简短中文说明；成功为 undefined。 */
+  error?: string;
+}
+
+export interface ModelsResult {
+  models: ModelInfo[];
+  /** 网关来源（"magpie"）。 */
+  source?: string;
+  /** 拉取失败时的简短说明；成功为 undefined。 */
+  error?: string;
+  /** 被更新的请求取代而中止（调用方应忽略结果）。 */
+  aborted?: boolean;
+}
+
+export interface SessionUpdateResult {
+  session?: SessionSummary;
   error?: string;
 }
 
@@ -53,6 +72,10 @@ export interface WsClient {
   sendApproval: (id: string, decision: ApprovalRespondMessage["decision"]) => boolean;
   /** 拉取会话列表（welcome 后自动调用；API 失败时返回 error 而不抛）。 */
   reloadSessions: () => Promise<SessionListResult>;
+  /** 拉取模型目录（welcome 后与手动刷新时调用；API 失败时返回 error 而不抛）。 */
+  fetchModels: () => Promise<ModelsResult>;
+  /** PATCH 会话设置；失败返回 error 而不抛。 */
+  updateSessionConfig: (sessionId: string, patch: SessionConfigPatch) => Promise<SessionUpdateResult>;
   /** 订阅会话（daemon 回快照 + 补发缺失事件）。已订阅则直接返回；未连接时静默失败。 */
   subscribe: (sessionId: string) => void;
 }
@@ -85,6 +108,7 @@ export function useWsClient(
   const closedRef = useRef(false);
   const fatalRef = useRef<string | null>(null);
   const sessionsReqRef = useRef<AbortController | null>(null);
+  const modelsReqRef = useRef<AbortController | null>(null);
   const refreshTimerRef = useRef<number | undefined>(undefined);
   /** StrictMode 会挂载两次；旧 effect 的 socket 事件必须被忽略。 */
   const genRef = useRef(0);
@@ -110,6 +134,70 @@ export function useWsClient(
       return { sessions: [], error: `会话列表获取失败（${detail}）` };
     }
   }, []);
+
+  const fetchModels = useCallback(async (): Promise<ModelsResult> => {
+    // 新请求取代旧请求：旧请求的 aborted 结果由调用方忽略。
+    modelsReqRef.current?.abort();
+    const controller = new AbortController();
+    modelsReqRef.current = controller;
+    try {
+      const response = await fetch(`${httpOrigin(connRef.current.wsUrl)}/api/models`, {
+        headers: { "X-PA-Token": connRef.current.token },
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const hint = response.status === 401 ? "令牌无效" : `HTTP ${response.status}`;
+        return { models: [], error: hint };
+      }
+      const body = (await response.json()) as { models?: unknown; source?: unknown };
+      if (!Array.isArray(body.models)) return { models: [], error: "响应缺少 models 数组" };
+      return {
+        models: body.models as ModelInfo[],
+        source: typeof body.source === "string" ? body.source : undefined,
+      };
+    } catch (err) {
+      if (controller.signal.aborted) return { models: [], aborted: true };
+      const detail = err instanceof Error ? err.message : String(err);
+      return { models: [], error: detail };
+    }
+  }, []);
+
+  const updateSessionConfig = useCallback(
+    async (sessionId: string, patch: SessionConfigPatch): Promise<SessionUpdateResult> => {
+      try {
+        const response = await fetch(
+          `${httpOrigin(connRef.current.wsUrl)}/api/sessions/${encodeURIComponent(sessionId)}`,
+          {
+            method: "PATCH",
+            headers: {
+              "X-PA-Token": connRef.current.token,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(patch),
+          },
+        );
+        if (!response.ok) {
+          let detail = `HTTP ${response.status}`;
+          try {
+            const body = (await response.json()) as { error?: unknown };
+            if (typeof body.error === "string" && body.error) detail = body.error;
+          } catch {
+            // 非 JSON 错误体，保留状态码。
+          }
+          if (response.status === 404) detail = "会话不存在";
+          return { error: `会话设置保存失败（${detail}）` };
+        }
+        const body = (await response.json()) as { session?: unknown };
+        const session = body.session as SessionSummary | undefined;
+        if (!session || typeof session.id !== "string") return { error: "会话设置响应无效" };
+        return { session };
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        return { error: `会话设置保存失败（${detail}）` };
+      }
+    },
+    [],
+  );
 
   /** 直接发送订阅帧并登记；seq 由调用方决定（重置重建时用服务端游标）。 */
   const sendSubscribe = useCallback((sessionId: string, seq: number): boolean => {
@@ -292,6 +380,7 @@ export function useWsClient(
         refreshTimerRef.current = undefined;
       }
       sessionsReqRef.current?.abort();
+      modelsReqRef.current?.abort();
       wsRef.current?.close();
       wsRef.current = null;
     };
@@ -344,6 +433,8 @@ export function useWsClient(
     sendAbort,
     sendApproval,
     reloadSessions,
+    fetchModels,
+    updateSessionConfig,
     subscribe,
   };
 }

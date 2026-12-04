@@ -156,6 +156,46 @@ class Store:
             ).fetchone()
         return _session_dict(row) if row is not None else None
 
+    def update_session_config(
+        self,
+        session_id: str,
+        *,
+        model: Any = None,
+        permission_mode: Any = None,
+        mode: Any = None,
+        model_set: bool = False,
+        permission_set: bool = False,
+        mode_set: bool = False,
+    ) -> dict[str, Any] | None:
+        """Update only the provided session config fields; None when unknown.
+
+        ``*_set`` distinguishes "not provided" from an explicit value so callers
+        can patch one field without clearing the others.
+        """
+        fields: list[str] = []
+        values: list[Any] = []
+        if model_set:
+            fields.append("model = ?")
+            values.append(model)
+        if permission_set:
+            fields.append("permission_mode = ?")
+            values.append(permission_mode)
+        if mode_set:
+            fields.append("mode = ?")
+            values.append(mode)
+        if not fields:
+            return self.session_summary(session_id)
+        fields.append("updated_at = ?")
+        values.append(self._now())
+        values.append(session_id)
+        with self._write_lock, self._connection() as connection:
+            cursor = connection.execute(
+                f"UPDATE sessions SET {', '.join(fields)} WHERE id = ?", values
+            )
+            if cursor.rowcount == 0:
+                return None
+        return self.session_summary(session_id)
+
     def list_sessions(self) -> list[dict[str, Any]]:
         """All sessions, newest update first."""
         with self._connection() as connection:

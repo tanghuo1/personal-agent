@@ -27,6 +27,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from agent import config as agent_config
 
+from agent import provider
 from agent.config import get_settings
 
 from . import protocol
@@ -138,6 +139,9 @@ class Daemon:
         self.store = Store(config.data_dir)
         self.events = EventHub(self.store)
         self.approvals = ApprovalRegistry()
+        self._models_lock = threading.Lock()
+        self._models_cache: list[dict[str, Any]] | None = None
+        self._models_expires = 0.0
         self.runtime = Runtime(
             self.store,
             self.events,
@@ -145,6 +149,28 @@ class Daemon:
             data_dir=config.data_dir,
             approval_timeout=config.approval_timeout,
         )
+
+    def model_catalog(self) -> list[dict[str, Any]]:
+        """P1: normalized Magpie catalog, cached for 60 seconds."""
+        now = time.monotonic()
+        with self._models_lock:
+            if self._models_cache is not None and now < self._models_expires:
+                return [dict(item) for item in self._models_cache]
+            details = provider.list_model_details()
+            models = [
+                {
+                    "id": detail["id"],
+                    "displayName": detail.get("display_name") or detail["id"],
+                    "contextWindow": detail.get("context_window"),
+                    "maxOutputTokens": detail.get("max_output"),
+                    "reasoning": None,
+                    "toolCall": None,
+                }
+                for detail in details
+            ]
+            self._models_cache = models
+            self._models_expires = now + 60.0
+            return [dict(item) for item in models]
 
     def close(self) -> None:
         self.runtime.close()
@@ -490,9 +516,84 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         ]
         return JSONResponse({"sessions": sessions})
 
+    async def models_endpoint(request: Request) -> JSONResponse:
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            models = await asyncio.to_thread(daemon.model_catalog)
+        except provider.ProviderError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        except Exception as exc:  # noqa: BLE001 - provider failure must not crash the app
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"models": models, "source": "magpie"})
+
+    async def patch_session_endpoint(request: Request) -> JSONResponse:
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            session_id = validate_session_id(request.path_params["session_id"])
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "body must be an object"}, status_code=400)
+        unknown = set(body) - {"model", "permissionMode", "mode"}
+        if unknown:
+            return JSONResponse({"error": f"unknown fields: {', '.join(sorted(unknown))}"}, status_code=400)
+
+        model_set = "model" in body
+        permission_set = "permissionMode" in body
+        mode_set = "mode" in body
+        if not (model_set or permission_set or mode_set):
+            return JSONResponse({"error": "no fields to update"}, status_code=400)
+        if model_set and (not isinstance(body["model"], str) or not body["model"].strip()):
+            return JSONResponse({"error": "model must be a non-empty string"}, status_code=400)
+        if permission_set and body["permissionMode"] not in agent_config.PERMISSION_MODES:
+            return JSONResponse({"error": "invalid permissionMode"}, status_code=400)
+        if mode_set and body["mode"] not in ("normal", "plan"):
+            return JSONResponse({"error": "invalid mode"}, status_code=400)
+
+        before = daemon.store.get_session(session_id)
+        if before is None:
+            return JSONResponse({"error": "session not found"}, status_code=404)
+        summary = daemon.store.update_session_config(
+            session_id,
+            model=body.get("model"),
+            permission_mode=body.get("permissionMode"),
+            mode=body.get("mode"),
+            model_set=model_set,
+            permission_set=permission_set,
+            mode_set=mode_set,
+        )
+        if summary is None:
+            return JSONResponse({"error": "session not found"}, status_code=404)
+        if permission_set and body["permissionMode"] != before.get("permission_mode"):
+            daemon.runtime.clear_session_grants(session_id)
+        daemon.events.publish(
+            session_id,
+            "config",
+            protocol.EVENT_SESSION_UPDATED,
+            {"id": session_id},
+        )
+        return JSONResponse(
+            {
+                "session": {
+                    **summary,
+                    "createdAt": before["created_at"],
+                }
+            }
+        )
+
     routes: list[Any] = [
         WebSocketRoute("/ws", websocket_endpoint),
         Route("/api/sessions", list_sessions_endpoint, methods=["GET"]),
+        Route("/api/models", models_endpoint, methods=["GET"]),
+        Route("/api/sessions/{session_id}", patch_session_endpoint, methods=["PATCH"]),
     ]
     web_dir = _resolve_web_dir(daemon.config)
     if web_dir.is_dir():

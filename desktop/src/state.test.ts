@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { initialState, reducer } from "./state";
+import { initialState, reducer, type AppState } from "./state";
+import type { EventName } from "./protocol";
 
 const snap = (sessionId: string, lastSeq: number, approvals: string[] = []) => ({
   type: "snapshot" as const,
@@ -42,5 +43,99 @@ describe("snapshot handling", () => {
     state = reducer(state, snap("s1", 2));
     expect(state.sessions[0].lastSeq).toBe(2);
     expect(state.sessions[0].blocks).toHaveLength(0);
+  });
+});
+
+const event = (seq: number, name: EventName, data: Record<string, unknown> = {}) => ({
+  type: "event" as const,
+  sessionId: "s1",
+  msg: {
+    type: "event" as const,
+    seq,
+    turnId: "t1",
+    sessionId: "s1",
+    name,
+    ts: 0,
+    data,
+  },
+});
+
+function assistantTools(state: AppState) {
+  const block = state.sessions[0].blocks.find((b) => b.kind === "assistant");
+  if (!block || block.kind !== "assistant") throw new Error("缺少 assistant block");
+  return block.tools;
+}
+
+describe("tool call correlation", () => {
+  it("creates two cards for same-name calls and matches ends by callId", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(
+      state,
+      event(1, "tool.start", { name: "run_shell", callId: "call-a", params: { command: "a" } }),
+    );
+    state = reducer(
+      state,
+      event(2, "tool.start", { name: "run_shell", callId: "call-b", params: { command: "b" } }),
+    );
+    state = reducer(
+      state,
+      event(3, "tool.end", { name: "run_shell", callId: "call-b", result: "B done" }),
+    );
+    state = reducer(
+      state,
+      event(4, "tool.end", { name: "run_shell", callId: "call-a", error: "A failed" }),
+    );
+
+    const tools = assistantTools(state);
+    expect(tools).toHaveLength(2);
+    expect(tools.find((t) => t.callId === "call-a")).toMatchObject({
+      status: "error",
+      error: "A failed",
+      params: { command: "a" },
+    });
+    expect(tools.find((t) => t.callId === "call-b")).toMatchObject({
+      status: "success",
+      result: "B done",
+      params: { command: "b" },
+    });
+  });
+
+  it("leaves the other same-name call running when one finishes first", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, event(1, "tool.start", { name: "read_file", callId: "r1" }));
+    state = reducer(state, event(2, "tool.start", { name: "read_file", callId: "r2" }));
+    state = reducer(state, event(3, "tool.end", { name: "read_file", callId: "r1", result: "ok" }));
+
+    const tools = assistantTools(state);
+    expect(tools).toHaveLength(2);
+    expect(tools.find((t) => t.callId === "r1")?.status).toBe("success");
+    expect(tools.find((t) => t.callId === "r2")?.status).toBe("running");
+  });
+});
+
+describe("session summary apply", () => {
+  it("merges a PATCH response into session info and clears local draft flag", () => {
+    let state = reducer(initialState(), { type: "new-session", sessionId: "s1" });
+    expect(state.sessions[0].local).toBe(true);
+
+    state = reducer(state, {
+      type: "session-summary",
+      sessionId: "s1",
+      summary: {
+        id: "s1",
+        model: "workbuddy/deepseek-v4.1-flash",
+        permissionMode: "auto",
+        mode: "plan",
+        stateVersion: 4,
+      },
+    });
+
+    expect(state.sessions[0].info).toMatchObject({
+      model: "workbuddy/deepseek-v4.1-flash",
+      permissionMode: "auto",
+      mode: "plan",
+      stateVersion: 4,
+    });
+    expect(state.sessions[0].local).toBe(false);
   });
 });
