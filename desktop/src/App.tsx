@@ -16,6 +16,7 @@ import { newRequestId, type PermissionMode, type SessionConfigPatch } from "./pr
 import { redactSecrets, renderMarkdown, setRedactionSecrets } from "./markdown";
 import { catalogFromFetch, initialCatalog, modelLabel, withSelectedModel, type ModelCatalog } from "./models";
 import { configFromSummary, isPermissionMode } from "./sessionConfig";
+import OpsDrawer from "./OpsDrawer";
 import { useWsClient } from "./ws";
 
 const PERMISSION_LABELS: Record<PermissionMode, string> = {
@@ -158,6 +159,8 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [showArchived, setShowArchived] = useState(false);
   const [opError, setOpError] = useState<string | null>(null);
+  /** 运维抽屉：关闭即卸载，任务轮询随组件清理停止。 */
+  const [opsOpen, setOpsOpen] = useState(false);
   /** 已按摘要初始化的会话：避免 session.updated 覆盖用户正在修改的控件。 */
   const appliedConfigRef = useRef<{ id: string; hadSummary: boolean } | null>(null);
 
@@ -390,6 +393,15 @@ export default function App() {
       <header className="topbar">
         <h1>个人助理</h1>
         <span className="runtime">{state.runtimeId ? `运行实例 ${state.runtimeId}` : ws.conn.wsUrl}</span>
+        <button
+          type="button"
+          className="ops-open"
+          onClick={() => setOpsOpen(true)}
+          aria-expanded={opsOpen}
+          title="查看后台任务、MCP 状态与日志"
+        >
+          运维
+        </button>
         <span className="conn-pill" data-state={state.conn} title={state.connDetail ?? ""}>
           <span className="dot" />
           {CONN_LABELS[state.conn]}
@@ -585,6 +597,8 @@ export default function App() {
           </div>
         </footer>
       </main>
+
+      {opsOpen && <OpsDrawer conn={ws.conn} onClose={() => setOpsOpen(false)} />}
     </div>
   );
 }

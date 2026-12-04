@@ -73,7 +73,19 @@ daemon 绑定随机端口后把真实值写进 `<data_dir>\daemon\port` / `token
 - 模型/工具输出经 `marked` → DOMPurify（`src/markdown.ts`）净化后才进入
   `dangerouslySetInnerHTML`；daemon 令牌会被替换为 `***`。
 
+## 运维面板
+
+顶栏「运维」打开右侧抽屉，关闭即卸载并停止轮询：
+
+- **任务**：`GET /api/tasks`（头 `X-PA-Token`）→ `{tasks:[{id,command,status,startedAt,endedAt,durationS,exitCode,error,output}],active}`；
+  页签打开时每 2 秒轮询，展示命令、状态、耗时、退出码、错误与输出尾部。
+- **MCP**：`GET /api/mcp` → `{enabled,servers:[{name,status,error,tools,prompts,promptCount}],toolCount,promptCount,errors}`；
+  「重新加载」调用 `POST /api/mcp/reload` 并刷新同一份状态。
+- **日志**：`GET /api/logs?name=agent|shell&lines=200` → `{name,path,lines}`；等宽字体展示，
+  可切换类型并手动刷新；404（文件不存在）与 400（类型非法）以非阻塞横幅提示。
+
 `npm run mock` 是唯一的前端联调后端，形状与 `daemon/protocol.py` 及
 `tests/fixtures/desktop/*.json` 一致；它保留会话内存状态以支持 `/api/sessions`
-（含 `includeArchived`）、`/api/models`、`PATCH`/`DELETE /api/sessions/{id}` 与事件重放
+（含 `includeArchived`）、`/api/models`、`PATCH`/`DELETE /api/sessions/{id}`、
+`/api/tasks`、`/api/mcp`、`POST /api/mcp/reload`、`/api/logs` 与事件重放
 （启动时预置一条已解决审批和一条归档会话）。

@@ -783,6 +783,289 @@ button {
 }
 
 /* ------------------------------------------------------------------ */
+/* 运维抽屉（任务 / MCP / 日志） */
+/* ------------------------------------------------------------------ */
+
+.topbar .ops-open {
+  padding: 3px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-muted);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.topbar .ops-open:hover,
+.topbar .ops-open[aria-expanded="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.ops-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  justify-content: flex-end;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.ops-drawer {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 92vw);
+  height: 100%;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.4);
+}
+
+.ops-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-muted);
+}
+
+.ops-head h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.ops-close {
+  padding: 2px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+.ops-close:hover { background: var(--bg); color: var(--text); }
+
+.ops-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-muted);
+}
+
+.ops-tabs button {
+  padding: 5px 14px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ops-tabs button:hover { background: var(--bg); color: var(--text); }
+
+.ops-tabs button.active {
+  border-color: var(--accent);
+  background: var(--bg);
+  color: var(--accent);
+}
+
+.ops-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px 18px;
+}
+
+.ops-section { display: flex; flex-direction: column; gap: 10px; }
+
+.ops-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.ops-meta { font-size: 12px; color: var(--muted); }
+.ops-meta.dim { color: var(--dim); }
+
+.ops-toolbar select {
+  padding: 4px 8px;
+  border: 1px solid var(--border-muted);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.ops-btn {
+  margin-left: auto;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--link);
+  font-size: 12px;
+}
+
+.ops-btn:hover { background: var(--bg); }
+
+.ops-btn:disabled { opacity: 0.5; cursor: default; }
+
+.ops-toolbar .ops-path {
+  flex-basis: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.ops-error {
+  padding: 7px 10px;
+  border: 1px solid var(--error);
+  border-radius: 8px;
+  background: var(--tool-error-bg);
+  color: var(--error);
+  font-size: 12px;
+}
+
+.ops-empty {
+  padding: 24px 0;
+  text-align: center;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.task-list,
+.mcp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.task-item,
+.mcp-item {
+  padding: 8px 10px;
+  border: 1px solid var(--border-muted);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 12px;
+}
+
+.task-item[data-status="running"] { border-color: var(--warning); }
+.task-item[data-status="ok"] { border-color: var(--success); }
+.task-item[data-status="error"] { border-color: var(--error); }
+
+.task-head,
+.mcp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.task-id,
+.mcp-name {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color: var(--link);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-status,
+.mcp-status {
+  margin-left: auto;
+  padding: 0 8px;
+  border: 1px solid var(--border-muted);
+  border-radius: 999px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.task-item[data-status="running"] .task-status { color: var(--warning); border-color: var(--warning); }
+.task-item[data-status="ok"] .task-status { color: var(--success); border-color: var(--success); }
+.task-item[data-status="error"] .task-status { color: var(--error); border-color: var(--error); }
+
+.mcp-item[data-status="online"] .mcp-status { color: var(--success); border-color: var(--success); }
+.mcp-item[data-status="offline"] .mcp-status { color: var(--error); border-color: var(--error); }
+
+.task-duration,
+.task-exit,
+.mcp-meta {
+  color: var(--muted);
+}
+
+.task-command {
+  margin-top: 5px;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.task-error {
+  margin-top: 5px;
+  color: var(--error);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.mcp-tools {
+  margin-top: 3px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+
+.task-output {
+  max-height: 150px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.3);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.mcp-errors {
+  margin: 0;
+  padding: 7px 10px 7px 26px;
+  border: 1px solid var(--error);
+  border-radius: 8px;
+  background: var(--tool-error-bg);
+  color: var(--error);
+  font-size: 12px;
+}
+
+.ops-log {
+  min-height: 320px;
+  max-height: calc(100vh - 230px);
+  overflow: auto;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border-muted);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--muted);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* ------------------------------------------------------------------ */
 /* 响应式：≥900px 保持三栏感，<1100px 收窄侧栏 */
 /* ------------------------------------------------------------------ */
 
@@ -800,4 +1083,5 @@ button {
   .approval-bar .params { max-width: 100%; }
   .approval-history { margin: 0 10px 8px; }
   .approval-history-item { flex-wrap: wrap; }
+  .ops-drawer { width: 100vw; }
 }

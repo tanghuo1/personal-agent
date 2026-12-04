@@ -1,0 +1,167 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ConnectionInfo } from "./protocol";
+import { fetchLogs, fetchTasks, normalizeTasks, reloadMcp } from "./ops";
+
+const conn: ConnectionInfo = { wsUrl: "ws://127.0.0.1:8765/ws", token: "tk", source: "env" };
+
+type JsonResponse = { ok: boolean; status: number; json: () => Promise<unknown> };
+
+const json = (body: unknown, status = 200): JsonResponse => ({
+  ok: status >= 200 && status < 300,
+  status,
+  json: async () => body,
+});
+
+function stubFetch(handler: (url: string, init?: RequestInit) => JsonResponse) {
+  const mock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+    handler(String(input), init),
+  );
+  vi.stubGlobal("fetch", mock);
+  return mock;
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("task mapping", () => {
+  it("maps camelCase rows, trims ids and drops malformed entries", () => {
+    const payload = normalizeTasks({
+      active: 2,
+      tasks: [
+        {
+          id: "t1",
+          command: "npm run build",
+          status: "running",
+          startedAt: 10,
+          endedAt: null,
+          durationS: 3.5,
+          exitCode: null,
+          error: "",
+          output: "building",
+        },
+        {
+          id: "t2",
+          command: "git status",
+          status: "ok",
+          startedAt: 1,
+          endedAt: 2.5,
+          durationS: 1.5,
+          exitCode: 0,
+          error: "",
+          output: "",
+        },
+        { id: " t3 ", command: "sleep 1" },
+        null,
+        { command: "没有 id" },
+      ],
+    });
+
+    expect(payload.active).toBe(2);
+    expect(payload.tasks.map((t) => t.id)).toEqual(["t1", "t2", "t3"]);
+    expect(payload.tasks[0]).toMatchObject({
+      command: "npm run build",
+      status: "running",
+      startedAt: 10,
+      durationS: 3.5,
+      exitCode: null,
+      output: "building",
+    });
+    expect(payload.tasks[2]).toEqual({
+      id: "t3",
+      command: "sleep 1",
+      status: "unknown",
+      startedAt: null,
+      endedAt: null,
+      durationS: null,
+      exitCode: null,
+      error: "",
+      output: "",
+    });
+  });
+
+  it("accepts snake_case fields and derives active when absent", () => {
+    const payload = normalizeTasks({
+      tasks: [
+        { id: "a", command: "sleep 1", status: "running", started_at: 5, duration_s: 2.25, exit_code: 3 },
+        { id: "b", command: "true", status: "ok", exit_code: 0 },
+      ],
+    });
+    expect(payload.active).toBe(1);
+    expect(payload.tasks[0]).toMatchObject({ startedAt: 5, durationS: 2.25, exitCode: 3 });
+    expect(normalizeTasks(null)).toEqual({ tasks: [], active: 0 });
+  });
+
+  it("requests /api/tasks with the token and maps the response", async () => {
+    const mock = stubFetch(() =>
+      json({ tasks: [{ id: "t1", command: "ls", status: "ok", exitCode: 0 }], active: 0 }),
+    );
+    const result = await fetchTasks(conn);
+    expect(result.error).toBeUndefined();
+    expect(result.data?.tasks[0].command).toBe("ls");
+
+    const [url, init] = mock.mock.calls[0];
+    expect(String(url)).toBe("http://127.0.0.1:8765/api/tasks");
+    expect(init).toMatchObject({ method: "GET", headers: { "X-PA-Token": "tk" } });
+  });
+
+  it("turns 401 into a non-blocking error", async () => {
+    stubFetch(() => json({ error: "unauthorized" }, 401));
+    const result = await fetchTasks(conn);
+    expect(result.data).toBeUndefined();
+    expect(result.error).toContain("令牌无效");
+  });
+});
+
+describe("MCP reload", () => {
+  it("POSTs /api/mcp/reload and returns the refreshed status", async () => {
+    const mock = stubFetch(() =>
+      json({
+        enabled: true,
+        servers: [
+          { name: "fs", status: "online", error: "", tools: ["read_file"], prompts: [], promptCount: 0 },
+        ],
+        toolCount: 1,
+        promptCount: 0,
+        errors: [],
+      }),
+    );
+    const result = await reloadMcp(conn);
+
+    const [url, init] = mock.mock.calls[0];
+    expect(String(url)).toBe("http://127.0.0.1:8765/api/mcp/reload");
+    expect(init).toMatchObject({ method: "POST", headers: { "X-PA-Token": "tk" } });
+    expect(result.data?.enabled).toBe(true);
+    expect(result.data?.toolCount).toBe(1);
+    expect(result.data?.servers[0]).toMatchObject({ name: "fs", status: "online" });
+  });
+
+  it("keeps the panel usable when reload fails", async () => {
+    stubFetch(() => json({ error: "boom" }, 500));
+    const result = await reloadMcp(conn);
+    expect(result.data).toBeUndefined();
+    expect(result.error).toBe("MCP 重载失败（HTTP 500）");
+  });
+});
+
+describe("log fetching", () => {
+  it("requests selected log and keeps only string lines", async () => {
+    const mock = stubFetch(() =>
+      json({ name: "shell", path: "C:\\logs\\shell.log", lines: ["a", 1, "b"] }),
+    );
+    const result = await fetchLogs(conn, "shell");
+    expect(result.data).toEqual({ name: "shell", path: "C:\\logs\\shell.log", lines: ["a", "b"] });
+
+    const [url] = mock.mock.calls[0];
+    expect(String(url)).toBe("http://127.0.0.1:8765/api/logs?name=shell&lines=200");
+  });
+
+  it("surfaces 404 (missing file) and 400 (bad name) as tab errors", async () => {
+    stubFetch(() => json({ error: "not_found" }, 404));
+    const missing = await fetchLogs(conn, "agent");
+    expect(missing.data).toBeUndefined();
+    expect(missing.error).toBe("日志读取失败（日志文件不存在）");
+
+    stubFetch(() => json({ error: "bad_name" }, 400));
+    const bad = await fetchLogs(conn, "shell");
+    expect(bad.error).toBe("日志读取失败（日志类型无效）");
+  });
+});

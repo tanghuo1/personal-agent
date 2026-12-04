@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +44,16 @@ MAX_SUBSCRIPTIONS_PER_CONNECTION = 64
 
 # A user-visible session title is a label, not a document: keep it short.
 MAX_SESSION_TITLE_LENGTH = 80
+
+# P3-3 运维接口的固定参数。
+#: 日志接口一次最多返回的行数（请求更大的值时截断到上限）。
+MAX_LOG_LINES = 1000
+
+#: 日志接口未指定 ``lines`` 时返回的行数。
+DEFAULT_LOG_LINES = 200
+
+#: 日志接口允许的文件名白名单：名字决定路径，名字外的任何输入一律拒绝。
+LOG_NAMES = ("agent", "shell")
 
 
 @dataclass(slots=True)
@@ -156,6 +167,69 @@ def _load_or_create_token(daemon_dir: Path, supplied: str | None) -> str:
             token = secrets.token_urlsafe(32)
     _atomic_write(path, token + "\n")
     return token
+
+
+def _log_path(data_dir: Path, name: str) -> Path:
+    """Resolve a whitelisted log name to the file that holds it.
+
+    ``agent`` is the agent's own log (``agent.config``); ``shell`` is the
+    desktop shell's log inside the data directory. Only the two whitelisted
+    names ever reach this function, so a client-supplied path is impossible.
+    """
+    if name == "agent":
+        return agent_config.get_settings().log_file
+    return Path(data_dir) / "shell.log"
+
+
+def _tail_lines(path: Path, limit: int) -> list[str]:
+    """Return at most the last ``limit`` lines of ``path``.
+
+    A deque with ``maxlen`` keeps the tail without loading the whole file:
+    the agent log grows without bound, so reading it end to end would be a
+    memory spike on every request.
+    """
+    with path.open("r", encoding="utf-8", errors="replace") as stream:
+        tail = deque(stream, maxlen=limit)
+    return [line.rstrip("\r\n") for line in tail]
+
+
+def _task_payload(task: Any) -> dict[str, Any]:
+    """Map one background task record to the P3-3 wire shape."""
+    duration = getattr(task, "duration_s", None)
+    return {
+        "id": str(getattr(task, "id", "")),
+        "command": str(getattr(task, "command", "")),
+        "status": str(getattr(task, "status", "")),
+        "startedAt": getattr(task, "started_at", None),
+        "endedAt": getattr(task, "ended_at", None),
+        "durationS": duration,
+        "exitCode": getattr(task, "exit_code", None),
+        "error": str(getattr(task, "error", "") or ""),
+        "output": str(getattr(task, "output", "") or ""),
+    }
+
+
+def _mcp_payload(status: dict[str, Any]) -> dict[str, Any]:
+    """Map ``agent.mcp_bridge.get_mcp_status`` to the P3-3 wire shape."""
+    servers = []
+    for server in status.get("servers") or []:
+        servers.append(
+            {
+                "name": str(server.get("name", "")),
+                "status": str(server.get("status", "")),
+                "error": server.get("error"),
+                "tools": [str(item) for item in server.get("tools") or []],
+                "prompts": [str(item) for item in server.get("prompts") or []],
+                "promptCount": int(server.get("prompt_count") or 0),
+            }
+        )
+    return {
+        "enabled": bool(status.get("enabled")),
+        "servers": servers,
+        "toolCount": int(status.get("tool_count") or 0),
+        "promptCount": int(status.get("prompt_count") or 0),
+        "errors": [str(item) for item in status.get("errors") or []],
+    }
 
 
 class Daemon:
@@ -562,6 +636,85 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse({"models": models, "source": "magpie"})
 
+    async def tasks_endpoint(request: Request) -> JSONResponse:
+        """P3-3: background tasks known to the in-process task manager."""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from agent import tasks as agent_tasks
+
+        def _collect() -> tuple[list[dict[str, Any]], int]:
+            manager = agent_tasks.get_manager()
+            records = [_task_payload(task) for task in manager.tasks()]
+            return records, int(manager.active_count)
+
+        try:
+            records, active = await asyncio.to_thread(_collect)
+        except Exception as exc:  # noqa: BLE001 - the task manager must not crash the app
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"tasks": records, "active": active})
+
+    async def mcp_status_endpoint(request: Request) -> JSONResponse:
+        """P3-3: MCP server status (tools, prompts, errors)."""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from agent import mcp_bridge
+
+        try:
+            status = await asyncio.to_thread(mcp_bridge.get_mcp_status)
+        except Exception as exc:  # noqa: BLE001 - a broken MCP bridge must not crash the app
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse(_mcp_payload(status))
+
+    async def mcp_reload_endpoint(request: Request) -> JSONResponse:
+        """P3-3: restart the MCP bridge and report the resulting status."""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from agent import mcp_bridge
+
+        def _reload() -> dict[str, Any]:
+            mcp_bridge.shutdown_mcp()
+            mcp_bridge.init_mcp()
+            return mcp_bridge.get_mcp_status()
+
+        try:
+            status = await asyncio.to_thread(_reload)
+        except Exception as exc:  # noqa: BLE001 - a broken MCP bridge must not crash the app
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse(_mcp_payload(status))
+
+    async def logs_endpoint(request: Request) -> JSONResponse:
+        """P3-3: tail the agent log or the desktop shell log."""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        name = request.query_params.get("name", "")
+        if name not in LOG_NAMES:
+            return JSONResponse(
+                {"error": f"name must be one of: {', '.join(LOG_NAMES)}"},
+                status_code=400,
+            )
+        raw_lines = request.query_params.get("lines", "")
+        limit = DEFAULT_LOG_LINES
+        if raw_lines.strip():
+            try:
+                limit = int(raw_lines)
+            except ValueError:
+                return JSONResponse({"error": "lines must be an integer"}, status_code=400)
+            if limit < 1:
+                return JSONResponse({"error": "lines must be positive"}, status_code=400)
+            limit = min(limit, MAX_LOG_LINES)
+        path = _log_path(daemon.config.data_dir, name)
+        if not path.is_file():
+            return JSONResponse({"error": f"log file not found: {path}"}, status_code=404)
+        try:
+            lines = await asyncio.to_thread(_tail_lines, path, limit)
+        except OSError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=500)
+        return JSONResponse({"name": name, "path": str(path), "lines": lines})
+
     async def patch_session_endpoint(request: Request) -> JSONResponse:
         supplied = request.headers.get("x-pa-token", "")
         if not _token_matches(supplied, daemon.token):
@@ -684,6 +837,10 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         WebSocketRoute("/ws", websocket_endpoint),
         Route("/api/sessions", list_sessions_endpoint, methods=["GET"]),
         Route("/api/models", models_endpoint, methods=["GET"]),
+        Route("/api/tasks", tasks_endpoint, methods=["GET"]),
+        Route("/api/mcp", mcp_status_endpoint, methods=["GET"]),
+        Route("/api/mcp/reload", mcp_reload_endpoint, methods=["POST"]),
+        Route("/api/logs", logs_endpoint, methods=["GET"]),
         Route(
             "/api/sessions/{session_id}",
             patch_session_endpoint,

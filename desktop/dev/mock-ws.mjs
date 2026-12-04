@@ -2,6 +2,10 @@
 //   GET  /api/sessions          会话列表
 //   GET  /api/models            模型目录（P1 契约，source=magpie）
 //   PATCH /api/sessions/{id}    保存模型/权限/模式并广播 session.updated
+//   GET  /api/tasks             后台任务列表（P3-3 契约）
+//   GET  /api/mcp               MCP server 状态
+//   POST /api/mcp/reload        重连 MCP server 并返回同一份状态
+//   GET  /api/logs?name=&lines= agent|shell 日志尾部（≤1000 行）
 // 形状取自 daemon/protocol.py 与 tests/fixtures/desktop/*.json。启动：npm run mock（默认 :8765）。
 //
 // 流程：hello → welcome + snapshot →（prompt）→ turn.start → reasoning.delta →
@@ -235,6 +239,123 @@ archivedDemo.archived = true;
 archivedDemo.createdAt = archivedDemo.updatedAt = Date.now() / 1000 - 86_400;
 
 // ---------------------------------------------------------------------------
+// 运维面板数据：任务 / MCP / 日志（P3-3 契约；内存状态，重启即重置）
+// ---------------------------------------------------------------------------
+
+const RUNNING_SINCE = Date.now() / 1000 - 42;
+
+const TASKS = [
+  {
+    id: "t-1001",
+    command: "npm run build",
+    status: "running",
+    startedAt: RUNNING_SINCE,
+    endedAt: null,
+    durationS: null,
+    exitCode: null,
+    error: "",
+    output: "vite v5.4.0 building for production...\ntransforming (12) src/App.tsx",
+  },
+  {
+    id: "t-1002",
+    command: "git status --short",
+    status: "ok",
+    startedAt: RUNNING_SINCE - 30,
+    endedAt: RUNNING_SINCE - 29.6,
+    durationS: 0.4,
+    exitCode: 0,
+    error: "",
+    output: " M desktop/src/App.tsx\n M desktop/dev/mock-ws.mjs",
+  },
+  {
+    id: "t-1003",
+    command: "pytest tests/ -q",
+    status: "error",
+    startedAt: RUNNING_SINCE - 90,
+    endedAt: RUNNING_SINCE - 66,
+    durationS: 24,
+    exitCode: 1,
+    error: "退出码 1",
+    output: "FAILED tests/test_ops.py::test_logs - AssertionError\n1 failed, 1047 passed",
+  },
+];
+
+function tasksPayload() {
+  const now = Date.now() / 1000;
+  const tasks = TASKS.slice()
+    .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
+    .map((task) => ({
+      ...task,
+      // 运行中的任务按当前时间算耗时，轮询即可看到数字在涨。
+      durationS: task.status === "running" ? Math.max(0, now - task.startedAt) : task.durationS,
+    }));
+  return { tasks, active: tasks.filter((task) => task.status === "running").length };
+}
+
+const MCP = {
+  servers: [
+    {
+      name: "filesystem",
+      status: "online",
+      error: "",
+      tools: ["read_file", "write_file", "list_dir"],
+      prompts: [],
+    },
+    { name: "github", status: "offline", error: "连接超时（10 秒）", tools: [], prompts: [] },
+  ],
+};
+
+function mcpPayload() {
+  const servers = MCP.servers.map((server) => ({
+    ...server,
+    promptCount: server.prompts.length,
+  }));
+  return {
+    enabled: servers.length > 0,
+    servers,
+    toolCount: servers.reduce((sum, server) => sum + server.tools.length, 0),
+    promptCount: servers.reduce((sum, server) => sum + server.promptCount, 0),
+    errors: servers
+      .filter((server) => server.status !== "online")
+      .map((server) => `${server.name}: ${server.error || "未连接"}`),
+  };
+}
+
+/** 重载：把离线 server 重新连上（演示按钮生效，错误随之清空）。 */
+function reloadMcp() {
+  for (const server of MCP.servers) {
+    if (server.status === "offline") {
+      server.status = "online";
+      server.error = "";
+      server.tools = ["create_issue", "list_issues"];
+      server.prompts = ["review_pr"];
+    }
+  }
+  return mcpPayload();
+}
+
+function logPayload(name, limit) {
+  const path = join(here, "..", "..", "data", name === "shell" ? "shell.log" : "agent.log");
+  const base = Date.now() - limit * 1000;
+  const lines = [];
+  for (let i = 0; i < limit; i += 1) {
+    const ts = new Date(base + i * 1000).toISOString();
+    lines.push(
+      name === "shell"
+        ? `${ts} INFO tools.shell run_shell argv=["git","status"] code=0 #${i + 1}`
+        : `${ts} INFO agent.turn seq=${i + 1} 事件处理完成`,
+    );
+  }
+  if (lines.length > 0) {
+    lines[lines.length - 1] +=
+      name === "shell"
+        ? `\n${new Date().toISOString()} WARN tools.shell 输出已截断`
+        : `\n${new Date().toISOString()} WARN agent.mcp github 离线，等待重连`;
+  }
+  return { name, path, lines };
+}
+
+// ---------------------------------------------------------------------------
 // HTTP + WS 同端口
 // ---------------------------------------------------------------------------
 
@@ -259,7 +380,7 @@ const server = createServer(async (req, res) => {
       "Content-Type": "application/json; charset=utf-8",
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Headers": "X-PA-Token, Content-Type",
-      "Access-Control-Allow-Methods": "GET, PATCH, DELETE, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, PATCH, DELETE, POST, OPTIONS",
     });
     res.end(body);
   };
@@ -270,6 +391,53 @@ const server = createServer(async (req, res) => {
   }
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? HOST}`);
   const path = url.pathname;
+  const authorized = req.headers["x-pa-token"] === TOKEN;
+
+  // ---- P3-3 运维端：任务 / MCP / 日志 ----
+  if (path === "/api/tasks" && req.method === "GET") {
+    if (!authorized) {
+      sendJson(401, { error: "unauthorized" });
+      return;
+    }
+    sendJson(200, tasksPayload());
+    return;
+  }
+
+  if (path === "/api/mcp" && req.method === "GET") {
+    if (!authorized) {
+      sendJson(401, { error: "unauthorized" });
+      return;
+    }
+    sendJson(200, mcpPayload());
+    return;
+  }
+
+  if (path === "/api/mcp/reload" && req.method === "POST") {
+    if (!authorized) {
+      sendJson(401, { error: "unauthorized" });
+      return;
+    }
+    sendJson(200, reloadMcp());
+    console.log("[mock] POST /api/mcp/reload");
+    return;
+  }
+
+  if (path === "/api/logs" && req.method === "GET") {
+    if (!authorized) {
+      sendJson(401, { error: "unauthorized" });
+      return;
+    }
+    const name = url.searchParams.get("name");
+    if (name !== "agent" && name !== "shell") {
+      sendJson(400, { error: "bad_name", message: "name 只能是 agent 或 shell" });
+      return;
+    }
+    const raw = Number(url.searchParams.get("lines") ?? 200);
+    const limit = Number.isFinite(raw) ? Math.min(1000, Math.max(1, Math.floor(raw))) : 200;
+    sendJson(200, logPayload(name, limit));
+    return;
+  }
+
   if ((path === "/api/sessions" || path === "/api/models") && req.method === "GET") {
     if (req.headers["x-pa-token"] !== TOKEN) {
       sendJson(401, { error: "unauthorized" });
@@ -387,7 +555,7 @@ const wss = new WebSocketServer({ server, path: "/ws" });
 
 server.listen(PORT, HOST, () => {
   console.log(
-    `[mock] HTTP http://${HOST}:${PORT}/api/sessions?includeArchived=1、/api/models、PATCH/DELETE /api/sessions/{id}（X-PA-Token: ${TOKEN}）`,
+    `[mock] HTTP http://${HOST}:${PORT}/api/sessions?includeArchived=1、/api/models、/api/tasks、/api/mcp、POST /api/mcp/reload、/api/logs?name=agent|shell、PATCH/DELETE /api/sessions/{id}（X-PA-Token: ${TOKEN}）`,
   );
   console.log(`[mock] WS   ws://${HOST}:${PORT}/ws`);
 });
