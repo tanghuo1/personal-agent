@@ -126,11 +126,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ github.ref_name }}"
-          $title = "Desktop $tag"
+          $version = $tag -replace "^desktop-v", ""
+          $title = "Desktop $version"
           gh release view $tag --repo "${{ github.repository }}" 2>$null
           if ($LASTEXITCODE -ne 0) {
             $createArgs = @("release", "create", $tag, "--repo", "${{ github.repository }}", "--title", $title, "--generate-notes")
-            if ($tag -match "-") { $createArgs += "--prerelease" }
+            if ($version -match "-") { $createArgs += "--prerelease" }
             Write-Host "creating release $tag"
             gh @createArgs
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
