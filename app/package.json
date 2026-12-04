@@ -42,7 +42,8 @@
     ],
     "win": {
       "target": ["nsis"],
-      "icon": "icons/icon.ico"
+      "icon": "icons/icon.ico",
+      "signAndEditExecutable": false
     },
     "nsis": {
       "oneClick": false,
