@@ -67,6 +67,11 @@ jobs:
             Write-Host "desktop/package.json not found — skipping web UI build"
           }
 
+      - name: Web UI tests (if desktop/package.json exists)
+        if: hashFiles('desktop/package.json') != ''
+        working-directory: desktop
+        run: npm test
+
       - name: Install shell dependencies (if app/package.json exists)
         if: hashFiles('app/package.json') != ''
         shell: pwsh

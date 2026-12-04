@@ -70,8 +70,9 @@ class DaemonServerTest(unittest.TestCase):
                 socket.receive_json()
         with self.open_socket("fresh") as socket:
             self.assertTrue(socket)
-        session = self.app.state.store.get_session("fresh")
-        self.assertIsNotNone(session)
+        # The handshake never creates a session: a client that only connects
+        # must not leave a phantom session behind.
+        self.assertIsNone(self.app.state.store.get_session("fresh"))
         self.assertEqual(self.app.state.events.last_seq("fresh"), 0)
 
     def test_http_ui_and_placeholder(self) -> None:
@@ -159,7 +160,9 @@ class DaemonServerTest(unittest.TestCase):
             with self.open_socket("s1", last_seq=last_seq - 1) as replay:
                 event = replay.receive_json()
                 self.assertEqual(event["seq"], last_seq)
-                self.assertEqual(event["name"], protocol.EVENT_TURN_END)
+                # turn.end is followed by the session summary event.
+                self.assertEqual(event["name"], protocol.EVENT_SESSION_UPDATED)
+                self.assertEqual(event["data"]["id"], "s1")
             with self.open_socket("s1") as first, self.open_socket("s1") as second:
                 first.send_json(protocol.prompt("r2", "s1", "two"))
                 end = self.until(first, protocol.SERVER_EVENT, protocol.EVENT_TURN_END)

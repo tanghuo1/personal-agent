@@ -43,11 +43,25 @@ export interface ApprovalRespondMessage {
   decision: "allow_once" | "allow_always" | "deny";
 }
 
+export interface SubscribeMessage {
+  type: "subscribe";
+  sessionId: string;
+  /** 只补发 seq > lastSeq 的事件；省略时 daemon 视为 0。 */
+  lastSeq: number;
+}
+
+export interface UnsubscribeMessage {
+  type: "unsubscribe";
+  sessionId: string;
+}
+
 export type ClientMessage =
   | HelloMessage
   | PromptMessage
   | AbortMessage
-  | ApprovalRespondMessage;
+  | ApprovalRespondMessage
+  | SubscribeMessage
+  | UnsubscribeMessage;
 
 // ---- 服务端 → 客户端 ----
 
@@ -121,13 +135,26 @@ export interface EventMessage {
   data: Record<string, unknown>;
 }
 
-/** 会话列表条目（session.updated / snapshot 携带，形状宽松）。 */
-export interface SessionInfo {
+/** GET /api/sessions 的条目（daemon/server.py list_sessions_endpoint）。 */
+export interface SessionSummary {
   id: string;
-  title?: string;
-  model?: string;
+  model?: string | null;
+  permissionMode?: string | null;
+  mode?: string | null;
+  stateVersion?: number;
+  /** Unix 秒（浮点）。 */
+  createdAt?: number;
   updatedAt?: number;
   [key: string]: unknown;
+}
+
+export interface SessionsResponse {
+  sessions: SessionSummary[];
+}
+
+/** 前端会话视图里的信息：daemon 摘要 + 本地推导的标题。 */
+export interface SessionInfo extends SessionSummary {
+  title?: string;
 }
 
 export type ServerMessage =
@@ -176,6 +203,21 @@ export function makeApprovalRespond(
   decision: ApprovalRespondMessage["decision"],
 ): ApprovalRespondMessage {
   return { type: "approval.respond", id, decision };
+}
+
+/** 订阅一个会话：daemon 先回快照，再补发 seq > lastSeq 的事件。 */
+export function makeSubscribe(sessionId: string, lastSeq = 0): SubscribeMessage {
+  return { type: "subscribe", sessionId, lastSeq: Math.max(0, Math.floor(lastSeq)) };
+}
+
+export function makeUnsubscribe(sessionId: string): UnsubscribeMessage {
+  return { type: "unsubscribe", sessionId };
+}
+
+/** 由 WS 地址推导 HTTP 源（同端口的 /api/sessions）。 */
+export function httpOrigin(wsUrl: string): string {
+  const url = new URL(wsUrl, window.location.href);
+  return `${url.protocol === "wss:" ? "https:" : "http:"}//${url.host}`;
 }
 
 /** 连接信息的注入与回退解析。
@@ -228,7 +270,7 @@ export function resolveConnection(): ConnectionInfo {
   } catch {
     // 忽略坏数据。
   }
-  return { wsUrl: "ws://127.0.0.1:8765/ws", token: "", source: "default" };
+  return { wsUrl: "ws://127.0.0.1:8765/ws", token: "dev-token", source: "default" };
 }
 
 export function newRequestId(): string {

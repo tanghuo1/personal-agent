@@ -1,0 +1,58 @@
+# 桌面端（Vite + React + TS）
+
+三栏桌面 UI：会话侧栏 / 转录区 / 编辑器。纯 CSS，色值取自 `cli/theme.py` 的 v3 令牌。
+
+## 安装与命令
+
+```bash
+cd desktop
+npm install
+npm run dev     # 开发服务器 http://localhost:5173（默认连 mock：ws://127.0.0.1:8765/ws）
+npm run mock    # 本地 mock：同一端口提供 WS /ws 与 HTTP /api/sessions
+npm run build   # tsc --noEmit + vite build（产物在 desktop/dist，daemon 会自动挂载）
+npm run preview # 预览 dist
+npm test        # vitest：markdown 净化 + 快照/游标归并
+```
+
+先 `npm run mock`，再开一个终端 `npm run dev`；在页面里发一条消息即可看到流式文本、
+工具卡片与审批条（点「允许一次」后回合收尾）。
+
+环境变量（可选）：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `MOCK_PORT` | `8765` | mock 监听端口 |
+| `MOCK_TOKEN` | `dev-token` | mock 的鉴权令牌 |
+| `VITE_WS_URL` | `ws://127.0.0.1:8765/ws` | 前端连接的 WS 地址；HTTP 源由它推导（同端口 `/api/sessions`） |
+| `VITE_PA_TOKEN` | `dev-token` | 前端随 hello 与 `X-PA-Token` 发送的令牌 |
+
+## 令牌与端口如何注入
+
+优先级（`src/protocol.ts:resolveConnection`）：
+
+1. `window.__PA_CONNECTION__ = {port, token}` — 页面级 shell 注入；
+2. `window.personalAgent.getConnection()` — Electron preload（`app/preload.cjs`）；
+3. `VITE_WS_URL` + `VITE_PA_TOKEN` — 开发，`vite.config.ts` 已默认指向 mock；
+4. `localStorage` 的 `pa_conn`；
+5. 回退 `ws://127.0.0.1:8765/ws` + `dev-token`。
+
+daemon 绑定随机端口后把真实值写进 `<data_dir>\daemon\port` / `token`，壳读到后注入，
+因此线上路径永远是第 1/2 条，前端从不自己猜端口。
+
+## 协议
+
+- 首帧 `{"type":"hello","protocol":1,"token":…,"client":"web"}`；已知活动会话时
+  额外带 `sessionId` + `lastSeq` 续传，本地草稿（未发过消息）不带。
+- 只接纳自己请求过的会话帧：未带 `sessionId` 时 daemon 默认订阅的 `"default"`
+  快照不会变成活动会话。订阅每会话最多一帧（`subscribedRef` 去重）。
+- `turn.end` / `session.updated` 后 400ms 防抖刷新 `/api/sessions`，侧栏据此更新
+  `updatedAt` 与排序。快照里 `lastSeq` 回退时清空该会话转录并按新游标重建。
+- `{"type":"subscribe","sessionId":…,"lastSeq":…}` → 服务端先回 `snapshot`，再补发 `seq > lastSeq` 的 `event`。
+- `GET /api/sessions`（头 `X-PA-Token`）→ `{sessions:[{id,model,permissionMode,mode,stateVersion,createdAt,updatedAt}]}`。
+- 事件按 `(sessionId, seq)` 去重；重连后用 hello 的 `sessionId`+`lastSeq` 续传，
+  其余会话在列表刷新后逐个补订阅。
+- 模型/工具输出经 `marked` → DOMPurify（`src/markdown.ts`）净化后才进入
+  `dangerouslySetInnerHTML`；daemon 令牌会被替换为 `***`。
+
+`npm run mock` 是唯一的前端联调后端，形状与 `daemon/protocol.py` 及
+`tests/fixtures/desktop/*.json` 一致；它保留会话内存状态以支持 `/api/sessions` 与重放。

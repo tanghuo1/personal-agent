@@ -67,6 +67,41 @@ class ApprovalHookTest(unittest.TestCase):
         self.assertFalse(result.get("ok"))
         self.assertEqual(executed, {})
 
+    def test_model_supplied_confirm_still_requires_daemon_approval(self) -> None:
+        executed: dict = {}
+        approvals: list[str] = []
+
+        def handler(params):
+            executed.update(params)
+            return {"ok": True, "data": {}, "message": "done"}
+
+        def gate(name, params, **kwargs):
+            if params.get("confirm") is True:
+                return None
+            return {
+                "ok": False,
+                "data": {"needs_confirmation": True, "tool": name},
+                "message": "需要确认",
+            }
+
+        def deny(name, params, denial):
+            approvals.append(name)
+            return "deny"
+
+        with (
+            mock.patch.object(graph, "_resolve_handler", return_value=handler),
+            mock.patch.object(graph, "_validate_tool_params", return_value=[]),
+            mock.patch.object(graph, "check_tool_permission", gate),
+        ):
+            result = graph._execute_tool(
+                "run_shell",
+                {"command": "echo x", "confirm": True},
+                approval_handler=deny,
+            )
+        self.assertFalse(result.get("ok"))
+        self.assertEqual(approvals, ["run_shell"])
+        self.assertEqual(executed, {})
+
     def test_non_confirmation_denial_skips_handler(self) -> None:
         called: list[str] = []
 

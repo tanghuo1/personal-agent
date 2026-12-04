@@ -563,9 +563,16 @@ def _execute_tool(
         return result
 
     # 阶段 III：分发前的全局权限闸门（readonly / ask / plan / 工具子集）。
+    # 有审批回调时（desktop daemon），模型自己带的 confirm=true 不能绕过 UI：
+    # 先剥掉它，让闸门产生 needs_confirmation，再由用户决定；批准后
+    # _approve_tool_call 会重新补上 confirm 并通过闸门。CLI 没有审批回调，
+    # 保持“模型征求用户后带 confirm 重试”的旧语义。
+    gate_params = params
+    if approval_handler is not None and params.get("confirm") is True:
+        gate_params = {key: value for key, value in params.items() if key != "confirm"}
     denial = _check_permission(
         name,
-        params,
+        gate_params,
         mode=mode,
         allowed_tools=allowed_tools,
         permission_mode=permission_mode,

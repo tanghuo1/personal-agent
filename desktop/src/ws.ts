@@ -1,24 +1,42 @@
-// WS 客户端：hello 握手、指数退避重连、重连续传（lastSeq）、
-// (sessionId, seq) 去重（去重兜底在 state reducer 里按 seq 做）。
+// WS 客户端：hello 握手、会话订阅、指数退避重连、重连续传与 (sessionId, seq) 去重。
+//
+// 契约（daemon/protocol.py + daemon/server.py）：
+// - 首帧 hello；服务端回 welcome，随后自动订阅 hello.sessionId（默认 "default"）。
+// - subscribe {sessionId, lastSeq} → 先回该会话快照，再补发 seq > lastSeq 的事件。
+// - GET /api/sessions + X-PA-Token → {sessions:[…]}。
+//
+// 只有在主动请求过（hello.sessionId 或 subscribe）的会话才会被接纳：
+// 服务端在没带 sessionId 时总会订阅 "default"，那个快照不能变成活动会话。
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Action } from "./state";
 import {
+  httpOrigin,
   isServerMessage,
   makeAbort,
   makeApprovalRespond,
   makeHello,
   makePrompt,
+  makeSubscribe,
   resolveConnection,
   type ApprovalRespondMessage,
   type ConnectionInfo,
   type ServerMessage,
+  type SessionSummary,
 } from "./protocol";
 
 const BASE_BACKOFF_MS = 800;
 const MAX_BACKOFF_MS = 15_000;
-/** daemon 鉴权失败时的关闭码（server.py: `close(code=1008)`）；重连也不会成功。 */
+/** turn.end / session.updated 之后合并刷新会话列表的防抖窗口。 */
+const SESSION_REFRESH_MS = 400;
+/** daemon 鉴权失败时的关闭码（server.py: close(code=1008)）；重连也不会成功。 */
 const POLICY_VIOLATION = 1008;
+
+export interface SessionListResult {
+  sessions: SessionSummary[];
+  /** 拉取失败时的简短中文说明；成功为 undefined。 */
+  error?: string;
+}
 
 export interface WsClient {
   conn: ConnectionInfo;
@@ -33,61 +51,159 @@ export interface WsClient {
   ) => boolean;
   sendAbort: (requestId: string, sessionId: string) => boolean;
   sendApproval: (id: string, decision: ApprovalRespondMessage["decision"]) => boolean;
-  /** App 切换会话时调用：事件帧不带 sessionId，用它做路由兜底。 */
-  setActiveSession: (id: string) => void;
+  /** 拉取会话列表（welcome 后自动调用；API 失败时返回 error 而不抛）。 */
+  reloadSessions: () => Promise<SessionListResult>;
+  /** 订阅会话（daemon 回快照 + 补发缺失事件）。已订阅则直接返回；未连接时静默失败。 */
+  subscribe: (sessionId: string) => void;
 }
 
-export function useWsClient(dispatch: (a: Action) => void): WsClient {
+/**
+ * @param activeId 当前活动会话 id（可能是尚未落到 daemon 的本地新会话）。
+ * @param findSession 客户端已知的会话行；`local` 表示 daemon 尚未落库。
+ * 每个会话的已应用 seq 在客户端镜像里维护，用作 hello/subscribe 的游标。
+ */
+export function useWsClient(
+  dispatch: (a: Action) => void,
+  activeId: () => string | null,
+  findSession: (sessionId: string) => { local?: boolean } | undefined,
+): WsClient {
   const connRef = useRef<ConnectionInfo>(resolveConnection());
   const [ready, setReady] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const dispatchRef = useRef(dispatch);
   dispatchRef.current = dispatch;
+  const activeRef = useRef(activeId);
+  activeRef.current = activeId;
+  const rowRef = useRef(findSession);
+  rowRef.current = findSession;
 
-  // 每会话已见最大 seq：重连时随 hello 附带（协议文档：重连带 lastSeq）。
-  const lastSeqRef = useRef<Map<string, number>>(new Map());
-  const activeRef = useRef<string>("");
+  /** 本连接已订阅的会话 id（发 subscribe 时即登记，防重复帧）。 */
+  const subscribedRef = useRef<Set<string>>(new Set());
+  /** 每个会话已应用的最大 seq（客户端镜像，供续传与重置检测）。 */
+  const seqRef = useRef<Map<string, number>>(new Map());
   const attemptRef = useRef(0);
   const closedRef = useRef(false);
-  /** 鉴权被拒后停止重连（令牌错了，再试也一样）。 */
   const fatalRef = useRef<string | null>(null);
+  const sessionsReqRef = useRef<AbortController | null>(null);
+  const refreshTimerRef = useRef<number | undefined>(undefined);
+  /** StrictMode 会挂载两次；旧 effect 的 socket 事件必须被忽略。 */
+  const genRef = useRef(0);
+
+  const fetchSessions = useCallback(async (): Promise<SessionListResult> => {
+    sessionsReqRef.current?.abort();
+    const controller = new AbortController();
+    sessionsReqRef.current = controller;
+    try {
+      const response = await fetch(`${httpOrigin(connRef.current.wsUrl)}/api/sessions`, {
+        headers: { "X-PA-Token": connRef.current.token },
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const hint = response.status === 401 ? "令牌无效" : `HTTP ${response.status}`;
+        return { sessions: [], error: `会话列表获取失败（${hint}）` };
+      }
+      const body = (await response.json()) as { sessions?: SessionSummary[] };
+      return { sessions: Array.isArray(body.sessions) ? body.sessions : [] };
+    } catch (err) {
+      if (controller.signal.aborted) return { sessions: [] };
+      const detail = err instanceof Error ? err.message : String(err);
+      return { sessions: [], error: `会话列表获取失败（${detail}）` };
+    }
+  }, []);
+
+  /** 直接发送订阅帧并登记；seq 由调用方决定（重置重建时用服务端游标）。 */
+  const sendSubscribe = useCallback((sessionId: string, seq: number): boolean => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    subscribedRef.current.add(sessionId);
+    ws.send(JSON.stringify(makeSubscribe(sessionId, seq)));
+    return true;
+  }, []);
+
+  const subscribeNow = useCallback(
+    (sessionId: string) => {
+      if (subscribedRef.current.has(sessionId)) return;
+      sendSubscribe(sessionId, seqRef.current.get(sessionId) ?? 0);
+    },
+    [sendSubscribe],
+  );
+
+  const reloadSessions = useCallback(async (): Promise<SessionListResult> => {
+    const result = await fetchSessions();
+    dispatchRef.current({ type: "sessions", sessions: result.sessions, error: result.error });
+    if (result.sessions.length > 0) {
+      const ids = new Set(result.sessions.map((s) => s.id));
+      const current = activeRef.current();
+      if (!current || (!ids.has(current) && !rowRef.current(current)?.local)) {
+        // 活动会话不在 daemon（未带 sessionId 时回落的 "default"，或已被删除）：
+        // 改选列表第一条。本地新建但尚未发过消息的会话不受影响。
+        const first = result.sessions[0].id;
+        dispatchRef.current({ type: "switch", sessionId: first });
+        subscribeNow(first);
+      } else if (current) {
+        subscribeNow(current);
+      }
+    }
+    return result;
+  }, [fetchSessions, subscribeNow]);
+
+  const reloadRef = useRef(reloadSessions);
+  reloadRef.current = reloadSessions;
+
+  /** turn.end / session.updated 触发的 400ms 防抖刷新（侧栏 updatedAt/排序）。 */
+  const scheduleRefresh = useCallback(() => {
+    if (refreshTimerRef.current !== undefined) window.clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = undefined;
+      void reloadRef.current();
+    }, SESSION_REFRESH_MS);
+  }, []);
 
   useEffect(() => {
     closedRef.current = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const gen = ++genRef.current;
+    /** 旧 effect 的 socket 事件一律忽略（StrictMode 双挂载）。 */
+    const live = () => gen === genRef.current && !closedRef.current;
+    let timer: number | undefined;
 
     const handle = (msg: ServerMessage) => {
-      attemptRef.current = 0;
       switch (msg.type) {
         case "welcome":
+          attemptRef.current = 0;
           setReady(true);
           dispatchRef.current({ type: "conn", state: "open" });
           dispatchRef.current({ type: "welcome", msg });
+          void reloadRef.current();
           return;
-        case "snapshot":
-          // 游标只由已应用事件推进；快照的 lastSeq 是最新 seq，提前写入会吞掉 backlog。
+        case "snapshot": {
+          // 只接纳主动请求过的会话；hello 未带 sessionId 时服务端会多送 "default"。
+          if (!subscribedRef.current.has(msg.sessionId)) return;
+          const applied = seqRef.current.get(msg.sessionId) ?? 0;
+          // 服务端水位倒退说明事件被重置：镜像游标随之回退，
+          // reducer 清空转录后由随后补发的 backlog 重建。
+          if (msg.lastSeq < applied) seqRef.current.set(msg.sessionId, msg.lastSeq);
           dispatchRef.current({ type: "snapshot", msg });
           return;
+        }
         case "receipt":
           dispatchRef.current({ type: "receipt", msg });
           return;
         case "event": {
-          const id = msg.sessionId;
-          const prev = lastSeqRef.current.get(id) ?? 0;
-          if (msg.seq > prev) lastSeqRef.current.set(id, msg.seq);
-          dispatchRef.current({ type: "event", sessionId: id, msg });
+          if (!subscribedRef.current.has(msg.sessionId)) return;
+          const applied = seqRef.current.get(msg.sessionId) ?? 0;
+          if (msg.seq > applied) seqRef.current.set(msg.sessionId, msg.seq);
+          dispatchRef.current({ type: "event", sessionId: msg.sessionId, msg });
+          if (msg.name === "turn.end" || msg.name === "session.updated") scheduleRefresh();
           return;
         }
-        case "approval.request":
-          dispatchRef.current({
-            type: "approval",
-            sessionId: msg.sessionId ?? activeRef.current,
-            payload: msg,
-          });
+        case "approval.request": {
+          const sid = msg.sessionId ?? activeRef.current();
+          if (!sid || !subscribedRef.current.has(sid)) return;
+          dispatchRef.current({ type: "approval", sessionId: sid, payload: msg });
           return;
+        }
         case "error":
           if (msg.code === "bad_token" || msg.code === "unsupported_protocol") {
-            // 与 daemon 一致：这两类错误后服务端会关闭连接，不再重试。
             fatalRef.current = msg.message;
           }
           dispatchRef.current({ type: "error", code: msg.code, message: msg.message });
@@ -109,19 +225,28 @@ export function useWsClient(dispatch: (a: Action) => void): WsClient {
         schedule(err instanceof Error ? err.message : String(err));
         return;
       }
+      if (!live()) {
+        ws.close();
+        return;
+      }
       wsRef.current = ws;
 
       ws.onopen = () => {
-        // 第一帧必须是 hello。续传游标只认当前活动会话：daemon 的 hello 只接受
-        // 单个 (sessionId, lastSeq)，其余会话在切换时重新订阅（见 subscribe）。
-        const active = activeRef.current;
-        const seq = active ? lastSeqRef.current.get(active) ?? 0 : 0;
-        const hello =
-          active && seq > 0 ? makeHello(conn.token, { sessionId: active, lastSeq: seq }) : makeHello(conn.token);
+        if (!live()) return;
+        // 第一帧必须是 hello。只在会话已落到 daemon 时带 sessionId + lastSeq（续传）；
+        // 本地草稿不带 cursor，由发送时的 subscribe 建立订阅。
+        const active = activeRef.current();
+        const resumable = active != null && !rowRef.current(active)?.local;
+        subscribedRef.current = new Set();
+        const hello = resumable
+          ? makeHello(conn.token, { sessionId: active, lastSeq: seqRef.current.get(active) ?? 0 })
+          : makeHello(conn.token);
+        if (resumable) subscribedRef.current.add(active);
         ws.send(JSON.stringify(hello));
       };
 
       ws.onmessage = (ev) => {
+        if (!live()) return;
         let msg: unknown;
         try {
           msg = JSON.parse(String(ev.data));
@@ -132,8 +257,10 @@ export function useWsClient(dispatch: (a: Action) => void): WsClient {
       };
 
       ws.onclose = (ev) => {
-        wsRef.current = null;
+        if (!live()) return;
+        if (wsRef.current === ws) wsRef.current = null;
         setReady(false);
+        subscribedRef.current = new Set();
         if (ev.code === POLICY_VIOLATION) fatalRef.current = "连接被服务端拒绝（令牌无效或协议不匹配）";
         schedule("连接断开");
       };
@@ -152,17 +279,23 @@ export function useWsClient(dispatch: (a: Action) => void): WsClient {
       const backoff = Math.min(BASE_BACKOFF_MS * 2 ** attemptRef.current, MAX_BACKOFF_MS);
       attemptRef.current += 1;
       dispatchRef.current({ type: "conn", state: "reconnecting", detail });
-      timer = setTimeout(connect, backoff);
+      timer = window.setTimeout(connect, backoff);
     };
 
     connect();
     return () => {
       closedRef.current = true;
-      clearTimeout(timer);
+      genRef.current += 1;
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (refreshTimerRef.current !== undefined) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = undefined;
+      }
+      sessionsReqRef.current?.abort();
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, []);
+  }, [scheduleRefresh, sendSubscribe]);
 
   const send = useCallback((obj: unknown): boolean => {
     const ws = wsRef.current;
@@ -181,7 +314,13 @@ export function useWsClient(dispatch: (a: Action) => void): WsClient {
       mode: "normal" | "plan",
       permission: "readonly" | "ask" | "auto" | null,
       model?: string,
-    ) => send(makePrompt(requestId, sessionId, text, mode, permission, model)),
+    ) => {
+      // daemon 在 prompt 路径自动订阅（ensure_subscription），所以这里只登记本地
+      // 订阅表而不多发一帧：新会话 id 此刻尚未在 daemon 落库。
+      const sent = send(makePrompt(requestId, sessionId, text, mode, permission, model));
+      if (sent) subscribedRef.current.add(sessionId);
+      return sent;
+    },
     [send],
   );
 
@@ -196,9 +335,15 @@ export function useWsClient(dispatch: (a: Action) => void): WsClient {
     [send],
   );
 
-  const setActiveSession = useCallback((id: string) => {
-    activeRef.current = id;
-  }, []);
+  const subscribe = useCallback((sessionId: string) => subscribeNow(sessionId), [subscribeNow]);
 
-  return { conn: connRef.current, ready, sendPrompt, sendAbort, sendApproval, setActiveSession };
+  return {
+    conn: connRef.current,
+    ready,
+    sendPrompt,
+    sendAbort,
+    sendApproval,
+    reloadSessions,
+    subscribe,
+  };
 }

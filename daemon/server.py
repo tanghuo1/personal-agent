@@ -9,15 +9,18 @@ import os
 import secrets
 import socket
 import sys
+import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import uvicorn
 from starlette.applications import Starlette
-from starlette.responses import HTMLResponse
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
@@ -29,8 +32,12 @@ from agent.config import get_settings
 from . import protocol
 from .approvals import ApprovalRegistry
 from .events import EventHub
-from .runtime import BusyError, Runtime
+from .runtime import BusyError, Runtime, validate_session_id
 from .store import Store
+
+# A single socket may watch this many sessions at most; beyond that the
+# connection is a misbehaving client and must not keep the daemon busy.
+MAX_SUBSCRIPTIONS_PER_CONNECTION = 64
 
 
 @dataclass(slots=True)
@@ -87,6 +94,23 @@ def _resolve_web_dir(config: DaemonConfig) -> Path:
     return next((candidate for candidate in candidates if candidate.is_dir()), candidates[0])
 
 
+def _token_matches(supplied: str, expected: str) -> bool:
+    """Constant-time token check that tolerates non-ASCII input."""
+    return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _checked_session_id(session_id: Any) -> str:
+    """Validate a client-supplied session id; reject with ``bad_message``."""
+    if not isinstance(session_id, str):
+        raise protocol.ProtocolError(
+            "sessionId must be a string", protocol.ERROR_BAD_MESSAGE
+        )
+    try:
+        return validate_session_id(session_id)
+    except ValueError as exc:
+        raise protocol.ProtocolError(str(exc), protocol.ERROR_BAD_MESSAGE) from exc
+
+
 def _load_or_create_token(daemon_dir: Path, supplied: str | None) -> str:
     path = daemon_dir / "token"
     if supplied is not None:
@@ -126,6 +150,73 @@ class Daemon:
         self.runtime.close()
 
 
+class _SessionStream:
+    """Per-session delivery with an ordering barrier for replays.
+
+    The agent thread calls :meth:`offer` from outside the event loop, so live
+    events are buffered while a replay is in flight. Without that barrier a
+    live event could overtake the backlog it is supposed to follow, and a
+    client that dedups by ``(sessionId, seq)`` would then drop the backlog
+    entries it never saw.
+
+    The sink never blocks (it only queues onto the event loop), so the lock
+    can be held across a delivery to keep the per-session order intact.
+    """
+
+    def __init__(self, sink: Callable[[dict[str, Any]], None]) -> None:
+        self._lock = threading.Lock()
+        self._sink = sink
+        self._pending: list[dict[str, Any]] = []
+        self._held = True
+        self._closed = False
+
+    def offer(self, event: dict[str, Any]) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            if self._held:
+                self._pending.append(event)
+                return
+            self._deliver(event)
+
+    def hold(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._held = True
+
+    def release(self, min_seq: int = 0) -> None:
+        """Resume live delivery; drop events already covered by the replay."""
+        with self._lock:
+            if self._closed:
+                self._pending = []
+                return
+            self._held = False
+            pending = self._pending
+            self._pending = []
+            for event in pending:
+                if int(event.get("seq", 0)) > min_seq:
+                    self._deliver(event)
+
+    def close(self) -> None:
+        """Stop delivery permanently.
+
+        An event that is already in flight when the client unsubscribes must
+        not reach the socket: the client considers the session closed and
+        would apply a stale event to a session it no longer watches.
+        """
+        with self._lock:
+            self._closed = True
+            self._held = True
+            self._pending = []
+
+    def _deliver(self, event: dict[str, Any]) -> None:
+        try:
+            self._sink(event)
+        except Exception:  # noqa: BLE001 - a dead client must not stop a turn
+            pass
+
+
 class Connection:
     """One authenticated socket; all writes pass through one asyncio queue."""
 
@@ -134,7 +225,8 @@ class Connection:
         self.websocket = websocket
         self.loop = asyncio.get_running_loop()
         self.outgoing: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-        self.unsubscribers: dict[str, Any] = {}
+        self.subscriptions: dict[str, _SessionStream] = {}
+        self._unsubscribers: dict[str, Callable[[], None]] = {}
 
     def send(self, message: dict[str, Any]) -> None:
         protocol.validate_server_message(message)
@@ -147,29 +239,81 @@ class Connection:
         while (message := await self.outgoing.get()) is not None:
             await self.websocket.send_text(protocol.dumps(message))
 
+    def _emit_event(self, event: dict[str, Any]) -> None:
+        if event["name"] == protocol.EVENT_APPROVAL_REQUEST:
+            data = event["data"]
+            request = protocol.approval_request(
+                data["id"],
+                data["tool"],
+                data.get("params"),
+                risk=data.get("risk"),
+                session_id=event.get("sessionId"),
+            )
+            self.send_threadsafe(request)
+        self.send_threadsafe(event)
+
     def subscribe(self, session_id: str, after_seq: int = 0) -> None:
-        if session_id in self.unsubscribers:
-            return
+        """Subscribe to a session: snapshot first, then the missing events.
 
-        def receive(event: dict[str, Any]) -> None:
-            if event["name"] == protocol.EVENT_APPROVAL_REQUEST:
-                data = event["data"]
-                request = protocol.approval_request(
-                    data["id"],
-                    data["tool"],
-                    data.get("params"),
-                    risk=data.get("risk"),
-                    session_id=event.get("sessionId"),
+        Idempotent: an already-subscribed session keeps its single live
+        registration but still replays the requested window (clients drop
+        duplicates by ``(sessionId, seq)``).
+        """
+        stream = self.subscriptions.get(session_id)
+        if stream is None:
+            if len(self.subscriptions) >= MAX_SUBSCRIPTIONS_PER_CONNECTION:
+                raise protocol.ProtocolError(
+                    f"Too many subscriptions (max {MAX_SUBSCRIPTIONS_PER_CONNECTION})",
+                    protocol.ERROR_BAD_MESSAGE,
                 )
-                self.send_threadsafe(request)
-            self.send_threadsafe(event)
-
-        backlog, unsubscribe = self.daemon.events.subscribe_replay(
-            session_id, after_seq, receive
-        )
+            stream = _SessionStream(self._emit_event)
+            self.subscriptions[session_id] = stream
+            stream.hold()
+            backlog, unsubscribe = self.daemon.events.subscribe_replay(
+                session_id, after_seq, stream.offer
+            )
+            self._unsubscribers[session_id] = unsubscribe
+        else:
+            stream.hold()
+            backlog = self.daemon.events.replay(session_id, after_seq)
+        self.send(self.snapshot(session_id))
         for event in backlog:
             self.send(event)
-        self.unsubscribers[session_id] = unsubscribe
+        last_seq = max((int(event["seq"]) for event in backlog), default=0)
+        stream.release(last_seq)
+
+    def unsubscribe(self, session_id: str) -> bool:
+        """Drop one session subscription; an unknown session is a no-op."""
+        remove = self._unsubscribers.pop(session_id, None)
+        stream = self.subscriptions.pop(session_id, None)
+        if stream is not None:
+            # Close first: an event that is in flight right now must not
+            # reach the socket after the client left the session.
+            stream.close()
+        if remove is None:
+            return False
+        remove()
+        return True
+
+    def close_subscriptions(self) -> None:
+        """Close every stream and drop every subscription (connection gone)."""
+        for stream in list(self.subscriptions.values()):
+            stream.close()
+        for remove in list(self._unsubscribers.values()):
+            remove()
+        self.subscriptions.clear()
+        self._unsubscribers.clear()
+
+    def ensure_subscription(self, session_id: str) -> None:
+        """Auto-subscribe used by the prompt path.
+
+        The prompt frame carries no cursor, so a session that is not
+        subscribed yet is subscribed from the start of its backlog. An
+        already-subscribed session keeps its registration untouched.
+        """
+        if session_id in self.subscriptions:
+            return
+        self.subscribe(session_id, 0)
 
     def snapshot(self, session_id: str) -> dict[str, Any]:
         session = self.daemon.store.get_session(session_id)
@@ -183,32 +327,40 @@ class Connection:
         )
 
     async def run(self, first: dict[str, Any]) -> None:
-        if not hmac.compare_digest(str(first["token"]), self.daemon.token):
+        if not _token_matches(str(first["token"]), self.daemon.token):
             await self.websocket.send_text(
                 protocol.dumps(protocol.error(protocol.ERROR_BAD_TOKEN, "Invalid daemon token"))
             )
             await self.websocket.close(code=1008)
             return
-        session_id = first.get("sessionId", "default")
+        session_id = first.get("sessionId")
         last_seq = first.get("lastSeq", 0)
-        if not isinstance(session_id, str) or not isinstance(last_seq, int) or isinstance(last_seq, bool):
+        if not isinstance(last_seq, int) or isinstance(last_seq, bool) or last_seq < 0:
             await self.websocket.send_text(
                 protocol.dumps(protocol.error(protocol.ERROR_BAD_MESSAGE, "Invalid hello cursor"))
             )
             await self.websocket.close(code=1008)
             return
-        if self.daemon.store.get_session(session_id) is None:
-            settings = get_settings()
-            self.daemon.store.upsert_session(
-                session_id,
-                model=settings.default_model or settings.model,
-                permission_mode=settings.permission_mode,
-            )
+        if session_id is not None:
+            try:
+                session_id = _checked_session_id(session_id)
+            except protocol.ProtocolError as exc:
+                await self.websocket.send_text(
+                    protocol.dumps(protocol.error(exc.code, str(exc)))
+                )
+                await self.websocket.close(code=1008)
+                return
         writer = asyncio.create_task(self.writer())
         try:
             self.send(protocol.welcome(self.daemon.runtime_id, self.daemon.epoch))
-            self.send(self.snapshot(session_id))
-            self.subscribe(session_id, last_seq)
+            # The handshake never creates a session: a client that only
+            # connects must not leave a phantom session behind. A client that
+            # resumes a session subscribes to it explicitly.
+            if session_id is not None:
+                try:
+                    self.subscribe(session_id, last_seq)
+                except protocol.ProtocolError as exc:
+                    self.send(protocol.error(exc.code, str(exc)))
             while True:
                 raw = await self.websocket.receive_text()
                 try:
@@ -221,8 +373,7 @@ class Connection:
         except WebSocketDisconnect:
             pass
         finally:
-            for unsubscribe in self.unsubscribers.values():
-                unsubscribe()
+            self.close_subscriptions()
             await self.outgoing.put(None)
             with contextlib.suppress(asyncio.CancelledError, WebSocketDisconnect, RuntimeError):
                 await writer
@@ -231,8 +382,18 @@ class Connection:
         kind = message["type"]
         if kind == protocol.CLIENT_PROMPT:
             request_id = message["requestId"]
-            session_id = message["sessionId"]
-            self.subscribe(session_id)
+            try:
+                session_id = _checked_session_id(message["sessionId"])
+            except protocol.ProtocolError as exc:
+                self.send(protocol.receipt(request_id, protocol.RECEIPT_REJECTED, message=str(exc)))
+                self.send(protocol.error(exc.code, str(exc), request_id=request_id))
+                return
+            try:
+                self.ensure_subscription(session_id)
+            except protocol.ProtocolError as exc:
+                self.send(protocol.receipt(request_id, protocol.RECEIPT_REJECTED, message=str(exc)))
+                self.send(protocol.error(exc.code, str(exc), request_id=request_id))
+                return
             try:
                 turn = self.daemon.runtime.start_turn(
                     session_id,
@@ -273,6 +434,16 @@ class Connection:
                 self.send(protocol.error(protocol.ERROR_BAD_MESSAGE, "Unknown or resolved approval"))
                 return
             self.daemon.store.resolve_approval(approval_id, decision)
+        elif kind == protocol.CLIENT_SUBSCRIBE:
+            session_id = _checked_session_id(message["sessionId"])
+            self.subscribe(session_id, int(message.get("lastSeq", 0)))
+        elif kind == protocol.CLIENT_UNSUBSCRIBE:
+            # The frozen frame carries no requestId, so the session id doubles
+            # as the receipt correlation key (a client may still add one).
+            session_id = _checked_session_id(message["sessionId"])
+            self.unsubscribe(session_id)
+            request_id = message.get("requestId") or session_id
+            self.send(protocol.receipt(request_id, protocol.RECEIPT_ACCEPTED))
         else:
             raise protocol.ProtocolError("hello must be the first and only handshake")
 
@@ -301,7 +472,28 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         yield
         await asyncio.to_thread(daemon.close)
 
-    routes: list[Any] = [WebSocketRoute("/ws", websocket_endpoint)]
+    async def list_sessions_endpoint(request: Request) -> JSONResponse:
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        sessions = [
+            {
+                "id": session["id"],
+                "model": session["model"],
+                "permissionMode": session["permission_mode"],
+                "mode": session["mode"],
+                "stateVersion": session["state_version"],
+                "createdAt": session["created_at"],
+                "updatedAt": session["updated_at"],
+            }
+            for session in daemon.store.list_sessions()
+        ]
+        return JSONResponse({"sessions": sessions})
+
+    routes: list[Any] = [
+        WebSocketRoute("/ws", websocket_endpoint),
+        Route("/api/sessions", list_sessions_endpoint, methods=["GET"]),
+    ]
     web_dir = _resolve_web_dir(daemon.config)
     if web_dir.is_dir():
         routes.append(Mount("/", app=StaticFiles(directory=web_dir, html=True), name="web"))

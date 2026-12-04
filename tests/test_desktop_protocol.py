@@ -41,6 +41,19 @@ class ClientFixtureTest(unittest.TestCase):
         with self.assertRaises(p.ProtocolError):
             p.validate_client_message(message)
 
+    def test_subscribe_roundtrip(self) -> None:
+        message = p.subscribe("s1", 7)
+        self.assertIs(p.validate_client_message(message), message)
+        self.assertEqual(message["lastSeq"], 7)
+
+    def test_subscribe_rejects_negative_cursor(self) -> None:
+        with self.assertRaises(p.ProtocolError):
+            p.validate_client_message(p.subscribe("s1", -1))
+
+    def test_unsubscribe_roundtrip(self) -> None:
+        message = p.unsubscribe("s1")
+        self.assertIs(p.validate_client_message(message), message)
+
 
 class ServerFixtureTest(unittest.TestCase):
     def test_welcome_fixture(self) -> None:

@@ -6,6 +6,7 @@ import type {
   EventMessage,
   ReceiptMessage,
   SessionInfo,
+  SessionSummary,
   SnapshotMessage,
   WelcomeMessage,
 } from "./protocol";
@@ -61,8 +62,12 @@ export interface SessionState {
   /** 已见最大 seq（用于重连续传）。 */
   lastSeq: number;
   isStreaming: boolean;
+  /** 当前回合的 requestId（来自 turn.start），停止按钮据此发 abort。 */
+  activeRequestId?: string;
   pendingApprovals: ApprovalItem[];
   turnError?: string;
+  /** 本地新建、daemon 尚未落库（首次 prompt 或快照之后清除）。 */
+  local?: boolean;
 }
 
 export interface AppState {
@@ -75,6 +80,8 @@ export interface AppState {
   receipts: Record<string, "accepted" | "rejected">;
   /** 最近一条服务端 error（composer 上方短暂提示）。 */
   lastError?: string;
+  /** GET /api/sessions 失败时的降级提示（侧栏底部小字）。 */
+  sessionsError?: string;
 }
 
 export function initialState(): AppState {
@@ -94,8 +101,10 @@ export type Action =
   | { type: "approval"; sessionId: string; payload: ApprovalPayload }
   | { type: "approval-decided"; sessionId: string; id: string; decision: string }
   | { type: "local-user"; sessionId: string; text: string }
+  | { type: "abort-intent"; sessionId: string }
   | { type: "new-session"; sessionId: string }
   | { type: "switch"; sessionId: string }
+  | { type: "sessions"; sessions: SessionSummary[]; error?: string }
   | { type: "error"; message: string; code?: string };
 
 // ---------------------------------------------------------------------------
@@ -111,6 +120,17 @@ const TOOL_NAME: Record<string, string> = {
 
 export function toolLabel(name: string): string {
   return TOOL_NAME[name] ?? name;
+}
+
+/** 侧栏标题：daemon/本地标题 → 首条用户消息摘要 → 会话 id。 */
+export function sessionTitle(session: SessionState): string {
+  if (session.info.title && session.info.title.trim()) return session.info.title;
+  const firstUser = session.blocks.find((b) => b.kind === "user" && b.text.trim().length > 0);
+  if (firstUser && firstUser.kind === "user") {
+    const text = firstUser.text.replace(/\s+/g, " ").trim();
+    return text.length > 24 ? `${text.slice(0, 24)}…` : text;
+  }
+  return `会话 ${session.info.id.length > 10 ? session.info.id.slice(0, 8) : session.info.id}`;
 }
 
 function emptyAssistant(): Extract<Block, { kind: "assistant" }> {
@@ -192,6 +212,7 @@ export function reducer(state: AppState, action: Action): AppState {
         const s = next.sessions.find((x) => x.info.id === next.activeId);
         if (s) {
           s.isStreaming = false;
+          s.activeRequestId = undefined;
           const last = s.blocks[s.blocks.length - 1];
           if (last?.kind === "assistant") last.streaming = false;
         }
@@ -201,11 +222,21 @@ export function reducer(state: AppState, action: Action): AppState {
     }
 
     case "local-user": {
-      const next = { ...state };
+      // 必须克隆：StrictMode 会双调用 reducer，就地 push 会重复插入。
+      const next = { ...state, sessions: state.sessions.map(cloneSession) };
       const s = upsertSession(next, action.sessionId);
       s.blocks.push({ kind: "user", text: action.text });
       s.isStreaming = true;
       next.activeId = s.info.id;
+      return next;
+    }
+
+    case "abort-intent": {
+      const next = { ...state, sessions: state.sessions.map(cloneSession) };
+      const s = findSession(next, action.sessionId);
+      if (!s) return state;
+      // requestId 已发出 abort；等服务端 turn.end 前不再重复允许停止。
+      s.activeRequestId = undefined;
       return next;
     }
 
@@ -233,8 +264,38 @@ export function reducer(state: AppState, action: Action): AppState {
 
     case "new-session": {
       const next = { ...state, sessions: state.sessions.map(cloneSession) };
-      upsertSession(next, action.sessionId);
+      upsertSession(next, action.sessionId).local = true;
       next.activeId = action.sessionId;
+      return next;
+    }
+
+    case "sessions": {
+      // 只合并元数据，不覆盖已有的转录/游标/流式状态。
+      const next = { ...state, sessions: state.sessions.map(cloneSession) };
+      next.sessionsError = action.error;
+      const byId = new Map(next.sessions.map((s) => [s.info.id, s]));
+      const ordered: SessionState[] = [];
+      for (const summary of action.sessions) {
+        const existing = byId.get(summary.id);
+        if (existing) {
+          existing.info = { ...existing.info, ...summary };
+          existing.local = false;
+          byId.delete(summary.id);
+          ordered.push(existing);
+        } else {
+          ordered.push({
+            info: { ...summary },
+            blocks: [],
+            lastSeq: 0,
+            isStreaming: false,
+            pendingApprovals: [],
+          });
+        }
+      }
+      // daemon 已删除/未返回的本地会话（新建尚未发消息）保留在末尾。
+      for (const leftover of byId.values()) ordered.push(leftover);
+      next.sessions = ordered;
+      if (!next.activeId && ordered.length > 0) next.activeId = ordered[0].info.id;
       return next;
     }
 
@@ -251,8 +312,27 @@ function applySnapshot(state: AppState, msg: SnapshotMessage): AppState {
   const s = upsertSession(next, msg.sessionId);
   // lastSeq 是“已应用事件”的水位，不是服务器最新 seq；快照不能推进它，
   // 否则随后补发的 backlog（seq ≤ snapshot.lastSeq）会被全部去重丢弃。
+  // 但服务端水位倒退说明事件被重置/丢失：回退游标并清空转录，让 backlog 重建。
+  if (msg.lastSeq < s.lastSeq) {
+    s.lastSeq = msg.lastSeq;
+    s.blocks = [];
+    s.turnError = undefined;
+    s.activeRequestId = undefined;
+  }
   s.isStreaming = msg.isStreaming;
-  s.pendingApprovals = msg.pendingApprovals.map((a) => ({ ...a, status: "pending" as const }));
+  // 按 id 合并：本地已发出/已解决的审批不能被快照重置回 pending。
+  const local = new Map(s.pendingApprovals.map((a) => [a.id, a]));
+  const merged: ApprovalItem[] = [];
+  for (const payload of msg.pendingApprovals) {
+    const existing = local.get(payload.id);
+    if (existing) {
+      merged.push({ ...existing, tool: payload.tool || existing.tool, params: payload.params ?? existing.params });
+      local.delete(payload.id);
+    } else {
+      merged.push({ ...payload, status: "pending" });
+    }
+  }
+  s.pendingApprovals = merged;
   if (!next.activeId) next.activeId = s.info.id;
   return next;
 }
@@ -281,7 +361,10 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
   switch (msg.name) {
     case "turn.start": {
       s.isStreaming = true;
+      s.local = false; // daemon 在 start_turn 里已 upsert 该会话。
       s.turnError = undefined;
+      // turn.start.data.requestId 由 runtime 下发，是 abort 的关联键。
+      if (typeof data.requestId === "string") s.activeRequestId = data.requestId;
       const text = typeof data.text === "string" ? data.text : "";
       const turnId = msg.turnId;
       const lastUser = [...s.blocks].reverse().find((b) => b.kind === "user");
@@ -388,10 +471,11 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
 
     case "usage": {
       const a = currentAssistant(s);
+      // daemon 的 usage 键是 input / output / total（agent/llm.py）。
       a.usage = {
-        inputTokens: typeof data.inputTokens === "number" ? data.inputTokens : undefined,
-        outputTokens: typeof data.outputTokens === "number" ? data.outputTokens : undefined,
-        totalTokens: typeof data.totalTokens === "number" ? data.totalTokens : undefined,
+        inputTokens: typeof data.input === "number" ? data.input : undefined,
+        outputTokens: typeof data.output === "number" ? data.output : undefined,
+        totalTokens: typeof data.total === "number" ? data.total : undefined,
         cost: typeof data.cost === "number" ? data.cost : undefined,
       };
       break;
@@ -403,6 +487,7 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
       a.turnError = message;
       a.streaming = false;
       s.isStreaming = false;
+      s.activeRequestId = undefined;
       next.lastError = message;
       break;
     }
@@ -410,6 +495,7 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
     case "turn.end": {
       const a = currentAssistant(s);
       s.isStreaming = false;
+      s.activeRequestId = undefined;
       a.streaming = false;
       break;
     }
@@ -419,11 +505,20 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
       const info = s.info;
       if (typeof data.title === "string") info.title = data.title;
       if (typeof data.model === "string") info.model = data.model;
+      if (typeof data.permissionMode === "string") info.permissionMode = data.permissionMode;
+      if (typeof data.mode === "string") info.mode = data.mode;
+      if (typeof data.stateVersion === "number") info.stateVersion = data.stateVersion;
       if (typeof data.updatedAt === "number") info.updatedAt = data.updatedAt;
       if (typeof data.id === "string" && data.id !== info.id) {
         // 会话改名：迁移 activeId。
         info.id = data.id;
         if (next.activeId === sessionId) next.activeId = data.id;
+      }
+      // 最近更新的会话排最前（侧栏顺序与 daemon 的 updated_at 排序一致）。
+      const index = next.sessions.indexOf(s);
+      if (index > 0) {
+        next.sessions.splice(index, 1);
+        next.sessions.unshift(s);
       }
       break;
     }

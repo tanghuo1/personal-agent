@@ -13,6 +13,8 @@ from typing import Any
 
 from agent.config import get_settings
 
+from . import protocol
+
 
 class SessionNotFoundError(KeyError):
     """Raised when a turn references a session that has not been created."""
@@ -27,7 +29,23 @@ class Store:
         daemon_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = daemon_dir / "events.db"
         self._write_lock = threading.RLock()
+        self._clock_lock = threading.Lock()
+        self._last_stamp = 0.0
         self.create_schema()
+
+    def _now(self) -> float:
+        """Strictly increasing wall-clock stamp.
+
+        Windows' ``time.time()`` has ~15 ms resolution, so two sessions
+        touched inside the same tick would tie and make "newest first"
+        ordering arbitrary. Nudging the value forward keeps the order total.
+        """
+        with self._clock_lock:
+            stamp = time.time()
+            if stamp <= self._last_stamp:
+                stamp = self._last_stamp + 1e-6
+            self._last_stamp = stamp
+            return stamp
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.db_path, timeout=30.0)
@@ -110,6 +128,7 @@ class Store:
         permission_mode: str | None = None,
         mode: str = "normal",
     ) -> dict[str, Any]:
+        stamp = self._now()
         with self._write_lock, self._connection() as connection:
             connection.execute(
                 """
@@ -122,7 +141,7 @@ class Store:
                     state_version = sessions.state_version + 1,
                     updated_at = excluded.updated_at
                 """,
-                (session_id, model, permission_mode, mode, time.time(), time.time()),
+                (session_id, model, permission_mode, mode, stamp, stamp),
             )
             row = connection.execute(
                 "SELECT * FROM sessions WHERE id = ?", (session_id,)
@@ -138,14 +157,45 @@ class Store:
         return _session_dict(row) if row is not None else None
 
     def list_sessions(self) -> list[dict[str, Any]]:
+        """All sessions, newest update first."""
         with self._connection() as connection:
-            rows = connection.execute("SELECT * FROM sessions ORDER BY created_at").fetchall()
+            rows = connection.execute(
+                "SELECT * FROM sessions ORDER BY updated_at DESC, id"
+            ).fetchall()
         return [_session_dict(row) for row in rows]
 
-    def append_event(self, session_id: str, event: dict[str, Any]) -> None:
-        data = event.get("data", {})
-        payload = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
+    def append_event(self, session_id: str, event: dict[str, Any]) -> dict[str, Any]:
+        """Persist an event and bump the session row in one transaction.
+
+        The session ``updated_at`` must follow the event stream: a session
+        that is being written to is the session the user is looking at, so
+        the session list has to reorder instead of showing a stale order.
+
+        A ``session.updated`` event carries the session summary. The summary
+        is read *after* the row was bumped, so the published
+        ``stateVersion``/``updatedAt`` are the values the session really
+        carries once the event is stored. Returns that summary (empty when
+        the session is unknown).
+        """
         with self._write_lock, self._connection() as connection:
+            connection.execute(
+                """
+                UPDATE sessions SET updated_at = ?, state_version = state_version + 1
+                WHERE id = ?
+                """,
+                (self._now(), session_id),
+            )
+            summary: dict[str, Any] = {}
+            if event.get("name") == protocol.EVENT_SESSION_UPDATED:
+                row = connection.execute(
+                    "SELECT * FROM sessions WHERE id = ?", (session_id,)
+                ).fetchone()
+                summary = _session_summary(row) if row is not None else {}
+                data = dict(event.get("data") or {})
+                data.update(summary)
+                event["data"] = data
+            data = event.get("data", {})
+            payload = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
             connection.execute(
                 """
                 INSERT INTO events(session_id, seq, turn_id, name, ts, data)
@@ -160,10 +210,15 @@ class Store:
                     payload,
                 ),
             )
-            connection.execute(
-                "UPDATE sessions SET state_version = state_version + 1 WHERE id = ?",
-                (session_id,),
-            )
+        return summary
+
+    def session_summary(self, session_id: str) -> dict[str, Any] | None:
+        """Protocol-shaped summary of one session (``None`` when unknown)."""
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        return _session_summary(row) if row is not None else None
 
     def list_events(
         self, session_id: str, after_seq: int = 0
@@ -215,7 +270,7 @@ class Store:
                 INSERT INTO turns(id, session_id, request_id, prompt, started_at)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-                (identifier, session_id, request_id, text, time.time()),
+                (identifier, session_id, request_id, text, self._now()),
             )
         return {"id": identifier, "turnId": identifier, "sessionId": session_id,
                 "requestId": request_id, "status": "running", "prompt": text}
@@ -233,7 +288,7 @@ class Store:
                 UPDATE turns SET status = ?, reply = ?, error = ?,
                     finished_at = ? WHERE id = ?
                 """,
-                (status, reply, error, time.time(), turn_id),
+                (status, reply, error, self._now(), turn_id),
             )
 
     def get_turn(self, turn_id: str) -> dict[str, Any] | None:
@@ -275,7 +330,7 @@ class Store:
                     tool,
                     json.dumps(params or {}, ensure_ascii=False),
                     json.dumps(denial or {}, ensure_ascii=False),
-                    time.time(),
+                    self._now(),
                 ),
             )
             row = connection.execute(
@@ -291,7 +346,7 @@ class Store:
                 UPDATE approvals SET status = 'resolved', decision = ?,
                     resolved_at = ? WHERE id = ? AND status = 'pending'
                 """,
-                (decision, time.time(), approval_id),
+                (decision, self._now(), approval_id),
             )
             row = connection.execute(
                 "SELECT * FROM approvals WHERE id = ?", (approval_id,)
@@ -304,6 +359,36 @@ class Store:
                 "SELECT * FROM approvals WHERE id = ?", (approval_id,)
             ).fetchone()
         return _approval_dict(row) if row is not None else None
+
+    def is_tool_always_allowed(self, session_id: str, tool: str) -> bool:
+        """True when the session previously answered ``allow_always`` for the tool."""
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT 1 FROM approvals
+                WHERE session_id = ? AND tool = ? AND decision = 'allow_always'
+                LIMIT 1
+                """,
+                (session_id, tool),
+            ).fetchone()
+        return row is not None
+
+    def clear_session_always_allowed(self, session_id: str) -> int:
+        """Forget every ``allow_always`` decision of a session.
+
+        Used when the session's permission mode changes: the old grants were
+        given under a different trust level and must not carry over.
+        Returns the number of rows removed.
+        """
+        with self._write_lock, self._connection() as connection:
+            cursor = connection.execute(
+                """
+                DELETE FROM approvals
+                WHERE session_id = ? AND decision = 'allow_always'
+                """,
+                (session_id,),
+            )
+        return int(cursor.rowcount or 0)
 
     def pending_approvals(self, session_id: str | None = None) -> list[dict[str, Any]]:
         query = "SELECT * FROM approvals WHERE status = 'pending'"
@@ -320,6 +405,18 @@ def _session_dict(row: sqlite3.Row) -> dict[str, Any]:
     result = dict(row)
     result["sessionId"] = result["id"]
     return result
+
+
+def _session_summary(row: sqlite3.Row) -> dict[str, Any]:
+    """Protocol-shaped session summary (camelCase keys, as the UI expects)."""
+    return {
+        "id": row["id"],
+        "model": row["model"],
+        "permissionMode": row["permission_mode"],
+        "mode": row["mode"],
+        "stateVersion": int(row["state_version"]),
+        "updatedAt": float(row["updated_at"]),
+    }
 
 
 def _turn_dict(row: sqlite3.Row) -> dict[str, Any]:

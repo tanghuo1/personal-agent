@@ -26,6 +26,8 @@ CLIENT_HELLO: Final = "hello"
 CLIENT_PROMPT: Final = "prompt"
 CLIENT_ABORT: Final = "abort"
 CLIENT_APPROVAL_RESPOND: Final = "approval.respond"
+CLIENT_SUBSCRIBE: Final = "subscribe"
+CLIENT_UNSUBSCRIBE: Final = "unsubscribe"
 
 SERVER_WELCOME: Final = "welcome"
 SERVER_SNAPSHOT: Final = "snapshot"
@@ -35,7 +37,14 @@ SERVER_APPROVAL_REQUEST: Final = "approval.request"
 SERVER_ERROR: Final = "error"
 
 CLIENT_TYPES: Final = frozenset(
-    {CLIENT_HELLO, CLIENT_PROMPT, CLIENT_ABORT, CLIENT_APPROVAL_RESPOND}
+    {
+        CLIENT_HELLO,
+        CLIENT_PROMPT,
+        CLIENT_ABORT,
+        CLIENT_APPROVAL_RESPOND,
+        CLIENT_SUBSCRIBE,
+        CLIENT_UNSUBSCRIBE,
+    }
 )
 SERVER_TYPES: Final = frozenset(
     {
@@ -179,6 +188,18 @@ def abort(request_id: str, session_id: str) -> dict[str, Any]:
     return {"type": CLIENT_ABORT, "requestId": request_id, "sessionId": session_id}
 
 
+def subscribe(session_id: str, last_seq: int = 0) -> dict[str, Any]:
+    return {
+        "type": CLIENT_SUBSCRIBE,
+        "sessionId": session_id,
+        "lastSeq": int(last_seq),
+    }
+
+
+def unsubscribe(session_id: str) -> dict[str, Any]:
+    return {"type": CLIENT_UNSUBSCRIBE, "sessionId": session_id}
+
+
 def approval_response(approval_id: str, decision: str) -> dict[str, Any]:
     return {"type": CLIENT_APPROVAL_RESPOND, "id": approval_id, "decision": decision}
 
@@ -310,6 +331,13 @@ def validate_client_message(message: dict[str, Any]) -> dict[str, Any]:
             raise ProtocolError(f"非法 permission：{permission!r}")
     elif mtype == CLIENT_ABORT:
         _require(message, "requestId", str)
+        _require(message, "sessionId", str)
+    elif mtype == CLIENT_SUBSCRIBE:
+        _require(message, "sessionId", str)
+        last_seq = message.get("lastSeq", 0)
+        if not isinstance(last_seq, int) or isinstance(last_seq, bool) or last_seq < 0:
+            raise ProtocolError("subscribe.lastSeq 必须是非负整数")
+    elif mtype == CLIENT_UNSUBSCRIBE:
         _require(message, "sessionId", str)
     else:  # approval.respond
         _require(message, "id", str)

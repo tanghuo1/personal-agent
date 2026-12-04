@@ -197,6 +197,17 @@ button {
   color: var(--dim);
 }
 
+.sidebar-error {
+  margin: 0 10px 10px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--warning);
+  color: var(--warning);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ------------------------------------------------------------------ */
 /* 主区：转录 + 审批条 + 编辑器 */
 /* ------------------------------------------------------------------ */

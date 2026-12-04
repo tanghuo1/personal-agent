@@ -33,6 +33,17 @@ _RESERVED_SESSION_IDS = {
     *(f"lpt{i}" for i in range(1, 10)),
 }
 
+# Tools whose ``allow_always`` must never be remembered: running shell
+# commands is never "always" safe, so the daemon asks again every time.
+_NEVER_PERSIST_ALWAYS: frozenset[str] = frozenset({"run_shell"})
+
+# Cheap risk classification shown to the client with the approval request.
+_TOOL_RISK: dict[str, str] = {
+    "run_shell": "high",
+    "write_file": "medium",
+    "edit_file": "medium",
+}
+
 
 def validate_session_id(session_id: str) -> str:
     """Reject empty, traversal, reserved-device, and overlong session ids."""
@@ -124,6 +135,13 @@ class Runtime:
                 permission_mode=selected_permission,
                 mode=mode,
             )
+            # A different permission mode means a different trust level: the
+            # "always allow" grants of the old mode must not carry over.
+            previous_permission = (existing or {}).get("permission_mode")
+            if previous_permission and previous_permission != selected_permission:
+                with self._state_lock:
+                    self._always_allowed.pop(session_id, None)
+                self.store.clear_session_always_allowed(session_id)
             turn = self.store.create_turn(session_id, request_id, text)
             active = ActiveTurn(turn["id"], request_id, session_id, threading.Event())
             with self._state_lock:
@@ -259,11 +277,38 @@ class Runtime:
                 # reacting to turn.end always sees a settled snapshot.
                 self.store.finish_turn(active.id, status, reply=reply, error=error_message)
                 self.events.publish(active.session_id, active.id, protocol.EVENT_TURN_END, data)
+                # The session row changed (state version, updated_at, model,
+                # permission mode): tell the client so its session list is not
+                # stale.
+                self._publish_session_updated(active, mode, model, permission_mode)
             finally:
                 with self._state_lock:
                     if self._active.get(active.session_id) is active:
                         self._active.pop(active.session_id, None)
                 lock.release()
+
+    def _publish_session_updated(
+        self,
+        active: ActiveTurn,
+        mode: str,
+        model: str,
+        permission_mode: str,
+    ) -> None:
+        """Publish the session summary so the client's session list stays fresh."""
+        try:
+            self.events.publish(
+                active.session_id,
+                active.id,
+                protocol.EVENT_SESSION_UPDATED,
+                {
+                    "id": active.session_id,
+                    "model": model,
+                    "permissionMode": permission_mode,
+                    "mode": mode,
+                },
+            )
+        except Exception:  # noqa: BLE001 - bookkeeping must not break a turn
+            logger.exception("Could not publish session.updated for %s", active.session_id)
 
     @staticmethod
     def _check_cancel(active: ActiveTurn) -> None:
@@ -293,9 +338,16 @@ class Runtime:
         self, active: ActiveTurn, name: str, params: dict[str, Any], denial: dict[str, Any]
     ) -> str:
         self._check_cancel(active)
+        persistable = name not in _NEVER_PERSIST_ALWAYS
         with self._state_lock:
-            if name in self._always_allowed.get(active.session_id, set()):
+            if persistable and name in self._always_allowed.get(active.session_id, set()):
                 return protocol.APPROVAL_ALLOW_ALWAYS
+        # The in-memory cache is per process; the store keeps the decision so a
+        # restarted daemon (or a fresh Runtime) does not re-prompt the user.
+        if persistable and self.store.is_tool_always_allowed(active.session_id, name):
+            with self._state_lock:
+                self._always_allowed.setdefault(active.session_id, set()).add(name)
+            return protocol.APPROVAL_ALLOW_ALWAYS
         approval_id = self.approvals.create(
             name,
             params,
@@ -311,7 +363,7 @@ class Runtime:
             turn_id=active.id,
             approval_id=approval_id,
         )
-        risk = denial.get("risk") or denial.get("type") or "confirmation"
+        risk = self._risk(name, params, denial)
         try:
             self._emit(
                 active,
@@ -319,15 +371,28 @@ class Runtime:
                 {"id": approval_id, "tool": name, "params": params, "risk": risk},
             )
             decision = self.approvals.wait(approval_id, self.approval_timeout)
-            self.store.resolve_approval(approval_id, decision)
-            if decision == protocol.APPROVAL_ALLOW_ALWAYS:
+            # "Always" is downgraded to "once" for tools that must never be
+            # remembered (run_shell): the user still approved this call, but
+            # the next one asks again.
+            stored_decision = decision
+            if decision == protocol.APPROVAL_ALLOW_ALWAYS and not persistable:
+                stored_decision = protocol.APPROVAL_ALLOW_ONCE
+            self.store.resolve_approval(approval_id, stored_decision)
+            if stored_decision == protocol.APPROVAL_ALLOW_ALWAYS:
                 with self._state_lock:
                     self._always_allowed.setdefault(active.session_id, set()).add(name)
             self.events.publish(
                 active.session_id,
                 active.id,
                 protocol.EVENT_APPROVAL_RESOLVED,
-                {"id": approval_id, "decision": decision},
+                {
+                    "id": approval_id,
+                    "decision": decision,
+                    # False when the grant was downgraded (run_shell is never
+                    # remembered): the client can tell the user that the next
+                    # call will ask again.
+                    "remembered": stored_decision == protocol.APPROVAL_ALLOW_ALWAYS,
+                },
             )
             if active.cancel.is_set():
                 raise TurnCancelled()
@@ -336,6 +401,19 @@ class Runtime:
             self.approvals.resolve(approval_id, protocol.APPROVAL_DENY)
             self.store.resolve_approval(approval_id, protocol.APPROVAL_DENY)
             raise
+
+    @staticmethod
+    def _risk(name: str, params: dict[str, Any], denial: dict[str, Any]) -> str:
+        """Classify the approval risk for the client (cheap, tool based)."""
+        declared = denial.get("risk") or denial.get("type")
+        if isinstance(declared, str) and declared:
+            return declared
+        if name in _TOOL_RISK:
+            return _TOOL_RISK[name]
+        command = params.get("command")
+        if name == "run_shell" and isinstance(command, str) and command.strip():
+            return "high"
+        return "confirmation"
 
     def close(self) -> None:
         with self._state_lock:
