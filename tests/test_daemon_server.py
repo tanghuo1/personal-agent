@@ -139,7 +139,10 @@ class DaemonServerTest(unittest.TestCase):
         context = captured["context"]
         self.assertEqual(context.session_id, "s1")
         self.assertEqual(context.permission_mode, "readonly")
-        self.assertEqual(context.history_file, self.data_dir / "sessions" / "s1" / "history.json")
+        self.assertEqual(
+            Path(context.history_file).resolve(),
+            (self.data_dir / "sessions" / "s1" / "history.json").resolve(),
+        )
         self.assertIsNotNone(captured["approval_handler"])
 
     def test_replay_after_sequence_and_multiple_subscribers(self) -> None:

@@ -174,7 +174,11 @@ class AutoModeTests(ShellToolCase):
         self.assertIs(result["ok"], True)
         self.assertIsInstance(result["data"]["duration_ms"], int)
         self.assertIs(result["data"]["timed_out"], False)
-        self.assertEqual(str(Path(result["data"]["cwd"])), str(self.root), "cwd 应为项目根")
+        self.assertEqual(
+            Path(result["data"]["cwd"]).resolve(),
+            Path(self.root).resolve(),
+            "cwd 应为项目根",
+        )
 
 
 class InvalidInputTests(ShellToolCase):
