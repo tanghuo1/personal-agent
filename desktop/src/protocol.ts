@@ -1,0 +1,239 @@
+// 桌面端协议 v1（daemon/protocol.py 的 TS 镜像；线上形状以 Python 侧为准）。
+
+export const PROTOCOL_VERSION = 1;
+
+// ---- 客户端 → 服务端 ----
+
+export interface HelloMessage {
+  type: "hello";
+  protocol: number;
+  token: string;
+  client: string;
+  /**
+   * 续传游标（可选）：daemon/server.py `Connection.run` 读取 hello 的
+   * `sessionId`（默认 "default"）与 `lastSeq`（必须是 int），把该会话
+   * `seq > lastSeq` 的事件在 welcome + snapshot 之后补发。
+   * 注意：`lastSeq` 是**单个整数**而非按会话的映射——传对象会被 daemon 以
+   * `bad_message` 关闭连接（code 1008）。
+   */
+  sessionId?: string;
+  lastSeq?: number;
+}
+
+export interface PromptMessage {
+  type: "prompt";
+  requestId: string;
+  sessionId: string;
+  text: string;
+  mode: "normal" | "plan";
+  permission?: "readonly" | "ask" | "auto" | null;
+  /** 附加字段：协议校验放行未知键，daemon 侧按会话落库。 */
+  model?: string;
+}
+
+export interface AbortMessage {
+  type: "abort";
+  requestId: string;
+  sessionId: string;
+}
+
+export interface ApprovalRespondMessage {
+  type: "approval.respond";
+  id: string;
+  decision: "allow_once" | "allow_always" | "deny";
+}
+
+export type ClientMessage =
+  | HelloMessage
+  | PromptMessage
+  | AbortMessage
+  | ApprovalRespondMessage;
+
+// ---- 服务端 → 客户端 ----
+
+export interface WelcomeMessage {
+  type: "welcome";
+  protocol: number;
+  runtimeId: string;
+  epoch: number;
+  capabilities: string[];
+}
+
+export interface SnapshotMessage {
+  type: "snapshot";
+  sessionId: string;
+  stateVersion: number;
+  lastSeq: number;
+  isStreaming: boolean;
+  pendingApprovals: ApprovalPayload[];
+}
+
+export interface ReceiptMessage {
+  type: "receipt";
+  requestId: string;
+  status: "accepted" | "rejected";
+  message?: string;
+}
+
+/** approval.request / snapshot.pendingApprovals 共用形状。 */
+export interface ApprovalPayload {
+  id: string;
+  tool: string;
+  params: Record<string, unknown>;
+  risk?: string;
+  sessionId?: string;
+}
+
+export interface ApprovalRequestMessage extends ApprovalPayload {
+  type: "approval.request";
+}
+
+export interface ErrorMessage {
+  type: "error";
+  code: string;
+  message: string;
+  requestId?: string;
+}
+
+/** 事件名全集（daemon/protocol.py EVENT_NAMES）。 */
+export type EventName =
+  | "turn.start"
+  | "assistant.delta"
+  | "assistant.done"
+  | "reasoning.delta"
+  | "tool.requested"
+  | "tool.start"
+  | "tool.end"
+  | "approval.request"
+  | "approval.resolved"
+  | "usage"
+  | "error"
+  | "turn.end"
+  | "session.updated";
+
+export interface EventMessage {
+  type: "event";
+  seq: number;
+  turnId: string;
+  sessionId: string;
+  name: EventName;
+  ts: number;
+  data: Record<string, unknown>;
+}
+
+/** 会话列表条目（session.updated / snapshot 携带，形状宽松）。 */
+export interface SessionInfo {
+  id: string;
+  title?: string;
+  model?: string;
+  updatedAt?: number;
+  [key: string]: unknown;
+}
+
+export type ServerMessage =
+  | WelcomeMessage
+  | SnapshotMessage
+  | ReceiptMessage
+  | EventMessage
+  | ApprovalRequestMessage
+  | ErrorMessage;
+
+export function isServerMessage(raw: unknown): raw is ServerMessage {
+  if (typeof raw !== "object" || raw === null) return false;
+  if (!("type" in raw)) return false;
+  // `in` 收窄后 type 为 unknown，再做字符串判定。
+  return typeof raw.type === "string";
+}
+
+export function makeHello(token: string, resume?: { sessionId: string; lastSeq: number }): HelloMessage {
+  const msg: HelloMessage = { type: "hello", protocol: PROTOCOL_VERSION, token, client: "web" };
+  if (resume) {
+    msg.sessionId = resume.sessionId;
+    msg.lastSeq = resume.lastSeq;
+  }
+  return msg;
+}
+
+export function makePrompt(
+  requestId: string,
+  sessionId: string,
+  text: string,
+  mode: "normal" | "plan",
+  permission: "readonly" | "ask" | "auto" | null,
+  model?: string,
+): PromptMessage {
+  const msg: PromptMessage = { type: "prompt", requestId, sessionId, text, mode, permission };
+  if (model) msg.model = model;
+  return msg;
+}
+
+export function makeAbort(requestId: string, sessionId: string): AbortMessage {
+  return { type: "abort", requestId, sessionId };
+}
+
+export function makeApprovalRespond(
+  id: string,
+  decision: ApprovalRespondMessage["decision"],
+): ApprovalRespondMessage {
+  return { type: "approval.respond", id, decision };
+}
+
+/** 连接信息的注入与回退解析。
+ * 优先级：window.__PA_CONNECTION__（shell 注入）→
+ *         window.personalAgent.getConnection()（Electron preload）→
+ *         VITE_WS_URL + VITE_PA_TOKEN（开发，指向 mock）→ localStorage("pa_conn")。 */
+export interface ConnectionInfo {
+  /** 完整 ws:// 或 wss:// 地址。 */
+  wsUrl: string;
+  token: string;
+  source: "shell" | "preload" | "env" | "storage" | "default";
+}
+
+declare global {
+  interface Window {
+    __PA_CONNECTION__?: { port: number; token: string };
+    personalAgent?: { getConnection: () => { port: number; token: string } | null };
+  }
+}
+
+function fromPort(port: number, token: string, source: ConnectionInfo["source"]): ConnectionInfo {
+  return { wsUrl: `ws://127.0.0.1:${port}/ws`, token, source };
+}
+
+export function resolveConnection(): ConnectionInfo {
+  const injected = window.__PA_CONNECTION__;
+  if (injected && injected.port && typeof injected.token === "string") {
+    return fromPort(injected.port, injected.token, "shell");
+  }
+  try {
+    const fromPreload = window.personalAgent?.getConnection();
+    if (fromPreload && fromPreload.port) {
+      return fromPort(fromPreload.port, fromPreload.token ?? "", "preload");
+    }
+  } catch {
+    // preload 未就绪，继续回退。
+  }
+  const envUrl = import.meta.env.VITE_WS_URL as string | undefined;
+  if (envUrl) {
+    return { wsUrl: envUrl, token: (import.meta.env.VITE_PA_TOKEN as string | undefined) ?? "", source: "env" };
+  }
+  try {
+    const stored = localStorage.getItem("pa_conn");
+    if (stored) {
+      const parsed = JSON.parse(stored) as { wsUrl?: string; token?: string };
+      if (parsed.wsUrl) {
+        return { wsUrl: parsed.wsUrl, token: parsed.token ?? "", source: "storage" };
+      }
+    }
+  } catch {
+    // 忽略坏数据。
+  }
+  return { wsUrl: "ws://127.0.0.1:8765/ws", token: "", source: "default" };
+}
+
+export function newRequestId(): string {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
+    return crypto.randomUUID();
+  }
+  return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}

@@ -79,3 +79,22 @@ class AgentState(TypedDict, total=False):
     子代理的独立对话为 False：不写 ``data/history.json``、不更新称呼偏好，
     且默认不读主会话历史。
     """
+
+    context: Any
+    """本轮显式上下文（:class:`agent.context.TurnContext`）。
+
+    ``None`` 表示沿用进程级全局行为（CLI 路径）；daemon 每轮注入。
+    """
+
+    tool_observer: Any
+    """本轮工具事件观察者（``observer(event, payload)``）。
+
+    ``None`` 时回退到 :func:`agent.graph.set_tool_observer` 设置的全局观察者。
+    """
+
+    approval_handler: Any
+    """本轮阻塞式审批回调（``handler(name, params, denial) -> decision``）。
+
+    仅当权限闸门返回 ``needs_confirmation`` 时调用；``None`` 时保持旧行为
+    （把拒绝结果交给模型，由模型自行征求意见）。daemon 在这里挂起等待 UI。
+    """

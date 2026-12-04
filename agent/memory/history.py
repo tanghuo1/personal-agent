@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 
 from .paths import history_path, now_iso, read_json, write_json_atomic
 
@@ -31,39 +32,40 @@ def _max_entries() -> int:
     return value
 
 
-def _load_all_history() -> list[dict]:
-    """读取完整历史（内部使用）。"""
-    raw = read_json(history_path(), [])
+def _load_all_history(path: Path | None = None) -> list[dict]:
+    """读取完整历史（内部使用）；``path`` 为空时读全局历史文件。"""
+    raw = read_json(path or history_path(), [])
     if not isinstance(raw, list):
         logger.warning("历史文件结构异常，按空列表处理")
         return []
     return [item for item in raw if isinstance(item, dict)]
 
 
-def load_history(limit: int) -> list[dict]:
+def load_history(limit: int, path: Path | None = None) -> list[dict]:
     """返回最近 ``limit`` 条对话历史；``limit <= 0`` 返回空列表。
 
     语义与旧版一致：只按条数截断，不受文件上限影响。
+    ``path`` 非空时读写该文件（daemon 的每会话历史）；为空时沿用全局路径。
     """
     if not isinstance(limit, int) or limit <= 0:
         return []
-    entries = _load_all_history()[-limit:]
+    entries = _load_all_history(path)[-limit:]
     logger.info("读取历史：最近 %d 条（limit=%d）", len(entries), limit)
     return entries
 
 
-def append_history(entry: dict) -> None:
+def append_history(entry: dict, *, path: Path | None = None) -> None:
     """追加一条对话历史并持久化；缺省 ``timestamp`` 时自动补当前时间。
 
     追加后按 ``HISTORY_MAX_ENTRIES`` 裁剪最旧记录（CLI v2 P2-4），
-    发生裁剪时记录 INFO 日志。
+    发生裁剪时记录 INFO 日志。``path`` 非空时写该文件（daemon 的每会话历史）。
     """
     if not isinstance(entry, dict) or "role" not in entry or "content" not in entry:
         logger.warning("历史条目缺少 role/content，已忽略")
         return
     record = dict(entry)
     record.setdefault("timestamp", now_iso())
-    history = _load_all_history()
+    history = _load_all_history(path)
     history.append(record)
 
     limit = _max_entries()
@@ -72,5 +74,5 @@ def append_history(entry: dict) -> None:
         history = history[-limit:]
         logger.info("历史条数超过上限 %d，已裁剪最旧的 %d 条", limit, removed)
 
-    write_json_atomic(history_path(), history)
+    write_json_atomic(path or history_path(), history)
     logger.info("追加历史：role=%s 共 %d 条", record.get("role"), len(history))

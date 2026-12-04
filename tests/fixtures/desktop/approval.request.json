@@ -1,0 +1,1 @@
+{"type":"approval.request","id":"a1","tool":"run_shell","params":{"command":"git status"},"risk":"execute"}

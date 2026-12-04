@@ -522,6 +522,10 @@ def _execute_tool(
     *,
     mode: str | None = None,
     allowed_tools: list[str] | None = None,
+    observer: Callable[[str, dict[str, Any]], None] | None = None,
+    permission_mode: str | None = None,
+    approval_handler: Callable[[str, dict[str, Any], dict[str, Any]], str] | None = None,
+    call_id: str | None = None,
 ) -> dict[str, Any]:
     """统一工具执行入口：按注册表取 handler，异常转为工具错误结构。
 
@@ -553,19 +557,36 @@ def _execute_tool(
             time.perf_counter() - started,
         )
         result: dict[str, Any] = {"ok": False, "data": {}, "message": f"未知工具：{name}"}
-        _notify_tool("tool_end", name, {"result": result})
+        _notify_tool("tool_end", name, {"result": result}, observer=observer, call_id=call_id)
         _notify_tool_state(callbacks, name, "error")
         _notify_tool_state(callbacks, name, "end")
         return result
 
     # 阶段 III：分发前的全局权限闸门（readonly / ask / plan / 工具子集）。
-    denial = _check_permission(name, params, mode=mode, allowed_tools=allowed_tools)
+    denial = _check_permission(
+        name,
+        params,
+        mode=mode,
+        allowed_tools=allowed_tools,
+        permission_mode=permission_mode,
+    )
     if denial is not None:
-        logger.warning("工具被权限闸门拦截 name=%s：%s", name, denial.get("message"))
-        _notify_tool("tool_end", name, {"result": denial})
-        _notify_tool_state(callbacks, name, "error")
-        _notify_tool_state(callbacks, name, "end")
-        return denial
+        approved = _approve_tool_call(
+            name,
+            params,
+            denial,
+            approval_handler,
+            mode=mode,
+            allowed_tools=allowed_tools,
+            permission_mode=permission_mode,
+        )
+        if approved is None:
+            logger.warning("工具被权限闸门拦截 name=%s：%s", name, denial.get("message"))
+            _notify_tool("tool_end", name, {"result": denial}, observer=observer, call_id=call_id)
+            _notify_tool_state(callbacks, name, "error")
+            _notify_tool_state(callbacks, name, "end")
+            return denial
+        params = approved
 
     # P1-2：分发前按 schema 校验参数，不合法直接返回错误，不进入 handler。
     errors = _validate_tool_params(name, params)
@@ -576,12 +597,17 @@ def _execute_tool(
             "data": {},
             "message": "参数校验失败：" + "；".join(errors),
         }
-        _notify_tool("tool_end", name, {"result": result})
+        _notify_tool("tool_end", name, {"result": result}, observer=observer, call_id=call_id)
         _notify_tool_state(callbacks, name, "error")
         _notify_tool_state(callbacks, name, "end")
         return result
 
-    _notify_tool("tool_start", name, {"params": params})
+    _notify_tool("tool_start", name, {"params": params}, observer=observer, call_id=call_id)
+    override_token = (
+        config.set_permission_override(permission_mode)
+        if permission_mode is not None
+        else None
+    )
     try:
         result = handler(params)
     except Exception as exc:  # 工具内部异常不得中断主循环
@@ -593,10 +619,13 @@ def _execute_tool(
             exc_info=True,
         )
         result = {"ok": False, "data": {}, "message": f"工具执行失败：{exc}"}
-        _notify_tool("tool_end", name, {"result": result})
+        _notify_tool("tool_end", name, {"result": result}, observer=observer, call_id=call_id)
         _notify_tool_state(callbacks, name, "error")
         _notify_tool_state(callbacks, name, "end")
         return result
+    finally:
+        if override_token is not None:
+            config.reset_permission_override(override_token)
 
     elapsed = time.perf_counter() - started
     if not isinstance(result, dict) or "ok" not in result:
@@ -604,10 +633,54 @@ def _execute_tool(
         result = {"ok": False, "data": {}, "message": "工具返回结构异常"}
 
     logger.info("工具执行完成 name=%s ok=%s duration=%.3fs", name, result.get("ok"), elapsed)
-    _notify_tool("tool_end", name, {"result": result})
+    _notify_tool("tool_end", name, {"result": result}, observer=observer, call_id=call_id)
     _notify_tool_state(callbacks, name, "ok" if result.get("ok") else "error")
     _notify_tool_state(callbacks, name, "end")
     return result
+
+
+def _approve_tool_call(
+    name: str,
+    params: dict[str, Any],
+    denial: dict[str, Any],
+    approval_handler: Callable[[str, dict[str, Any], dict[str, Any]], str] | None,
+    *,
+    mode: str | None,
+    allowed_tools: list[str] | None,
+    permission_mode: str | None,
+) -> dict[str, Any] | None:
+    """在 ``needs_confirmation`` 拒绝上挂起等待用户决定。
+
+    返回带 ``confirm=True`` 的参数字典表示放行；``None`` 表示维持拒绝
+    （无 handler、用户拒绝、超时、handler 异常或重试仍被拦截）。
+    """
+    if approval_handler is None:
+        return None
+    data = denial.get("data")
+    if not isinstance(data, dict) or not data.get("needs_confirmation"):
+        return None
+    try:
+        decision = approval_handler(name, dict(params), dict(denial))
+    except Exception as exc:  # noqa: BLE001 - 审批失败必须按拒绝处理
+        logger.error("审批回调异常 name=%s：%s", name, exc, exc_info=True)
+        return None
+    if decision not in ("allow_once", "allow_always"):
+        logger.info("工具审批被拒绝 name=%s decision=%r", name, decision)
+        return None
+    approved = dict(params)
+    approved["confirm"] = True
+    retry = _check_permission(
+        name,
+        approved,
+        mode=mode,
+        allowed_tools=allowed_tools,
+        permission_mode=permission_mode,
+    )
+    if retry is not None:
+        logger.warning("审批放行后仍被拦截 name=%s：%s", name, retry.get("message"))
+        return None
+    logger.info("工具审批通过 name=%s decision=%s", name, decision)
+    return approved
 
 
 def _check_permission(
@@ -616,10 +689,12 @@ def _check_permission(
     *,
     mode: str | None = None,
     allowed_tools: list[str] | None = None,
+    permission_mode: str | None = None,
 ) -> dict[str, Any] | None:
     """调用注册表权限闸门；注册表不可用或闸门异常时放行（不阻断主流程）。
 
-    参数：name 为工具名，params 为参数，mode 为会话模式，allowed_tools 为子集。
+    参数：name 为工具名，params 为参数，mode 为会话模式，allowed_tools 为子集，
+    permission_mode 为本轮显式权限（daemon 并发隔离；None 读全局配置）。
     返回：拦截结果或 None；异常只记日志并返回 None。
     """
     if check_tool_permission is None:
@@ -628,6 +703,7 @@ def _check_permission(
         return check_tool_permission(
             name,
             params,
+            permission_mode=permission_mode,
             plan_mode=_is_plan_mode(mode),
             allowed_tools=allowed_tools,
         )
@@ -636,13 +712,26 @@ def _check_permission(
         return None
 
 
-def _notify_tool(event: str, name: str, payload: dict[str, Any]) -> None:
-    """向观察者广播工具事件；观察者异常不影响主流程。"""
-    observer = _TOOL_OBSERVER
+def _notify_tool(
+    event: str,
+    name: str,
+    payload: dict[str, Any],
+    *,
+    observer: Callable[[str, dict[str, Any]], None] | None = None,
+    call_id: str | None = None,
+) -> None:
+    """向观察者广播工具事件；观察者异常不影响主流程。
+
+    ``observer`` 非空时优先（daemon 并发隔离）；否则回退全局观察者（CLI）。
+    """
+    observer = observer if observer is not None else _TOOL_OBSERVER
     if observer is None:
         return
+    body = {"name": name, **payload}
+    if call_id:
+        body["callId"] = call_id
     try:
-        observer(event, {"name": name, **payload})
+        observer(event, body)
     except Exception as exc:  # noqa: BLE001 - 展示层异常不得中断内核
         logger.warning("工具事件回调异常：%s", exc)
 
@@ -675,11 +764,13 @@ def load_state(state: AgentState) -> dict[str, Any]:
     preferences = memory.load_preferences()
     todos = memory.load_todos()
     facts = memory.list_facts()
+    context = state.get("context")
+    history_file = getattr(context, "history_file", None)
     override = state.get("history")
     if isinstance(override, list):
         history: list[dict[str, Any]] = override
     else:
-        history = memory.load_history(settings.history_limit)
+        history = memory.load_history(settings.history_limit, path=history_file)
     logger.info(
         "状态已加载：待办 %d 条，历史 %d 条，事实 %d 条，称呼=%s",
         len(todos),
@@ -693,7 +784,7 @@ def load_state(state: AgentState) -> dict[str, Any]:
         "todos": todos,
         "facts": facts,
         "history": history,
-        "active_model": _active_model(),
+        "active_model": _active_model(state),
         "pending_tool_calls": [],
         "tool_results": [],
         "error": None,
@@ -823,6 +914,19 @@ def tool_node(state: AgentState) -> dict[str, Any]:
                 extra["mode"] = mode
             if allowed_tools is not None:
                 extra["allowed_tools"] = allowed_tools
+            context = state.get("context")
+            permission_mode = getattr(context, "permission_mode", None)
+            if permission_mode is not None:
+                extra["permission_mode"] = permission_mode
+            observer = state.get("tool_observer")
+            if observer is not None:
+                extra["observer"] = observer
+            approval_handler = state.get("approval_handler")
+            if approval_handler is not None:
+                extra["approval_handler"] = approval_handler
+            call_id = call.get("id")
+            if call_id:
+                extra["call_id"] = call_id
             if callbacks is None:
                 result = _execute_tool(name, params, **extra)
             else:
@@ -860,9 +964,11 @@ def reply_node(state: AgentState) -> dict[str, Any]:
 
     persist = state.get("persist_history", True)
     if persist:
+        context = state.get("context")
+        history_file = getattr(context, "history_file", None)
         try:
-            memory.append_history({"role": "user", "content": user_input})
-            memory.append_history({"role": "assistant", "content": reply})
+            memory.append_history({"role": "user", "content": user_input}, path=history_file)
+            memory.append_history({"role": "assistant", "content": reply}, path=history_file)
         except Exception as exc:  # append_history 内部已兜底，这里再保险一层
             logger.error("写入对话历史失败：%s", exc, exc_info=True)
 
@@ -997,11 +1103,17 @@ def get_graph() -> Any:
     return _GRAPH
 
 
-def _active_model() -> str:
+def _active_model(state: AgentState | None = None) -> str:
     """当前会话模型（仅进程内）；未设置返回空串。
 
-    ``/model`` 通过 ``provider.set_active_model`` 写入，本函数只读取。
+    显式上下文优先（daemon 并发隔离）；``/model`` 走进程级
+    ``provider.set_active_model``，本函数只读取。
     """
+    if state is not None:
+        context = state.get("context")
+        model = getattr(context, "model", None)
+        if isinstance(model, str) and model.strip():
+            return model.strip()
     try:
         return provider.get_active_model() or ""
     except Exception as exc:  # noqa: BLE001 - 读取失败按未设置处理
@@ -1018,6 +1130,9 @@ def run_agent(
     mode: str | None = None,
     allowed_tools: list[str] | None = None,
     persist_history: bool = True,
+    context: Any | None = None,
+    tool_observer: Callable[[str, dict[str, Any]], None] | None = None,
+    approval_handler: Callable[[str, dict[str, Any], dict[str, Any]], str] | None = None,
 ) -> str:
     """内核对外唯一入口：处理一轮用户输入，返回最终回复文本。
 
@@ -1037,6 +1152,13 @@ def run_agent(
             子代理的只读工具子集走这个参数。
         persist_history 为 False 时不写 ``data/history.json``、不更新称呼偏好，
             且默认不读历史（子代理的独立对话）。
+        context 为可选的 :class:`agent.context.TurnContext`：显式提供本轮模型、
+            历史文件与权限模式；``None`` 时沿用进程级全局行为（CLI）。
+        tool_observer 为本轮工具事件观察者；``None`` 时沿用
+            :func:`set_tool_observer` 的全局观察者（CLI）。
+        approval_handler 为阻塞式审批回调：``handler(name, params, denial)``
+            返回 ``allow_once`` / ``allow_always`` / ``deny``；仅在权限闸门
+            返回 ``needs_confirmation`` 时调用。``None`` 保持旧行为。
     """
     # 阶段 II：首次调用前把 MCP 工具挂进注册表（幂等，失败静默降级）。
     # 子代理（allowed_tools 非 None）不触发 MCP 注册，避免多一层网络等待。
@@ -1055,6 +1177,9 @@ def run_agent(
         "mode": _normalize_mode(mode),
         "allowed_tools": list(allowed_tools) if allowed_tools is not None else None,
         "persist_history": bool(persist_history),
+        "context": context,
+        "tool_observer": tool_observer,
+        "approval_handler": approval_handler,
     }
     if history is not None:
         initial["history"] = history

@@ -12,3 +12,7 @@ rich>=13,<14
 prompt-toolkit>=3.0,<4
 # MCP 客户端：连接标准 MCP server（stdio / Streamable HTTP）并把工具接入注册表。
 mcp>=1.0,<2
+
+# 桌面 daemon：WebSocket/HTTP 传输（daemon/server.py）。
+starlette>=0.37,<2.0
+uvicorn>=0.30,<1.0

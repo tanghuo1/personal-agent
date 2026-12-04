@@ -1,0 +1,169 @@
+// 极简 RFC6455 WebSocket 客户端（主进程用）：只为通知观察者服务。
+//
+// 为什么不用全局 WebSocket：Electron 33 自带 Node 20，没有稳定的全局
+// WebSocket（Node 22 才默认开启），引 ws 依赖又只为一条连接。这里只实现
+// 握手 + 文本帧收发：客户端帧必须掩码、服务端帧不掩码；ping 自动回 pong；
+// close 帧直接断开。二进制/分片帧不会出现（daemon 只发 JSON 文本）。
+
+import { createHash, randomBytes } from "node:crypto";
+import { connect } from "node:net";
+
+const OPCODE_CONTINUATION = 0x0;
+const OPCODE_TEXT = 0x1;
+const OPCODE_CLOSE = 0x8;
+const OPCODE_PING = 0x9;
+const OPCODE_PONG = 0xa;
+const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+/** 建立连接并完成 HTTP Upgrade 握手；返回帧收发接口。 */
+export function connectWs(host, port, path) {
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, host);
+    const key = randomBytes(16).toString("base64");
+    const expectedAccept = createHash("sha1").update(key + GUID).digest("base64");
+    let buffer = Buffer.alloc(0);
+    let handshakeDone = false;
+    let handler = null;
+    let fragments = [];
+
+    const cleanup = () => {
+      socket.removeAllListeners();
+      socket.destroy();
+    };
+
+    const fail = (error) => {
+      cleanup();
+      reject(error);
+    };
+
+    const deliver = (payload) => {
+      if (handler) handler(payload.toString("utf8"));
+    };
+
+    /** 解析服务端帧：FIN+text 交付；ping 回 pong；close 断开。 */
+    const consumeFrames = () => {
+      while (handshakeDone && buffer.length >= 2) {
+        const first = buffer[0];
+        const second = buffer[1];
+        const fin = (first & 0x80) !== 0;
+        const opcode = first & 0x0f;
+        const masked = (second & 0x80) !== 0;
+        const len = second & 0x7f;
+        let offset = 2;
+        let payloadLen = len;
+        if (len === 126) {
+          if (buffer.length < 4) return;
+          payloadLen = buffer.readUInt16BE(2);
+          offset = 4;
+        } else if (len === 127) {
+          if (buffer.length < 10) return;
+          payloadLen = Number(buffer.readBigUInt64BE(2));
+          offset = 10;
+        }
+        let maskKey = null;
+        if (masked) {
+          if (buffer.length < offset + 4) return;
+          maskKey = buffer.subarray(offset, offset + 4);
+          offset += 4;
+        }
+        if (buffer.length < offset + payloadLen) return;
+        let payload = buffer.subarray(offset, offset + payloadLen);
+        if (maskKey) {
+          payload = Buffer.from(payload).map((byte, index) => byte ^ maskKey[index % 4]);
+        }
+        buffer = buffer.subarray(offset + payloadLen);
+
+        if (opcode === OPCODE_TEXT || opcode === OPCODE_CONTINUATION) {
+          fragments.push(payload);
+          if (!fin) continue;
+          const whole = Buffer.concat(fragments);
+          fragments = [];
+          deliver(whole);
+        } else if (opcode === OPCODE_PING) {
+          socket.write(encodeFrame(OPCODE_PONG, payload));
+        } else if (opcode === OPCODE_CLOSE) {
+          cleanup();
+          return;
+        }
+      }
+    };
+
+    socket.on("error", fail);
+    socket.on("close", () => {
+      if (!handshakeDone) fail(new Error("WebSocket 连接在握手前关闭"));
+    });
+    socket.on("connect", () => {
+      socket.write(
+        `GET ${path} HTTP/1.1\r\n` +
+          `Host: ${host}:${port}\r\n` +
+          "Upgrade: websocket\r\n" +
+          "Connection: Upgrade\r\n" +
+          `Sec-WebSocket-Key: ${key}\r\n` +
+          "Sec-WebSocket-Version: 13\r\n\r\n",
+      );
+    });
+    socket.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      if (!handshakeDone) {
+        const headerEnd = buffer.indexOf("\r\n\r\n");
+        if (headerEnd === -1) return;
+        const header = buffer.subarray(0, headerEnd).toString("utf8");
+        const status = header.split("\r\n", 1)[0];
+        const accept = header
+          .split("\r\n")
+          .find((line) => line.toLowerCase().startsWith("sec-websocket-accept:"));
+        if (!/^HTTP\/1\.1 101/.test(status) || !accept) {
+          fail(new Error(`WebSocket 握手失败：${status}`));
+          return;
+        }
+        if (accept.slice(accept.indexOf(":") + 1).trim() !== expectedAccept) {
+          fail(new Error("WebSocket 握手校验失败（Sec-WebSocket-Accept 不符）"));
+          return;
+        }
+        handshakeDone = true;
+        buffer = buffer.subarray(headerEnd + 4);
+        resolve({
+          send: (text) => socket.write(encodeFrame(OPCODE_TEXT, Buffer.from(text, "utf8"), true)),
+          onMessage: (callback) => {
+            handler = callback;
+          },
+          onClose: (callback) => {
+            socket.once("close", callback);
+          },
+          close: () => {
+            try {
+              socket.write(encodeFrame(OPCODE_CLOSE, Buffer.alloc(0), true));
+            } finally {
+              cleanup();
+            }
+          },
+        });
+      }
+      consumeFrames();
+    });
+  });
+}
+
+/** 拼一个帧；客户端→服务端必须掩码。 */
+function encodeFrame(opcode, payload, mask = false) {
+  let header;
+  if (payload.length < 126) {
+    header = Buffer.alloc(2);
+    header[1] = payload.length;
+  } else if (payload.length < 65536) {
+    header = Buffer.alloc(4);
+    header[1] = 126;
+    header.writeUInt16BE(payload.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(payload.length), 2);
+  }
+  header[0] = 0x80 | opcode;
+  if (!mask) return Buffer.concat([header, payload]);
+
+  header[1] |= 0x80;
+  const maskKey = randomBytes(4);
+  const masked = Buffer.from(payload).map((byte, index) => byte ^ maskKey[index % 4]);
+  return Buffer.concat([header, maskKey, masked]);
+}

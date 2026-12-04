@@ -1,0 +1,55 @@
+{
+  "name": "personal-agent-desktop",
+  "productName": "Personal Agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Personal Agent 桌面壳：Electron + 本地 daemon",
+  "main": "main.mjs",
+  "author": {
+    "name": "tanghuo1",
+    "email": "tanghuo1@users.noreply.github.com"
+  },
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win nsis",
+    "build:dir": "electron-builder --win --dir"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.personal-agent.desktop",
+    "productName": "Personal Agent",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.mjs",
+      "preload.cjs",
+      "ws-observer.mjs",
+      "error.html",
+      "icons/**",
+      "README.md",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../dist/personal-agent",
+        "to": "daemon",
+        "filter": ["**/*"]
+      }
+    ],
+    "win": {
+      "target": ["nsis"],
+      "icon": "icons/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "artifactName": "PersonalAgent-Setup-${version}.${ext}",
+      "shortcutName": "Personal Agent"
+    }
+  }
+}

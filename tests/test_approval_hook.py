@@ -1,0 +1,87 @@
+"""阻塞式审批钩子测试：allow_once / allow_always / deny / 无 handler / 异常。"""
+
+from __future__ import annotations
+
+import unittest
+from unittest import mock
+
+from agent import graph
+
+
+class ApprovalHookTest(unittest.TestCase):
+    def _execute(self, *, decision=None, handler=None, gate=None):
+        executed: dict = {}
+
+        def fake_handler(params):
+            executed.update(params)
+            return {"ok": True, "data": {}, "message": "done"}
+
+        def default_gate(name, params, **kwargs):
+            if params.get("confirm") is True:
+                return None
+            return {
+                "ok": False,
+                "data": {"needs_confirmation": True, "tool": name},
+                "message": "需要确认",
+            }
+
+        if handler is None and decision is not None:
+            handler = lambda name, params, denial: decision  # noqa: E731
+
+        with (
+            mock.patch.object(graph, "_resolve_handler", return_value=fake_handler),
+            mock.patch.object(graph, "_validate_tool_params", return_value=[]),
+            mock.patch.object(graph, "check_tool_permission", gate or default_gate),
+        ):
+            result = graph._execute_tool(
+                "write_file", {"path": "x.txt"}, approval_handler=handler
+            )
+        return result, executed
+
+    def test_allow_once_executes_with_confirm(self) -> None:
+        result, executed = self._execute(decision="allow_once")
+        self.assertTrue(result.get("ok"))
+        self.assertEqual(executed.get("path"), "x.txt")
+        self.assertIs(executed.get("confirm"), True)
+
+    def test_allow_always_executes_with_confirm(self) -> None:
+        result, executed = self._execute(decision="allow_always")
+        self.assertTrue(result.get("ok"))
+        self.assertIs(executed.get("confirm"), True)
+
+    def test_deny_keeps_denial(self) -> None:
+        result, executed = self._execute(decision="deny")
+        self.assertFalse(result.get("ok"))
+        self.assertEqual(executed, {})
+
+    def test_no_handler_keeps_legacy_denial(self) -> None:
+        result, executed = self._execute(handler=None, decision=None)
+        self.assertFalse(result.get("ok"))
+        self.assertEqual(executed, {})
+
+    def test_handler_exception_is_denied(self) -> None:
+        def boom(name, params, denial):
+            raise RuntimeError("approval backend down")
+
+        result, executed = self._execute(handler=boom)
+        self.assertFalse(result.get("ok"))
+        self.assertEqual(executed, {})
+
+    def test_non_confirmation_denial_skips_handler(self) -> None:
+        called: list[str] = []
+
+        def readonly_gate(name, params, **kwargs):
+            return {"ok": False, "data": {}, "message": "只读模式拒绝"}
+
+        def handler(name, params, denial):
+            called.append(name)
+            return "allow_once"
+
+        result, executed = self._execute(handler=handler, gate=readonly_gate)
+        self.assertFalse(result.get("ok"))
+        self.assertEqual(called, [])
+        self.assertEqual(executed, {})
+
+
+if __name__ == "__main__":
+    unittest.main()

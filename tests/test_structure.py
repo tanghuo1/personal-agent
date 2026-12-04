@@ -57,6 +57,10 @@ class StructureTests(unittest.TestCase):
             and ".git" not in path.parts
             and ".venv" not in path.parts
             and "venv" not in path.parts
+            and "node_modules" not in path.parts
+            and "release" not in path.parts
+            and "dist" not in path.parts
+            and "build" not in path.parts
         ]
         if not any(path.parts[-2] in PROJECT_PACKAGES for path in source_files):
             self.skipTest("应用源码尚未合并，暂时没有可核对的第三方导入")
@@ -66,6 +70,8 @@ class StructureTests(unittest.TestCase):
             for path in ROOT.glob("*.py")
         } | {
             path.name for path in ROOT.iterdir() if path.is_dir() and (path / "__init__.py").is_file()
+        } | {
+            path.stem for path in (ROOT / "scripts").glob("*.py")
         } | PROJECT_PACKAGES
         imported_roots: set[str] = set()
         for path in source_files:

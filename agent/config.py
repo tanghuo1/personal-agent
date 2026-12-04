@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
@@ -434,15 +435,36 @@ def _resolve_data_dir(raw: str) -> Path:
 # ---------------------------------------------------------------------------
 # 阶段 I-B：权限模式与受控 shell 的运行期读取函数
 # ---------------------------------------------------------------------------
+_PERMISSION_OVERRIDE: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "pa_permission_override", default=None
+)
+
+
+def set_permission_override(mode: str | None) -> contextvars.Token:
+    """为当前线程/上下文设置显式权限模式，返回可用于恢复的 token。
+
+    daemon 的每个 turn 用 ``TurnContext.permission_mode`` 调用它，使工具
+    handler 内部的 ``get_permission_mode()`` 也看到本轮模式，而不是进程默认值。
+    """
+    if mode is not None and mode not in PERMISSION_MODES:
+        raise ValueError(f"非法权限模式：{mode!r}")
+    return _PERMISSION_OVERRIDE.set(mode)
+
+
+def reset_permission_override(token: contextvars.Token) -> None:
+    """恢复 :func:`set_permission_override` 之前的权限模式。"""
+    _PERMISSION_OVERRIDE.reset(token)
+
+
 def get_permission_mode() -> str:
     """返回当前权限模式：``readonly`` / ``ask`` / ``auto``。
 
-    取值来自环境变量 ``PERMISSION_MODE``（或 .env），默认 ``ask``；
-    非法取值回退默认模式，不抛异常。
-
-    参数：无。
-    返回：三个合法模式之一。
+    显式覆盖（daemon 的 per-turn context）优先；否则取环境变量
+    ``PERMISSION_MODE``（或 .env），默认 ``ask``；非法取值回退默认模式。
     """
+    override = _PERMISSION_OVERRIDE.get()
+    if override in PERMISSION_MODES:
+        return str(override)
     mode = _env_str("PERMISSION_MODE", DEFAULT_PERMISSION_MODE).lower()
     if mode in PERMISSION_MODES:
         return mode

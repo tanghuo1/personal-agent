@@ -1,0 +1,353 @@
+"""Blocking agent turns adapted to durable daemon protocol events."""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from agent.config import get_settings
+from agent.context import TurnContext
+from agent.graph import run_agent
+from agent.llm import StreamCallbacks, get_last_usage
+
+from . import protocol
+from .approvals import ApprovalRegistry
+from .events import EventHub
+from .store import Store
+
+logger = logging.getLogger(__name__)
+
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_RESERVED_SESSION_IDS = {
+    "con",
+    "prn",
+    "aux",
+    "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+}
+
+
+def validate_session_id(session_id: str) -> str:
+    """Reject empty, traversal, reserved-device, and overlong session ids."""
+    if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
+        raise ValueError("sessionId must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    if session_id.lower() in _RESERVED_SESSION_IDS:
+        raise ValueError("sessionId is a reserved Windows device name")
+    return session_id
+
+
+class BusyError(RuntimeError):
+    pass
+
+
+class TurnCancelled(BaseException):
+    """Control flow that passes through callback Exception-safe wrappers."""
+
+
+@dataclass
+class ActiveTurn:
+    id: str
+    request_id: str
+    session_id: str
+    cancel: threading.Event
+
+
+class Runtime:
+    def __init__(
+        self,
+        store: Store,
+        events: EventHub,
+        approvals: ApprovalRegistry | None = None,
+        *,
+        data_dir: str | Path | None = None,
+        approval_timeout: float = 60.0,
+    ) -> None:
+        self.store = store
+        self.events = events
+        self.approvals = approvals or ApprovalRegistry()
+        self.data_dir = Path(data_dir) if data_dir is not None else store.db_path.parent.parent
+        self.approval_timeout = approval_timeout
+        self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="daemon-turn")
+        self._state_lock = threading.RLock()
+        self._session_locks: dict[str, threading.Lock] = {}
+        self._active: dict[str, ActiveTurn] = {}
+        self._always_allowed: dict[str, set[str]] = {}
+        self._closed = False
+
+    def _session_lock(self, session_id: str) -> threading.Lock:
+        with self._state_lock:
+            return self._session_locks.setdefault(session_id, threading.Lock())
+
+    def is_streaming(self, session_id: str) -> bool:
+        with self._state_lock:
+            return session_id in self._active
+
+    def start_turn(
+        self,
+        session_id: str,
+        request_id: str,
+        text: str,
+        *,
+        model: str | None = None,
+        permission_mode: str | None = None,
+        mode: str = "normal",
+    ) -> dict[str, Any]:
+        if not text.strip():
+            raise ValueError("Prompt text must not be empty")
+        session_id = validate_session_id(session_id)
+        with self._state_lock:
+            if self._closed:
+                raise RuntimeError("Runtime is closed")
+        lock = self._session_lock(session_id)
+        if not lock.acquire(blocking=False):
+            raise BusyError(session_id)
+
+        try:
+            settings = get_settings()
+            existing = self.store.get_session(session_id)
+            selected_model = model or (existing or {}).get("model") or settings.default_model or settings.model
+            selected_permission = (
+                permission_mode
+                or (existing or {}).get("permission_mode")
+                or settings.permission_mode
+            )
+            self.store.upsert_session(
+                session_id,
+                model=selected_model,
+                permission_mode=selected_permission,
+                mode=mode,
+            )
+            turn = self.store.create_turn(session_id, request_id, text)
+            active = ActiveTurn(turn["id"], request_id, session_id, threading.Event())
+            with self._state_lock:
+                self._active[session_id] = active
+            sessions_root = (self.data_dir / "sessions").resolve()
+            history_file = (sessions_root / session_id / "history.json").resolve()
+            if not history_file.is_relative_to(sessions_root):
+                raise ValueError("sessionId escapes the sessions directory")
+            history_file.parent.mkdir(parents=True, exist_ok=True)
+            self._executor.submit(
+                self._run_turn,
+                active,
+                lock,
+                text,
+                history_file,
+                mode,
+                selected_model,
+                selected_permission,
+            )
+            return turn
+        except BaseException as exc:
+            with self._state_lock:
+                current = self._active.get(session_id)
+                if current is not None and current.request_id == request_id:
+                    self._active.pop(session_id, None)
+            turn = locals().get("turn")
+            if isinstance(turn, dict):
+                try:
+                    self.store.finish_turn(turn["id"], "error", error=str(exc))
+                except Exception:
+                    logger.exception("Could not mark failed turn %s", turn.get("id"))
+            lock.release()
+            raise
+
+    submit = start_turn
+
+    def abort(self, session_id: str, request_id: str | None = None) -> bool:
+        with self._state_lock:
+            active = self._active.get(session_id)
+            if active is None or (
+                request_id is not None and active.request_id != request_id
+            ):
+                return False
+            active.cancel.set()
+        for pending in self.approvals.pending(session_id):
+            self.approvals.resolve(pending["id"], protocol.APPROVAL_DENY)
+        return True
+
+    def _emit(self, active: ActiveTurn, name: str, data: dict[str, Any]) -> None:
+        if active.cancel.is_set():
+            raise TurnCancelled()
+        self.events.publish(active.session_id, active.id, name, data)
+
+    def _run_turn(
+        self,
+        active: ActiveTurn,
+        lock: threading.Lock,
+        text: str,
+        history_file: Path,
+        mode: str,
+        model: str,
+        permission_mode: str,
+    ) -> None:
+        reply = ""
+        status = "done"
+        error_message: str | None = None
+        callbacks = StreamCallbacks(
+            on_chunk=lambda chunk: self._emit(
+                active, protocol.EVENT_ASSISTANT_DELTA, {"text": chunk}
+            ),
+            on_first_content=lambda _ts: self._check_cancel(active),
+            on_tool_state=lambda name, state: self._tool_state(active, name, state),
+            on_reasoning=lambda chunk: self._emit(
+                active, protocol.EVENT_REASONING_DELTA, {"text": chunk}
+            ),
+        )
+        observer = lambda event, payload: self._tool_event(active, event, payload)  # noqa: E731
+        approval_handler = lambda name, params, denial: self._approval(  # noqa: E731
+            active, name, params, denial
+        )
+        try:
+            self._emit(
+                active,
+                protocol.EVENT_TURN_START,
+                {
+                    "requestId": active.request_id,
+                    "sessionId": active.session_id,
+                    "text": text,
+                    "mode": mode,
+                },
+            )
+            context = TurnContext(
+                session_id=active.session_id,
+                model=model,
+                history_file=history_file,
+                permission_mode=permission_mode,
+            )
+            reply = run_agent(
+                text,
+                context=context,
+                callbacks=callbacks,
+                tool_observer=observer,
+                approval_handler=approval_handler,
+                mode=mode,
+            )
+            self._check_cancel(active)
+            self._emit(active, protocol.EVENT_ASSISTANT_DONE, {"text": reply})
+            usage = get_last_usage()
+            if usage is not None:
+                self._emit(active, protocol.EVENT_USAGE, usage)
+        except TurnCancelled:
+            status = "aborted"
+        except Exception as exc:  # noqa: BLE001 - transport must outlive a failed turn
+            status = "error"
+            error_message = str(exc)
+            logger.exception("Daemon turn failed: session=%s turn=%s", active.session_id, active.id)
+            try:
+                self.events.publish(
+                    active.session_id,
+                    active.id,
+                    protocol.EVENT_ERROR,
+                    {"message": error_message},
+                )
+            except Exception:
+                logger.exception("Could not persist daemon turn error")
+        finally:
+            # turn.end is terminal bookkeeping and is emitted even after abort.
+            data: dict[str, Any] = {"status": status, "reply": reply}
+            if error_message:
+                data["message"] = error_message
+            try:
+                # Persist the terminal status before announcing it so a client
+                # reacting to turn.end always sees a settled snapshot.
+                self.store.finish_turn(active.id, status, reply=reply, error=error_message)
+                self.events.publish(active.session_id, active.id, protocol.EVENT_TURN_END, data)
+            finally:
+                with self._state_lock:
+                    if self._active.get(active.session_id) is active:
+                        self._active.pop(active.session_id, None)
+                lock.release()
+
+    @staticmethod
+    def _check_cancel(active: ActiveTurn) -> None:
+        if active.cancel.is_set():
+            raise TurnCancelled()
+
+    def _tool_state(self, active: ActiveTurn, name: str, state: str) -> None:
+        self._check_cancel(active)
+        if state == "requested":
+            self._emit(active, protocol.EVENT_TOOL_REQUESTED, {"name": name})
+        # start/ok/error/end are emitted by the observer, which also has params/results.
+
+    def _tool_event(self, active: ActiveTurn, event: str, payload: dict[str, Any]) -> None:
+        self._check_cancel(active)
+        if event == "tool_start":
+            self._emit(active, protocol.EVENT_TOOL_START, dict(payload))
+        elif event == "tool_end":
+            data = dict(payload)
+            result = payload.get("result") or {}
+            ok = bool(result.get("ok")) if isinstance(result, dict) else False
+            data["ok"] = ok
+            if not ok and isinstance(result, dict):
+                data["error"] = str(result.get("message") or "")
+            self._emit(active, protocol.EVENT_TOOL_END, data)
+
+    def _approval(
+        self, active: ActiveTurn, name: str, params: dict[str, Any], denial: dict[str, Any]
+    ) -> str:
+        self._check_cancel(active)
+        with self._state_lock:
+            if name in self._always_allowed.get(active.session_id, set()):
+                return protocol.APPROVAL_ALLOW_ALWAYS
+        approval_id = self.approvals.create(
+            name,
+            params,
+            denial,
+            session_id=active.session_id,
+            turn_id=active.id,
+        ).id
+        self.store.create_approval(
+            active.session_id,
+            name,
+            params,
+            denial,
+            turn_id=active.id,
+            approval_id=approval_id,
+        )
+        risk = denial.get("risk") or denial.get("type") or "confirmation"
+        try:
+            self._emit(
+                active,
+                protocol.EVENT_APPROVAL_REQUEST,
+                {"id": approval_id, "tool": name, "params": params, "risk": risk},
+            )
+            decision = self.approvals.wait(approval_id, self.approval_timeout)
+            self.store.resolve_approval(approval_id, decision)
+            if decision == protocol.APPROVAL_ALLOW_ALWAYS:
+                with self._state_lock:
+                    self._always_allowed.setdefault(active.session_id, set()).add(name)
+            self.events.publish(
+                active.session_id,
+                active.id,
+                protocol.EVENT_APPROVAL_RESOLVED,
+                {"id": approval_id, "decision": decision},
+            )
+            if active.cancel.is_set():
+                raise TurnCancelled()
+            return decision
+        except BaseException:
+            self.approvals.resolve(approval_id, protocol.APPROVAL_DENY)
+            self.store.resolve_approval(approval_id, protocol.APPROVAL_DENY)
+            raise
+
+    def close(self) -> None:
+        with self._state_lock:
+            if self._closed:
+                return
+            self._closed = True
+            active = list(self._active.values())
+        for turn in active:
+            turn.cancel.set()
+        for approval in self.approvals.pending():
+            self.approvals.resolve(approval["id"], protocol.APPROVAL_DENY)
+        self._executor.shutdown(wait=True, cancel_futures=True)
+
+
+DaemonRuntime = Runtime

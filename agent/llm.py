@@ -26,6 +26,7 @@ W2-B：thinking / reasoning 数据源。
 from __future__ import annotations
 
 import atexit
+import contextvars
 import importlib
 import logging
 import math
@@ -206,7 +207,11 @@ class StreamMessage:
 # - ``_session_usage``：本进程累计，供 /clear 重置与状态栏会话 token 展示。
 # 网关没给 usage 时不写快照、不编造数字。
 # ---------------------------------------------------------------------------
-_last_usage: dict[str, int | None] | None = None
+# 最近一次 usage 按线程/上下文隔离：daemon 会让两个会话并发跑 turn，
+# 进程级变量会把 A 的用量挂到 B 上。accumulated 仍保持进程级给 /clear 统计。
+_LAST_USAGE: contextvars.ContextVar[dict[str, int | None] | None] = contextvars.ContextVar(
+    "pa_last_usage", default=None
+)
 _session_usage: dict[str, int] = {"input": 0, "output": 0, "total": 0}
 
 
@@ -282,11 +287,10 @@ def _extract_usage(response: Any) -> dict[str, int | None] | None:
 
 def _record_usage(response: Any) -> None:
     """记录一次成功响应的 usage（覆盖“最近一次”，并累加到会话）。"""
-    global _last_usage
     usage = _extract_usage(response)
     if usage is None:
         return
-    _last_usage = usage
+    _LAST_USAGE.set(usage)
     for key in ("input", "output", "total"):
         value = usage.get(key)
         if value is not None:
@@ -294,8 +298,9 @@ def _record_usage(response: Any) -> None:
 
 
 def get_last_usage() -> dict[str, int | None] | None:
-    """返回最近一次成功响应的 usage 副本；无数据返回 None。"""
-    return dict(_last_usage) if _last_usage is not None else None
+    """返回当前上下文最近一次成功响应的 usage 副本；无数据返回 None。"""
+    usage = _LAST_USAGE.get()
+    return dict(usage) if usage is not None else None
 
 
 def get_session_usage() -> dict[str, int]:
@@ -305,8 +310,7 @@ def get_session_usage() -> dict[str, int]:
 
 def reset_usage() -> None:
     """清空最近一次与累计 usage（``/clear`` 调用）。"""
-    global _last_usage
-    _last_usage = None
+    _LAST_USAGE.set(None)
     for key in _session_usage:
         _session_usage[key] = 0
 
