@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import hmac
 import logging
+import math
 import os
 import secrets
 import shutil
@@ -61,6 +62,18 @@ DEFAULT_LOG_LINES = 200
 
 #: 日志接口允许的文件名白名单：名字决定路径，名字外的任何输入一律拒绝。
 LOG_NAMES = ("agent", "shell")
+
+# /api/preferences 的字段与取值约束（与 agent.memory.DEFAULT_PREFERENCES 对齐）。
+PREFERENCES_FIELDS = ("name", "tone", "persona", "reply_length", "structure", "extra")
+PREFERENCES_PERSONAS = ("companion", "assistant", "analyst", "coach")
+PREFERENCES_REPLY_LENGTHS = ("concise", "detailed")
+PREFERENCES_STRUCTURES = ("conclusion-first", "step-by-step")
+MAX_PREFERENCE_NAME_LENGTH = 40
+MAX_PREFERENCE_TONE_LENGTH = 200
+MAX_PREFERENCE_EXTRA_KEYS = 20
+
+# 偏好的读-合并-写必须在一次请求内完成；并发 PATCH 会互相覆盖，用锁串行化。
+_PREFERENCES_WRITE_LOCK = threading.Lock()
 
 
 @dataclass(slots=True)
@@ -242,6 +255,66 @@ def _mcp_payload(status: dict[str, Any]) -> dict[str, Any]:
 def _read_project_rules(root: Path) -> tuple[list[dict[str, Any]], list[str]]:
     """兼容入口：委托给共享的项目规则读取模块。"""
     return project_rules.load_project_rules(root)
+
+
+def _validate_preferences_patch(body: dict[str, Any]) -> str | None:
+    """校验偏好 PATCH 请求体，返回中文错误信息；合法时返回 ``None``。"""
+    unknown = sorted(set(body) - set(PREFERENCES_FIELDS))
+    if unknown:
+        return f"未知字段：{', '.join(unknown)}"
+    if not any(field in body for field in PREFERENCES_FIELDS):
+        return "没有可更新的偏好字段"
+
+    if "name" in body:
+        name = body["name"]
+        if not isinstance(name, str):
+            return "name 必须是字符串"
+        if len(name) > MAX_PREFERENCE_NAME_LENGTH:
+            return f"name 长度不能超过 {MAX_PREFERENCE_NAME_LENGTH} 个字符"
+    if "tone" in body:
+        tone = body["tone"]
+        if not isinstance(tone, str):
+            return "tone 必须是字符串"
+        if len(tone) > MAX_PREFERENCE_TONE_LENGTH:
+            return f"tone 长度不能超过 {MAX_PREFERENCE_TONE_LENGTH} 个字符"
+    if "persona" in body and body["persona"] not in PREFERENCES_PERSONAS:
+        return "persona 必须是 companion、assistant、analyst 或 coach"
+    if "reply_length" in body and body["reply_length"] not in PREFERENCES_REPLY_LENGTHS:
+        return "reply_length 必须是 concise 或 detailed"
+    if "structure" in body and body["structure"] not in PREFERENCES_STRUCTURES:
+        return "structure 必须是 conclusion-first 或 step-by-step"
+    if "extra" in body:
+        extra = body["extra"]
+        if not isinstance(extra, dict):
+            return "extra 必须是对象"
+        if len(extra) > MAX_PREFERENCE_EXTRA_KEYS:
+            return f"extra 最多包含 {MAX_PREFERENCE_EXTRA_KEYS} 个键"
+        for key, value in extra.items():
+            if not isinstance(key, str):
+                return "extra 的键必须是字符串"
+            if isinstance(value, float) and not math.isfinite(value):
+                return f"extra.{key} 必须是有限数字"
+            if not isinstance(value, (str, bool, int, float)):
+                return f"extra.{key} 必须是字符串、数字或布尔值"
+    return None
+
+
+def _apply_preferences_patch(updates: dict[str, Any]) -> dict[str, Any]:
+    """把局部更新合并进当前偏好并持久化，返回合并结果。
+
+    ``save_preferences`` 写入失败只记录日志、不抛出异常，因此这里回读一次，
+    确认请求的字段确实落盘；否则抛出 ``RuntimeError`` 让接口返回 502。
+    """
+    from agent import memory as agent_memory
+
+    with _PREFERENCES_WRITE_LOCK:
+        merged = dict(agent_memory.load_preferences())
+        merged.update(updates)
+        agent_memory.save_preferences(merged)
+        stored = agent_memory.load_preferences()
+        if any(stored.get(field) != merged.get(field) for field in updates):
+            raise RuntimeError("偏好文件写入未生效")
+    return merged
 
 
 class Daemon:
@@ -784,6 +857,29 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse(payload)
 
+    async def patch_preferences_endpoint(request: Request) -> JSONResponse:
+        """阶段 3：局部更新用户偏好，合并后写回偏好文件。"""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 - 非法 JSON 由接口回成 400，而不是 500
+            return JSONResponse({"error": "请求体不是合法的 JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "请求体必须是 JSON 对象"}, status_code=400)
+        error = _validate_preferences_patch(body)
+        if error is not None:
+            return JSONResponse({"error": error}, status_code=400)
+        try:
+            preferences = await asyncio.to_thread(
+                _apply_preferences_patch, dict(body)
+            )
+        except Exception as exc:  # noqa: BLE001 - 存储故障必须变成 502，不能拖垮进程
+            logger.warning("保存用户偏好失败：%s", exc)
+            return JSONResponse({"error": f"偏好保存失败：{exc}"}, status_code=502)
+        return JSONResponse({"preferences": preferences})
+
     async def project_rules_endpoint(request: Request) -> JSONResponse:
         """阶段 3：工作区根目录下固定名称的规则文件（只读，正文有上限）。"""
         supplied = request.headers.get("x-pa-token", "")
@@ -952,6 +1048,11 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         Route("/api/tasks", tasks_endpoint, methods=["GET"]),
         Route("/api/tools", tools_endpoint, methods=["GET"]),
         Route("/api/memory", memory_endpoint, methods=["GET"]),
+        Route(
+            "/api/preferences",
+            patch_preferences_endpoint,
+            methods=["PATCH"],
+        ),
         Route("/api/project-rules", project_rules_endpoint, methods=["GET"]),
         Route("/api/mcp", mcp_status_endpoint, methods=["GET"]),
         Route("/api/mcp/reload", mcp_reload_endpoint, methods=["POST"]),

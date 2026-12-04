@@ -103,6 +103,15 @@ export interface MemoryPayload {
   preferences: MemoryPreferences;
 }
 
+/** PATCH /api/preferences 的请求体：只带需要更新的字段。 */
+export interface PreferencesPatch {
+  name?: string;
+  tone?: string;
+  persona?: string;
+  reply_length?: string;
+  structure?: string;
+}
+
 /** 项目规则文件：GET /api/project-rules（只读）。 */
 export interface RuleFile {
   name: string;
@@ -278,6 +287,17 @@ const PREFERENCE_KEYS = [
   "extra",
 ] as const;
 
+/** 偏好归一化：只保留非空字符串字段；GET /api/memory 与 PATCH /api/preferences 共用。 */
+export function normalizePreferences(raw: unknown): MemoryPreferences {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const preferences: MemoryPreferences = {};
+  for (const key of PREFERENCE_KEYS) {
+    const value = body[key];
+    if (typeof value === "string" && value.trim()) preferences[key] = value;
+  }
+  return preferences;
+}
+
 /** 记忆归一化：facts 必须带 id，偏好只保留字符串字段。 */
 export function normalizeMemory(raw: unknown): MemoryPayload {
   const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
@@ -293,16 +313,7 @@ export function normalizeMemory(raw: unknown): MemoryPayload {
       created_at: asString(row.created_at),
     });
   }
-  const preferences: MemoryPreferences = {};
-  const rawPrefs =
-    typeof body.preferences === "object" && body.preferences !== null
-      ? (body.preferences as Record<string, unknown>)
-      : {};
-  for (const key of PREFERENCE_KEYS) {
-    const value = rawPrefs[key];
-    if (typeof value === "string" && value.trim()) preferences[key] = value;
-  }
-  return { facts, preferences };
+  return { facts, preferences: normalizePreferences(body.preferences) };
 }
 
 /** 项目规则归一化：name 缺失时用 path 末段兜底，两者都空则丢弃。 */
@@ -427,6 +438,30 @@ export function fetchTools(conn: ConnectionInfo, signal?: AbortSignal): Promise<
 
 export function fetchMemory(conn: ConnectionInfo, signal?: AbortSignal): Promise<Fetched<MemoryPayload>> {
   return request(conn, "/api/memory", { method: "GET", signal }, normalizeMemory, "记忆获取");
+}
+
+/** PATCH /api/preferences：部分更新偏好，返回 daemon 合并后的偏好（{preferences:{...}}）。 */
+export function savePreferences(
+  conn: ConnectionInfo,
+  patch: PreferencesPatch,
+  signal?: AbortSignal,
+): Promise<Fetched<MemoryPreferences>> {
+  return request(
+    conn,
+    "/api/preferences",
+    {
+      method: "PATCH",
+      signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    },
+    (raw) => {
+      const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+      return normalizePreferences(body.preferences);
+    },
+    "偏好保存",
+    { 400: "偏好值无效" },
+  );
 }
 
 export function fetchRules(conn: ConnectionInfo, signal?: AbortSignal): Promise<Fetched<RulesPayload>> {

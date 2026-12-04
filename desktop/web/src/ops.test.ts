@@ -11,6 +11,7 @@ import {
   parseLogLine,
   parseLogLines,
   reloadMcp,
+  savePreferences,
 } from "./ops";
 
 const conn: ConnectionInfo = { wsUrl: "ws://127.0.0.1:8765/ws", token: "tk", source: "env", configured: true };
@@ -320,6 +321,59 @@ describe("memory fetching", () => {
     const result = await fetchMemory(conn);
     expect(result.data).toBeUndefined();
     expect(result.error).toBe("记忆获取失败（HTTP 500）");
+  });
+});
+
+describe("preference saving", () => {
+  it("PATCHes /api/preferences with the partial patch and returns the merged preferences", async () => {
+    const mock = stubFetch(() =>
+      json({
+        preferences: {
+          name: "小肥",
+          persona: "companion",
+          tone: "温和",
+          reply_length: "concise",
+          structure: "conclusion-first",
+          extra: { ignored: true },
+        },
+      }),
+    );
+
+    const result = await savePreferences(conn, { name: "小肥", tone: "温和", persona: "companion" });
+    expect(result.error).toBeUndefined();
+    expect(result.data).toEqual({
+      name: "小肥",
+      persona: "companion",
+      tone: "温和",
+      reply_length: "concise",
+      structure: "conclusion-first",
+    });
+
+    const [url, init] = mock.mock.calls[0];
+    expect(String(url)).toBe("http://127.0.0.1:8765/api/preferences");
+    expect(init).toMatchObject({
+      method: "PATCH",
+      headers: { "X-PA-Token": "tk", "Content-Type": "application/json" },
+    });
+    expect(JSON.parse(String(init?.body))).toEqual({
+      name: "小肥",
+      tone: "温和",
+      persona: "companion",
+    });
+  });
+
+  it("reports a non-blocking error when the save is rejected", async () => {
+    stubFetch(() => json({ error: "invalid" }, 400));
+    const result = await savePreferences(conn, { persona: "unknown" });
+    expect(result.data).toBeUndefined();
+    expect(result.error).toBe("偏好保存失败（偏好值无效）");
+  });
+
+  it("reports an HTTP error for server failures", async () => {
+    stubFetch(() => json({ error: "boom" }, 500));
+    const result = await savePreferences(conn, { name: "小肥" });
+    expect(result.data).toBeUndefined();
+    expect(result.error).toBe("偏好保存失败（HTTP 500）");
   });
 });
 

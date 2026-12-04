@@ -15,6 +15,7 @@ import {
   filterLogEntries,
   parseLogLines,
   reloadMcp,
+  savePreferences,
   LOG_LABELS,
   LOG_LINES,
   LOG_NAMES,
@@ -25,6 +26,7 @@ import {
   type McpStatus,
   type MemoryPayload,
   type MemoryPreferences,
+  type PreferencesPatch,
   type RulesPayload,
   type TasksPayload,
   type ToolsPayload,
@@ -71,6 +73,69 @@ const PREFERENCE_ROWS: { key: keyof MemoryPreferences; label: string }[] = [
   { key: "extra", label: "其他" },
 ];
 
+/** 可编辑偏好字段：顺序即表单顺序，契约见 PATCH /api/preferences。 */
+type PreferenceField = "name" | "tone" | "persona" | "reply_length" | "structure";
+
+const PREFERENCE_FIELDS: PreferenceField[] = ["name", "tone", "persona", "reply_length", "structure"];
+
+interface PreferenceOption {
+  value: string;
+  label: string;
+}
+
+const PERSONA_OPTIONS: PreferenceOption[] = [
+  { value: "companion", label: "陪伴" },
+  { value: "assistant", label: "助理" },
+  { value: "analyst", label: "分析师" },
+  { value: "coach", label: "教练" },
+];
+
+const REPLY_LENGTH_OPTIONS: PreferenceOption[] = [
+  { value: "concise", label: "简洁" },
+  { value: "detailed", label: "详细" },
+];
+
+const STRUCTURE_OPTIONS: PreferenceOption[] = [
+  { value: "conclusion-first", label: "结论先行" },
+  { value: "step-by-step", label: "分步说明" },
+];
+
+type PreferenceDraft = Record<PreferenceField, string>;
+
+const EMPTY_PREFERENCE_DRAFT: PreferenceDraft = {
+  name: "",
+  tone: "",
+  persona: "",
+  reply_length: "",
+  structure: "",
+};
+
+function draftFromPreferences(prefs: MemoryPreferences): PreferenceDraft {
+  return {
+    name: prefs.name ?? "",
+    tone: prefs.tone ?? "",
+    persona: prefs.persona ?? "",
+    reply_length: prefs.reply_length ?? "",
+    structure: prefs.structure ?? "",
+  };
+}
+
+/** 下拉选项：保留未知的当前值（如旧版人设），避免静默替换成第一个选项。 */
+function withCurrentOption(options: PreferenceOption[], current: string): PreferenceOption[] {
+  if (!current) return [{ value: "", label: "未设置" }, ...options];
+  if (options.some((option) => option.value === current)) return options;
+  return [{ value: current, label: `${current}（当前）` }, ...options];
+}
+
+/** 只提交非空字段：空下拉值表示未设置，不写回 daemon。 */
+function buildPreferencesPatch(draft: PreferenceDraft): PreferencesPatch {
+  const patch: PreferencesPatch = { name: draft.name, tone: draft.tone };
+  if (draft.persona) patch.persona = draft.persona;
+  if (draft.reply_length) patch.reply_length = draft.reply_length;
+  if (draft.structure) patch.structure = draft.structure;
+  return patch;
+}
+
 function formatSeconds(seconds: number | null): string {
   if (seconds == null) return "—";
   if (seconds < 60) return `${seconds.toFixed(1)}s`;
@@ -114,6 +179,12 @@ export default function OpsDrawer({
   const [memoryError, setMemoryError] = useState<string | null>(null);
   const [memoryLoading, setMemoryLoading] = useState(false);
   const memoryAbortRef = useRef<AbortController | null>(null);
+  const [prefDraft, setPrefDraft] = useState<PreferenceDraft>(EMPTY_PREFERENCE_DRAFT);
+  const [prefSaving, setPrefSaving] = useState(false);
+  const [prefSaved, setPrefSaved] = useState(false);
+  const [prefError, setPrefError] = useState<string | null>(null);
+  // 保存期间到达的 GET /api/memory 不能重置表单，否则会覆盖用户输入。
+  const prefSavingRef = useRef(false);
 
   const [logName, setLogName] = useState<LogName>("agent");
   const [logLevel, setLogLevel] = useState<LogLevelFilter>("all");
@@ -247,18 +318,56 @@ export default function OpsDrawer({
     const controller = new AbortController();
     memoryAbortRef.current = controller;
     setMemoryLoading(true);
+    setPrefSaved(false);
+    setPrefError(null);
     void fetchMemory(conn, controller.signal).then((result) => {
       if (controller.signal.aborted) return;
       setMemoryLoading(false);
       if (result.data) {
         setMemory(result.data);
         setMemoryError(null);
+        // 保存过程中不重置表单，避免覆盖用户正在编辑的内容。
+        if (!prefSavingRef.current) setPrefDraft(draftFromPreferences(result.data.preferences));
       } else if (result.error) {
         setMemoryError(result.error);
       }
     });
     return () => controller.abort();
   }, [tab, conn]);
+
+  const changePreference = (key: PreferenceField, value: string) => {
+    setPrefSaved(false);
+    setPrefDraft((prev) => ({ ...prev, [key]: value }));
+  };
+
+  // PATCH /api/preferences：成功时把返回值合并进记忆，并只回填用户没再改过的字段。
+  const handleSavePreferences = async () => {
+    if (prefSaving) return;
+    const snapshot = prefDraft;
+    prefSavingRef.current = true;
+    setPrefSaving(true);
+    setPrefSaved(false);
+    setPrefError(null);
+    const result = await savePreferences(conn, buildPreferencesPatch(snapshot));
+    prefSavingRef.current = false;
+    setPrefSaving(false);
+    if (result.data) {
+      const saved = result.data;
+      setMemory((prev) => (prev ? { ...prev, preferences: { ...prev.preferences, ...saved } } : prev));
+      setPrefDraft((prev) => {
+        const next = { ...prev };
+        for (const key of PREFERENCE_FIELDS) {
+          if (prev[key] !== snapshot[key]) continue;
+          const value = saved[key];
+          if (typeof value === "string") next[key] = value;
+        }
+        return next;
+      });
+      setPrefSaved(true);
+    } else if (result.error) {
+      setPrefError(result.error);
+    }
+  };
 
   const handleReload = async () => {
     if (reloading) return;
@@ -637,6 +746,93 @@ export default function OpsDrawer({
                       })}
                     </tbody>
                   </table>
+                </section>
+              )}
+              {memory && (
+                <section className="ops-group">
+                  <h3 className="ops-group-title">修改偏好</h3>
+                  <div className="pref-form">
+                    <label className="pref-field">
+                      <span>名称</span>
+                      <input
+                        type="text"
+                        value={prefDraft.name}
+                        onChange={(e) => changePreference("name", e.target.value)}
+                        aria-label="偏好名称"
+                      />
+                    </label>
+                    <label className="pref-field">
+                      <span>语气</span>
+                      <input
+                        type="text"
+                        value={prefDraft.tone}
+                        onChange={(e) => changePreference("tone", e.target.value)}
+                        aria-label="偏好语气"
+                      />
+                    </label>
+                    <label className="pref-field">
+                      <span>人设</span>
+                      <select
+                        value={prefDraft.persona}
+                        onChange={(e) => changePreference("persona", e.target.value)}
+                        aria-label="偏好人设"
+                      >
+                        {withCurrentOption(PERSONA_OPTIONS, prefDraft.persona).map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="pref-field">
+                      <span>回复长度</span>
+                      <select
+                        value={prefDraft.reply_length}
+                        onChange={(e) => changePreference("reply_length", e.target.value)}
+                        aria-label="偏好回复长度"
+                      >
+                        {withCurrentOption(REPLY_LENGTH_OPTIONS, prefDraft.reply_length).map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="pref-field">
+                      <span>结构</span>
+                      <select
+                        value={prefDraft.structure}
+                        onChange={(e) => changePreference("structure", e.target.value)}
+                        aria-label="偏好结构"
+                      >
+                        {withCurrentOption(STRUCTURE_OPTIONS, prefDraft.structure).map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="pref-actions">
+                    <button
+                      type="button"
+                      className="ops-btn"
+                      onClick={() => void handleSavePreferences()}
+                      disabled={prefSaving}
+                    >
+                      {prefSaving ? "保存中…" : "保存偏好"}
+                    </button>
+                    {prefSaved && (
+                      <span className="pref-status" role="status">
+                        偏好已保存
+                      </span>
+                    )}
+                  </div>
+                  {prefError && (
+                    <div className="ops-error" role="alert">
+                      {prefError}
+                    </div>
+                  )}
                 </section>
               )}
             </div>

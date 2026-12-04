@@ -1377,3 +1377,55 @@ button {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+.pref-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pref-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.pref-field > span {
+  flex: none;
+  width: 84px;
+  color: var(--muted);
+}
+
+.pref-field input,
+.pref-field select {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border-muted);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.pref-field input:focus,
+.pref-field select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.pref-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.pref-actions .ops-btn { margin-left: 0; }
+
+.pref-status {
+  font-size: 12px;
+  color: var(--muted);
+}

@@ -8,6 +8,14 @@ import type { ContextSnapshot } from "./state";
 // React 18 的 act 需要该开关，否则测试环境会打印“未包裹 act”的警告。
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
+  // tsconfig 的 lib 停在 ES2021；测试运行时（Node 22+）已提供 Promise.withResolvers。
+  interface PromiseConstructor {
+    withResolvers<T>(): {
+      promise: Promise<T>;
+      resolve: (value: T) => void;
+      reject: (reason?: unknown) => void;
+    };
+  }
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -72,6 +80,26 @@ function setInputValue(input: HTMLInputElement, value: string) {
     setValue!.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
+}
+
+function setSelectValue(select: HTMLSelectElement, value: string) {
+  const setValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+  act(() => {
+    setValue!.call(select, value);
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+function findInput(label: string): HTMLInputElement {
+  const input = scope!.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+  expect(input).toBeTruthy();
+  return input!;
+}
+
+function findSelect(label: string): HTMLSelectElement {
+  const select = scope!.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`);
+  expect(select).toBeTruthy();
+  return select!;
 }
 
 afterEach(() => {
@@ -416,5 +444,167 @@ describe("ops drawer memory tab", () => {
     clickTab("任务");
     await flush();
     expect(scope!.textContent).toContain("暂无后台任务。");
+  });
+
+  it("renders editable preference controls and keeps the unknown persona selectable", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/api/memory")) {
+        return json({
+          facts: [],
+          preferences: {
+            name: "小肥",
+            persona: "助手",
+            reply_length: "简短",
+            structure: "列表",
+            tone: "温和",
+          },
+        });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("记忆");
+    await flush();
+
+    expect(findInput("偏好名称").value).toBe("小肥");
+    expect(findInput("偏好语气").value).toBe("温和");
+    expect(findSelect("偏好人设").value).toBe("助手");
+    expect(
+      Array.from(findSelect("偏好人设").options).some((option) => option.value === "助手"),
+    ).toBe(true);
+    expect(findSelect("偏好回复长度").value).toBe("简短");
+    expect(findSelect("偏好结构").value).toBe("列表");
+
+    const values = Array.from(findSelect("偏好人设").options).map((option) => option.value);
+    expect(values).toEqual(expect.arrayContaining(["companion", "assistant", "analyst", "coach"]));
+    expect(Array.from(findSelect("偏好回复长度").options).map((option) => option.value)).toEqual(
+      expect.arrayContaining(["concise", "detailed"]),
+    );
+    expect(Array.from(findSelect("偏好结构").options).map((option) => option.value)).toEqual(
+      expect.arrayContaining(["conclusion-first", "step-by-step"]),
+    );
+    const save = Array.from(scope!.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "保存偏好",
+    );
+    expect(save).toBeTruthy();
+  });
+
+  it("saves edited preferences through PATCH /api/preferences and shows the saved state", async () => {
+    const mock = stubFetch((url, init) => {
+      if (url.endsWith("/api/memory")) {
+        return json({
+          facts: [],
+          preferences: { name: "小肥", persona: "companion", reply_length: "concise", structure: "conclusion-first", tone: "简洁直接" },
+        });
+      }
+      if (url.endsWith("/api/preferences")) {
+        const patch = JSON.parse(String(init?.body ?? "{}"));
+        return json({
+          preferences: {
+            name: "小肥",
+            persona: "companion",
+            reply_length: "concise",
+            structure: "conclusion-first",
+            tone: "简洁直接",
+            ...patch,
+          },
+        });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("记忆");
+    await flush();
+
+    setInputValue(findInput("偏好名称"), "小鱼");
+    setInputValue(findInput("偏好语气"), "温和一点");
+    setSelectValue(findSelect("偏好人设"), "analyst");
+    setSelectValue(findSelect("偏好回复长度"), "detailed");
+    setSelectValue(findSelect("偏好结构"), "step-by-step");
+    await flush();
+
+    clickButton("保存偏好");
+    await flush();
+
+    const saveCall = mock.mock.calls.find(([url]) => String(url).endsWith("/api/preferences"));
+    expect(saveCall).toBeTruthy();
+    expect(saveCall?.[1]).toMatchObject({
+      method: "PATCH",
+      headers: { "X-PA-Token": "tk", "Content-Type": "application/json" },
+    });
+    expect(JSON.parse(String(saveCall?.[1]?.body))).toEqual({
+      name: "小鱼",
+      tone: "温和一点",
+      persona: "analyst",
+      reply_length: "detailed",
+      structure: "step-by-step",
+    });
+
+    expect(scope!.textContent).toContain("偏好已保存");
+    expect(findInput("偏好名称").value).toBe("小鱼");
+    // 返回值已合并进只读表格。
+    expect(scope!.querySelector("table.memory-prefs")?.textContent).toContain("小鱼");
+  });
+
+  it("keeps edits typed while a save is in flight", async () => {
+    let resolveSave: ((value: JsonResponse) => void) | null = null;
+    const mock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/preferences")) {
+        const { promise, resolve } = Promise.withResolvers<JsonResponse>();
+        resolveSave = resolve;
+        return promise;
+      }
+      if (url.endsWith("/api/memory")) {
+        return Promise.resolve(json({ facts: [], preferences: { name: "小肥", persona: "companion" } }));
+      }
+      return Promise.resolve(json({ tasks: [], active: 0 }));
+    });
+    vi.stubGlobal("fetch", mock);
+
+    renderDrawer();
+    await flush();
+    clickTab("记忆");
+    await flush();
+
+    setInputValue(findInput("偏好名称"), "新名");
+    clickButton("保存偏好");
+    await flush();
+
+    expect(scope!.textContent).toContain("保存中…");
+    setInputValue(findInput("偏好名称"), "更晚的输入");
+    await flush();
+
+    act(() => resolveSave?.(json({ preferences: { name: "新名" } })));
+    await flush();
+
+    expect(findInput("偏好名称").value).toBe("更晚的输入");
+    expect(scope!.textContent).toContain("偏好已保存");
+  });
+
+  it("shows a save error without discarding the edited values", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/api/memory")) {
+        return json({ facts: [], preferences: { name: "小肥", persona: "companion" } });
+      }
+      if (url.endsWith("/api/preferences")) return json({ error: "boom" }, 500);
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("记忆");
+    await flush();
+
+    setInputValue(findInput("偏好名称"), "小鱼");
+    clickButton("保存偏好");
+    await flush();
+
+    expect(scope!.querySelector(".ops-error")?.textContent).toContain("偏好保存失败（HTTP 500）");
+    expect(findInput("偏好名称").value).toBe("小鱼");
   });
 });
