@@ -73,6 +73,8 @@ class Store:
                     model TEXT,
                     permission_mode TEXT,
                     mode TEXT NOT NULL DEFAULT 'normal',
+                    title TEXT,
+                    archived INTEGER NOT NULL DEFAULT 0,
                     state_version INTEGER NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL DEFAULT (0),
                     updated_at REAL NOT NULL DEFAULT (0)
@@ -119,6 +121,28 @@ class Store:
                     ON approvals(session_id, status);
                 """
             )
+            self._migrate_schema(connection)
+
+    @staticmethod
+    def _migrate_schema(connection: sqlite3.Connection) -> None:
+        """Add columns introduced after the first release, idempotently.
+
+        ``CREATE TABLE IF NOT EXISTS`` never touches an existing table, so a
+        database created by an older build keeps its old shape. Every column
+        added later is appended here with ``ALTER TABLE`` guarded by a
+        ``PRAGMA table_info`` check, which makes the migration safe to run on
+        every start.
+        """
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(sessions)").fetchall()
+        }
+        if "title" not in columns:
+            connection.execute("ALTER TABLE sessions ADD COLUMN title TEXT")
+        if "archived" not in columns:
+            connection.execute(
+                "ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"
+            )
 
     def upsert_session(
         self,
@@ -127,21 +151,43 @@ class Store:
         model: str | None = None,
         permission_mode: str | None = None,
         mode: str = "normal",
+        title: str | None = None,
+        archived: bool | None = None,
     ) -> dict[str, Any]:
+        """Create or refresh a session row.
+
+        ``title`` and ``archived`` are only written when given: the runtime
+        upserts a session on every turn and must not wipe the title or the
+        archived flag the user set.
+        """
         stamp = self._now()
+        columns = ["id", "model", "permission_mode", "mode", "created_at", "updated_at"]
+        values: list[Any] = [session_id, model, permission_mode, mode, stamp, stamp]
+        updates = [
+            "model = excluded.model",
+            "permission_mode = excluded.permission_mode",
+            "mode = excluded.mode",
+            "state_version = sessions.state_version + 1",
+            "updated_at = excluded.updated_at",
+        ]
+        if title is not None:
+            columns.append("title")
+            values.append(title)
+            updates.append("title = excluded.title")
+        if archived is not None:
+            columns.append("archived")
+            values.append(1 if archived else 0)
+            updates.append("archived = excluded.archived")
+        placeholders = ", ".join("?" for _ in columns)
         with self._write_lock, self._connection() as connection:
             connection.execute(
-                """
-                INSERT INTO sessions(id, model, permission_mode, mode, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                f"""
+                INSERT INTO sessions({', '.join(columns)})
+                VALUES ({placeholders})
                 ON CONFLICT(id) DO UPDATE SET
-                    model = excluded.model,
-                    permission_mode = excluded.permission_mode,
-                    mode = excluded.mode,
-                    state_version = sessions.state_version + 1,
-                    updated_at = excluded.updated_at
+                    {', '.join(updates)}
                 """,
-                (session_id, model, permission_mode, mode, stamp, stamp),
+                values,
             )
             row = connection.execute(
                 "SELECT * FROM sessions WHERE id = ?", (session_id,)
@@ -163,11 +209,15 @@ class Store:
         model: Any = None,
         permission_mode: Any = None,
         mode: Any = None,
+        title: Any = None,
+        archived: Any = None,
         model_set: bool = False,
         permission_set: bool = False,
         mode_set: bool = False,
+        title_set: bool = False,
+        archived_set: bool = False,
     ) -> dict[str, Any] | None:
-        """Update only the provided session config fields; None when unknown.
+        """Update only the provided session fields; None when unknown.
 
         ``*_set`` distinguishes "not provided" from an explicit value so callers
         can patch one field without clearing the others.
@@ -183,6 +233,12 @@ class Store:
         if mode_set:
             fields.append("mode = ?")
             values.append(mode)
+        if title_set:
+            fields.append("title = ?")
+            values.append(title)
+        if archived_set:
+            fields.append("archived = ?")
+            values.append(1 if archived else 0)
         if not fields:
             return self.session_summary(session_id)
         fields.append("updated_at = ?")
@@ -196,16 +252,48 @@ class Store:
                 return None
         return self.session_summary(session_id)
 
-    def list_sessions(self) -> list[dict[str, Any]]:
-        """All sessions, newest update first."""
+    def list_sessions(self, include_archived: bool = False) -> list[dict[str, Any]]:
+        """All sessions, newest update first.
+
+        Archived sessions are hidden unless ``include_archived`` is set: the
+        default list is the user's working set.
+        """
+        query = "SELECT * FROM sessions"
+        if not include_archived:
+            query += " WHERE archived = 0"
+        query += " ORDER BY updated_at DESC, id"
         with self._connection() as connection:
-            rows = connection.execute(
-                "SELECT * FROM sessions ORDER BY updated_at DESC, id"
-            ).fetchall()
+            rows = connection.execute(query).fetchall()
         return [_session_dict(row) for row in rows]
+
+    def delete_session(self, session_id: str) -> bool:
+        """Delete a session and everything that belongs to it.
+
+        The child rows go first so the delete works even on a database whose
+        foreign keys were never enforced, and so a partially deleted session
+        never leaves orphaned turns behind. Returns ``False`` when the session
+        does not exist.
+        """
+        with self._write_lock, self._connection() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+            if row is None:
+                return False
+            connection.execute("DELETE FROM events WHERE session_id = ?", (session_id,))
+            connection.execute("DELETE FROM approvals WHERE session_id = ?", (session_id,))
+            connection.execute("DELETE FROM turns WHERE session_id = ?", (session_id,))
+            connection.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        return True
 
     def append_event(self, session_id: str, event: dict[str, Any]) -> dict[str, Any]:
         """Persist an event and bump the session row in one transaction.
+
+        The store owns the per-session sequence: the next ``seq`` is read and
+        the row is written under the same ``BEGIN IMMEDIATE`` write lock, so
+        two daemons over one database file can never hand out the same
+        sequence number. The assigned ``seq`` is written back into
+        ``event``, so the caller broadcasts the number that was stored.
 
         The session ``updated_at`` must follow the event stream: a session
         that is being written to is the session the user is looking at, so
@@ -218,6 +306,9 @@ class Store:
         the session is unknown).
         """
         with self._write_lock, self._connection() as connection:
+            # BEGIN IMMEDIATE takes the database write lock right away: the
+            # sequence is read and the row is written under the same lock.
+            connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 """
                 UPDATE sessions SET updated_at = ?, state_version = state_version + 1
@@ -236,20 +327,26 @@ class Store:
                 event["data"] = data
             data = event.get("data", {})
             payload = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
-            connection.execute(
+            # One statement allocates the next sequence number and writes
+            # the row: SQLite runs it under the write lock taken above, so
+            # the number can never be handed out twice.
+            row = connection.execute(
                 """
                 INSERT INTO events(session_id, seq, turn_id, name, ts, data)
-                VALUES (?, ?, ?, ?, ?, ?)
+                SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?, ?
+                FROM events WHERE session_id = ?
+                RETURNING seq
                 """,
                 (
                     session_id,
-                    int(event["seq"]),
                     str(event["turnId"]),
                     str(event["name"]),
                     float(event["ts"]),
                     payload,
+                    session_id,
                 ),
-            )
+            ).fetchone()
+            event["seq"] = int(row["seq"]) if row is not None else 1
         return summary
 
     def session_summary(self, session_id: str) -> dict[str, Any] | None:
@@ -444,6 +541,7 @@ class Store:
 def _session_dict(row: sqlite3.Row) -> dict[str, Any]:
     result = dict(row)
     result["sessionId"] = result["id"]
+    result["archived"] = bool(result.get("archived"))
     return result
 
 
@@ -454,6 +552,8 @@ def _session_summary(row: sqlite3.Row) -> dict[str, Any]:
         "model": row["model"],
         "permissionMode": row["permission_mode"],
         "mode": row["mode"],
+        "title": row["title"],
+        "archived": bool(row["archived"]),
         "stateVersion": int(row["state_version"]),
         "updatedAt": float(row["updated_at"]),
     }
@@ -490,6 +590,14 @@ def list_events(store: Store, session_id: str, after_seq: int = 0) -> list[dict[
 
 def upsert_session(store: Store, session_id: str, **kwargs: Any) -> dict[str, Any]:
     return store.upsert_session(session_id, **kwargs)
+
+
+def list_sessions(store: Store, include_archived: bool = False) -> list[dict[str, Any]]:
+    return store.list_sessions(include_archived)
+
+
+def delete_session(store: Store, session_id: str) -> bool:
+    return store.delete_session(session_id)
 
 
 def create_turn(store: Store, session_id: str, request_id: str, text: str = "", **kwargs: Any) -> dict[str, Any]:

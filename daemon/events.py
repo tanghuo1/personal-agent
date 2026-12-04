@@ -17,7 +17,6 @@ class EventHub:
     def __init__(self, store: Store) -> None:
         self.store = store
         self._lock = threading.RLock()
-        self._next_seq: dict[str, int] = {}
         self._subscribers: dict[str, dict[int, EventCallback]] = defaultdict(dict)
         self._next_subscriber = 0
 
@@ -28,16 +27,12 @@ class EventHub:
         name: str,
         data: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        # Keep the allocation and insert in one critical section: no gaps in the
-        # committed per-session sequence, even with two active worker threads.
-        with self._lock:
-            if session_id not in self._next_seq:
-                self._next_seq[session_id] = self.store.last_seq(session_id) + 1
-            seq = self._next_seq[session_id]
-            event = protocol.event(seq, turn_id, name, data, session_id=session_id)
-            self.store.append_event(session_id, event)
-            self._next_seq[session_id] = seq + 1
-            subscribers = list(self._subscribers.get(session_id, {}).values())
+        # The store assigns the sequence number under the database write
+        # lock, so the committed per-session sequence has no gaps and no
+        # duplicates even when two daemons share one database file.
+        event = protocol.event(0, turn_id, name, data, session_id=session_id)
+        self.store.append_event(session_id, event)
+        subscribers = list(self._subscribers.get(session_id, {}).values())
         # Transport callbacks enqueue without blocking. The per-session runtime
         # lock keeps normal agent events ordered; replay itself is atomic above.
         for callback in subscribers:

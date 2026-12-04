@@ -138,6 +138,10 @@ export interface EventMessage {
 /** GET /api/sessions 的条目（daemon/server.py list_sessions_endpoint）。 */
 export interface SessionSummary {
   id: string;
+  /** 用户可编辑标题（≤80 字符）；null 表示沿用首条用户消息回退。 */
+  title?: string | null;
+  /** SQLite 里是 INTEGER；JSON 里可能是 bool 或 0/1。 */
+  archived?: boolean | number | null;
   model?: string | null;
   permissionMode?: string | null;
   mode?: string | null;
@@ -179,12 +183,13 @@ export interface SessionConfigPatch {
   model?: string;
   permissionMode?: PermissionMode;
   mode?: SessionMode;
+  /** ≤80 字符；P3-2 契约。 */
+  title?: string;
+  archived?: boolean;
 }
 
-/** 前端会话视图里的信息：daemon 摘要 + 本地推导的标题。 */
-export interface SessionInfo extends SessionSummary {
-  title?: string;
-}
+/** 前端会话视图里的信息：daemon 摘要直接复用。 */
+export type SessionInfo = SessionSummary;
 
 export type ServerMessage =
   | WelcomeMessage

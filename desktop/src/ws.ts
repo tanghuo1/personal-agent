@@ -5,7 +5,9 @@
 // - subscribe {sessionId, lastSeq} → 先回该会话快照，再补发 seq > lastSeq 的事件。
 // - GET /api/sessions + X-PA-Token → {sessions:[…]}。
 // - GET /api/models + X-PA-Token → {models:[…], source}（失败时前端回退静态列表）。
-// - PATCH /api/sessions/{id} + X-PA-Token → {session: summary}（模型/权限/模式）。
+// - PATCH /api/sessions/{id} + X-PA-Token → {session: summary}（模型/权限/模式/标题/归档）。
+// - DELETE /api/sessions/{id} + X-PA-Token → {deleted: id}；409 = 回合进行中。
+// - GET /api/sessions?includeArchived=1 才会返回归档会话。
 //
 // 只有在主动请求过（hello.sessionId 或 subscribe）的会话才会被接纳：
 // 服务端在没带 sessionId 时总会订阅 "default"，那个快照不能变成活动会话。
@@ -57,6 +59,11 @@ export interface SessionUpdateResult {
   error?: string;
 }
 
+export interface SessionDeleteResult {
+  deleted?: string;
+  error?: string;
+}
+
 export interface WsClient {
   conn: ConnectionInfo;
   ready: boolean;
@@ -70,12 +77,14 @@ export interface WsClient {
   ) => boolean;
   sendAbort: (requestId: string, sessionId: string) => boolean;
   sendApproval: (id: string, decision: ApprovalRespondMessage["decision"]) => boolean;
-  /** 拉取会话列表（welcome 后自动调用；API 失败时返回 error 而不抛）。 */
-  reloadSessions: () => Promise<SessionListResult>;
+  /** 拉取会话列表；includeArchived 省略时沿用上一次的选择。 */
+  reloadSessions: (includeArchived?: boolean) => Promise<SessionListResult>;
   /** 拉取模型目录（welcome 后与手动刷新时调用；API 失败时返回 error 而不抛）。 */
   fetchModels: () => Promise<ModelsResult>;
-  /** PATCH 会话设置；失败返回 error 而不抛。 */
+  /** PATCH 会话设置/标题/归档；失败返回 error 而不抛。 */
   updateSessionConfig: (sessionId: string, patch: SessionConfigPatch) => Promise<SessionUpdateResult>;
+  /** DELETE 会话；409 表示有回合在跑。 */
+  deleteSession: (sessionId: string) => Promise<SessionDeleteResult>;
   /** 订阅会话（daemon 回快照 + 补发缺失事件）。已订阅则直接返回；未连接时静默失败。 */
   subscribe: (sessionId: string) => void;
 }
@@ -109,19 +118,25 @@ export function useWsClient(
   const fatalRef = useRef<string | null>(null);
   const sessionsReqRef = useRef<AbortController | null>(null);
   const modelsReqRef = useRef<AbortController | null>(null);
+  /** 侧栏是否显示归档会话；自动刷新沿用用户最后一次选择。 */
+  const includeArchivedRef = useRef(false);
   const refreshTimerRef = useRef<number | undefined>(undefined);
   /** StrictMode 会挂载两次；旧 effect 的 socket 事件必须被忽略。 */
   const genRef = useRef(0);
 
-  const fetchSessions = useCallback(async (): Promise<SessionListResult> => {
+  const fetchSessions = useCallback(async (includeArchived: boolean): Promise<SessionListResult> => {
     sessionsReqRef.current?.abort();
     const controller = new AbortController();
     sessionsReqRef.current = controller;
     try {
-      const response = await fetch(`${httpOrigin(connRef.current.wsUrl)}/api/sessions`, {
-        headers: { "X-PA-Token": connRef.current.token },
-        signal: controller.signal,
-      });
+      const query = includeArchived ? "?includeArchived=1" : "";
+      const response = await fetch(
+        `${httpOrigin(connRef.current.wsUrl)}/api/sessions${query}`,
+        {
+          headers: { "X-PA-Token": connRef.current.token },
+          signal: controller.signal,
+        },
+      );
       if (!response.ok) {
         const hint = response.status === 401 ? "令牌无效" : `HTTP ${response.status}`;
         return { sessions: [], error: `会话列表获取失败（${hint}）` };
@@ -199,6 +214,36 @@ export function useWsClient(
     [],
   );
 
+  /** DELETE /api/sessions/{id}：404 未知，409 有活跃回合。 */
+  const deleteSession = useCallback(async (sessionId: string): Promise<SessionDeleteResult> => {
+    try {
+      const response = await fetch(
+        `${httpOrigin(connRef.current.wsUrl)}/api/sessions/${encodeURIComponent(sessionId)}`,
+        {
+          method: "DELETE",
+          headers: { "X-PA-Token": connRef.current.token },
+        },
+      );
+      if (!response.ok) {
+        let detail = `HTTP ${response.status}`;
+        try {
+          const body = (await response.json()) as { error?: unknown };
+          if (typeof body.error === "string" && body.error) detail = body.error;
+        } catch {
+          // 非 JSON 错误体，保留状态码。
+        }
+        if (response.status === 404) detail = "会话不存在";
+        if (response.status === 409) detail = "回合进行中，无法删除";
+        return { error: `删除会话失败（${detail}）` };
+      }
+      const body = (await response.json().catch(() => ({}))) as { deleted?: unknown };
+      return { deleted: typeof body.deleted === "string" ? body.deleted : sessionId };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      return { error: `删除会话失败（${detail}）` };
+    }
+  }, []);
+
   /** 直接发送订阅帧并登记；seq 由调用方决定（重置重建时用服务端游标）。 */
   const sendSubscribe = useCallback((sessionId: string, seq: number): boolean => {
     const ws = wsRef.current;
@@ -216,24 +261,28 @@ export function useWsClient(
     [sendSubscribe],
   );
 
-  const reloadSessions = useCallback(async (): Promise<SessionListResult> => {
-    const result = await fetchSessions();
-    dispatchRef.current({ type: "sessions", sessions: result.sessions, error: result.error });
-    if (result.sessions.length > 0) {
-      const ids = new Set(result.sessions.map((s) => s.id));
-      const current = activeRef.current();
-      if (!current || (!ids.has(current) && !rowRef.current(current)?.local)) {
-        // 活动会话不在 daemon（未带 sessionId 时回落的 "default"，或已被删除）：
-        // 改选列表第一条。本地新建但尚未发过消息的会话不受影响。
-        const first = result.sessions[0].id;
-        dispatchRef.current({ type: "switch", sessionId: first });
-        subscribeNow(first);
-      } else if (current) {
-        subscribeNow(current);
+  const reloadSessions = useCallback(
+    async (includeArchived?: boolean): Promise<SessionListResult> => {
+      if (includeArchived !== undefined) includeArchivedRef.current = includeArchived;
+      const result = await fetchSessions(includeArchivedRef.current);
+      dispatchRef.current({ type: "sessions", sessions: result.sessions, error: result.error });
+      if (result.sessions.length > 0) {
+        const ids = new Set(result.sessions.map((s) => s.id));
+        const current = activeRef.current();
+        if (!current || (!ids.has(current) && !rowRef.current(current)?.local)) {
+          // 活动会话不在 daemon（未带 sessionId 时回落的 "default"，或已被删除/归档隐藏）：
+          // 改选列表第一条。本地新建但尚未发过消息的会话不受影响。
+          const first = result.sessions[0].id;
+          dispatchRef.current({ type: "switch", sessionId: first });
+          subscribeNow(first);
+        } else if (current) {
+          subscribeNow(current);
+        }
       }
-    }
-    return result;
-  }, [fetchSessions, subscribeNow]);
+      return result;
+    },
+    [fetchSessions, subscribeNow],
+  );
 
   const reloadRef = useRef(reloadSessions);
   reloadRef.current = reloadSessions;
@@ -435,6 +484,7 @@ export function useWsClient(
     reloadSessions,
     fetchModels,
     updateSessionConfig,
+    deleteSession,
     subscribe,
   };
 }

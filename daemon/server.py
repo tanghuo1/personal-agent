@@ -7,6 +7,7 @@ import contextlib
 import hmac
 import os
 import secrets
+import shutil
 import socket
 import sys
 import threading
@@ -39,6 +40,9 @@ from .store import Store
 # A single socket may watch this many sessions at most; beyond that the
 # connection is a misbehaving client and must not keep the daemon busy.
 MAX_SUBSCRIPTIONS_PER_CONNECTION = 64
+
+# A user-visible session title is a label, not a document: keep it short.
+MAX_SESSION_TITLE_LENGTH = 80
 
 
 @dataclass(slots=True)
@@ -98,6 +102,33 @@ def _resolve_web_dir(config: DaemonConfig) -> Path:
 def _token_matches(supplied: str, expected: str) -> bool:
     """Constant-time token check that tolerates non-ASCII input."""
     return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _include_archived(request: Request) -> bool:
+    """Read the ``includeArchived`` query flag.
+
+    Any of ``1``, ``true``, ``yes`` and ``on`` (case-insensitive) enables the
+    archived sessions; everything else keeps them hidden.
+    """
+    raw = request.query_params.get("includeArchived", "")
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _remove_session_directory(data_dir: Path, session_id: str) -> bool:
+    """Delete ``<data_dir>/sessions/<session_id>`` and its history file.
+
+    The target must stay inside the sessions root: a session id is validated
+    by the caller, but the path is checked again here so a future id rule
+    cannot turn the delete into a path escape.
+    """
+    sessions_root = (Path(data_dir) / "sessions").resolve()
+    target = (sessions_root / session_id).resolve()
+    if not target.is_relative_to(sessions_root) or target == sessions_root:
+        return False
+    if not target.is_dir():
+        return False
+    shutil.rmtree(target, ignore_errors=True)
+    return not target.exists()
 
 
 def _checked_session_id(session_id: Any) -> str:
@@ -502,17 +533,20 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         supplied = request.headers.get("x-pa-token", "")
         if not _token_matches(supplied, daemon.token):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
+        include_archived = _include_archived(request)
         sessions = [
             {
                 "id": session["id"],
                 "model": session["model"],
                 "permissionMode": session["permission_mode"],
                 "mode": session["mode"],
+                "title": session["title"],
+                "archived": bool(session["archived"]),
                 "stateVersion": session["state_version"],
                 "createdAt": session["created_at"],
                 "updatedAt": session["updated_at"],
             }
-            for session in daemon.store.list_sessions()
+            for session in daemon.store.list_sessions(include_archived)
         ]
         return JSONResponse({"sessions": sessions})
 
@@ -542,14 +576,16 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             return JSONResponse({"error": "invalid JSON body"}, status_code=400)
         if not isinstance(body, dict):
             return JSONResponse({"error": "body must be an object"}, status_code=400)
-        unknown = set(body) - {"model", "permissionMode", "mode"}
+        unknown = set(body) - {"model", "permissionMode", "mode", "title", "archived"}
         if unknown:
             return JSONResponse({"error": f"unknown fields: {', '.join(sorted(unknown))}"}, status_code=400)
 
         model_set = "model" in body
         permission_set = "permissionMode" in body
         mode_set = "mode" in body
-        if not (model_set or permission_set or mode_set):
+        title_set = "title" in body
+        archived_set = "archived" in body
+        if not (model_set or permission_set or mode_set or title_set or archived_set):
             return JSONResponse({"error": "no fields to update"}, status_code=400)
         if model_set and (not isinstance(body["model"], str) or not body["model"].strip()):
             return JSONResponse({"error": "model must be a non-empty string"}, status_code=400)
@@ -557,6 +593,17 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             return JSONResponse({"error": "invalid permissionMode"}, status_code=400)
         if mode_set and body["mode"] not in ("normal", "plan"):
             return JSONResponse({"error": "invalid mode"}, status_code=400)
+        if title_set:
+            title = body["title"]
+            if not isinstance(title, str):
+                return JSONResponse({"error": "title must be a string"}, status_code=400)
+            if len(title) > MAX_SESSION_TITLE_LENGTH:
+                return JSONResponse(
+                    {"error": f"title must be at most {MAX_SESSION_TITLE_LENGTH} characters"},
+                    status_code=400,
+                )
+        if archived_set and not isinstance(body["archived"], bool):
+            return JSONResponse({"error": "archived must be a boolean"}, status_code=400)
 
         before = daemon.store.get_session(session_id)
         if before is None:
@@ -566,9 +613,13 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             model=body.get("model"),
             permission_mode=body.get("permissionMode"),
             mode=body.get("mode"),
+            title=body.get("title"),
+            archived=body.get("archived"),
             model_set=model_set,
             permission_set=permission_set,
             mode_set=mode_set,
+            title_set=title_set,
+            archived_set=archived_set,
         )
         if summary is None:
             return JSONResponse({"error": "session not found"}, status_code=404)
@@ -589,11 +640,60 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             }
         )
 
+    async def delete_session_endpoint(request: Request) -> JSONResponse:
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            session_id = validate_session_id(request.path_params["session_id"])
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        if daemon.store.get_session(session_id) is None:
+            return JSONResponse({"error": "session not found"}, status_code=404)
+        # A running turn still writes events, turns and approvals for this
+        # session: deleting it now would leave the worker writing into a
+        # session that no longer exists. The per-session turn lock also
+        # covers the window between "the client sent a prompt" and "the
+        # worker registered itself as active", and keeps a new turn from
+        # starting while the delete runs.
+        lock = daemon.runtime.session_lock(session_id)
+        if not lock.acquire(blocking=False):
+            return JSONResponse(
+                {"error": "session has an active turn"}, status_code=409
+            )
+        try:
+            if daemon.runtime.is_streaming(session_id):
+                return JSONResponse(
+                    {"error": "session has an active turn"}, status_code=409
+                )
+            # A pending approval belongs to a turn that is about to be
+            # deleted; deny it so no worker waits on an approval for a dead
+            # session.
+            for pending in daemon.approvals.pending(session_id):
+                daemon.approvals.resolve(pending["id"], protocol.APPROVAL_DENY)
+            # Drop the in-memory "always allow" grants: a session that reuses
+            # the id later must not inherit the trust the deleted one was given.
+            daemon.runtime.clear_session_grants(session_id)
+            daemon.store.delete_session(session_id)
+            _remove_session_directory(daemon.config.data_dir, session_id)
+        finally:
+            lock.release()
+        return JSONResponse({"deleted": session_id})
+
     routes: list[Any] = [
         WebSocketRoute("/ws", websocket_endpoint),
         Route("/api/sessions", list_sessions_endpoint, methods=["GET"]),
         Route("/api/models", models_endpoint, methods=["GET"]),
-        Route("/api/sessions/{session_id}", patch_session_endpoint, methods=["PATCH"]),
+        Route(
+            "/api/sessions/{session_id}",
+            patch_session_endpoint,
+            methods=["PATCH"],
+        ),
+        Route(
+            "/api/sessions/{session_id}",
+            delete_session_endpoint,
+            methods=["DELETE"],
+        ),
     ]
     web_dir = _resolve_web_dir(daemon.config)
     if web_dir.is_dir():

@@ -96,6 +96,15 @@ class Runtime:
         with self._state_lock:
             return self._session_locks.setdefault(session_id, threading.Lock())
 
+    def session_lock(self, session_id: str) -> threading.Lock:
+        """The per-session turn lock.
+
+        A caller that must not race a turn (deleting a session, say) holds
+        this lock while it works; a non-blocking acquire tells it whether a
+        turn is running.
+        """
+        return self._session_lock(session_id)
+
     def is_streaming(self, session_id: str) -> bool:
         with self._state_lock:
             return session_id in self._active

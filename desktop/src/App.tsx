@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   initialState,
+  isArchived,
   reducer,
   sessionTitle,
   toolLabel,
@@ -29,6 +30,12 @@ const CONN_LABELS: Record<AppState["conn"], string> = {
   reconnecting: "重连中",
   closed: "已断开",
   error: "连接错误",
+};
+
+const DECISION_LABELS: Record<string, string> = {
+  allow_once: "允许一次",
+  allow_always: "始终允许",
+  deny: "拒绝",
 };
 
 /** 会话 id 需匹配 daemon 的 ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$。 */
@@ -147,6 +154,10 @@ export default function App() {
   const [permission, setPermission] = useState<PermissionMode>("ask");
   const [planMode, setPlanMode] = useState(false);
   const [configWarning, setConfigWarning] = useState<string | null>(null);
+  /** 侧栏搜索、归档可见性与操作错误（非阻塞横幅）。 */
+  const [search, setSearch] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
+  const [opError, setOpError] = useState<string | null>(null);
   /** 已按摘要初始化的会话：避免 session.updated 覆盖用户正在修改的控件。 */
   const appliedConfigRef = useRef<{ id: string; hadSummary: boolean } | null>(null);
 
@@ -155,6 +166,22 @@ export default function App() {
 
   const active = state.sessions.find((s) => s.info.id === state.activeId) ?? null;
   const canStop = Boolean(active?.isStreaming && active.activeRequestId);
+
+  /** 侧栏：归档默认隐藏、搜索按标题/id、按 updatedAt 倒序。 */
+  const visibleSessions = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return state.sessions
+      .filter((s) => showArchived || !isArchived(s))
+      .filter((s) => {
+        if (!query) return true;
+        return `${sessionTitle(s)} ${s.info.id}`.toLowerCase().includes(query);
+      })
+      .slice()
+      .sort(
+        (a, b) =>
+          (b.info.updatedAt ?? b.info.createdAt ?? 0) - (a.info.updatedAt ?? a.info.createdAt ?? 0),
+      );
+  }, [state.sessions, search, showArchived]);
 
   const loadModels = useCallback(async () => {
     setModelsLoading(true);
@@ -207,6 +234,88 @@ export default function App() {
         dispatch({ type: "session-summary", sessionId: target.info.id, summary: result.session });
       }
     });
+  };
+
+  /** 本地草稿先显示标题；等会话落库（turn.start）后再 PATCH 持久化。 */
+  useEffect(() => {
+    for (const s of state.sessions) {
+      if (s.local || !s.pendingTitle) continue;
+      const title = s.pendingTitle;
+      dispatch({ type: "title-sync-start", sessionId: s.info.id });
+      void ws.updateSessionConfig(s.info.id, { title }).then((result) => {
+        if (result.error) {
+          setOpError(result.error);
+          return;
+        }
+        if (result.session) {
+          dispatch({ type: "session-summary", sessionId: s.info.id, summary: result.session });
+        }
+      });
+    }
+  }, [state.sessions, ws.updateSessionConfig]);
+
+  const renameSession = async (session: SessionState, raw: string): Promise<boolean> => {
+    const title = raw.trim();
+    if (title.length > 80) {
+      setOpError("标题最长 80 个字符");
+      return false;
+    }
+    if (session.local) {
+      dispatch({ type: "title-local", sessionId: session.info.id, title });
+      setOpError(null);
+      return true;
+    }
+    const result = await ws.updateSessionConfig(session.info.id, { title });
+    if (result.error) {
+      setOpError(result.error);
+      return false;
+    }
+    setOpError(null);
+    dispatch({
+      type: "session-summary",
+      sessionId: session.info.id,
+      summary: result.session ?? { id: session.info.id, title: title || null },
+    });
+    return true;
+  };
+
+  const archiveSession = async (session: SessionState, archived: boolean) => {
+    if (session.local) return;
+    const result = await ws.updateSessionConfig(session.info.id, { archived });
+    if (result.error) {
+      setOpError(result.error);
+      return;
+    }
+    setOpError(null);
+    dispatch({
+      type: "session-summary",
+      sessionId: session.info.id,
+      summary: result.session ?? { id: session.info.id, archived },
+    });
+    // 默认视图不显示归档项；刷新一次让侧栏与 daemon 的 includeArchived 规则一致。
+    void ws.reloadSessions(showArchived);
+  };
+
+  const deleteSession = async (session: SessionState): Promise<boolean> => {
+    if (session.local) {
+      dispatch({ type: "delete-session", sessionId: session.info.id });
+      return true;
+    }
+    const result = await ws.deleteSession(session.info.id);
+    if (result.error) {
+      setOpError(result.error);
+      return false;
+    }
+    setOpError(null);
+    dispatch({ type: "delete-session", sessionId: session.info.id });
+    void ws.reloadSessions(showArchived);
+    return true;
+  };
+
+  const toggleArchived = () => {
+    const next = !showArchived;
+    setShowArchived(next);
+    void ws.reloadSessions(next);
   };
 
   const modelOptions = useMemo(() => withSelectedModel(catalog.models, model), [catalog.models, model]);
@@ -291,20 +400,49 @@ export default function App() {
         <button className="new-btn" onClick={newSession}>
           ＋ 新建会话
         </button>
+        <div className="sidebar-filters">
+          <input
+            className="session-search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="搜索会话"
+            aria-label="搜索会话"
+          />
+          <button
+            type="button"
+            className={`archive-toggle${showArchived ? " on" : ""}`}
+            onClick={toggleArchived}
+            title={showArchived ? "隐藏已归档会话" : "显示已归档会话"}
+          >
+            {showArchived ? "隐藏归档" : "显示归档"}
+          </button>
+        </div>
         <div className="session-list">
-          {state.sessions.length === 0 && <div className="session-empty">暂无会话，点击上方新建。</div>}
-          {state.sessions.map((s) => (
+          {visibleSessions.length === 0 && (
+            <div className="session-empty">
+              {state.sessions.length === 0 ? "暂无会话，点击上方新建。" : "没有匹配的会话。"}
+            </div>
+          )}
+          {visibleSessions.map((s) => (
             <SessionItem
               key={s.info.id}
               session={s}
               active={s.info.id === state.activeId}
               onClick={() => selectSession(s.info.id)}
+              onRename={(title) => renameSession(s, title)}
+              onArchive={() => void archiveSession(s, !isArchived(s))}
+              onDelete={() => deleteSession(s)}
             />
           ))}
         </div>
-        {state.sessionsError && (
-          <div className="sidebar-error" title={state.sessionsError}>
-            {state.sessionsError}
+        {(opError || state.sessionsError) && (
+          <div className="sidebar-error" role="alert" title={opError ?? state.sessionsError}>
+            <span>{opError ?? state.sessionsError}</span>
+            {opError && (
+              <button type="button" className="dismiss" onClick={() => setOpError(null)} aria-label="关闭">
+                ×
+              </button>
+            )}
           </div>
         )}
       </aside>
@@ -319,6 +457,28 @@ export default function App() {
           )}
           {active && active.blocks.map((b, i) => <BlockView key={`${b.kind}-${i}`} block={b} />)}
         </div>
+
+        {active && active.approvalHistory.length > 0 && (
+          <details className="approval-history">
+            <summary>审批历史（{active.approvalHistory.length}）</summary>
+            <div className="approval-history-list">
+              {active.approvalHistory
+                .slice()
+                .reverse()
+                .map((a) => (
+                  <div className="approval-history-item" key={a.id}>
+                    <span className="tool-name">{toolLabel(a.tool)}</span>
+                    <span className="decision" data-decision={a.decision}>
+                      {DECISION_LABELS[a.decision] ?? a.decision}
+                    </span>
+                    {Object.keys(a.params).length > 0 && (
+                      <span className="params">{redactSecrets(JSON.stringify(a.params))}</span>
+                    )}
+                  </div>
+                ))}
+            </div>
+          </details>
+        )}
 
         {state.lastError && <div className="error-banner">{state.lastError}</div>}
 
@@ -429,26 +589,145 @@ export default function App() {
   );
 }
 
-// 侧栏条目：daemon 元数据（模型、更新时间）＋本地流式/待批准标记。
+// 侧栏条目：点击切换、⋯ 菜单内联重命名/归档/删除；daemon 元数据 ＋ 本地状态标记。
 function SessionItem({
   session,
   active,
   onClick,
+  onRename,
+  onArchive,
+  onDelete,
 }: {
   session: SessionState;
   active: boolean;
   onClick: () => void;
+  onRename: (title: string) => Promise<boolean>;
+  onArchive: () => void;
+  onDelete: () => Promise<boolean>;
 }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+
   const metaParts: string[] = [];
   if (session.info.model) metaParts.push(session.info.model);
   const time = formatTime(session.info.updatedAt);
   if (time) metaParts.push(time);
+  if (isArchived(session)) metaParts.push("已归档");
   if (session.isStreaming) metaParts.push("生成中");
   if (session.pendingApprovals.length > 0) metaParts.push("待批准");
+
+  const startRename = () => {
+    setMenuOpen(false);
+    setConfirming(false);
+    setTitleDraft(session.info.title ?? "");
+    setRenaming(true);
+  };
+
+  const submitRename = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    const ok = await onRename(titleDraft);
+    setBusy(false);
+    if (ok) setRenaming(false);
+  };
+
+  const confirmDelete = async () => {
+    if (busy) return;
+    setBusy(true);
+    const ok = await onDelete();
+    setBusy(false);
+    if (ok) setConfirming(false);
+  };
+
   return (
-    <button className={`session-item${active ? " active" : ""}`} onClick={onClick} title={session.info.id}>
-      <div className="title">{sessionTitle(session)}</div>
-      <div className="meta">{metaParts.join(" · ")}</div>
-    </button>
+    <div
+      className={`session-item${active ? " active" : ""}`}
+      data-archived={isArchived(session) ? "true" : undefined}
+    >
+      <div className="session-row">
+        <button type="button" className="session-main" onClick={onClick} title={session.info.id}>
+          <span className="title">{sessionTitle(session)}</span>
+          <span className="meta">{metaParts.join(" · ")}</span>
+        </button>
+        <button
+          type="button"
+          className="session-menu-btn"
+          aria-label="会话操作"
+          onClick={() => {
+            setMenuOpen(!menuOpen);
+            setRenaming(false);
+            setConfirming(false);
+          }}
+        >
+          ⋯
+        </button>
+      </div>
+
+      {menuOpen && (
+        <div className="session-menu">
+          <button type="button" onClick={startRename}>
+            重命名
+          </button>
+          {!session.local && (
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onArchive();
+              }}
+            >
+              {isArchived(session) ? "取消归档" : "归档"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="danger"
+            onClick={() => {
+              setMenuOpen(false);
+              setConfirming(true);
+            }}
+          >
+            删除
+          </button>
+        </div>
+      )}
+
+      {renaming && (
+        <form className="session-rename" onSubmit={(e) => void submitRename(e)}>
+          <input
+            autoFocus
+            maxLength={80}
+            value={titleDraft}
+            placeholder="会话标题"
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setRenaming(false);
+            }}
+          />
+          <button type="submit" disabled={busy}>
+            保存
+          </button>
+          <button type="button" onClick={() => setRenaming(false)}>
+            取消
+          </button>
+        </form>
+      )}
+
+      {confirming && (
+        <div className="session-confirm">
+          <span>删除该会话？</span>
+          <button type="button" className="danger" disabled={busy} onClick={() => void confirmDelete()}>
+            {busy ? "删除中…" : "确认删除"}
+          </button>
+          <button type="button" onClick={() => setConfirming(false)}>
+            取消
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

@@ -15,8 +15,13 @@ npm test        # vitest：markdown 净化、事件归并、模型目录回退�
 ```
 
 先 `npm run mock`，再开一个终端 `npm run dev`；在页面里发一条消息即可看到流式文本、
-工具卡片与审批条（点「允许一次」后回合收尾）。mock 同时提供 `GET /api/models` 与
-`PATCH /api/sessions/{id}`，改模型/权限/计划模式会立即落库并广播 `session.updated`。
+工具卡片与审批条（点「允许一次」后回合收尾，审批历史保留在转录下方的折叠区）。
+mock 同时提供 `GET /api/models`、`GET /api/sessions?includeArchived=1`、
+`PATCH /api/sessions/{id}`（模型/权限/计划模式/标题/归档）与 `DELETE /api/sessions/{id}`
+（有回合在跑时返回 409）；改设置会立即落库并广播 `session.updated`。
+
+侧栏支持搜索、按更新时间倒序、内联重命名、归档/取消归档、二次确认删除；
+归档会话默认隐藏，点「显示归档」后以 `includeArchived=1` 重新拉取。
 
 环境变量（可选）：
 
@@ -49,19 +54,26 @@ daemon 绑定随机端口后把真实值写进 `<data_dir>\daemon\port` / `token
 - `turn.end` / `session.updated` 后 400ms 防抖刷新 `/api/sessions`，侧栏据此更新
   `updatedAt` 与排序。快照里 `lastSeq` 回退时清空该会话转录并按新游标重建。
 - `{"type":"subscribe","sessionId":…,"lastSeq":…}` → 服务端先回 `snapshot`，再补发 `seq > lastSeq` 的 `event`。
-- `GET /api/sessions`（头 `X-PA-Token`）→ `{sessions:[{id,model,permissionMode,mode,stateVersion,createdAt,updatedAt}]}`。
+- `GET /api/sessions`（头 `X-PA-Token`）→ `{sessions:[{id,title,archived,model,permissionMode,mode,stateVersion,createdAt,updatedAt}]}`。
+  归档会话默认隐藏，`?includeArchived=1` 才返回。
 - `GET /api/models`（头 `X-PA-Token`）→ `{models:[{id,displayName,contextWindow,maxOutputTokens,reasoning,toolCall}],source}`。
   失败（401/502/网络错误）时下拉回退到内置列表并显示小字警告；未连接或加载中时下拉禁用；
   welcome/重连后自动刷新，也可点下拉旁的 `↻` 手动刷新。
-- `PATCH /api/sessions/{id}`（头 `X-PA-Token`，体 `{model?,permissionMode?,mode?}`）→
-  `{session: summary}`。切换已落库会话时，模型/权限/计划模式控件用摘要初始化；
+- `PATCH /api/sessions/{id}`（头 `X-PA-Token`，体 `{model?,permissionMode?,mode?,title?,archived?}`）→
+  `{session: summary}`。`title` ≤80 字符，`archived` 为布尔；改动仍广播 `session.updated`。
+  切换已落库会话时，模型/权限/计划模式控件用摘要初始化；
   改动即时 PATCH。本地新建草稿在首次 prompt 落库前跳过 PATCH。
+- `DELETE /api/sessions/{id}`（头 `X-PA-Token`）→ `{deleted: id}`；未知会话 404，
+  有活跃回合 409；删除会连带清掉该会话的回合、事件、审批与历史文件。
 - 事件按 `(sessionId, seq)` 去重；重连后用 hello 的 `sessionId`+`lastSeq` 续传，
   其余会话在列表刷新后逐个补订阅。
+- 已解决的审批从 `approval.request` + `approval.resolved` 事件重建为审批历史
+  （转录下方的折叠区）；未解决项仍显示为可操作的审批条，水位倒退时历史随转录清空重建。
 - 工具事件按 `data.callId` 关联 start/end；同名多次调用会生成多张卡片，状态互不串台。
 - 模型/工具输出经 `marked` → DOMPurify（`src/markdown.ts`）净化后才进入
   `dangerouslySetInnerHTML`；daemon 令牌会被替换为 `***`。
 
 `npm run mock` 是唯一的前端联调后端，形状与 `daemon/protocol.py` 及
-`tests/fixtures/desktop/*.json` 一致；它保留会话内存状态以支持 `/api/sessions`、
-`/api/models`、`PATCH /api/sessions/{id}` 与重放。
+`tests/fixtures/desktop/*.json` 一致；它保留会话内存状态以支持 `/api/sessions`
+（含 `includeArchived`）、`/api/models`、`PATCH`/`DELETE /api/sessions/{id}` 与事件重放
+（启动时预置一条已解决审批和一条归档会话）。

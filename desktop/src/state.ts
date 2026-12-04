@@ -56,6 +56,16 @@ export interface ApprovalItem extends ApprovalPayload {
   decision?: string;
 }
 
+/** 已解决的审批（从 approval.resolved 事件重建，用于审批历史）。 */
+export interface ApprovalHistoryItem {
+  id: string;
+  tool: string;
+  params: Record<string, unknown>;
+  risk?: string;
+  decision: string;
+  at?: number;
+}
+
 export interface SessionState {
   info: SessionInfo;
   blocks: Block[];
@@ -65,9 +75,13 @@ export interface SessionState {
   /** 当前回合的 requestId（来自 turn.start），停止按钮据此发 abort。 */
   activeRequestId?: string;
   pendingApprovals: ApprovalItem[];
+  /** 已解决的审批；随事件重放重建，按 id 去重。 */
+  approvalHistory: ApprovalHistoryItem[];
   turnError?: string;
   /** 本地新建、daemon 尚未落库（首次 prompt 或快照之后清除）。 */
   local?: boolean;
+  /** 本地草稿上的标题，等会话落库后再 PATCH 持久化。 */
+  pendingTitle?: string;
 }
 
 export interface AppState {
@@ -106,6 +120,9 @@ export type Action =
   | { type: "switch"; sessionId: string }
   | { type: "sessions"; sessions: SessionSummary[]; error?: string }
   | { type: "session-summary"; sessionId: string; summary: SessionSummary }
+  | { type: "delete-session"; sessionId: string }
+  | { type: "title-local"; sessionId: string; title: string }
+  | { type: "title-sync-start"; sessionId: string }
   | { type: "error"; message: string; code?: string };
 
 // ---------------------------------------------------------------------------
@@ -125,13 +142,19 @@ export function toolLabel(name: string): string {
 
 /** 侧栏标题：daemon/本地标题 → 首条用户消息摘要 → 会话 id。 */
 export function sessionTitle(session: SessionState): string {
-  if (session.info.title && session.info.title.trim()) return session.info.title;
+  if (session.info.title && session.info.title.trim()) return session.info.title.trim();
   const firstUser = session.blocks.find((b) => b.kind === "user" && b.text.trim().length > 0);
   if (firstUser && firstUser.kind === "user") {
     const text = firstUser.text.replace(/\s+/g, " ").trim();
     return text.length > 24 ? `${text.slice(0, 24)}…` : text;
   }
   return `会话 ${session.info.id.length > 10 ? session.info.id.slice(0, 8) : session.info.id}`;
+}
+
+/** archived 在 SQLite 里是 INTEGER，在线协议里可能是 bool / 0 / 1。 */
+export function isArchived(session: SessionState): boolean {
+  const value = session.info.archived;
+  return value === true || value === 1;
 }
 
 function emptyAssistant(): Extract<Block, { kind: "assistant" }> {
@@ -146,6 +169,7 @@ function cloneSession(s: SessionState): SessionState {
       b.kind === "assistant" ? { ...b, tools: b.tools.map((t) => ({ ...t })) } : { ...b },
     ),
     pendingApprovals: s.pendingApprovals.map((a) => ({ ...a })),
+    approvalHistory: s.approvalHistory.map((a) => ({ ...a, params: { ...a.params } })),
   };
 }
 
@@ -162,6 +186,7 @@ function upsertSession(state: AppState, id: string): SessionState {
     lastSeq: 0,
     isStreaming: false,
     pendingApprovals: [],
+    approvalHistory: [],
   };
   state.sessions.push(fresh);
   return fresh;
@@ -228,6 +253,7 @@ export function reducer(state: AppState, action: Action): AppState {
       const s = upsertSession(next, action.sessionId);
       s.blocks.push({ kind: "user", text: action.text });
       s.isStreaming = true;
+      s.info.updatedAt = Date.now() / 1000;
       next.activeId = s.info.id;
       return next;
     }
@@ -265,7 +291,9 @@ export function reducer(state: AppState, action: Action): AppState {
 
     case "new-session": {
       const next = { ...state, sessions: state.sessions.map(cloneSession) };
-      upsertSession(next, action.sessionId).local = true;
+      const fresh = upsertSession(next, action.sessionId);
+      fresh.local = true;
+      fresh.info.updatedAt = Date.now() / 1000;
       next.activeId = action.sessionId;
       return next;
     }
@@ -280,6 +308,8 @@ export function reducer(state: AppState, action: Action): AppState {
         const existing = byId.get(summary.id);
         if (existing) {
           existing.info = { ...existing.info, ...summary };
+          // 本地草稿标题还没 PATCH 成功：列表刷新暂时保留它。
+          if (existing.pendingTitle) existing.info.title = existing.pendingTitle;
           existing.local = false;
           byId.delete(summary.id);
           ordered.push(existing);
@@ -290,6 +320,7 @@ export function reducer(state: AppState, action: Action): AppState {
             lastSeq: 0,
             isStreaming: false,
             pendingApprovals: [],
+            approvalHistory: [],
           });
         }
       }
@@ -307,6 +338,37 @@ export function reducer(state: AppState, action: Action): AppState {
       if (!s) return state;
       s.info = { ...s.info, ...action.summary };
       s.local = false;
+      s.pendingTitle = undefined;
+      return next;
+    }
+
+    case "delete-session": {
+      const index = state.sessions.findIndex((s) => s.info.id === action.sessionId);
+      if (index < 0) return state;
+      const sessions = state.sessions.filter((s) => s.info.id !== action.sessionId);
+      let activeId = state.activeId;
+      if (activeId === action.sessionId) {
+        // 与 daemon 列表顺序一致：优先下一条，删的是末尾则回到上一条。
+        activeId = sessions[Math.min(index, sessions.length - 1)]?.info.id ?? null;
+      }
+      return { ...state, sessions, activeId };
+    }
+
+    case "title-local": {
+      const next = { ...state, sessions: state.sessions.map(cloneSession) };
+      const s = findSession(next, action.sessionId);
+      if (!s) return state;
+      const title = action.title.trim();
+      s.info.title = title || null;
+      if (s.local) s.pendingTitle = title || undefined;
+      return next;
+    }
+
+    case "title-sync-start": {
+      const next = { ...state, sessions: state.sessions.map(cloneSession) };
+      const s = findSession(next, action.sessionId);
+      if (!s) return state;
+      s.pendingTitle = undefined;
       return next;
     }
 
@@ -329,6 +391,9 @@ function applySnapshot(state: AppState, msg: SnapshotMessage): AppState {
     s.blocks = [];
     s.turnError = undefined;
     s.activeRequestId = undefined;
+    // 服务端事件被重置：审批也从头重建（快照只带 pending，历史来自重放）。
+    s.pendingApprovals = [];
+    s.approvalHistory = [];
   }
   s.isStreaming = msg.isStreaming;
   // 按 id 合并：本地已发出/已解决的审批不能被快照重置回 pending。
@@ -490,7 +555,24 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
 
     case "approval.resolved": {
       const id = String(data.id ?? "");
+      if (!id) break;
+      const pending = s.pendingApprovals.find((p) => p.id === id);
+      const decision =
+        typeof data.decision === "string" && data.decision
+          ? data.decision
+          : pending?.decision ?? "unknown";
       s.pendingApprovals = s.pendingApprovals.filter((p) => p.id !== id);
+      const item: ApprovalHistoryItem = {
+        id,
+        tool: pending?.tool ?? (typeof data.tool === "string" && data.tool ? data.tool : "工具"),
+        params: pending?.params ?? ((data.params as Record<string, unknown>) ?? {}),
+        risk: pending?.risk ?? (typeof data.risk === "string" ? data.risk : undefined),
+        decision,
+        at: msg.ts,
+      };
+      const existing = s.approvalHistory.find((h) => h.id === id);
+      if (existing) Object.assign(existing, item);
+      else s.approvalHistory.push(item);
       break;
     }
 
@@ -529,6 +611,8 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
       // data 形状宽松：尽量吸收 id/title/model/updatedAt。
       const info = s.info;
       if (typeof data.title === "string") info.title = data.title;
+      if (typeof data.archived === "boolean") info.archived = data.archived;
+      else if (typeof data.archived === "number") info.archived = data.archived;
       if (typeof data.model === "string") info.model = data.model;
       if (typeof data.permissionMode === "string") info.permissionMode = data.permissionMode;
       if (typeof data.mode === "string") info.mode = data.mode;

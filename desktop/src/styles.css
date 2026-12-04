@@ -154,6 +154,44 @@ button {
 
 .sidebar .new-btn:hover { background: var(--surface); }
 
+.sidebar-filters {
+  display: flex;
+  gap: 6px;
+  padding: 0 10px 8px;
+}
+
+.session-search {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-muted);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.session-search:focus {
+  outline: none;
+  border-color: var(--border-accent);
+}
+
+.archive-toggle {
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-muted);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.archive-toggle.on {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
 .session-list {
   flex: 1;
   overflow-y: auto;
@@ -161,14 +199,10 @@ button {
 }
 
 .session-item {
-  display: block;
-  width: 100%;
-  text-align: left;
-  padding: 8px 10px;
+  position: relative;
   margin-bottom: 4px;
   border: 1px solid transparent;
   border-radius: 8px;
-  background: transparent;
   color: var(--text);
 }
 
@@ -179,7 +213,115 @@ button {
   border-color: var(--border-accent);
 }
 
+.session-item[data-archived="true"] { opacity: 0.72; }
+
+.session-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.session-main {
+  flex: 1;
+  min-width: 0;
+  display: block;
+  text-align: left;
+  padding: 8px 6px 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+}
+
+.session-menu-btn {
+  flex: none;
+  padding: 4px 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dim);
+  opacity: 0;
+}
+
+.session-item:hover .session-menu-btn,
+.session-item.active .session-menu-btn,
+.session-menu-btn:focus-visible {
+  opacity: 1;
+}
+
+.session-menu-btn:hover { background: var(--bg); color: var(--text); }
+
+.session-menu {
+  position: absolute;
+  right: 6px;
+  top: 34px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  min-width: 96px;
+  padding: 4px;
+  border: 1px solid var(--border-muted);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.session-menu button {
+  padding: 5px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+}
+
+.session-menu button:hover { background: var(--bg); }
+.session-menu button.danger { color: var(--error); }
+
+.session-rename {
+  display: flex;
+  gap: 4px;
+  padding: 2px 6px 7px;
+}
+
+.session-rename input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--border-accent);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.session-rename button,
+.session-confirm button {
+  padding: 3px 7px;
+  border: 1px solid var(--border-muted);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+}
+
+.session-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 7px;
+  color: var(--warning);
+  font-size: 11px;
+}
+
+.session-confirm button.danger { color: var(--error); border-color: var(--error); }
+.session-confirm button:disabled { opacity: 0.5; cursor: default; }
+
 .session-item .title {
+  display: block;
   font-size: 13px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -187,6 +329,7 @@ button {
 }
 
 .session-item .meta {
+  display: block;
   font-size: 11px;
   color: var(--dim);
 }
@@ -198,14 +341,30 @@ button {
 }
 
 .sidebar-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin: 0 10px 10px;
   padding: 6px 8px;
   border-radius: 6px;
   border: 1px solid var(--warning);
   color: var(--warning);
   font-size: 11px;
+}
+
+.sidebar-error span {
+  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.sidebar-error .dismiss {
+  border: none;
+  background: transparent;
+  color: var(--warning);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
 }
 
 /* ------------------------------------------------------------------ */
@@ -421,6 +580,60 @@ button {
 .approval-bar button.deny { border-color: var(--error); color: var(--error); }
 .approval-bar button:disabled { opacity: 0.5; cursor: default; }
 
+/* 审批历史（已解决） */
+.approval-history {
+  flex: none;
+  margin: 0 20px 8px;
+  border: 1px solid var(--border-muted);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.approval-history summary {
+  padding: 7px 10px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.approval-history-list {
+  max-height: 140px;
+  overflow-y: auto;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.approval-history-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.approval-history-item:last-child { border-bottom: none; }
+.approval-history-item .tool-name { color: var(--accent); font-weight: 600; white-space: nowrap; }
+
+.approval-history-item .decision {
+  padding: 0 7px;
+  border: 1px solid var(--border-muted);
+  border-radius: 999px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.approval-history-item .decision[data-decision="allow_once"] { color: var(--success); border-color: var(--success); }
+.approval-history-item .decision[data-decision="allow_always"] { color: var(--accent); border-color: var(--accent); }
+.approval-history-item .decision[data-decision="deny"] { color: var(--error); border-color: var(--error); }
+
+.approval-history-item .params {
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* 错误横幅 */
 .error-banner {
   margin: 0 20px 8px;
@@ -582,6 +795,9 @@ button {
     grid-template-columns: 150px minmax(0, 1fr);
     grid-template-rows: 40px minmax(0, 1fr);
   }
+  .sidebar-filters { flex-direction: column; }
   .msg { max-width: 100%; }
   .approval-bar .params { max-width: 100%; }
+  .approval-history { margin: 0 10px 8px; }
+  .approval-history-item { flex-wrap: wrap; }
 }

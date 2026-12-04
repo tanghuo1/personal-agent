@@ -155,6 +155,9 @@ class DaemonServerTest(unittest.TestCase):
             with self.open_socket("s1") as first:
                 first.send_json(protocol.prompt("r1", "s1", "one"))
                 self.until(first, protocol.SERVER_EVENT, protocol.EVENT_TURN_END)
+                # session.updated is published after turn.end; wait for it so the
+                # replay assertion sees a stable tail.
+                self.until(first, protocol.SERVER_EVENT, protocol.EVENT_SESSION_UPDATED)
             last_seq = self.app.state.events.last_seq("s1")
             self.assertGreater(last_seq, 1)
             with self.open_socket("s1", last_seq=last_seq - 1) as replay:
