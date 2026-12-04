@@ -11,8 +11,8 @@
   },
   "scripts": {
     "start": "electron .",
-    "build": "electron-builder --win nsis",
-    "build:dir": "electron-builder --win --dir"
+    "build": "electron-builder --win nsis portable -c electron-builder.config.cjs",
+    "build:dir": "electron-builder --win --dir -c electron-builder.config.cjs"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -41,7 +41,7 @@
       }
     ],
     "win": {
-      "target": ["nsis"],
+      "target": ["nsis", "portable"],
       "icon": "icons/icon.ico",
       "signAndEditExecutable": false
     },
@@ -51,6 +51,9 @@
       "perMachine": false,
       "artifactName": "PersonalAgent-Setup-${version}.${ext}",
       "shortcutName": "Personal Agent"
+    },
+    "portable": {
+      "artifactName": "PersonalAgent-Portable-${version}.${ext}"
     }
   }
 }

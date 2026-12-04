@@ -11,9 +11,20 @@
 // 数据目录：PERSONAL_AGENT_DATA_DIR 覆盖，否则 %APPDATA%\personal-agent。
 // 子进程只认 DATA_DIR（agent.config），所以启动时把 DATA_DIR 设成同一路径；
 // PERSONAL_AGENT_DATA_DIR 只是壳自身的便捷变量。
+//
+// 故障策略：daemon 崩溃只显示错误页（带「重试」按钮），不自动重启 —— 避免
+// 崩溃/重启死循环。重试由用户触发，且同一时刻只允许一个重试在跑。
 
-import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -38,7 +49,7 @@ const APP_ROOT = isPackaged ? path.dirname(app.getAppPath()) : __dirname;
 const REPO_ROOT = path.dirname(__dirname);
 
 // ---------------------------------------------------------------------------
-// 数据目录与 port/token 发现
+// 数据目录、日志与 port/token 发现
 // ---------------------------------------------------------------------------
 
 function resolveDataDir() {
@@ -56,6 +67,43 @@ function resolveDataDir() {
 
 const DATA_DIR = resolveDataDir();
 const DAEMON_DIR = path.join(DATA_DIR, "daemon");
+const LOG_FILE = path.join(DATA_DIR, "shell.log");
+const LOG_MAX_BYTES = 2 * 1024 * 1024; // 约 2 MB，超出后滚动为 shell.log.1
+let logBytes = -1; // 首次写入时再取文件大小。
+
+/** 当前 shell.log 放不下这一行时，滚动成 shell.log.1 再新建。 */
+function rotateLog() {
+  try {
+    // Windows 的 rename 不能覆盖已存在的目标文件。
+    rmSync(`${LOG_FILE}.1`, { force: true });
+    renameSync(LOG_FILE, `${LOG_FILE}.1`);
+  } catch {
+    // 没有旧日志（首次运行）或没有权限 —— 忽略。
+  }
+  logBytes = 0;
+}
+
+/** 写 shell.log（大小上限约 2MB）并转发到控制台；日志失败不影响壳。 */
+function log(message) {
+  const line = `[${new Date().toISOString()}] ${message}`;
+  console.log(line);
+  try {
+    if (logBytes < 0) {
+      try {
+        logBytes = statSync(LOG_FILE).size;
+      } catch {
+        logBytes = 0;
+      }
+    }
+    const size = Buffer.byteLength(line, "utf8") + 1;
+    if (logBytes + size > LOG_MAX_BYTES) rotateLog();
+    mkdirSync(DATA_DIR, { recursive: true });
+    appendFileSync(LOG_FILE, `${line}\n`, "utf8");
+    logBytes += size;
+  } catch {
+    // 权限/磁盘问题不能拖垮壳。
+  }
+}
 
 // 已发现的连接信息：主进程持有，preload 通过同步 IPC 读取。
 let connection = null;
@@ -67,6 +115,10 @@ ipcMain.on("pa:get-connection", (event) => {
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function raceTimeout(promise, ms) {
+  return Promise.race([promise, delay(ms).then(() => false)]);
 }
 
 /** 读 port/token 文件；任一无有效值即返回 null（容忍原子替换窗口）。 */
@@ -83,11 +135,17 @@ function readDaemonFiles() {
   return null;
 }
 
-async function waitForDaemonFiles(timeoutMs = 30000) {
+/**
+ * 轮询连接文件。
+ *
+ * `isDead` 让等待在 daemon 退出时立刻结束，而不是白等满 30 秒。
+ */
+async function waitForDaemonFiles(timeoutMs = 30000, isDead = () => false) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const found = readDaemonFiles();
     if (found) return found;
+    if (isDead()) return null;
     if (Date.now() >= deadline) return null;
     await delay(250);
   }
@@ -102,6 +160,20 @@ class DaemonProcess {
     this.child = null;
     this.exitCode = null;
     this.stopping = false;
+    this.reported = false;
+  }
+
+  isRunning() {
+    return this.child !== null && this.child.exitCode === null;
+  }
+
+  /** 进程已退出时清空状态，供「重试」重新 spawn。 */
+  reset() {
+    if (this.isRunning()) return;
+    this.child = null;
+    this.exitCode = null;
+    this.stopping = false;
+    this.reported = false;
   }
 
   command() {
@@ -133,9 +205,14 @@ class DaemonProcess {
           : `找不到 Python 解释器：${exe}\n可用 PERSONAL_AGENT_PYTHON 指定。`,
       );
     }
+    this.exitCode = null;
+    this.stopping = false;
+    this.reported = false;
     this.child = spawn(exe, args, {
       cwd,
       windowsHide: true,
+      // 非 Windows：独立进程组，退出时能一次杀掉整棵树。
+      detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
@@ -151,50 +228,93 @@ class DaemonProcess {
           : {}),
       },
     });
+    log(`守护进程已启动：pid=${this.child.pid ?? "?"}（${exe} ${args.join(" ")}）`);
     this.child.stdout.on("data", (chunk) => logChunk("daemon", chunk));
     this.child.stderr.on("data", (chunk) => logChunk("daemon", chunk));
     this.child.on("error", (error) => {
       this.exitCode = -1;
       this.onUnexpectedExit(`无法启动守护进程：${error.message}`);
     });
-    this.child.on("exit", (code) => {
+    this.child.on("exit", (code, signal) => {
       this.exitCode = code ?? -1;
-      this.onUnexpectedExit(`守护进程已退出（码 ${code ?? "未知"}）`);
+      if (this.stopping || quitting) {
+        log(`守护进程已停止（code=${code ?? "未知"} signal=${signal ?? "无"}）`);
+        return;
+      }
+      this.onUnexpectedExit(
+        `守护进程已退出（码 ${code ?? "未知"}${signal ? `，信号 ${signal}` : ""}）`,
+      );
     });
   }
 
+  /** 非预期退出：显示错误页，不自动重启（避免崩溃循环）。 */
   onUnexpectedExit(reason) {
-    if (this.stopping) return;
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      loadErrorPage(mainWindow, reason);
-    } else {
-      app.quit();
-    }
+    if (this.stopping || quitting || this.reported) return;
+    this.reported = true;
+    stopNotificationObserver();
+    showFailure(`${reason}\n点击「重试」重新启动守护进程。`);
   }
 
-  /** 杀整棵进程树（Windows: taskkill /T；其它平台对进程组发 SIGTERM）。 */
-  stop() {
-    const child = this.child;
-    if (!child || child.exitCode !== null) return;
-    this.stopping = true;
+  /** 向整棵进程树发终止信号；force=true 时强制结束。 */
+  signalTree(pid, force) {
+    if (!pid) return;
     if (process.platform === "win32") {
-      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-        windowsHide: true,
-        stdio: "ignore",
-      });
+      const args = ["/pid", String(pid), "/T"];
+      if (force) args.push("/F");
+      const result = spawnSync("taskkill", args, { windowsHide: true, stdio: "ignore" });
+      if (result.error) log(`taskkill 失败（pid=${pid}）：${result.error.message}`);
       return;
     }
     try {
-      process.kill(-child.pid, "SIGTERM");
+      process.kill(-pid, force ? "SIGKILL" : "SIGTERM");
     } catch {
-      child.kill("SIGTERM");
+      try {
+        process.kill(pid, force ? "SIGKILL" : "SIGTERM");
+      } catch (error) {
+        log(`终止守护进程失败（pid=${pid}）：${error.message}`);
+      }
     }
+  }
+
+  /**
+   * 先礼后兵：正常终止整棵树 → 等 graceMs → 强制 taskkill /F → 再等 2s。
+   * 返回时 child 已清空；不留下孤儿进程。
+   */
+  async stopAndWait(graceMs = 4000) {
+    const child = this.child;
+    if (!child || child.exitCode !== null) {
+      this.child = null;
+      return;
+    }
+    this.stopping = true;
+    const exited = new Promise((resolve) => {
+      if (child.exitCode !== null) {
+        resolve(true);
+        return;
+      }
+      child.once("exit", () => resolve(true));
+    });
+    log(`正在终止守护进程树（pid=${child.pid}）`);
+    this.signalTree(child.pid, false);
+    if (!(await raceTimeout(exited, graceMs))) {
+      log(`守护进程 ${graceMs}ms 内未退出，强制终止整棵树`);
+      this.signalTree(child.pid, true);
+      if (!(await raceTimeout(exited, 2000))) {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // 已经退出或句柄失效。
+        }
+        await raceTimeout(exited, 1000);
+      }
+    }
+    this.child = null;
   }
 }
 
 function logChunk(tag, chunk) {
   for (const line of String(chunk).split(/\r?\n/)) {
-    if (line.trim()) console.log(`[${tag}] ${line}`);
+    if (line.trim()) log(`[${tag}] ${line}`);
   }
 }
 
@@ -205,6 +325,8 @@ function logChunk(tag, chunk) {
 let mainWindow = null;
 let tray = null;
 let quitting = false;
+let lastFailure = "";
+let retryInFlight = false;
 const daemonProcess = new DaemonProcess();
 
 const TRAY_ICON = path.join(__dirname, "icons", "tray.png");
@@ -247,30 +369,46 @@ function createWindow() {
       mainWindow.hide();
     }
   });
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+  // 错误页的「重试」按钮把 hash 改成 #retry —— 同文档导航，主进程可靠收到；
+  // 不需要额外的 IPC 暴露。
+  mainWindow.webContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+    if (!isMainFrame || typeof url !== "string") return;
+    if (url.startsWith("file:") && url.includes("#retry")) retryDaemon();
+  });
   mainWindow.once("ready-to-show", () => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.show();
   });
   return mainWindow;
 }
 
+/** 显示并聚焦窗口；从托盘隐藏状态唤起时先 show 再 focus。 */
 function focusWindow() {
   if (!app.isReady()) return; // 第二条实例可能在 whenReady 之前到达。
-  if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    if (!connection) loadErrorPage(mainWindow, lastFailure || "守护进程尚未连接", "error");
+  }
   if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) mainWindow.show();
   mainWindow.show();
   mainWindow.focus();
 }
 
 function createTray() {
+  if (tray) return;
   tray = new Tray(trayIcon());
   tray.setToolTip("Personal Agent");
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: "显示主窗口", click: () => focusWindow() },
+      { label: "显示主窗口 (Show)", click: () => focusWindow() },
       { type: "separator" },
       {
-        label: "退出",
+        label: "退出 (Quit)",
         click: () => {
+          // 先置位：close 处理器不再拦关闭，before-quit 开始清场。
           quitting = true;
           app.quit();
         },
@@ -278,14 +416,40 @@ function createTray() {
     ]),
   );
   tray.on("click", () => focusWindow());
+  tray.on("double-click", () => focusWindow());
 }
 
 /** daemon 缺失/失败时的可读错误页 —— 不是白屏。 */
-function loadErrorPage(window, message) {
+function loadErrorPage(window, message, mode = "error") {
   if (!window || window.isDestroyed()) return;
-  window.loadFile(path.join(__dirname, "error.html"), {
-    query: { reason: String(message), dataDir: DATA_DIR },
-  });
+  window
+    .loadFile(path.join(__dirname, "error.html"), {
+      query: {
+        reason: String(message),
+        dataDir: DATA_DIR,
+        logPath: LOG_FILE,
+        mode,
+      },
+    })
+    .catch((error) => {
+      // error.html 本身缺失（打包异常）时也不能白屏。
+      log(`错误页加载失败：${error?.message ?? error}`);
+      const text = `Personal Agent 启动失败\n\n${String(message)}\n\n数据目录：${DATA_DIR}`;
+      window.loadURL(`data:text/plain;charset=utf-8,${encodeURIComponent(text)}`);
+    });
+}
+
+/** 记录并展示启动失败原因；同时停掉通知观察者（它连的是旧端口）。 */
+function showFailure(message) {
+  lastFailure = String(message);
+  log(`启动失败：${lastFailure.replace(/\s*\n\s*/g, " ")}`);
+  stopNotificationObserver();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    loadErrorPage(mainWindow, lastFailure, "error");
+    // 托盘隐藏状态下出错：把窗口叫回前台，否则用户看不到任何反馈。
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -297,18 +461,36 @@ let observer = null;
 let observerTimer = null;
 let observerStopped = true;
 
+/** 只在窗口不在前台时弹通知；点击通知唤起窗口。 */
+function notifyTurnEnd() {
+  if (!Notification.isSupported()) return;
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) return;
+  try {
+    const notification = new Notification({
+      title: "Personal Agent",
+      body: "一轮对话已完成",
+      icon: trayIcon(),
+    });
+    notification.on("click", () => focusWindow());
+    notification.show();
+  } catch (error) {
+    log(`系统通知失败：${error?.message ?? error}`);
+  }
+}
+
 /**
- * 第二条 WS 客户端：认证后监听 turn.end，弹系统通知。
- * 断线按 1s→15s 退避重连；观察者失效不影响主窗口。
+ * 第二条 WS 客户端：认证后订阅 `default`，监听 turn.end 弹系统通知。
+ * 断线按 1s→2s→…→15s 退避重连；观察者失效不影响主窗口。
  *
- * 订阅范围：daemon 只向「已 subscribe 的会话」广播事件，而订阅发生在客户端
- * hello/prompt 时。壳不知道渲染进程当前会话 id，因此固定订阅 `default`
- * （首次加载时渲染进程用的也是它）。其它会话要能通知，需要 daemon 侧做广播
- * （已同 daemon 负责人确认范围）。
+ * 首连时 daemon 会先回 snapshot（含当前 lastSeq）再补历史事件。用 snapshot
+ * 的 lastSeq 当基线丢弃历史 turn.end，否则每次启动都会把整段历史弹一遍。
  */
 function startNotificationObserver(conn) {
+  if (!conn) return;
+  stopNotificationObserver();
   observerStopped = false;
   let backoff = 1000;
+  let baseline = -1; // snapshot 之前的 lastSeq；-1 表示还没拿到。
 
   const schedule = (waitMs) => {
     if (observerStopped) return;
@@ -317,10 +499,12 @@ function startNotificationObserver(conn) {
       observer = null;
     }
     backoff = Math.min(backoff * 2, 15000);
+    clearTimeout(observerTimer);
     observerTimer = setTimeout(connectOnce, waitMs);
   };
 
   const connectOnce = () => {
+    observerTimer = null;
     connectWs("127.0.0.1", conn.port, "/ws")
       .then((ws) => {
         if (observerStopped) {
@@ -337,13 +521,22 @@ function startNotificationObserver(conn) {
           } catch {
             return;
           }
-          if (message.type === "event" && message.name === "turn.end" && Notification.isSupported()) {
-            new Notification({
-              title: "Personal Agent",
-              body: "一轮对话已完成",
-              icon: trayIcon(),
-            }).show();
+          if (message.type === "error") {
+            log(`通知观察者收到错误：${message.code} ${message.message}`);
+            return;
           }
+          if (message.type === "snapshot") {
+            const lastSeq = Number(message.lastSeq);
+            if (Number.isInteger(lastSeq) && lastSeq > baseline) baseline = lastSeq;
+            return;
+          }
+          if (message.type !== "event" || message.name !== "turn.end") return;
+          const seq = Number(message.seq);
+          if (Number.isInteger(seq)) {
+            if (seq <= baseline) return; // 历史回放：不弹。
+            baseline = seq;
+          }
+          notifyTurnEnd();
         });
         ws.send(
           JSON.stringify({
@@ -351,8 +544,13 @@ function startNotificationObserver(conn) {
             protocol: 1,
             token: conn.token,
             client: OBSERVER_CLIENT,
+          }),
+        );
+        ws.send(
+          JSON.stringify({
+            type: "subscribe",
             sessionId: "default",
-            lastSeq: 0,
+            lastSeq: Math.max(baseline, 0),
           }),
         );
       })
@@ -364,13 +562,12 @@ function startNotificationObserver(conn) {
 
 function stopNotificationObserver() {
   observerStopped = true;
-  if (observerTimer) {
-    clearTimeout(observerTimer);
-    observerTimer = null;
-  }
+  clearTimeout(observerTimer);
+  observerTimer = null;
   if (observer) {
-    observer.close();
+    const current = observer;
     observer = null;
+    current.close();
   }
 }
 
@@ -378,66 +575,159 @@ function stopNotificationObserver() {
 // 启动流程
 // ---------------------------------------------------------------------------
 
-async function boot() {
-  createWindow();
-  createTray();
+/**
+ * 启动（或复用）daemon，等 port/token，加载页面，最后接上通知观察者。
+ * 返回 false 表示失败（错误页已由本函数或退出回调展示）。
+ */
+async function connectToDaemon() {
+  stopNotificationObserver();
+  connection = null;
 
-  try {
-    daemonProcess.start();
-  } catch (error) {
-    loadErrorPage(mainWindow, String(error?.message ?? error));
-    return;
+  if (!daemonProcess.isRunning()) {
+    daemonProcess.reset();
+    // 旧 port 文件指向已死端口：先删掉，避免新一轮握手读到过期端口。
+    try {
+      rmSync(path.join(DAEMON_DIR, "port"), { force: true });
+    } catch {
+      // 文件不存在或没有权限 —— 后续等待会给出明确失败。
+    }
+    try {
+      daemonProcess.start();
+    } catch (error) {
+      showFailure(`无法启动守护进程：${error?.message ?? error}`);
+      return false;
+    }
   }
 
-  const conn = await waitForDaemonFiles(30000);
+  const conn = await waitForDaemonFiles(30000, () => daemonProcess.exitCode !== null);
   if (!conn) {
-    const exited = daemonProcess.exitCode;
-    loadErrorPage(
-      mainWindow,
+    // daemon 已退出：退出回调负责错误页，别重复覆盖。
+    if (daemonProcess.exitCode !== null) return false;
+    showFailure(
       `30 秒内未发现 ${path.join(DAEMON_DIR, "port")} / token。\n` +
-        (exited === null ? "守护进程仍在运行但没有写出连接信息。" : `守护进程退出码：${exited}`),
+        "守护进程仍在运行但没有写出连接信息。",
     );
-    return;
+    return false;
   }
   connection = conn;
 
   const url = `http://127.0.0.1:${conn.port}/`;
+  let lastError = "";
   // 端口文件出现 ≠ HTTP 已开始监听：短暂重试后再判定失败。
-  let loaded = false;
-  for (let attempt = 0; attempt < 10 && !loaded; attempt += 1) {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    if (daemonProcess.exitCode !== null) return false;
     try {
       await mainWindow.loadURL(url);
-      loaded = true;
-    } catch {
+      log(`已加载 ${url}`);
+      startNotificationObserver(conn);
+      return true;
+    } catch (error) {
+      lastError = error?.message ?? String(error);
       await delay(400);
     }
   }
-  if (!loaded) {
-    loadErrorPage(mainWindow, `页面加载失败：${url}（daemon 尚未监听 HTTP）。`);
-    return;
-  }
-  startNotificationObserver(conn);
+  showFailure(`页面加载失败：${url}\n${lastError}`);
+  return false;
 }
+
+/** 重试入口：同一时刻只允许一个；失败不再自动重试。 */
+async function retryDaemon() {
+  if (quitting || retryInFlight) return;
+  retryInFlight = true;
+  try {
+    log("用户触发重试");
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      loadErrorPage(mainWindow, "正在重新连接守护进程…", "starting");
+    }
+    if (!daemonProcess.isRunning()) daemonProcess.reset();
+    await connectToDaemon();
+  } finally {
+    retryInFlight = false;
+  }
+}
+
+async function boot() {
+  createWindow();
+  createTray();
+  // 启动期间也显示可读文字，而不是空白窗口（30s 等待期尤其明显）。
+  loadErrorPage(mainWindow, "正在启动本地守护进程…", "starting");
+  await connectToDaemon();
+}
+
+// ---------------------------------------------------------------------------
+// 退出清场
+// ---------------------------------------------------------------------------
+
+let shutdownStarted = false;
+let shutdownDone = false;
+
+async function shutdown() {
+  quitting = true;
+  stopNotificationObserver();
+  if (tray) {
+    try {
+      tray.destroy();
+    } catch {
+      // 托盘已销毁。
+    }
+    tray = null;
+  }
+  try {
+    await daemonProcess.stopAndWait();
+  } catch (error) {
+    log(`终止守护进程失败：${error?.message ?? error}`);
+  }
+  log("桌面壳已退出");
+}
+
+app.on("before-quit", (event) => {
+  quitting = true;
+  if (shutdownDone) return; // 第二次 quit：清场已完成，放行。
+  event.preventDefault();
+  if (shutdownStarted) return;
+  shutdownStarted = true;
+  shutdown()
+    .catch((error) => log(`退出清场异常：${error?.message ?? error}`))
+    .finally(() => {
+      shutdownDone = true;
+      app.quit();
+    });
+});
 
 // ---------------------------------------------------------------------------
 // 单实例锁 → 进入主流程
 // ---------------------------------------------------------------------------
 
 if (!app.requestSingleInstanceLock()) {
+  // 第二个实例：退出即可；不建 tray/window，也不碰 daemon。
   app.quit();
 } else {
+  // 第二条实例：唤起已有窗口（含托盘隐藏态），并取消正常的关闭到托盘。
   app.on("second-instance", () => focusWindow());
 
   app.whenReady().then(() => {
     app.setAppUserModelId("com.personal-agent.desktop");
     app.on("activate", () => focusWindow());
-    app.on("before-quit", () => {
-      quitting = true;
-      stopNotificationObserver();
-      daemonProcess.stop();
-    });
     app.on("window-all-closed", () => {
       if (!tray) app.quit(); // 无托盘（异常路径）时不留下无窗口进程。
+    });
+    // Windows 注销/关机：session-end 没有 preventDefault，只能立即同步清场，
+    // 尽量不留孤儿 daemon。
+    app.on("session-end", () => {
+      quitting = true;
+      stopNotificationObserver();
+      if (tray) {
+        try {
+          tray.destroy();
+        } catch {
+          // 已销毁。
+        }
+        tray = null;
+      }
+      const child = daemonProcess.child;
+      if (child && child.exitCode === null) {
+        daemonProcess.signalTree(child.pid, true);
+      }
     });
     boot();
   });

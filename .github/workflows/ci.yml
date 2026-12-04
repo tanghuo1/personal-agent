@@ -48,12 +48,18 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          # No lockfile is committed; hashing package.json still caches the npm
-          # tarball store between runs.
-          cache-dependency-path: app/package.json
+          # app/package-lock.json is committed; hashing it keeps the npm store
+          # warm. Falls back to package.json when only that exists.
+          cache-dependency-path: |
+            app/package-lock.json
+            desktop/package-lock.json
 
       - name: Install Python package
         run: python -m pip install -e .
+
+      - name: Install PyInstaller (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python -m pip install pyinstaller
 
       - name: Build web UI (if desktop/package.json exists)
         shell: pwsh
@@ -81,20 +87,42 @@ jobs:
       - name: Desktop build plan
         run: python scripts/build_desktop.py --dry-run
 
-      - name: Install PyInstaller
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: python -m pip install pyinstaller
+      - name: Check shell syntax
+        if: hashFiles('app/main.mjs') != ''
+        run: node --check app/main.mjs
 
+      # Building the NSIS installer needs PyInstaller output; the tag job builds
+      # both signed (when secrets exist) and unsigned (when they do not).
       - name: Build installer
         if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          # Optional code signing. Empty secrets leave the build unsigned,
+          # which must still succeed.
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          # Optional Azure Trusted Signing (endpoint/profile/account) + identity.
+          PA_AZURE_ENDPOINT: ${{ secrets.AZURE_CODE_SIGNING_ENDPOINT }}
+          PA_AZURE_CERTIFICATE_PROFILE: ${{ secrets.AZURE_CERTIFICATE_PROFILE_NAME }}
+          PA_AZURE_CODE_SIGNING_ACCOUNT: ${{ secrets.AZURE_CODE_SIGNING_ACCOUNT_NAME }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
         run: python scripts/build_desktop.py
 
-      - name: Upload dist artifacts
+      - name: Upload installer artifacts
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
         with:
-          name: personal-agent-windows
+          name: personal-agent-windows-installer-${{ github.ref_name }}
           path: |
-            dist/installer/
-            dist/personal-agent/
+            dist/installer/*.exe
+            dist/installer/*.blockmap
+          if-no-files-found: error
+
+      - name: Upload daemon bundle
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: personal-agent-windows-daemon-${{ github.ref_name }}
+          path: dist/personal-agent/
           if-no-files-found: error

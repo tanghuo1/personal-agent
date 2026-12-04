@@ -50,6 +50,76 @@ INSTALLER_DEST = DIST_ROOT / "installer"
 # collect_submodules 返回空列表，不会让构建失败。
 DAEMON_HIDDEN_PACKAGES = ("daemon", "uvicorn", "starlette", "websockets")
 
+# electron-builder 配置（环境变量决定是否签名；见 app/electron-builder.config.cjs）。
+EB_CONFIG = APP_DIR / "electron-builder.config.cjs"
+# 安装包目标：NSIS 安装器 + 便携版；两者 artifactName 都带 ${version}。
+EB_TARGETS = ("nsis", "portable")
+INSTALLER_SUFFIXES = (".exe", ".blockmap")
+
+# 签名相关环境变量（存在即尝试签名；缺失时仍能构建未签名产物）。
+SIGN_ENV_PFX = ("CSC_LINK", "WIN_CSC_LINK")
+SIGN_ENV_PASSWORD = ("CSC_KEY_PASSWORD", "WIN_CSC_KEY_PASSWORD")
+SIGN_ENV_AZURE = {
+    "endpoint": ("PA_AZURE_ENDPOINT", "AZURE_CODE_SIGNING_ENDPOINT"),
+    "certificateProfileName": (
+        "PA_AZURE_CERTIFICATE_PROFILE",
+        "AZURE_CERTIFICATE_PROFILE_NAME",
+    ),
+    "codeSigningAccountName": (
+        "PA_AZURE_CODE_SIGNING_ACCOUNT",
+        "AZURE_CODE_SIGNING_ACCOUNT_NAME",
+    ),
+}
+
+
+def _env_first(*names: str) -> str:
+    """返回第一个非空环境变量值（去掉首尾空白）。"""
+    for name in names:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return ""
+
+
+def signing_status() -> tuple[str, list[str]]:
+    """判定本次构建是否签名。
+
+    返回：``(mode, warnings)``，mode ∈ ``{"signtool", "azure", "unsigned"}``。
+    只描述、不抛错 —— 缺凭据时构建未签名产物，并在控制台明确告警。
+    """
+    warnings: list[str] = []
+    if _env_first(*SIGN_ENV_PFX):
+        if not _env_first(*SIGN_ENV_PASSWORD):
+            warnings.append(
+                f"已设置 {SIGN_ENV_PFX[0]} 但缺少 {SIGN_ENV_PASSWORD[0]}；"
+                "带密码的证书会导致 signtool 失败。"
+            )
+        return "signtool", warnings
+
+    azure = {key: _env_first(*names) for key, names in SIGN_ENV_AZURE.items()}
+    given = [key for key, value in azure.items() if value]
+    if given:
+        missing = [key for key, value in azure.items() if not value]
+        if missing:
+            warnings.append(
+                "Azure Trusted Signing 参数不完整（缺少 "
+                + "、".join(missing)
+                + "）；本次按未签名构建。"
+            )
+            return "unsigned", warnings
+        if not (_env_first("AZURE_TENANT_ID") and _env_first("AZURE_CLIENT_ID")):
+            warnings.append(
+                "Azure Trusted Signing 参数齐全，但缺少 AZURE_TENANT_ID / "
+                "AZURE_CLIENT_ID 认证变量。"
+            )
+        return "azure", warnings
+
+    warnings.append(
+        "未发现签名凭据（CSC_LINK / CSC_KEY_PASSWORD 或 Azure Trusted Signing "
+        "变量），构建未签名产物。"
+    )
+    return "unsigned", warnings
+
 
 def _run(command: list[str], cwd: Path, *, env: dict[str, str] | None = None) -> int:
     """执行子进程并实时透传输出；返回退出码（启动失败也返回非 0）。"""
@@ -116,12 +186,21 @@ def plan(argv: list[str] | None = None) -> list[str]:
     version = _pyproject()["version"]
     has_web = WEB_SRC.is_dir()
     npm = "npm" if os.environ.get("PERSONAL_AGENT_NPM") is None else os.environ["PERSONAL_AGENT_NPM"]
+    sign_mode, sign_warnings = signing_status()
+    sign_line = {
+        "signtool": "签名：signtool（CSC_LINK / CSC_KEY_PASSWORD）",
+        "azure": "签名：Azure Trusted Signing",
+        "unsigned": "签名：无 —— 构建未签名产物",
+    }[sign_mode]
+    targets = " ".join(EB_TARGETS)
     lines = [
         "== 桌面端构建计划 ==",
         f"工程根：{PROJECT_ROOT}",
         f"Python：{sys.executable}",
         f"npm：{npm}",
         f"版本：daemon {version}（pyproject.toml）｜壳 {meta['version']}（app/package.json）",
+        sign_line,
+        *[f"   警告：{warning}" for warning in sign_warnings],
         "",
         "1. PyInstaller（复用 scripts/build_exe.py，cwd=" + str(PROJECT_ROOT) + "）",
         (
@@ -142,15 +221,19 @@ def plan(argv: list[str] | None = None) -> list[str]:
             "   跳过（--skip-npm：不装依赖、不打安装包）"
             if ns.skip_npm
             else f"   {npm} install --no-audit --no-fund\n"
-            f"   {npm} run build  # electron-builder --win nsis → {RELEASE_DIR}"
+            f"   {npm} run build  # electron-builder --win {targets} "
+            f"-c {EB_CONFIG.name} → {RELEASE_DIR}"
         ),
+        f"   签名配置：{EB_CONFIG.name}（环境变量驱动；无凭据时未签名）",
         f"   extraResources：{DAEMON_INSTALL_DIR} → resources/daemon/",
         "",
-        "4. 归集安装包",
+        "4. 归集安装包（名称含版本）",
         (
             "   跳过（--skip-npm）"
             if ns.skip_npm
-            else f"   {RELEASE_DIR}/*.exe → {INSTALLER_DEST}/"
+            else f"   {RELEASE_DIR}/PersonalAgent-Setup-{meta['version']}.exe → {INSTALLER_DEST}/\n"
+            f"   {RELEASE_DIR}/PersonalAgent-Portable-{meta['version']}.exe → {INSTALLER_DEST}/\n"
+            f"   以及对应的 .blockmap"
         ),
         "",
     ]
@@ -167,6 +250,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--skip-npm", action="store_true", help="跳过 npm install 与 electron-builder"
+    )
+    parser.add_argument(
+        "--install-only",
+        action="store_true",
+        help="跳过 PyInstaller、Web UI 与 npm，只把 app/release 的产物归集到 dist/installer",
     )
     return parser.parse_args(argv)
 
@@ -208,6 +296,29 @@ def _build_daemon() -> int:
     return 0
 
 
+def _collect_installers(version: str) -> int:
+    """把 app/release 里的安装器/便携版及其 .blockmap 复制到 dist/installer。
+
+    只收本版本产物（名字含 ``version``），避免把历史版本混进发布包。
+    返回归集的文件数；0 表示未找到（调用方判定失败）。
+    """
+    if not RELEASE_DIR.is_dir():
+        return 0
+    INSTALLER_DEST.mkdir(parents=True, exist_ok=True)
+    copied = 0
+    for artifact in sorted(RELEASE_DIR.iterdir()):
+        if artifact.suffix.lower() not in INSTALLER_SUFFIXES or not artifact.is_file():
+            continue
+        if version not in artifact.name:
+            print(f"跳过非本版本产物：{artifact.name}")
+            continue
+        destination = INSTALLER_DEST / artifact.name
+        shutil.copy2(artifact, destination)
+        print(f"{artifact} → {destination}")
+        copied += 1
+    return copied
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     for line in plan(argv):
@@ -219,6 +330,20 @@ def main(argv: list[str] | None = None) -> int:
     if not (APP_DIR / "package.json").is_file():
         print(f"缺少 {APP_DIR / 'package.json'}", file=sys.stderr)
         return 1
+
+    version = _app_meta()["version"]
+    sign_mode, sign_warnings = signing_status()
+    for warning in sign_warnings:
+        print(f"警告：{warning}", file=sys.stderr)
+    print(f"签名模式：{sign_mode}")
+
+    if args.install_only:
+        print("== 只归集：跳过 PyInstaller / Web UI / npm ==")
+        if _collect_installers(version) == 0:
+            print(f"未找到本版本产物（{version}）：{RELEASE_DIR}", file=sys.stderr)
+            return 1
+        print("== 桌面端构建完成 ==")
+        return 0
 
     # 1. PyInstaller
     if args.skip_exe:
@@ -250,20 +375,21 @@ def main(argv: list[str] | None = None) -> int:
         if _run(_npm("install", "--no-audit", "--no-fund"), APP_DIR) != 0:
             print("npm install 失败", file=sys.stderr)
             return 1
+        # 目标列表与签名配置都在 app/package.json + electron-builder.config.cjs 里，
+        # 不再经由 npm 追加参数（避免与脚本内的 nsis portable 重复）。
         if _run(_npm("run", "build"), APP_DIR) != 0:
             print("npm run build（electron-builder）失败", file=sys.stderr)
             return 1
 
-        # 4. 安装包归集
+        # 4. 安装包归集（安装器 + 便携版 + .blockmap）
         print("== 步骤 4：归集安装包 ==")
-        installers = sorted(RELEASE_DIR.glob("*.exe")) if RELEASE_DIR.is_dir() else []
-        if not installers:
-            print(f"未找到安装包：{RELEASE_DIR}/*.exe", file=sys.stderr)
+        if _collect_installers(version) == 0:
+            print(
+                f"未找到本版本安装包（{version}）：{RELEASE_DIR}"
+                f"/*.{{exe,blockmap}}",
+                file=sys.stderr,
+            )
             return 1
-        INSTALLER_DEST.mkdir(parents=True, exist_ok=True)
-        for installer in installers:
-            shutil.copy2(installer, INSTALLER_DEST / installer.name)
-            print(f"{installer} → {INSTALLER_DEST / installer.name}")
 
     print("== 桌面端构建完成 ==")
     return 0

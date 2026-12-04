@@ -6,15 +6,16 @@
 <style>
   :root { color-scheme: dark; }
   body {
-    margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
     background: #1b1b1f; color: #e8e8ec;
     font: 14px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
   }
   .card {
-    max-width: 640px; padding: 28px 34px; border-radius: 12px;
+    max-width: 640px; margin: 24px; padding: 28px 34px; border-radius: 12px;
     border: 1px solid #35353d; background: #24242a;
   }
   h1 { margin: 0 0 14px; font-size: 17px; font-weight: 600; color: #f0a050; }
+  body.starting h1 { color: #7fb2f0; }
   pre {
     margin: 0 0 18px; padding: 14px 16px; border-radius: 8px; background: #1b1b1f;
     border: 1px solid #31313a; white-space: pre-wrap; word-break: break-word;
@@ -22,6 +23,16 @@
   }
   .hint { margin: 0; font-size: 12px; color: #9a9aa6; }
   code { color: #b9c6e0; }
+  .actions { margin-top: 18px; display: flex; gap: 10px; align-items: center; }
+  button {
+    font: inherit; padding: 7px 16px; border-radius: 7px; cursor: pointer;
+    color: #e8e8ec; background: #33333c; border: 1px solid #45454f;
+  }
+  button:hover { background: #3d3d47; }
+  button.primary { background: #2d5f8f; border-color: #3a76ad; }
+  button.primary:hover { background: #356d a2; }
+  body.starting .actions { display: none; }
+  .status { font-size: 12px; color: #9a9aa6; }
 </style>
 </head>
 <body>
@@ -29,16 +40,43 @@
     <h1 id="title">无法启动本地守护进程</h1>
     <pre id="reason"></pre>
     <p class="hint" id="hint"></p>
+    <div class="actions">
+      <button class="primary" id="retry" type="button">重试</button>
+      <span class="status" id="status"></span>
+    </div>
   </main>
 <script>
-  // 主进程通过查询参数传入原因与数据目录（无 Node 能力，只用 URL API）。
+  // 主进程通过查询参数传入原因与路径（无 Node 能力，只用 URL API）。
   const params = new URLSearchParams(location.search);
+  const mode = params.get("mode") || "error";
+  document.body.classList.toggle("starting", mode === "starting");
+  document.getElementById("title").textContent =
+    mode === "starting" ? "正在启动本地守护进程…" : "无法启动本地守护进程";
   document.getElementById("reason").textContent = params.get("reason") || "未知错误";
+
   const dataDir = params.get("dataDir") || "(未知)";
-  document.getElementById("hint").innerHTML =
-    "数据目录：<code></code><br>" +
-    "开发态请先 <code>pip install -e .</code> 并确认 <code>.venv</code> 存在；打包态请重新安装应用。";
-  document.querySelector("#hint code").textContent = dataDir;
+  const logPath = params.get("logPath") || "(未知)";
+  const hint = document.getElementById("hint");
+  const code = document.createElement("code");
+  code.textContent = dataDir;
+  const code2 = document.createElement("code");
+  code2.textContent = logPath;
+  hint.append("数据目录：", code, document.createElement("br"), "壳日志：", code2,
+    document.createElement("br"),
+    "开发态请先 pip install -e . 并确认 .venv 存在；打包态请重新安装应用。");
+
+  // 重试：改 hash 触发主进程的 did-navigate-in-page（同文档导航，可靠）。
+  document.getElementById("retry").addEventListener("click", () => {
+    document.getElementById("status").textContent = "正在重试…";
+    if (location.hash.includes("retry")) {
+      location.hash = "";
+      setTimeout(() => {
+        location.hash = "retry";
+      }, 50);
+    } else {
+      location.hash = "retry";
+    }
+  });
 </script>
 </body>
 </html>

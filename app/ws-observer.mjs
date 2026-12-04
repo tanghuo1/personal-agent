@@ -25,10 +25,24 @@ export function connectWs(host, port, path) {
     let handshakeDone = false;
     let handler = null;
     let fragments = [];
+    // 远端关闭（收到 close 帧或连接断开）时回调；主动 close() 不触发。
+    let closeHandler = null;
+    let closed = false;
+    // 握手后的第一帧可能在同一 chunk 里到达，早于调用方注册 onMessage：
+    // 先排队，注册时一次性交付，避免丢掉 welcome / snapshot。
+    const pendingMessages = [];
 
     const cleanup = () => {
       socket.removeAllListeners();
       socket.destroy();
+    };
+
+    const notifyClosed = () => {
+      if (closed) return;
+      closed = true;
+      const callback = closeHandler;
+      closeHandler = null;
+      if (callback) callback();
     };
 
     const fail = (error) => {
@@ -37,7 +51,12 @@ export function connectWs(host, port, path) {
     };
 
     const deliver = (payload) => {
-      if (handler) handler(payload.toString("utf8"));
+      const text = payload.toString("utf8");
+      if (handler) {
+        handler(text);
+      } else {
+        pendingMessages.push(text);
+      }
     };
 
     /** 解析服务端帧：FIN+text 交付；ping 回 pong；close 断开。 */
@@ -83,14 +102,26 @@ export function connectWs(host, port, path) {
           socket.write(encodeFrame(OPCODE_PONG, payload));
         } else if (opcode === OPCODE_CLOSE) {
           cleanup();
+          notifyClosed();
           return;
         }
       }
     };
 
-    socket.on("error", fail);
+    socket.on("error", (error) => {
+      if (handshakeDone) {
+        cleanup();
+        notifyClosed();
+      } else {
+        fail(error);
+      }
+    });
     socket.on("close", () => {
-      if (!handshakeDone) fail(new Error("WebSocket 连接在握手前关闭"));
+      if (!handshakeDone) {
+        fail(new Error("WebSocket 连接在握手前关闭"));
+        return;
+      }
+      notifyClosed();
     });
     socket.on("connect", () => {
       socket.write(
@@ -126,11 +157,21 @@ export function connectWs(host, port, path) {
           send: (text) => socket.write(encodeFrame(OPCODE_TEXT, Buffer.from(text, "utf8"), true)),
           onMessage: (callback) => {
             handler = callback;
+            while (pendingMessages.length) {
+              handler(pendingMessages.shift());
+            }
           },
           onClose: (callback) => {
-            socket.once("close", callback);
+            // 已断开时立即回调 —— 观察者据此重连，不会静默掉线。
+            if (closed) {
+              callback();
+            } else {
+              closeHandler = callback;
+            }
           },
           close: () => {
+            // 主动关闭不触发 onClose：由调用方自己决定下一步。
+            closed = true;
             try {
               socket.write(encodeFrame(OPCODE_CLOSE, Buffer.alloc(0), true));
             } finally {
