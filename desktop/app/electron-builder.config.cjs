@@ -1,6 +1,6 @@
 // electron-builder 配置：以 package.json 的 build 段为基线，按环境变量决定是否签名。
 //
-// 用法（app/ 目录内，或由 scripts/build_desktop.py 调用）：
+// 用法（desktop/app/ 目录内，或由 scripts/build_desktop.py 调用）：
 //   electron-builder --win nsis portable -c electron-builder.config.cjs
 //
 // 签名策略（无密钥时必须仍能构建）：

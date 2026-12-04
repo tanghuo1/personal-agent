@@ -4,6 +4,36 @@
 
 本机命令行私人助理：通过 LangGraph 编排对话和工具，通过 OpenAI 兼容接口连接 Magpie 网关；记忆保存在本地 JSON 文件。交互模式（TTY）是四段全屏界面：12 行固定 Header、可滚动 Chat、3 行 Footer、底部圆角输入框；非 TTY / 一次性模式回退纯文本。用量按调用方标识归到 Magpie 用量页的 `personal-agent` 名下。
 
+## 目录结构
+
+仓库按运行形态分成两块，源码和发布产物不再混在一起：
+
+```
+cli/                  # 命令行 Agent（Python）
+├── agent/            # 编排、模型、记忆、工具
+├── cli/              # 终端 UI / 渲染
+├── daemon/           # 本地 HTTP/WS 服务，桌面端复用
+├── tests/            # CLI 与 daemon 测试
+├── skills/ prompts/  # 随包只读资源
+├── main.py
+└── pyproject.toml    # CLI 版本与依赖（当前 0.1.0）
+
+desktop/              # 桌面端（Electron + Web UI）
+├── app/              # Electron 主进程 / 托盘 / 自动更新
+├── web/              # Vite Web UI（daemon 提供静态页）
+└── README.md
+
+scripts/              # 两个形态共用的构建/诊断脚本
+docs/                 # 验收与设计文档
+```
+
+发布标签也按形态分开：
+
+- 桌面端：`desktop-v<version>`，例如 `desktop-v0.1.2`。
+- CLI：`cli-v<version>`，例如 `cli-v0.1.0`。
+
+桌面端 Release 只放 Electron 安装包、便携版、`latest.yml` 和 blockmap；CLI Release 只放 CLI 的 Windows onedir zip。旧的 `v0.1.x` 标签保留为历史桌面端发布，不再用于新版本。详细规则见 [RELEASES.md](RELEASES.md)。
+
 阶段 I（2026-12）已补齐：斜杠命令补全（prompt_toolkit）、文件写/编辑/目录浏览、受控 shell、联网搜索与 URL 抓取、事实记忆 `/memory`、会话快照 `/chat` 与 `/resume`。逐条实测见 [阶段 I 验收](docs/acceptance-phaseI.md)。
 
 阶段 II 补上 MCP 客户端（`mcp.json` + `mcp__<server>__<tool>`）与技能/提示词模板（`/skills`、`/skill:<名称>`、`/prompts`、`/<模板名>`）；阶段 IV 第一批把首屏换成标题行 + Hero + 三列状态栏，并新增主题令牌层；UI v3 L1 把首屏收敛为 12 行 Header（标题行与 Hero 合并），L2 再改成四段全屏 TUI（Header 固定 / Chat 滚动 / Footer 3 行 / Editor 底部）。后续批次：W1 权限闸门 / MCP prompts / `load_skill`，W2 L3 细节（鼠标 Copy / 折叠卡 / thinking / spinner），阶段 III `/plan` 与只读子代理，阶段 V 后台任务 / 多会话 / 桌面通知 / 浏览器 MCP 入口。验收：[阶段 III](docs/acceptance-phaseIII.md)、[阶段 IV](docs/acceptance-phaseIV.md)、[阶段 IV-L1](docs/acceptance-phaseIV-L1.md)、[阶段 IV-L2](docs/acceptance-phaseIV-L2.md)、[阶段 V](docs/acceptance-phaseV.md)、[W1–W2](docs/acceptance-extra.md)。
@@ -15,10 +45,10 @@
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -e .
+python -m pip install -e cli
 ```
 
-开发模式安装后即可在终端运行 `personal-agent`。修改代码后重新执行 `python -m pip install -e .`。如果还要安装/验证项目列出的依赖，也可执行 `python -m pip install -r requirements.txt`；依赖清单与 `pyproject.toml` 一致。
+开发模式安装后即可在终端运行 `personal-agent`。修改代码后重新执行 `python -m pip install -e cli`。如果还要安装/验证项目列出的依赖，也可执行 `python -m pip install -r cli/requirements.txt`；依赖清单与 `pyproject.toml` 一致。
 
 依赖里包含 `rich>=13,<14`（CLI v3 新增），用于启动页、命令面板与状态栏的富文本展示；未安装 Rich、非 TTY（管道/重定向）或 `NO_COLOR=1` 时自动降级为纯文本，不影响功能。
 
@@ -29,12 +59,12 @@ macOS/Linux：
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e .
+python -m pip install -e cli
 ```
 
 ## 配置
 
-CLI 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先使用 `MAGPIE_*`。编辑本机 `.env`，不要提交包含个人密钥的数据。
+CLI 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先使用 `MAGPIE_*`。编辑 `cli/.env`，不要提交包含个人密钥的数据。
 
 | 环境变量 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -711,7 +741,7 @@ python scripts/build_exe.py --dry-run      # 只打印 PyInstaller 参数，不�
 
 ### 桌面端自动更新
 
-Electron 桌面端用 `electron-updater` + GitHub Releases。发布时 `app/package.json` 的 `version` 递增，并把同一版本的 `PersonalAgent-Setup-<ver>.exe`、`.blockmap` 和 `latest.yml` 上传到 Release；缺少 `latest.yml` 或文件名不一致，更新检查会失败。
+Electron 桌面端用 `electron-updater` + GitHub Releases。发布时 `desktop/app/package.json` 的 `version` 递增，并把同一版本的 `PersonalAgent-Setup-<ver>.exe`、`.blockmap` 和 `latest.yml` 上传到 Release；缺少 `latest.yml` 或文件名不一致，更新检查会失败。
 
 - 应用启动后延迟自动检查（`autoUpdater.autoDownload = false`），托盘「检查更新」可手动检查。
 - 发现新版本弹「下载 / 稍后」；下载完成弹「重启安装 / 稍后」；确认后调用 `quitAndInstall(true, true)` 静默安装并重启。
@@ -721,16 +751,10 @@ Electron 桌面端用 `electron-updater` + GitHub Releases。发布时 `app/pack
 ## 本地验证
 
 ```powershell
-python -m unittest discover -s tests -v       # 905 项（0 skip）
-python -m unittest tests.test_w1_permission tests.test_w1_mcp_prompts tests.test_w1_skill_tool -v   # W1 权限 / MCP prompts / Skills（69 项）
-python -m unittest tests.test_w2_l3_ui tests.test_w2_reasoning tests.test_w3_plan_subagent -v   # W2 L3 / reasoning / 阶段 III（109 项）
-python -m unittest tests.test_w4_stagev tests.test_w5_model_meta tests.test_w5_ui_meta -v   # 阶段 V / 模型元数据与 UI 接线（91 项）
-python -m unittest tests.test_l2_ui_layout tests.test_l2_ui_messages tests.test_l2_ui_footer -v   # L2 布局 / 消息 / Footer（74 项）
-python -m unittest tests.test_l2_stream tests.test_l2_ui_stream tests.test_l2_ui_keys tests.test_l2_ui_threads -v   # L2 流式 / 键位 / 线程（58 项）
-python -m unittest tests.test_ui_v3_l1 tests.test_ui_v4 tests.test_splash_v3 -v   # L1 UI 用例（86 项）
-python -m unittest tests.test_i_a_completion -v   # 补全与输入控件（12 项，含圆角框 / 浮层位置 / Ctrl+D / Ctrl+C 四条）
-python -m unittest tests.test_mcp_bridge tests.test_skills_prompts -v   # 阶段 II 用例（55 项）
-python -m compileall -q agent tools cli scripts tests main.py
+cd cli
+python -m unittest discover -s tests -v
+python -m compileall -q agent tools cli daemon tests main.py
+cd ..
 python scripts/dry_run.py
 python scripts/e2e_offline.py
 python scripts/fault_injection.py
@@ -739,7 +763,7 @@ python scripts/build_exe.py --dry-run   # 只看 exe 打包参数，不实际构
 node --test magpie-plugin/personal-agent.test.mjs   # 插件自检 5 项
 ```
 
-CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。最近一次全量回归（2026-12-02，Windows / Python 3.12.10，W5 UI 接线后）为 **905 项全部通过、0 失败 0 skip**（`Ran 905 tests ... OK`，约 110s）；其余离线自检现状：`compileall` 退出码 0、`scripts/dry_run.py` 退出码 0、`scripts/e2e_offline.py` 退出码 0 并打 `E2E_OFFLINE_OK`、`scripts/fault_injection.py` 退出码 0 并打 `FAULT_INJECTION_OK`、`scripts/selfcheck_provider.py` 退出码 0、`scripts/build_exe.py --dry-run` 退出码 0（只打印参数不构建）、`node --test magpie-plugin/personal-agent.test.mjs` 为 **5 项 pass / 0 fail**。逐条结果见 [阶段 I 验收](docs/acceptance-phaseI.md)、[阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 III 验收](docs/acceptance-phaseIII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)、[阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)、[阶段 IV-L2 验收](docs/acceptance-phaseIV-L2.md)、[阶段 V 验收](docs/acceptance-phaseV.md)、[W1–W2 附加验收](docs/acceptance-extra.md)。
+CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。最近一次全量回归（拆分目录后，Windows / Python 3.12.10）为 **1078 项全部通过、0 失败 0 skip**（`Ran 1078 tests ... OK`，约 140s）；其余离线自检现状：`compileall` 退出码 0、`scripts/dry_run.py` 退出码 0、`scripts/e2e_offline.py` 退出码 0 并打 `E2E_OFFLINE_OK`、`scripts/fault_injection.py` 退出码 0 并打 `FAULT_INJECTION_OK`、`scripts/selfcheck_provider.py` 退出码 0、`scripts/build_exe.py --dry-run` 退出码 0（只打印参数不构建）、`node --test magpie-plugin/personal-agent.test.mjs` 为 **5 项 pass / 0 fail**。逐条结果见 [阶段 I 验收](docs/acceptance-phaseI.md)、[阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 III 验收](docs/acceptance-phaseIII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)、[阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)、[阶段 IV-L2 验收](docs/acceptance-phaseIV-L2.md)、[阶段 V 验收](docs/acceptance-phaseV.md)、[W1–W2 附加验收](docs/acceptance-extra.md)。
 
 ## 常见问题
 

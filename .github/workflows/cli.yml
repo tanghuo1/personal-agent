@@ -1,0 +1,68 @@
+name: CLI
+
+on:
+  push:
+    tags: ["cli-v*"]
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: CLI tests + Windows bundle
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python package
+        run: python -m pip install -e cli
+
+      - name: Unit tests
+        working-directory: cli
+        run: python -m unittest discover -s tests -q
+
+      - name: Install PyInstaller
+        run: python -m pip install pyinstaller
+
+      - name: Build CLI exe
+        run: python scripts/build_exe.py
+
+      - name: Zip onedir bundle
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}" -replace "^cli-v", ""
+          $zip = "dist/PersonalAgent-CLI-$version-windows-x64.zip"
+          Compress-Archive -Path dist/personal-agent/* -DestinationPath $zip -Force
+          Get-Item $zip | Select-Object Name, Length
+
+      - name: Create GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag -replace "^cli-v", ""
+          gh release view $tag --repo "${{ github.repository }}" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo "${{ github.repository }}" --title "CLI $version" --generate-notes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Upload CLI bundle
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag -replace "^cli-v", ""
+          $zip = "dist/PersonalAgent-CLI-$version-windows-x64.zip"
+          gh release upload $tag $zip --repo "${{ github.repository }}" --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

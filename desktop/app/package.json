@@ -44,7 +44,7 @@
     ],
     "extraResources": [
       {
-        "from": "../dist/personal-agent",
+        "from": "../../dist/personal-agent",
         "to": "daemon",
         "filter": ["**/*"]
       }

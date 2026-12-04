@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches: ["**"]
-    tags: ["v*"]
+    tags: ["desktop-v*"]
   pull_request:
 
 env:
@@ -11,7 +11,7 @@ env:
   PYTHONIOENCODING: "utf-8"
 
 permissions:
-  # Needed on v* tags: `gh release create` + `gh release upload` write releases.
+  # Needed on desktop-v* tags: `gh release create` + `gh release upload`.
   contents: write
 
 jobs:
@@ -26,12 +26,13 @@ jobs:
           python-version: "3.12"
 
       - name: Install Python package
-        run: python -m pip install -e .
+        run: python -m pip install -e cli
 
       - name: Byte-compile
-        run: python -m compileall -q agent tools cli daemon scripts tests main.py
+        run: python -m compileall -q cli/agent cli/tools cli/cli cli/daemon cli/tests cli/main.py
 
       - name: Unit tests
+        working-directory: cli
         run: python -m unittest discover -s tests -q
 
       - name: Packaging dry-run
@@ -52,53 +53,43 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          # app/package-lock.json is committed; hashing it keeps the npm store
-          # warm. Falls back to package.json when only that exists.
           cache-dependency-path: |
-            app/package-lock.json
-            desktop/package-lock.json
+            desktop/app/package-lock.json
+            desktop/web/package-lock.json
 
       - name: Install Python package
-        run: python -m pip install -e .
+        run: python -m pip install -e cli
 
-      - name: Install PyInstaller (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Install PyInstaller (desktop tags only)
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
         run: python -m pip install pyinstaller
 
-      - name: Build web UI (if desktop/package.json exists)
+      - name: Build web UI
         shell: pwsh
         run: |
-          if (Test-Path "desktop/package.json") {
-            Set-Location desktop
-            npm install --no-audit --no-fund
-            npm run build
-            Set-Location ..
-          } else {
-            Write-Host "desktop/package.json not found — skipping web UI build"
-          }
+          Set-Location desktop/web
+          npm install --no-audit --no-fund
+          npm run build
 
-      - name: Web UI tests (if desktop/package.json exists)
-        if: hashFiles('desktop/package.json') != ''
-        working-directory: desktop
+      - name: Web UI tests
+        working-directory: desktop/web
         run: npm test
 
-      - name: Install shell dependencies (if app/package.json exists)
-        if: hashFiles('app/package.json') != ''
+      - name: Install shell dependencies
         shell: pwsh
-        working-directory: app
+        working-directory: desktop/app
         run: npm install --no-audit --no-fund
 
       - name: Desktop build plan
         run: python scripts/build_desktop.py --dry-run
 
       - name: Check shell syntax
-        if: hashFiles('app/main.mjs') != ''
-        run: node --check app/main.mjs
+        run: node --check desktop/app/main.mjs
 
       # Building the NSIS installer needs PyInstaller output; the tag job builds
       # both signed (when secrets exist) and unsigned (when they do not).
       - name: Build installer
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
         env:
           # Optional code signing. Empty secrets leave the build unsigned,
           # which must still succeed.
@@ -114,10 +105,10 @@ jobs:
         run: python scripts/build_desktop.py
 
       - name: Upload installer artifacts
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
         uses: actions/upload-artifact@v4
         with:
-          name: personal-agent-windows-installer-${{ github.ref_name }}
+          name: personal-agent-desktop-installer-${{ github.ref_name }}
           path: |
             dist/installer/*.exe
             dist/installer/*.blockmap
@@ -128,14 +119,14 @@ jobs:
       # the release is created and filled explicitly here. `latest.yml` +
       # `*.blockmap` must land on the release: electron-updater reads latest.yml
       # to discover versions and the blockmap for differential downloads.
-      - name: Create GitHub release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Create GitHub release (desktop tags only)
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ github.ref_name }}"
-          $title = $tag
+          $title = "Desktop $tag"
           gh release view $tag --repo "${{ github.repository }}" 2>$null
           if ($LASTEXITCODE -ne 0) {
             $createArgs = @("release", "create", $tag, "--repo", "${{ github.repository }}", "--title", $title, "--generate-notes")
@@ -147,8 +138,8 @@ jobs:
             Write-Host "release $tag already exists — reusing it"
           }
 
-      - name: Upload release assets (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Upload release assets (desktop tags only)
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -166,9 +157,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload daemon bundle
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
         uses: actions/upload-artifact@v4
         with:
-          name: personal-agent-windows-daemon-${{ github.ref_name }}
+          name: personal-agent-desktop-daemon-${{ github.ref_name }}
           path: dist/personal-agent/
           if-no-files-found: error

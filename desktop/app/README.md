@@ -16,21 +16,21 @@ app/
 
 ## 开发态运行
 
-前置：仓库根有 `.venv` 且 `pip install -e .` 完成；Node ≥ 22 / npm ≥ 10。
+前置：仓库根有 `.venv` 且 `pip install -e cli` 完成；Node ≥ 22 / npm ≥ 10。
 
 ```powershell
 cd D:\私人agent
-.\.venv\Scripts\python.exe -m pip install -e .      # 首次
-cd app
+.\.venv\Scripts\python.exe -m pip install -e cli    # 首次
+cd desktop/app
 npm install                                        # 首次：electron + electron-builder
 npm start
 ```
 
-- 壳在 `app/` 的上一级（仓库根）执行 `main.py serve`，默认解释器为
+- 壳在 `cli/` 目录执行 `main.py serve`，默认解释器为
   `.venv\Scripts\python.exe`；用环境变量 `PERSONAL_AGENT_PYTHON` 覆盖。
-- Web UI 由 daemon 提供。构建它：`cd desktop && npm install && npm run build`；
+- Web UI 由 daemon 提供。构建它：`cd desktop/web && npm install && npm run build`；
   daemon 会依次找 `web_dir` 参数 → `PERSONAL_AGENT_WEB_DIR` → `<data_dir>/web`
-  → `<exe_dir>/web` → 仓库 `desktop/dist`。缺少时 daemon 返回占位页。
+  → `<exe_dir>/web` → 仓库 `desktop/web/dist`。缺少时 daemon 返回占位页。
 
 ## 打包
 
@@ -39,12 +39,12 @@ npm start
 .\.venv\Scripts\python.exe scripts\build_desktop.py             # 全量构建
 ```
 
-步骤：PyInstaller（复用 `scripts/build_exe.py`）→ `desktop/dist` → `dist/personal-agent/web/`
-→ `app/` 里 `npm install` + `npm run build`（electron-builder，NSIS 安装器 + 便携版，带
-`--publish never`：构建过程永不上传）→ `app/release/*.exe|*.blockmap|latest.yml` 归集到
+步骤：PyInstaller（复用 `scripts/build_exe.py`）→ `desktop/web/dist` → `dist/personal-agent/web/`
+→ `desktop/app/` 里 `npm install` + `npm run build`（electron-builder，NSIS 安装器 + 便携版，带
+`--publish never`：构建过程永不上传）→ `desktop/app/release/*.exe|*.blockmap|latest.yml` 归集到
 `dist/installer/`。
 
-产物（名字含版本，版本取自 `app/package.json`）：
+产物（名字含版本，版本取自 `desktop/app/package.json`）：
 
 ```
 dist/installer/PersonalAgent-Setup-<version>.exe (+ .blockmap)
@@ -58,7 +58,7 @@ owner `tanghuo1`，repo `personal-agent`）生成；缺它时脚本会明确报�
 同一个 GitHub Release（CI 的 tag 任务自动完成）。
 
 开关：`--skip-exe`（复用现有 `dist/personal-agent`）、`--skip-npm`（只做
-daemon + web + 归集）、`--install-only`（只把 `app/release` 的本版本产物归集到
+daemon + web + 归集）、`--install-only`（只把 `desktop/app/release` 的本版本产物归集到
 `dist/installer`）。`PERSONAL_AGENT_NPM` 可指定 npm 可执行。
 
 ### 签名（可选，无凭据仍可构建）
@@ -100,7 +100,7 @@ electron-builder 打包时把 `build.publish` 写进 `resources/app-update.yml`
 - 版本号含 `-`（如 `0.2.0-beta.1`）时 `allowPrerelease=true`，否则只收正式版。
 - 所有更新异常只写 `<data_dir>/shell.log`（`[updater/*]` 行），不崩溃、不重试循环。
 
-发布一个新版本：把 `app/package.json` 的 `version` 提升 → 打 `v<version>` 标签 →
+发布一个新版本：把 `desktop/app/package.json` 的 `version` 提升 → 打 `desktop-v<version>` 标签 →
 CI 构建并创建 GitHub Release（含 `latest.yml`、`.blockmap`、安装包）。标签含
 `-` 时自动标为 prerelease。若 Release 里少了 `latest.yml`，客户端永远看不到
 更新 —— 这是最常见的更新失效原因。

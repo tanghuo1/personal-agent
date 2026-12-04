@@ -7,17 +7,17 @@
     .venv/Scripts/python.exe scripts/build_desktop.py --skip-exe     # 复用现有 daemon 产物
     .venv/Scripts/python.exe scripts/build_desktop.py --skip-npm     # 只做 daemon + web + 归集
 
-流程（版本号全部取自 pyproject.toml / app/package.json，脚本不硬编码）：
+流程（版本号取自 cli/pyproject.toml / desktop/app/package.json）：
 
 1. PyInstaller：复用 :mod:`scripts.build_exe` 的全部逻辑（hidden-imports、
    版本文件、随包 skills/prompts），产出 ``dist/personal-agent/personal-agent.exe``。
-2. Web UI：``desktop/dist``（Vite 产物，存在才复制）→ ``dist/personal-agent/web/``；
+2. Web UI：``desktop/web/dist``（Vite 产物，存在才复制）→ ``dist/personal-agent/web/``；
    daemon 按「web_dir → PERSONAL_AGENT_WEB_DIR → <data_dir>/web → <exe_dir>/web」
    解析静态目录，``<exe_dir>/web`` 即本步落点。
-3. npm：在 ``app/`` 里 ``npm install`` + ``npm run build``（electron-builder，
-   NSIS 配置在 app/package.json 的 build 段；它把 ``../dist/personal-agent``
+3. npm：在 ``desktop/app/`` 里 ``npm install`` + ``npm run build``（electron-builder，
+   NSIS 配置在 desktop/app/package.json 的 build 段；它把 ``../dist/personal-agent``
    作为 extraResources 打进 ``resources/daemon/``）。
-4. 归集：``app/release/`` 的安装包、``*.blockmap`` 与更新清单 ``latest.yml``
+4. 归集：``desktop/app/release/`` 的安装包、``*.blockmap`` 与更新清单 ``latest.yml``
    → ``dist/installer/``。``latest.yml`` 由 electron-builder 依据 build.publish
    （GitHub provider）生成，CI 会把它和安装包一起上传到 Release。
 """
@@ -34,9 +34,10 @@ import tomllib
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-APP_DIR = PROJECT_ROOT / "app"
+CLI_ROOT = PROJECT_ROOT / "cli"
+APP_DIR = PROJECT_ROOT / "desktop" / "app"
 SCRIPTS_DIR = PROJECT_ROOT / "scripts"
-WEB_SRC = PROJECT_ROOT / "desktop" / "dist"
+WEB_SRC = PROJECT_ROOT / "desktop" / "web" / "dist"
 DIST_ROOT = PROJECT_ROOT / "dist"
 RELEASE_DIR = APP_DIR / "release"
 
@@ -52,7 +53,7 @@ INSTALLER_DEST = DIST_ROOT / "installer"
 # collect_submodules 返回空列表，不会让构建失败。
 DAEMON_HIDDEN_PACKAGES = ("daemon", "uvicorn", "starlette", "websockets")
 
-# electron-builder 配置（环境变量决定是否签名；见 app/electron-builder.config.cjs）。
+# electron-builder 配置（环境变量决定是否签名；见 desktop/app/electron-builder.config.cjs）。
 EB_CONFIG = APP_DIR / "electron-builder.config.cjs"
 # 安装包目标：NSIS 安装器 + 便携版；两者 artifactName 都带 ${version}。
 EB_TARGETS = ("nsis", "portable")
@@ -150,7 +151,7 @@ def _copy_tree(source: Path, dest: Path) -> int:
 
 
 def _pyproject() -> dict[str, str]:
-    with (PROJECT_ROOT / "pyproject.toml").open("rb") as handle:
+    with (CLI_ROOT / "pyproject.toml").open("rb") as handle:
         project = tomllib.load(handle).get("project") or {}
     return {"version": str(project.get("version") or "0.0.0")}
 
@@ -205,11 +206,11 @@ def plan(argv: list[str] | None = None) -> list[str]:
         f"工程根：{PROJECT_ROOT}",
         f"Python：{sys.executable}",
         f"npm：{npm}",
-        f"版本：daemon {version}（pyproject.toml）｜壳 {meta['version']}（app/package.json）",
+        f"版本：daemon {version}（cli/pyproject.toml）｜壳 {meta['version']}（desktop/app/package.json）",
         sign_line,
         *[f"   警告：{warning}" for warning in sign_warnings],
         "",
-        "1. PyInstaller（复用 scripts/build_exe.py，cwd=" + str(PROJECT_ROOT) + "）",
+        "1. PyInstaller（复用 scripts/build_exe.py，cwd=" + str(CLI_ROOT) + "）",
         (
             f"   跳过（--skip-exe，复用 {DAEMON_EXE}）"
             if ns.skip_exe
@@ -291,7 +292,7 @@ def _build_daemon() -> int:
     command = build_exe.build_command(meta, distpath, workpath, hidden)
     print(f"hidden-imports：{len(hidden)}（含 daemon 运行期依赖）")
 
-    code = _run([sys.executable, "-m", "PyInstaller", *command], PROJECT_ROOT)
+    code = _run([sys.executable, "-m", "PyInstaller", *command], CLI_ROOT)
     if code != 0:
         return code
     if not DAEMON_EXE.is_file():
@@ -337,7 +338,7 @@ def _collect_installers(version: str) -> int:
     if not manifest.is_file():
         print(
             f"缺少更新清单 {UPDATE_MANIFEST}（应在 {RELEASE_DIR}）。"
-            "检查 app/package.json 的 build.publish 是否配置为 github —— "
+            "检查 desktop/app/package.json 的 build.publish 是否配置为 github —— "
             "electron-builder 只有配置 publish 时才会生成 latest.yml。",
             file=sys.stderr,
         )
@@ -400,7 +401,7 @@ def main(argv: list[str] | None = None) -> int:
         if _run(_npm("install", "--no-audit", "--no-fund"), APP_DIR) != 0:
             print("npm install 失败", file=sys.stderr)
             return 1
-        # 目标列表与签名配置都在 app/package.json + electron-builder.config.cjs 里，
+        # 目标列表与签名配置都在 desktop/app/package.json + electron-builder.config.cjs 里，
         # 不再经由 npm 追加参数（避免与脚本内的 nsis portable 重复）。
         if _run(_npm("run", "build"), APP_DIR) != 0:
             print("npm run build（electron-builder）失败", file=sys.stderr)
@@ -419,7 +420,7 @@ def main(argv: list[str] | None = None) -> int:
         if not manifest.is_file():
             print(
                 f"未生成 {manifest}：electron-updater 无法发现新版本。"
-                "确认 app/package.json 里有 build.publish（github provider），"
+                "确认 desktop/app/package.json 里有 build.publish（github provider），"
                 "且 electron-builder 未被 --publish never 之外的参数改动。",
                 file=sys.stderr,
             )

@@ -1,6 +1,6 @@
 """Windows exe 打包脚本（规格 6.1 - 6.4）。
 
-用法（在本仓库根目录执行）::
+用法（在本仓库根目录执行；源码入口在 cli/）::
 
     .venv/Scripts/python.exe scripts/build_exe.py
     .venv/Scripts/python.exe scripts/build_exe.py --dry-run   # 只打印参数不构建
@@ -9,7 +9,7 @@
 
 - 形态：onedir（目录分发），保留控制台窗口（CLI 是终端应用）。
 - 入口：``main.py``。
-- 版本与依赖：全部从 ``pyproject.toml`` 读取，脚本内不硬编码任何版本号，
+- 版本与依赖：全部从 ``cli/pyproject.toml`` 读取，脚本内不硬编码任何版本号，
   避免与 ``requirements.txt`` / ``pyproject.toml`` 不一致。
 - 脚本只依赖标准库：PyInstaller 以子进程方式调用（``python -m PyInstaller``），
   因此不会把构建期依赖混进运行时 requirements。
@@ -36,9 +36,10 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-PYPROJECT = PROJECT_ROOT / "pyproject.toml"
-ENTRY_SCRIPT = PROJECT_ROOT / "main.py"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CLI_ROOT = REPO_ROOT / "cli"
+PYPROJECT = CLI_ROOT / "pyproject.toml"
+ENTRY_SCRIPT = CLI_ROOT / "main.py"
 
 # 随包分发的只读资源目录（仓库 → 安装目录）。
 # 打包态 ``agent.config.PROJECT_ROOT`` 等于 exe 所在目录，``skills/`` 与
@@ -440,7 +441,7 @@ def build_command(
         "--additional-hooks-dir",
         str(hooks_dir),
         "--paths",
-        str(PROJECT_ROOT),
+        str(CLI_ROOT),
         "--version-file",
         str(version_file),
     ]
@@ -453,11 +454,11 @@ def copy_data_dirs(target: Path, source_root: Path | None = None) -> list[tuple[
     """把仓库里的只读资源目录复制到安装目录（每次构建覆盖）。
 
     参数：target 为安装目录（``dist/personal-agent``）；
-          source_root 为仓库根，省略时用 ``PROJECT_ROOT``。
+          source_root 为 CLI 根，省略时用 ``CLI_ROOT``。
     返回：``[(目录名, 文件数, 字节数)]``；仓库里不存在的目录直接跳过。
     异常：复制失败时抛 :class:`OSError`（资源缺失会让 /skills 静默为空，不能静默放过）。
     """
-    source_base = PROJECT_ROOT if source_root is None else Path(source_root)
+    source_base = CLI_ROOT if source_root is None else Path(source_root)
     copied: list[tuple[str, int, int]] = []
     for name in BUNDLED_DATA_DIRS:
         source = source_base / name
@@ -515,8 +516,8 @@ def main(argv: list[str] | None = None) -> int:
         for warning in check_dependencies(meta["dependencies"]):
             print(f"[依赖告警] {warning}", file=sys.stderr)
 
-    distpath = (PROJECT_ROOT / args.distpath).resolve()
-    workpath = (PROJECT_ROOT / args.workpath).resolve()
+    distpath = (REPO_ROOT / args.distpath).resolve()
+    workpath = (REPO_ROOT / args.workpath).resolve()
 
     hidden = collect_hidden_imports()
     command = build_command(meta, distpath, workpath, hidden)
@@ -536,7 +537,7 @@ def main(argv: list[str] | None = None) -> int:
     build_cmd = [sys.executable, "-m", "PyInstaller", *command]
     print("== 开始构建 ==")
     try:
-        completed = subprocess.run(build_cmd, cwd=str(PROJECT_ROOT), check=False)
+        completed = subprocess.run(build_cmd, cwd=str(CLI_ROOT), check=False)
     except OSError as exc:
         print(f"启动 PyInstaller 失败：{exc}", file=sys.stderr)
         return 1

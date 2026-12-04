@@ -45,10 +45,12 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isPackaged = app.isPackaged;
-// 开发态：app/；打包态：resources/（app.asar 的上一级）。
+// 开发态：desktop/app/；打包态：resources/（app.asar 的上一级）。
 const APP_ROOT = isPackaged ? path.dirname(app.getAppPath()) : __dirname;
-// 仓库根（开发态）：app/ 的上一级 —— main.py 所在处。
-const REPO_ROOT = path.dirname(__dirname);
+// 仓库根（开发态）：desktop/app/ 的上两级。
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
+// CLI 源码（开发态）：repo/cli —— main.py 所在处。
+const CLI_ROOT = path.join(REPO_ROOT, "cli");
 
 // ---------------------------------------------------------------------------
 // 数据目录、日志与 port/token 发现
@@ -194,7 +196,7 @@ class DaemonProcess {
         ? path.join(REPO_ROOT, ".venv", "Scripts", "python.exe")
         : path.join(REPO_ROOT, ".venv", "bin", "python");
     const python = process.env.PERSONAL_AGENT_PYTHON?.trim() || venvPython;
-    return { exe: python, args: ["main.py", "serve"], cwd: REPO_ROOT };
+    return { exe: python, args: ["main.py", "serve"], cwd: CLI_ROOT };
   }
 
   start() {
