@@ -257,23 +257,31 @@ export function httpOrigin(wsUrl: string): string {
 /** 连接信息的注入与回退解析。
  * 优先级：window.__PA_CONNECTION__（shell 注入）→
  *         window.personalAgent.getConnection()（Electron preload）→
- *         VITE_WS_URL + VITE_PA_TOKEN（开发，指向 mock）→ localStorage("pa_conn")。 */
+ *         VITE_WS_URL + VITE_PA_TOKEN（开发，指向 mock）→ localStorage("pa_conn")。
+ *
+ * 生产构建不读 localStorage 里的令牌：只有开发环境（import.meta.env.DEV）或显式
+ * window.__PA_ALLOW_STORAGE__ === true 时才走该回退。全都拿不到时返回
+ * configured:false（不是猜一个 8765 端口），由 UI 提示从桌面壳启动。 */
 export interface ConnectionInfo {
-  /** 完整 ws:// 或 wss:// 地址。 */
+  /** 完整 ws:// 或 wss:// 地址；未配置时为空串。 */
   wsUrl: string;
   token: string;
-  source: "shell" | "preload" | "env" | "storage" | "default";
+  source: "shell" | "preload" | "env" | "storage" | "unconfigured";
+  /** false 表示没有任何可用的连接注入：不要建连、不要重连。 */
+  configured: boolean;
 }
 
 declare global {
   interface Window {
     __PA_CONNECTION__?: { port: number; token: string };
+    /** 本地调试逃生口：生产构建也允许读 localStorage("pa_conn")。 */
+    __PA_ALLOW_STORAGE__?: boolean;
     personalAgent?: { getConnection: () => { port: number; token: string } | null };
   }
 }
 
 function fromPort(port: number, token: string, source: ConnectionInfo["source"]): ConnectionInfo {
-  return { wsUrl: `ws://127.0.0.1:${port}/ws`, token, source };
+  return { wsUrl: `ws://127.0.0.1:${port}/ws`, token, source, configured: true };
 }
 
 export function resolveConnection(): ConnectionInfo {
@@ -291,20 +299,24 @@ export function resolveConnection(): ConnectionInfo {
   }
   const envUrl = import.meta.env.VITE_WS_URL as string | undefined;
   if (envUrl) {
-    return { wsUrl: envUrl, token: (import.meta.env.VITE_PA_TOKEN as string | undefined) ?? "", source: "env" };
+    return { wsUrl: envUrl, token: (import.meta.env.VITE_PA_TOKEN as string | undefined) ?? "", source: "env", configured: true };
   }
-  try {
-    const stored = localStorage.getItem("pa_conn");
-    if (stored) {
-      const parsed = JSON.parse(stored) as { wsUrl?: string; token?: string };
-      if (parsed.wsUrl) {
-        return { wsUrl: parsed.wsUrl, token: parsed.token ?? "", source: "storage" };
+  // 生产构建里 import.meta.env.DEV 被静态替换为 false，令牌不会从页面存储泄漏；
+  // window.__PA_ALLOW_STORAGE__ 是给本地手工调试留的显式逃生口。
+  if (import.meta.env.DEV || window.__PA_ALLOW_STORAGE__ === true) {
+    try {
+      const stored = window.localStorage.getItem("pa_conn");
+      if (stored) {
+        const parsed = JSON.parse(stored) as { wsUrl?: string; token?: string };
+        if (parsed.wsUrl) {
+          return { wsUrl: parsed.wsUrl, token: parsed.token ?? "", source: "storage", configured: true };
+        }
       }
+    } catch {
+      // 忽略坏数据。
     }
-  } catch {
-    // 忽略坏数据。
   }
-  return { wsUrl: "ws://127.0.0.1:8765/ws", token: "dev-token", source: "default" };
+  return { wsUrl: "", token: "", source: "unconfigured", configured: false };
 }
 
 export function newRequestId(): string {

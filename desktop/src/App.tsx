@@ -31,6 +31,7 @@ const CONN_LABELS: Record<AppState["conn"], string> = {
   reconnecting: "重连中",
   closed: "已断开",
   error: "连接错误",
+  unconfigured: "未配置连接",
 };
 
 const DECISION_LABELS: Record<string, string> = {
@@ -387,6 +388,20 @@ export default function App() {
       send();
     }
   };
+
+  if (!ws.conn.configured) {
+    return (
+      <div className="app unconfigured">
+        <div className="unconfigured-panel" role="alert">
+          <h1>未配置连接</h1>
+          <p>请从桌面壳启动，或用 <code>window.__PA_CONNECTION__</code> 注入连接信息。</p>
+          <p className="unconfigured-hint">
+            出于令牌安全，生产构建不会从页面存储读取 daemon 令牌。
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="app">

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
+import logging
 import os
 import secrets
 import shutil
@@ -37,6 +38,8 @@ from .approvals import ApprovalRegistry
 from .events import EventHub
 from .runtime import BusyError, Runtime, validate_session_id
 from .store import Store
+
+logger = logging.getLogger(__name__)
 
 # A single socket may watch this many sessions at most; beyond that the
 # connection is a misbehaving client and must not keep the daemon busy.
@@ -242,6 +245,15 @@ class Daemon:
         self.runtime_id = uuid.uuid4().hex
         self.epoch = int(time.time())
         self.store = Store(config.data_dir)
+        # Turns left "running" belong to a process that died: close them
+        # before anything looks at the session, or the session looks busy
+        # forever.
+        self.recovered_turns = self.store.recover_running_turns()
+        if self.recovered_turns:
+            logger.warning(
+                "Recovered %d turn(s) left running by a previous daemon",
+                self.recovered_turns,
+            )
         self.events = EventHub(self.store)
         self.approvals = ApprovalRegistry()
         self._models_lock = threading.Lock()

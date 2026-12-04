@@ -15,7 +15,7 @@ import type {
 // 类型
 // ---------------------------------------------------------------------------
 
-export type ConnState = "connecting" | "open" | "reconnecting" | "closed" | "error";
+export type ConnState = "connecting" | "open" | "reconnecting" | "closed" | "error" | "unconfigured";
 
 export type ToolStatus = "pending" | "running" | "success" | "error";
 

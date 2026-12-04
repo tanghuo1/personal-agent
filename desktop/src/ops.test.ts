@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionInfo } from "./protocol";
 import { fetchLogs, fetchTasks, normalizeTasks, reloadMcp } from "./ops";
 
-const conn: ConnectionInfo = { wsUrl: "ws://127.0.0.1:8765/ws", token: "tk", source: "env" };
+const conn: ConnectionInfo = { wsUrl: "ws://127.0.0.1:8765/ws", token: "tk", source: "env", configured: true };
 
 type JsonResponse = { ok: boolean; status: number; json: () => Promise<unknown> };
 

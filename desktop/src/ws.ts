@@ -125,6 +125,7 @@ export function useWsClient(
   const genRef = useRef(0);
 
   const fetchSessions = useCallback(async (includeArchived: boolean): Promise<SessionListResult> => {
+    if (!connRef.current.configured) return { sessions: [], error: "未配置连接" };
     sessionsReqRef.current?.abort();
     const controller = new AbortController();
     sessionsReqRef.current = controller;
@@ -151,6 +152,7 @@ export function useWsClient(
   }, []);
 
   const fetchModels = useCallback(async (): Promise<ModelsResult> => {
+    if (!connRef.current.configured) return { models: [], error: "未配置连接" };
     // 新请求取代旧请求：旧请求的 aborted 结果由调用方忽略。
     modelsReqRef.current?.abort();
     const controller = new AbortController();
@@ -179,6 +181,7 @@ export function useWsClient(
 
   const updateSessionConfig = useCallback(
     async (sessionId: string, patch: SessionConfigPatch): Promise<SessionUpdateResult> => {
+      if (!connRef.current.configured) return { error: "未配置连接" };
       try {
         const response = await fetch(
           `${httpOrigin(connRef.current.wsUrl)}/api/sessions/${encodeURIComponent(sessionId)}`,
@@ -216,6 +219,7 @@ export function useWsClient(
 
   /** DELETE /api/sessions/{id}：404 未知，409 有活跃回合。 */
   const deleteSession = useCallback(async (sessionId: string): Promise<SessionDeleteResult> => {
+    if (!connRef.current.configured) return { error: "未配置连接" };
     try {
       const response = await fetch(
         `${httpOrigin(connRef.current.wsUrl)}/api/sessions/${encodeURIComponent(sessionId)}`,
@@ -299,6 +303,14 @@ export function useWsClient(
   useEffect(() => {
     closedRef.current = false;
     const gen = ++genRef.current;
+    if (!connRef.current.configured) {
+      // 没有任何注入（生产构建不读 localStorage）：不建连、不重连，UI 显示未配置面板。
+      dispatchRef.current({ type: "conn", state: "unconfigured", detail: "未配置连接" });
+      return () => {
+        closedRef.current = true;
+        genRef.current += 1;
+      };
+    }
     /** 旧 effect 的 socket 事件一律忽略（StrictMode 双挂载）。 */
     const live = () => gen === genRef.current && !closedRef.current;
     let timer: number | undefined;

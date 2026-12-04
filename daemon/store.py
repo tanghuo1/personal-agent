@@ -20,6 +20,10 @@ class SessionNotFoundError(KeyError):
     """Raised when a turn references a session that has not been created."""
 
 
+#: Error written on turns that were still running when the daemon died.
+RECOVERY_ERROR_MESSAGE = "daemon restarted before this turn finished"
+
+
 class Store:
     """Small thread-safe SQLite store; each operation uses a fresh connection."""
 
@@ -444,6 +448,27 @@ class Store:
             ).fetchone()
         return _turn_dict(row) if row is not None else None
 
+    def recover_running_turns(self) -> int:
+        """Mark turns left ``running`` by a dead process as failed.
+
+        A turn only leaves ``running`` when the worker finishes it. If the
+        daemon is killed mid-turn the row stays ``running`` forever and the
+        session looks busy to every later start. On startup every such row is
+        closed with an error message and a finish stamp; turns that already
+        finished keep their status, reply, and stamp.
+
+        Returns the number of recovered turns.
+        """
+        with self._write_lock, self._connection() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE turns SET status = 'error', error = ?, finished_at = ?
+                WHERE status = 'running'
+                """,
+                (RECOVERY_ERROR_MESSAGE, self._now()),
+            )
+            return int(cursor.rowcount or 0)
+
     def create_approval(
         self,
         session_id: str,
@@ -614,3 +639,7 @@ def create_approval(store: Store, session_id: str, tool: str, **kwargs: Any) -> 
 
 def resolve_approval(store: Store, approval_id: str, decision: str) -> dict[str, Any] | None:
     return store.resolve_approval(approval_id, decision)
+
+
+def recover_running_turns(store: Store) -> int:
+    return store.recover_running_turns()

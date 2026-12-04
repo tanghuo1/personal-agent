@@ -10,8 +10,8 @@ npm install
 npm run dev     # 开发服务器 http://localhost:5173（默认连 mock：ws://127.0.0.1:8765/ws）
 npm run mock    # 本地 mock：同一端口提供 WS /ws 与 HTTP /api/sessions
 npm run build   # tsc --noEmit + vite build（产物在 desktop/dist，daemon 会自动挂载）
-npm run preview # 预览 dist
-npm test        # vitest：markdown 净化、事件归并、模型目录回退、会话设置、callId 关联
+npm run preview # 预览 dist（生产产物不读 localStorage，需注入 window.__PA_CONNECTION__）
+npm test        # vitest：markdown 净化、事件归并、模型目录回退、会话设置、连接解析与未配置态
 ```
 
 先 `npm run mock`，再开一个终端 `npm run dev`；在页面里发一条消息即可看到流式文本、
@@ -39,11 +39,16 @@ mock 同时提供 `GET /api/models`、`GET /api/sessions?includeArchived=1`、
 1. `window.__PA_CONNECTION__ = {port, token}` — 页面级 shell 注入；
 2. `window.personalAgent.getConnection()` — Electron preload（`app/preload.cjs`）；
 3. `VITE_WS_URL` + `VITE_PA_TOKEN` — 开发，`vite.config.ts` 已默认指向 mock；
-4. `localStorage` 的 `pa_conn`；
-5. 回退 `ws://127.0.0.1:8765/ws` + `dev-token`。
+4. `localStorage` 的 `pa_conn` — **仅开发构建**（`import.meta.env.DEV`），
+   或页面显式设置 `window.__PA_ALLOW_STORAGE__ = true` 时；
+5. 都没有 → `configured: false`：显示「未配置连接」面板，不建连、不重连，也不猜 8765 端口。
 
 daemon 绑定随机端口后把真实值写进 `<data_dir>\daemon\port` / `token`，壳读到后注入，
 因此线上路径永远是第 1/2 条，前端从不自己猜端口。
+
+生产构建（`import.meta.env.PROD`）里 `import.meta.env.DEV` 被静态替换为 `false`，
+`localStorage("pa_conn")` 分支会被摇掉，令牌只来自壳注入或 preload。打包后的 E2E
+可在页面脚本执行前注入 `window.__PA_CONNECTION__`，无需改构建产物。
 
 ## 协议
 
