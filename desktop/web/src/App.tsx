@@ -18,6 +18,7 @@ import { redactSecrets, renderMarkdown, setRedactionSecrets } from "./markdown";
 import { catalogFromFetch, initialCatalog, modelLabel, withSelectedModel, type ModelCatalog } from "./models";
 import { configFromSummary, isPermissionMode } from "./sessionConfig";
 import { appendHistory, idleNavigation, recallDown, recallUp, type HistoryNavigation } from "./inputHistory";
+import { editFileDiff, type DiffRow } from "./diff";
 import OpsDrawer from "./OpsDrawer";
 import { useWsClient } from "./ws";
 
@@ -61,6 +62,20 @@ function formatTime(seconds?: number): string {
 // 小组件
 // ---------------------------------------------------------------------------
 
+/** 根据 old/new 参数渲染的行级预览；文本仍过 redactSecrets。 */
+function DiffPreview({ rows }: { rows: DiffRow[] }) {
+  return (
+    <div className="diff-preview" title="根据参数中的 old/new 本地生成的预览，不是后端补丁">
+      {rows.map((row, i) => (
+        <div className="diff-row" data-kind={row.kind} key={i}>
+          <span className="diff-sign">{row.kind === "add" ? "+" : row.kind === "remove" ? "-" : " "}</span>
+          <span className="diff-text">{redactSecrets(row.text)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function ToolCardView({ tool }: { tool: ToolCard }) {
   const [open, setOpen] = useState(tool.status === "error");
   const icon =
@@ -72,6 +87,10 @@ function ToolCardView({ tool }: { tool: ToolCard }) {
     if (entries.length === 0) return "";
     return entries.map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join("\n");
   }, [tool.params]);
+  const diff = useMemo(
+    () => (tool.name === "edit_file" ? editFileDiff(tool.params) : null),
+    [tool.name, tool.params],
+  );
 
   return (
     <div className="tool-card" data-status={tool.status}>
@@ -82,6 +101,12 @@ function ToolCardView({ tool }: { tool: ToolCard }) {
       </div>
       {open && (
         <div className="body">
+          {diff && diff.length > 0 && (
+            <>
+              <div className="label">修改预览</div>
+              <DiffPreview rows={diff} />
+            </>
+          )}
           {paramsText && (
             <>
               <div className="label">参数</div>
@@ -563,33 +588,38 @@ export default function App() {
         {state.lastError && <div className="error-banner">{state.lastError}</div>}
 
         {active &&
-          active.pendingApprovals.map((a) => (
-            <div className="approval-bar" key={a.id}>
-              <span>
-                请求批准执行 <span className="tool-name">{toolLabel(a.tool)}</span>
-              </span>
-              <span className="params">{redactSecrets(JSON.stringify(a.params))}</span>
-              <span className="actions">
-                {(["allow_once", "allow_always", "deny"] as const).map((decision) => {
-                  const label = decision === "allow_once" ? "允许一次" : decision === "allow_always" ? "始终允许" : "拒绝";
-                  const cls = decision === "allow_once" ? "allow" : decision === "allow_always" ? "always" : "deny";
-                  return (
-                    <button
-                      key={decision}
-                      className={cls}
-                      disabled={a.status !== "pending"}
-                      onClick={() => {
-                        ws.sendApproval(a.id, decision);
-                        dispatch({ type: "approval-decided", sessionId: active.info.id, id: a.id, decision });
-                      }}
-                    >
-                      {a.status === "resolving" && a.decision === decision ? "已发送…" : label}
-                    </button>
-                  );
-                })}
-              </span>
-            </div>
-          ))}
+          active.pendingApprovals.map((a) => {
+            const diff = a.tool === "edit_file" ? editFileDiff(a.params) : null;
+            return (
+              <div className="approval-bar" key={a.id}>
+                <span>
+                  请求批准执行 <span className="tool-name">{toolLabel(a.tool)}</span>
+                </span>
+                <span className="params">{redactSecrets(JSON.stringify(a.params))}</span>
+                {diff && diff.length > 0 && <DiffPreview rows={diff} />}
+                <span className="actions">
+                  {(["allow_once", "allow_always", "deny"] as const).map((decision) => {
+                    const label =
+                      decision === "allow_once" ? "允许一次" : decision === "allow_always" ? "始终允许" : "拒绝";
+                    const cls = decision === "allow_once" ? "allow" : decision === "allow_always" ? "always" : "deny";
+                    return (
+                      <button
+                        key={decision}
+                        className={cls}
+                        disabled={a.status !== "pending"}
+                        onClick={() => {
+                          ws.sendApproval(a.id, decision);
+                          dispatch({ type: "approval-decided", sessionId: active.info.id, id: a.id, decision });
+                        }}
+                      >
+                        {a.status === "resolving" && a.decision === decision ? "已发送…" : label}
+                      </button>
+                    );
+                  })}
+                </span>
+              </div>
+            );
+          })}
 
         <footer className="composer">
           <textarea
