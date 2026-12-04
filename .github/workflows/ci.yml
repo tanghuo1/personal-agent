@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  test:
+    name: Python tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python package
+        run: python -m pip install -e .
+
+      - name: Byte-compile
+        run: python -m compileall -q agent tools cli daemon scripts tests main.py
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -q
+
+      - name: Packaging dry-run
+        run: python scripts/build_exe.py --dry-run
+
+  desktop:
+    name: Desktop shell + installer
+    runs-on: windows-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          # No lockfile is committed; hashing package.json still caches the npm
+          # tarball store between runs.
+          cache-dependency-path: app/package.json
+
+      - name: Install Python package
+        run: python -m pip install -e .
+
+      - name: Build web UI (if desktop/package.json exists)
+        shell: pwsh
+        run: |
+          if (Test-Path "desktop/package.json") {
+            Set-Location desktop
+            npm install --no-audit --no-fund
+            npm run build
+            Set-Location ..
+          } else {
+            Write-Host "desktop/package.json not found — skipping web UI build"
+          }
+
+      - name: Install shell dependencies (if app/package.json exists)
+        if: hashFiles('app/package.json') != ''
+        shell: pwsh
+        working-directory: app
+        run: npm install --no-audit --no-fund
+
+      - name: Desktop build plan
+        run: python scripts/build_desktop.py --dry-run
+
+      - name: Install PyInstaller
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python -m pip install pyinstaller
+
+      - name: Build installer
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python scripts/build_desktop.py
+
+      - name: Upload dist artifacts
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: personal-agent-windows
+          path: |
+            dist/installer/
+            dist/personal-agent/
+          if-no-files-found: error
