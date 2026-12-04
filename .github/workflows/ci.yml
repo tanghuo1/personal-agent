@@ -10,6 +10,10 @@ env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: "utf-8"
 
+permissions:
+  # Needed on v* tags: `gh release create` + `gh release upload` write releases.
+  contents: write
+
 jobs:
   test:
     name: Python tests
@@ -117,7 +121,49 @@ jobs:
           path: |
             dist/installer/*.exe
             dist/installer/*.blockmap
+            dist/installer/latest.yml
           if-no-files-found: error
+
+      # electron-builder never publishes (npm run build passes `--publish never`);
+      # the release is created and filled explicitly here. `latest.yml` +
+      # `*.blockmap` must land on the release: electron-updater reads latest.yml
+      # to discover versions and the blockmap for differential downloads.
+      - name: Create GitHub release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $title = $tag
+          gh release view $tag --repo "${{ github.repository }}" 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            $createArgs = @("release", "create", $tag, "--repo", "${{ github.repository }}", "--title", $title, "--generate-notes")
+            if ($tag -match "-") { $createArgs += "--prerelease" }
+            Write-Host "creating release $tag"
+            gh @createArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host "release $tag already exists — reusing it"
+          }
+
+      - name: Upload release assets (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $assets = @(Get-ChildItem dist/installer -File | Where-Object {
+            $_.Extension -in ".exe", ".blockmap", ".yml" -and $_.Name -match "^(PersonalAgent-.*\.(exe|blockmap)|latest\.yml)$"
+          } | ForEach-Object { $_.FullName })
+          if (-not ($assets | Where-Object { $_.EndsWith("latest.yml") })) {
+            Write-Error "dist/installer/latest.yml missing — electron-updater clients cannot find updates"
+            exit 1
+          }
+          Write-Host "uploading:"; $assets | ForEach-Object { Write-Host "  $_" }
+          gh release upload $tag @assets --repo "${{ github.repository }}" --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload daemon bundle
         if: startsWith(github.ref, 'refs/tags/v')

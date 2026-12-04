@@ -11,8 +11,11 @@
   },
   "scripts": {
     "start": "electron .",
-    "build": "electron-builder --win nsis portable -c electron-builder.config.cjs",
-    "build:dir": "electron-builder --win --dir -c electron-builder.config.cjs"
+    "build": "electron-builder --win nsis portable -c electron-builder.config.cjs --publish never",
+    "build:dir": "electron-builder --win --dir -c electron-builder.config.cjs --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.9"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -23,6 +26,12 @@
     "productName": "Personal Agent",
     "directories": {
       "output": "release"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "tanghuo1",
+      "repo": "personal-agent",
+      "releaseType": "release"
     },
     "files": [
       "main.mjs",

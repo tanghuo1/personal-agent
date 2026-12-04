@@ -17,7 +17,9 @@
 3. npm：在 ``app/`` 里 ``npm install`` + ``npm run build``（electron-builder，
    NSIS 配置在 app/package.json 的 build 段；它把 ``../dist/personal-agent``
    作为 extraResources 打进 ``resources/daemon/``）。
-4. 归集：``app/release/`` 的安装包 → ``dist/installer/``。
+4. 归集：``app/release/`` 的安装包、``*.blockmap`` 与更新清单 ``latest.yml``
+   → ``dist/installer/``。``latest.yml`` 由 electron-builder 依据 build.publish
+   （GitHub provider）生成，CI 会把它和安装包一起上传到 Release。
 """
 
 from __future__ import annotations
@@ -55,6 +57,11 @@ EB_CONFIG = APP_DIR / "electron-builder.config.cjs"
 # 安装包目标：NSIS 安装器 + 便携版；两者 artifactName 都带 ${version}。
 EB_TARGETS = ("nsis", "portable")
 INSTALLER_SUFFIXES = (".exe", ".blockmap")
+# electron-updater 的更新清单：electron-builder 在 app/release 里生成
+# latest.yml（含 version / path / sha512）以及对应 .blockmap。两者必须和安装包
+# 一起上传到 GitHub Release，客户端才能发现新版本、做差量下载。
+UPDATE_MANIFEST = "latest.yml"
+COLLECT_SUFFIXES = (*INSTALLER_SUFFIXES, ".yml")
 
 # 签名相关环境变量（存在即尝试签名；缺失时仍能构建未签名产物）。
 SIGN_ENV_PFX = ("CSC_LINK", "WIN_CSC_LINK")
@@ -227,13 +234,15 @@ def plan(argv: list[str] | None = None) -> list[str]:
         f"   签名配置：{EB_CONFIG.name}（环境变量驱动；无凭据时未签名）",
         f"   extraResources：{DAEMON_INSTALL_DIR} → resources/daemon/",
         "",
-        "4. 归集安装包（名称含版本）",
+        "4. 归集安装包（名称含版本）与更新清单",
         (
             "   跳过（--skip-npm）"
             if ns.skip_npm
             else f"   {RELEASE_DIR}/PersonalAgent-Setup-{meta['version']}.exe → {INSTALLER_DEST}/\n"
             f"   {RELEASE_DIR}/PersonalAgent-Portable-{meta['version']}.exe → {INSTALLER_DEST}/\n"
-            f"   以及对应的 .blockmap"
+            f"   {RELEASE_DIR}/PersonalAgent-Setup-{meta['version']}.exe.blockmap → {INSTALLER_DEST}/\n"
+            f"   {RELEASE_DIR}/{UPDATE_MANIFEST} → {INSTALLER_DEST}/"
+            "（electron-updater 更新清单，缺失即报错）"
         ),
         "",
     ]
@@ -297,25 +306,41 @@ def _build_daemon() -> int:
 
 
 def _collect_installers(version: str) -> int:
-    """把 app/release 里的安装器/便携版及其 .blockmap 复制到 dist/installer。
+    """把 app/release 里的安装器/便携版/更新清单复制到 dist/installer。
 
-    只收本版本产物（名字含 ``version``），避免把历史版本混进发布包。
-    返回归集的文件数；0 表示未找到（调用方判定失败）。
+    收：本版本 ``*{version}*.exe``、对应 ``*.blockmap``，以及 ``latest.yml``
+    （electron-updater 的版本清单，文件名不带版本号）。历史版本产物跳过。
+    返回归集的文件数；0 表示未找到（调用方判定失败）。``latest.yml`` 缺失时
+    会额外打印明确提示 —— CI 的 Release 上传与客户端更新都依赖它。
     """
     if not RELEASE_DIR.is_dir():
+        print(f"未找到 release 目录：{RELEASE_DIR}", file=sys.stderr)
         return 0
     INSTALLER_DEST.mkdir(parents=True, exist_ok=True)
     copied = 0
     for artifact in sorted(RELEASE_DIR.iterdir()):
-        if artifact.suffix.lower() not in INSTALLER_SUFFIXES or not artifact.is_file():
+        if not artifact.is_file():
             continue
-        if version not in artifact.name:
+        if artifact.name == UPDATE_MANIFEST:
+            # latest.yml 不带版本号：(electron-builder) 刚为本版本生成，直接归集。
+            pass
+        elif artifact.suffix.lower() not in COLLECT_SUFFIXES:
+            continue
+        elif version not in artifact.name:
             print(f"跳过非本版本产物：{artifact.name}")
             continue
         destination = INSTALLER_DEST / artifact.name
         shutil.copy2(artifact, destination)
         print(f"{artifact} → {destination}")
         copied += 1
+    manifest = INSTALLER_DEST / UPDATE_MANIFEST
+    if not manifest.is_file():
+        print(
+            f"缺少更新清单 {UPDATE_MANIFEST}（应在 {RELEASE_DIR}）。"
+            "检查 app/package.json 的 build.publish 是否配置为 github —— "
+            "electron-builder 只有配置 publish 时才会生成 latest.yml。",
+            file=sys.stderr,
+        )
     return copied
 
 
@@ -381,12 +406,21 @@ def main(argv: list[str] | None = None) -> int:
             print("npm run build（electron-builder）失败", file=sys.stderr)
             return 1
 
-        # 4. 安装包归集（安装器 + 便携版 + .blockmap）
-        print("== 步骤 4：归集安装包 ==")
+        # 4. 安装包 + 更新清单归集（安装器 + 便携版 + .blockmap + latest.yml）
+        print("== 步骤 4：归集安装包与更新清单 ==")
         if _collect_installers(version) == 0:
             print(
                 f"未找到本版本安装包（{version}）：{RELEASE_DIR}"
                 f"/*.{{exe,blockmap}}",
+                file=sys.stderr,
+            )
+            return 1
+        manifest = INSTALLER_DEST / UPDATE_MANIFEST
+        if not manifest.is_file():
+            print(
+                f"未生成 {manifest}：electron-updater 无法发现新版本。"
+                "确认 app/package.json 里有 build.publish（github provider），"
+                "且 electron-builder 未被 --publish never 之外的参数改动。",
                 file=sys.stderr,
             )
             return 1

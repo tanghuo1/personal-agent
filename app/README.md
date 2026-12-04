@@ -40,15 +40,22 @@ npm start
 ```
 
 步骤：PyInstaller（复用 `scripts/build_exe.py`）→ `desktop/dist` → `dist/personal-agent/web/`
-→ `app/` 里 `npm install` + `npm run build`（electron-builder，NSIS 安装器 + 便携版）→
-`app/release/*.exe|*.blockmap` 归集到 `dist/installer/`。
+→ `app/` 里 `npm install` + `npm run build`（electron-builder，NSIS 安装器 + 便携版，带
+`--publish never`：构建过程永不上传）→ `app/release/*.exe|*.blockmap|latest.yml` 归集到
+`dist/installer/`。
 
 产物（名字含版本，版本取自 `app/package.json`）：
 
 ```
 dist/installer/PersonalAgent-Setup-<version>.exe (+ .blockmap)
 dist/installer/PersonalAgent-Portable-<version>.exe
+dist/installer/latest.yml        # electron-updater 更新清单（version / path / sha512）
 ```
+
+`latest.yml` 由 electron-builder 按 `package.json` 的 `build.publish`（GitHub，
+owner `tanghuo1`，repo `personal-agent`）生成；缺它时脚本会明确报错 —— 客户端
+没有它就无法发现新版本。发布时把 `.exe`、`.blockmap`、`latest.yml` 一并上传到
+同一个 GitHub Release（CI 的 tag 任务自动完成）。
 
 开关：`--skip-exe`（复用现有 `dist/personal-agent`）、`--skip-npm`（只做
 daemon + web + 归集）、`--install-only`（只把 `app/release` 的本版本产物归集到
@@ -76,6 +83,27 @@ Personal Agent/
     ├── app.asar      # main.mjs / preload.cjs / ws-observer.mjs / icons
     └── daemon/       # PyInstaller onedir：personal-agent.exe + _internal/ + skills/ + prompts/ + web/
 ```
+
+## 自动更新（electron-updater）
+
+只在安装版（`app.isPackaged`）且 `PA_UPDATE_DISABLED !== "1"` 时启用；开发态
+`electron .` 不联网检查。更新源是公开仓库的 GitHub Release，因此**不需要 token**：
+electron-builder 打包时把 `build.publish` 写进 `resources/app-update.yml`
+（provider=github / owner=tanghuo1 / repo=personal-agent）。
+
+- 启动后约 8 秒检查一次，之后每 6 小时一次；托盘菜单「检查更新」可手动触发
+  （手动检查且已是最新时会弹提示）。
+- 发现新版本：系统通知 + 对话框「发现 vX，是否下载」；用户确认后才
+  `downloadUpdate()`（`autoDownload=false`），进度每 10% 写一行 `shell.log`。
+- 下载完成：对话框「重启安装 / 稍后」。选「稍后」时
+  `autoInstallOnAppQuit=true` —— 下次正常退出时装。
+- 版本号含 `-`（如 `0.2.0-beta.1`）时 `allowPrerelease=true`，否则只收正式版。
+- 所有更新异常只写 `<data_dir>/shell.log`（`[updater/*]` 行），不崩溃、不重试循环。
+
+发布一个新版本：把 `app/package.json` 的 `version` 提升 → 打 `v<version>` 标签 →
+CI 构建并创建 GitHub Release（含 `latest.yml`、`.blockmap`、安装包）。标签含
+`-` 时自动标为 prerelease。若 Release 里少了 `latest.yml`，客户端永远看不到
+更新 —— 这是最常见的更新失效原因。
 
 ## 文件位置
 
