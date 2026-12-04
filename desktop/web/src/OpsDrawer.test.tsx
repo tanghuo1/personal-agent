@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import OpsDrawer from "./OpsDrawer";
 import type { ConnectionInfo } from "./protocol";
+import type { ContextSnapshot } from "./state";
 
 // React 18 的 act 需要该开关，否则测试环境会打印“未包裹 act”的警告。
 declare global {
@@ -31,12 +32,12 @@ function stubFetch(handler: (url: string, init?: RequestInit) => JsonResponse) {
 let root: Root | null = null;
 let scope: HTMLDivElement | null = null;
 
-function renderDrawer() {
+function renderDrawer(context?: ContextSnapshot) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => {
-    root!.render(<OpsDrawer conn={conn} onClose={() => {}} />);
+    root!.render(<OpsDrawer conn={conn} onClose={() => {}} context={context} />);
   });
   scope = container;
   return container;
@@ -204,5 +205,27 @@ describe("ops drawer", () => {
     const logCalls = mock.mock.calls.filter(([url]) => String(url).includes("/api/logs"));
     expect(String(logCalls[logCalls.length - 1]?.[0])).toContain("name=shell");
     expect(scope!.querySelector(".ops-error")?.textContent).toContain("日志文件不存在");
+  });
+});
+
+describe("ops drawer context tab", () => {
+  it("renders estimated categories without inventing a free window", async () => {
+    stubFetch(() => json({ tasks: [], active: 0 }));
+    renderDrawer({
+      estimated: true,
+      totalEstimated: 120,
+      contextWindow: null,
+      categories: { system: 80, messages: 30, tools: 10, skills: 0, free: null },
+      messageCount: 3,
+      toolCount: 14,
+    });
+    await flush();
+    clickTab("上下文");
+    expect(scope!.textContent).toContain("估算总量 120 tokens");
+    expect(scope!.textContent).toContain("system prompt");
+    expect(scope!.textContent).toContain("80 tokens");
+    expect(scope!.textContent).toContain("空闲窗口");
+    expect(scope!.textContent).toContain("未知");
+    expect(scope!.textContent).toContain("非精确 tokenizer");
   });
 });

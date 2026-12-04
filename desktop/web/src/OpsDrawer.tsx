@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { redactSecrets } from "./markdown";
 import type { ConnectionInfo } from "./protocol";
+import type { ContextSnapshot } from "./state";
 import {
   fetchLogs,
   fetchMcp,
@@ -22,11 +23,12 @@ import {
   type TasksPayload,
 } from "./ops";
 
-export type OpsTab = "tasks" | "mcp" | "logs";
+export type OpsTab = "tasks" | "mcp" | "context" | "logs";
 
 const TABS: { id: OpsTab; label: string }[] = [
   { id: "tasks", label: "任务" },
   { id: "mcp", label: "MCP" },
+  { id: "context", label: "上下文" },
   { id: "logs", label: "日志" },
 ];
 
@@ -59,7 +61,15 @@ function formatSeconds(seconds: number | null): string {
   return `${m}m${s.toString().padStart(2, "0")}s`;
 }
 
-export default function OpsDrawer({ conn, onClose }: { conn: ConnectionInfo; onClose: () => void }) {
+export default function OpsDrawer({
+  conn,
+  onClose,
+  context,
+}: {
+  conn: ConnectionInfo;
+  onClose: () => void;
+  context?: ContextSnapshot;
+}) {
   const [tab, setTab] = useState<OpsTab>("tasks");
 
   const [tasks, setTasks] = useState<TasksPayload | null>(null);
@@ -302,6 +312,44 @@ export default function OpsDrawer({ conn, onClose }: { conn: ConnectionInfo; onC
                   </li>
                 ))}
               </ul>
+            </div>
+          )}
+
+          {tab === "context" && (
+            <div className="ops-section">
+              {!context ? (
+                <div className="ops-empty">暂无上下文数据；发送一轮消息后显示估算分类。</div>
+              ) : (
+                <>
+                  <div className="ops-toolbar">
+                    <span className="ops-meta">
+                      估算总量 {context.totalEstimated} tokens · {context.messageCount} 条消息 ·{" "}
+                      {context.toolCount} 个工具 schema
+                    </span>
+                    {context.estimated && <span className="ops-meta dim">字符估算，非精确 tokenizer</span>}
+                  </div>
+                  <table className="context-table">
+                    <tbody>
+                      {[
+                        ["system prompt", context.categories.system],
+                        ["消息历史", context.categories.messages],
+                        ["工具 schema", context.categories.tools],
+                        ["skills（并入 system）", context.categories.skills],
+                        ["空闲窗口", context.categories.free],
+                      ].map(([label, value]) => (
+                        <tr key={String(label)}>
+                          <th>{label}</th>
+                          <td>{value == null ? "未知" : `${value} tokens`}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <p className="ops-hint">
+                    分类为字符数 / 4 的估算；skills 当前拼在 system prompt 内，无法独立计量。
+                    {context.contextWindow == null && " 模型窗口未知，空闲窗口不计算。"}
+                  </p>
+                </>
+              )}
             </div>
           )}
 

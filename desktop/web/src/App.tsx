@@ -696,7 +696,13 @@ export default function App() {
         </footer>
       </main>
 
-      {opsOpen && <OpsDrawer conn={ws.conn} onClose={() => setOpsOpen(false)} />}
+      {opsOpen && (
+        <OpsDrawer
+          conn={ws.conn}
+          onClose={() => setOpsOpen(false)}
+          context={state.context}
+        />
+      )}
     </div>
   );
 }

@@ -29,7 +29,7 @@ from typing import Any, Callable
 
 from langgraph.graph import END, StateGraph  # pyright: ignore[reportMissingImports]
 
-from . import config, llm, memory, provider
+from . import config, context_audit, llm, memory, provider
 from .state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -823,6 +823,9 @@ def model_node(state: AgentState) -> dict[str, Any]:
         call_messages = messages
 
     callbacks = _state_callbacks(state)
+    if callbacks is not None:
+        # 分类为字符数估算（context_audit.estimated=True），不冒充精确 tokenizer。
+        callbacks.fire_context(context_audit.build_context_snapshot(call_messages, schemas))
     stream = bool(state.get("stream"))
     message = _call_model(
         call_messages,

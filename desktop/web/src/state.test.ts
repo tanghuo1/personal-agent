@@ -201,3 +201,27 @@ describe("usage event", () => {
     expect(usage?.cost).toBeUndefined();
   });
 });
+describe("context event", () => {
+  it("stores estimated context categories and clamps unknown window", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(
+      state,
+      event(1, "context", {
+        estimated: true,
+        totalEstimated: 120,
+        contextWindow: null,
+        categories: { system: 80, messages: 30, tools: 10, skills: 0, free: null },
+        messageCount: 3,
+        toolCount: 14,
+      }),
+    );
+    expect(state.context).toEqual({
+      estimated: true,
+      totalEstimated: 120,
+      contextWindow: null,
+      categories: { system: 80, messages: 30, tools: 10, skills: 0, free: null },
+      messageCount: 3,
+      toolCount: 14,
+    });
+  });
+});

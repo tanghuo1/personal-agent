@@ -98,6 +98,7 @@ class StreamCallbacks:
     on_first_content: Callable[[float], None] | None = None
     on_tool_state: Callable[[str, str], None] | None = None
     on_reasoning: Callable[[str], None] | None = None
+    on_context: Callable[[dict[str, Any]], None] | None = None
 
     def fire_chunk(self, text: str) -> None:
         """广播一段增量文本；回调异常只记 WARNING。"""
@@ -135,6 +136,15 @@ class StreamCallbacks:
         except Exception as exc:  # noqa: BLE001 - 展示层异常不得中断模型流
             logger.warning("流式推理回调异常：%s", exc)
 
+    def fire_context(self, snapshot: dict[str, Any]) -> None:
+        """广播一次上下文分类快照；回调异常只记 WARNING。"""
+        if self.on_context is None:
+            return
+        try:
+            self.on_context(snapshot)
+        except Exception as exc:  # noqa: BLE001 - 展示层异常不得中断模型流
+            logger.warning("上下文回调异常：%s", exc)
+
 
 def normalize_callbacks(source: Any) -> StreamCallbacks:
     """把各种形态的回调源规范化为 :class:`StreamCallbacks`。
@@ -160,6 +170,7 @@ def normalize_callbacks(source: Any) -> StreamCallbacks:
         on_first_content=cast("Callable[[float], None] | None", _pick("on_first_content")),
         on_tool_state=cast("Callable[[str, str], None] | None", _pick("on_tool_state")),
         on_reasoning=cast("Callable[[str], None] | None", _pick("on_reasoning")),
+        on_context=cast("Callable[[dict[str, Any]], None] | None", _pick("on_context")),
     )
 
 

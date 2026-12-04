@@ -70,6 +70,7 @@ EVENT_TOOL_END: Final = "tool.end"
 EVENT_APPROVAL_REQUEST: Final = "approval.request"
 EVENT_APPROVAL_RESOLVED: Final = "approval.resolved"
 EVENT_USAGE: Final = "usage"
+EVENT_CONTEXT: Final = "context"
 EVENT_ERROR: Final = "error"
 EVENT_TURN_END: Final = "turn.end"
 EVENT_SESSION_UPDATED: Final = "session.updated"
@@ -85,6 +86,7 @@ EVENT_NAMES: Final = (
     EVENT_APPROVAL_REQUEST,
     EVENT_APPROVAL_RESOLVED,
     EVENT_USAGE,
+    EVENT_CONTEXT,
     EVENT_ERROR,
     EVENT_TURN_END,
     EVENT_SESSION_UPDATED,

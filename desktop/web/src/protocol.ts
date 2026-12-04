@@ -121,6 +121,7 @@ export type EventName =
   | "approval.request"
   | "approval.resolved"
   | "usage"
+  | "context"
   | "error"
   | "turn.end"
   | "session.updated";

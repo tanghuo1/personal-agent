@@ -92,6 +92,21 @@ export interface SessionState {
   pendingTitle?: string;
 }
 
+export interface ContextSnapshot {
+  estimated: boolean;
+  totalEstimated: number;
+  contextWindow: number | null;
+  categories: {
+    system: number;
+    messages: number;
+    tools: number;
+    skills: number;
+    free: number | null;
+  };
+  messageCount: number;
+  toolCount: number;
+}
+
 export interface AppState {
   conn: ConnState;
   connDetail?: string;
@@ -100,6 +115,8 @@ export interface AppState {
   activeId: string | null;
   /** requestId → 是否已受理；用于回执展示与乐观更新。 */
   receipts: Record<string, "accepted" | "rejected">;
+  /** 最近一次上下文分类估算（daemon context 事件）。 */
+  context?: ContextSnapshot;
   /** 最近一条服务端 error（composer 上方短暂提示）。 */
   lastError?: string;
   /** GET /api/sessions 失败时的降级提示（侧栏底部小字）。 */
@@ -590,6 +607,32 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
       const existing = s.approvalHistory.find((h) => h.id === id);
       if (existing) Object.assign(existing, item);
       else s.approvalHistory.push(item);
+      break;
+    }
+
+    case "context": {
+      const categories =
+        typeof data.categories === "object" && data.categories !== null
+          ? (data.categories as Record<string, unknown>)
+          : {};
+      const numberOrZero = (value: unknown): number =>
+        typeof value === "number" && Number.isFinite(value) ? value : 0;
+      const window = numberOrZero(data.contextWindow);
+      const free = typeof categories.free === "number" ? categories.free : null;
+      next.context = {
+        estimated: data.estimated === true,
+        totalEstimated: numberOrZero(data.totalEstimated),
+        contextWindow: window > 0 ? window : null,
+        categories: {
+          system: numberOrZero(categories.system),
+          messages: numberOrZero(categories.messages),
+          tools: numberOrZero(categories.tools),
+          skills: numberOrZero(categories.skills),
+          free,
+        },
+        messageCount: numberOrZero(data.messageCount),
+        toolCount: numberOrZero(data.toolCount),
+      };
       break;
     }
 

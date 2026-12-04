@@ -226,6 +226,9 @@ class Runtime:
             on_reasoning=lambda chunk: self._emit(
                 active, protocol.EVENT_REASONING_DELTA, {"text": chunk}
             ),
+            on_context=lambda snapshot: self._emit(
+                active, protocol.EVENT_CONTEXT, snapshot
+            ),
         )
         observer = lambda event, payload: self._tool_event(active, event, payload)  # noqa: E731
         approval_handler = lambda name, params, denial: self._approval(  # noqa: E731
