@@ -11,6 +11,7 @@
   },
   "scripts": {
     "start": "electron .",
+    "test": "node --test test/",
     "build": "electron-builder --win nsis portable -c electron-builder.config.cjs --publish never",
     "build:dir": "electron-builder --win --dir -c electron-builder.config.cjs --publish never"
   },
@@ -35,6 +36,7 @@
     },
     "files": [
       "main.mjs",
+      "navigation-policy.mjs",
       "preload.cjs",
       "ws-observer.mjs",
       "error.html",

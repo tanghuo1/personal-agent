@@ -28,8 +28,9 @@ import {
 import path from "node:path";
 import process from "node:process";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { connectWs } from "./ws-observer.mjs";
+import { classifyNavigation, NavigationKind } from "./navigation-policy.mjs";
 
 import {
   app,
@@ -41,6 +42,7 @@ import {
   ipcMain,
   nativeImage,
   screen,
+  shell,
 } from "electron";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -349,6 +351,71 @@ function trayIcon() {
   return existsSync(TRAY_ICON) ? nativeImage.createFromPath(TRAY_ICON) : fallbackIcon();
 }
 
+/** 壳自身错误页的 file: URL；仅这个文件允许在窗口内以 file: 方式导航。 */
+const ERROR_PAGE_URL = pathToFileURL(path.join(__dirname, "error.html")).href;
+
+/**
+ * 导航策略随连接状态变化：只有拿到握手结果后，对应 origin 才算内部。
+ * 每次判定都重新读取 connection，重试换了端口也不会沿用旧 origin。
+ */
+function navigationPolicyOptions() {
+  return {
+    daemonUrl: connection ? `http://127.0.0.1:${connection.port}/` : "",
+    errorPageUrl: ERROR_PAGE_URL,
+  };
+}
+
+/** 只把策略判定为 external-allowed（https:）的目标交给系统浏览器。 */
+function openInSystemBrowser(url, source) {
+  // 二次判定：调用方即使传错，也绝不把非 https 交给 shell.openExternal。
+  const verdict = classifyNavigation(url, navigationPolicyOptions());
+  if (verdict.kind !== NavigationKind.EXTERNAL_ALLOWED) {
+    log(`已拒绝外部打开（${source}，${verdict.reason}）：${verdict.url}`);
+    return;
+  }
+  log(`已在系统浏览器打开（${source}）：${verdict.url}`);
+  shell.openExternal(verdict.url).catch((error) => {
+    log(`打开系统浏览器失败（${source}）：${verdict.url} —— ${error?.message ?? error}`);
+  });
+}
+
+/**
+ * 导航 / 新窗口守卫：
+ *  - will-navigate 只放行当前 daemon origin 与壳自身错误页（#retry 是同文档导航，
+ *    不经过这里，行为不变）；
+ *  - 外部 http(s) 一律阻止离开应用，其中 https 交给系统浏览器；其它协议只记日志；
+ *  - setWindowOpenHandler 永远 deny：应用内不创建新窗口，https 可外部打开。
+ */
+function installNavigationGuards(window) {
+  const { webContents } = window;
+
+  const handleNavigation = (event, url, source) => {
+    const verdict = classifyNavigation(url, navigationPolicyOptions());
+    if (verdict.kind === NavigationKind.INTERNAL) return;
+    event.preventDefault();
+    if (verdict.kind === NavigationKind.EXTERNAL_ALLOWED) {
+      openInSystemBrowser(verdict.url, source);
+    } else {
+      log(`已拦截${source}（${verdict.reason}）：${verdict.url}`);
+    }
+  };
+
+  webContents.on("will-navigate", (event, url) => handleNavigation(event, url, "页面导航"));
+  // 服务端 30x 不触发 will-navigate；同样按策略判定，避免同源入口把窗口带出去。
+  webContents.on("will-redirect", (event, url) => handleNavigation(event, url, "重定向"));
+
+  webContents.setWindowOpenHandler(({ url }) => {
+    const verdict = classifyNavigation(url, navigationPolicyOptions());
+    if (verdict.kind === NavigationKind.EXTERNAL_ALLOWED) {
+      openInSystemBrowser(verdict.url, "新窗口");
+    } else {
+      log(`已拦截新窗口（${verdict.reason}）：${verdict.url}`);
+    }
+    // 任何情况下都不在应用内开新窗口。
+    return { action: "deny" };
+  });
+}
+
 function createWindow() {
   const { workArea } = screen.getPrimaryDisplay();
   const width = Math.min(1280, Math.max(720, Math.floor(workArea.width * 0.8)));
@@ -366,6 +433,8 @@ function createWindow() {
       sandbox: true,
     },
   });
+  // 导航/新窗口守卫：必须在任何页面加载之前挂上。
+  installNavigationGuards(mainWindow);
   mainWindow.on("close", (event) => {
     if (!quitting && tray) {
       // 关闭到托盘：拦下默认关闭，隐藏窗口。

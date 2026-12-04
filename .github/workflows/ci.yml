@@ -80,6 +80,10 @@ jobs:
         working-directory: desktop/app
         run: npm install --no-audit --no-fund
 
+      - name: Desktop shell tests
+        working-directory: desktop/app
+        run: npm test
+
       - name: Desktop build plan
         run: python scripts/build_desktop.py --dry-run
 
