@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionInfo } from "./protocol";
-import { fetchLogs, fetchTasks, normalizeTasks, reloadMcp } from "./ops";
+import { fetchLogs, fetchTasks, filterLogEntries, normalizeTasks, parseLogLine, parseLogLines, reloadMcp } from "./ops";
 
 const conn: ConnectionInfo = { wsUrl: "ws://127.0.0.1:8765/ws", token: "tk", source: "env", configured: true };
 
@@ -163,5 +163,54 @@ describe("log fetching", () => {
     stubFetch(() => json({ error: "bad_name" }, 400));
     const bad = await fetchLogs(conn, "shell");
     expect(bad.error).toBe("日志读取失败（日志类型无效）");
+  });
+});
+
+describe("log parsing", () => {
+  const raw = "2026-12-04 09:07:29 | INFO | agent.llm | 请求完成";
+
+  it("parses the standard log format into structured fields", () => {
+    expect(parseLogLine(raw)).toEqual({
+      raw,
+      at: "2026-12-04 09:07:29",
+      level: "INFO",
+      logger: "agent.llm",
+      message: "请求完成",
+    });
+  });
+
+  it("keeps pipes inside the message and normalizes WARN to WARNING", () => {
+    const entry = parseLogLine("2026-12-04 09:07:29 | WARN | agent.tools | a | b");
+    expect(entry.level).toBe("WARNING");
+    expect(entry.logger).toBe("agent.tools");
+    expect(entry.message).toBe("a | b");
+  });
+
+  it("falls back to the raw line when the format does not match", () => {
+    const text = "Traceback (most recent call last):";
+    expect(parseLogLine(text)).toEqual({
+      raw: text,
+      at: "",
+      level: "",
+      logger: "",
+      message: text,
+    });
+  });
+
+  it("filters entries by level, with ERROR covering CRITICAL", () => {
+    const entries = parseLogLines([
+      "2026-12-04 09:07:29 | DEBUG | a | d",
+      "2026-12-04 09:07:30 | INFO | a | i",
+      "2026-12-04 09:07:31 | WARNING | a | w",
+      "2026-12-04 09:07:32 | ERROR | a | e",
+      "2026-12-04 09:07:33 | CRITICAL | a | c",
+      "raw line",
+    ]);
+
+    expect(filterLogEntries(entries, "all")).toHaveLength(6);
+    expect(filterLogEntries(entries, "DEBUG").map((e) => e.message)).toEqual(["d"]);
+    expect(filterLogEntries(entries, "INFO").map((e) => e.message)).toEqual(["i"]);
+    expect(filterLogEntries(entries, "WARNING").map((e) => e.message)).toEqual(["w"]);
+    expect(filterLogEntries(entries, "ERROR").map((e) => e.message)).toEqual(["e", "c"]);
   });
 });

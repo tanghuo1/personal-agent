@@ -1,18 +1,21 @@
 // 运维抽屉：任务 / MCP / 日志三个页签。关闭即卸载，轮询随 effect 清理停止。
 // 所有请求带 X-PA-Token；失败只在面板内提示，不阻塞对话与审批。
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { redactSecrets } from "./markdown";
 import type { ConnectionInfo } from "./protocol";
 import {
   fetchLogs,
   fetchMcp,
   fetchTasks,
+  filterLogEntries,
+  parseLogLines,
   reloadMcp,
   LOG_LABELS,
   LOG_LINES,
   LOG_NAMES,
   TASKS_POLL_MS,
+  type LogLevelFilter,
   type LogName,
   type LogsPayload,
   type McpStatus,
@@ -40,6 +43,14 @@ const MCP_STATUS_LABELS: Record<string, string> = {
   connecting: "连接中",
 };
 
+const LOG_LEVELS: { id: LogLevelFilter; label: string }[] = [
+  { id: "all", label: "全部" },
+  { id: "DEBUG", label: "DEBUG" },
+  { id: "INFO", label: "INFO" },
+  { id: "WARNING", label: "WARNING" },
+  { id: "ERROR", label: "ERROR" },
+];
+
 function formatSeconds(seconds: number | null): string {
   if (seconds == null) return "—";
   if (seconds < 60) return `${seconds.toFixed(1)}s`;
@@ -61,10 +72,14 @@ export default function OpsDrawer({ conn, onClose }: { conn: ConnectionInfo; onC
   const mcpAbortRef = useRef<AbortController | null>(null);
 
   const [logName, setLogName] = useState<LogName>("agent");
+  const [logLevel, setLogLevel] = useState<LogLevelFilter>("all");
   const [logs, setLogs] = useState<LogsPayload | null>(null);
   const [logsError, setLogsError] = useState<string | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
   const logAbortRef = useRef<AbortController | null>(null);
+
+  const logEntries = useMemo(() => (logs ? parseLogLines(logs.lines) : []), [logs]);
+  const visibleLogEntries = useMemo(() => filterLogEntries(logEntries, logLevel), [logEntries, logLevel]);
 
   // 任务页签：打开即拉取，之后每 2 秒轮询；离开页签/关闭抽屉时中止在途请求。
   useEffect(() => {
@@ -304,6 +319,20 @@ export default function OpsDrawer({ conn, onClose }: { conn: ConnectionInfo; onC
                     </option>
                   ))}
                 </select>
+                <select
+                  value={logLevel}
+                  onChange={(e) => {
+                    const next = LOG_LEVELS.find((item) => item.id === e.target.value);
+                    setLogLevel(next ? next.id : "all");
+                  }}
+                  aria-label="日志级别"
+                >
+                  {LOG_LEVELS.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
                 <button type="button" className="ops-btn" onClick={() => void loadLogs(logName)} disabled={logsLoading}>
                   {logsLoading ? "刷新中…" : "刷新"}
                 </button>
@@ -318,15 +347,44 @@ export default function OpsDrawer({ conn, onClose }: { conn: ConnectionInfo; onC
                   {logsError}
                 </div>
               )}
-              <pre className="ops-log">
-                {logs
-                  ? logs.lines.length > 0
-                    ? redactSecrets(logs.lines.join("\n"))
-                    : "（日志为空）"
-                  : logsLoading
-                    ? "加载中…"
-                    : `最近 ${LOG_LINES} 行`}
-              </pre>
+              {logs && logEntries.length > 0 ? (
+                visibleLogEntries.length > 0 ? (
+                  <div className="ops-log" role="log">
+                    {visibleLogEntries.map((entry, index) => (
+                      <div
+                        key={`${index}:${entry.raw}`}
+                        className="ops-log-row"
+                        data-level={entry.level || "raw"}
+                      >
+                        {entry.level ? (
+                          <>
+                            <span className="ops-log-time">{entry.at}</span>{" "}
+                            <span className="ops-log-level" data-level={entry.level}>
+                              {entry.level}
+                            </span>{" "}
+                            <span className="ops-log-logger">{entry.logger}</span>{" "}
+                            <span className="ops-log-message">{redactSecrets(entry.message)}</span>
+                          </>
+                        ) : (
+                          <span className="ops-log-message">{redactSecrets(entry.message)}</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="ops-log">当前级别暂无日志。</div>
+                )
+              ) : (
+                <pre className="ops-log">
+                  {logs
+                    ? logs.lines.length > 0
+                      ? redactSecrets(logs.lines.join("\n"))
+                      : "（日志为空）"
+                    : logsLoading
+                      ? "加载中…"
+                      : `最近 ${LOG_LINES} 行`}
+                </pre>
+              )}
             </div>
           )}
         </div>

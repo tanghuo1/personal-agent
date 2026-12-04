@@ -11,11 +11,13 @@ import {
   type Block,
   type SessionState,
   type ToolCard,
+  type UsageInfo,
 } from "./state";
 import { newRequestId, type PermissionMode, type SessionConfigPatch } from "./protocol";
 import { redactSecrets, renderMarkdown, setRedactionSecrets } from "./markdown";
 import { catalogFromFetch, initialCatalog, modelLabel, withSelectedModel, type ModelCatalog } from "./models";
 import { configFromSummary, isPermissionMode } from "./sessionConfig";
+import { appendHistory, idleNavigation, recallDown, recallUp, type HistoryNavigation } from "./inputHistory";
 import OpsDrawer from "./OpsDrawer";
 import { useWsClient } from "./ws";
 
@@ -104,6 +106,26 @@ function ToolCardView({ tool }: { tool: ToolCard }) {
   );
 }
 
+/** 把一次 usage 事件渲染成紧凑的一行；缺失字段不编造。 */
+function usageText(usage: UsageInfo): string {
+  const parts: string[] = [];
+  if (usage.totalTokens != null) {
+    parts.push(`${usage.totalTokens} tokens`);
+    if (usage.inputTokens != null || usage.outputTokens != null) {
+      parts.push(`输入 ${usage.inputTokens ?? "?"} / 输出 ${usage.outputTokens ?? "?"}`);
+    }
+  } else {
+    if (usage.inputTokens != null) parts.push(`输入 ${usage.inputTokens} tokens`);
+    if (usage.outputTokens != null) parts.push(`输出 ${usage.outputTokens} tokens`);
+  }
+  if (usage.cacheRead != null) parts.push(`缓存读 ${usage.cacheRead}`);
+  if (usage.cacheWrite != null) parts.push(`缓存写 ${usage.cacheWrite}`);
+  if (usage.requests != null) parts.push(`请求 ${usage.requests} 次`);
+  if (usage.errors != null) parts.push(`错误 ${usage.errors}`);
+  if (usage.cost != null) parts.push(`$${usage.cost}`);
+  return parts.join(" · ");
+}
+
 function BlockView({ block }: { block: Block }) {
   if (block.kind === "user") {
     return <div className="msg user">{redactSecrets(block.text)}</div>;
@@ -123,7 +145,7 @@ function BlockView({ block }: { block: Block }) {
       {(block.text.length > 0 || block.streaming) && <div className="md" dangerouslySetInnerHTML={{ __html: html }} />}
       {block.streaming && <span className="cursor" aria-hidden="true" />}
       {block.turnError && <div className="turn-error">{redactSecrets(block.turnError)}</div>}
-      {block.usage?.totalTokens != null && <div className="usage">用量：{block.usage.totalTokens} tokens</div>}
+      {block.usage && usageText(block.usage) && <div className="usage">用量：{usageText(block.usage)}</div>}
     </div>
   );
 }
@@ -167,6 +189,8 @@ export default function App() {
 
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  /** 已发送提示的历史；只存内存，刷新即清空。 */
+  const promptHistoryRef = useRef<HistoryNavigation>(idleNavigation([]));
 
   const active = state.sessions.find((s) => s.info.id === state.activeId) ?? null;
   const canStop = Boolean(active?.isStreaming && active.activeRequestId);
@@ -352,6 +376,7 @@ export default function App() {
     dispatch({ type: "local-user", sessionId, text });
     // sendPrompt 内部登记订阅（daemon 在 prompt 路径自动订阅），无需额外帧。
     ws.sendPrompt(requestId, sessionId, text, planMode ? "plan" : "normal", permission, model);
+    promptHistoryRef.current = idleNavigation(appendHistory(promptHistoryRef.current.entries, text));
     setDraft("");
   };
 
@@ -382,11 +407,39 @@ export default function App() {
     patchConfig({ mode: checked ? "plan" : "normal" });
   };
 
-  const onKeyDown = (e: React.KeyboardEvent) => {
+  /** 替换文本后把光标放回起点，方便连续按 ArrowUp/ArrowDown 浏览。 */
+  const moveCaret = (position: "start" | "end") => {
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      const offset = position === "start" ? 0 : el.value.length;
+      el.setSelectionRange(offset, offset);
+    });
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       send();
+      return;
     }
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    // 带修饰键、输入法组合中、有选区或光标不在开头时都不拦截方向键。
+    if (e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.nativeEvent.isComposing) return;
+    const el = e.currentTarget;
+    if (el.selectionStart !== 0 || el.selectionEnd !== 0) return;
+
+    const nav = promptHistoryRef.current;
+    if (e.key === "ArrowUp" && nav.entries.length === 0) return;
+    if (e.key === "ArrowDown" && nav.index >= nav.entries.length) return;
+
+    const result = e.key === "ArrowUp" ? recallUp(nav, draft) : recallDown(nav, draft);
+    promptHistoryRef.current = result.navigation;
+    e.preventDefault();
+    setDraft(result.text);
+    // 越过末尾恢复草稿时把光标放到末尾，其余情况回到起点以支持连续浏览。
+    moveCaret(result.navigation.index >= result.navigation.entries.length ? "end" : "start");
   };
 
   if (!ws.conn.configured) {

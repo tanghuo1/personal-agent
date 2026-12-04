@@ -56,6 +56,21 @@ export interface LogsPayload {
   lines: string[];
 }
 
+/** 日志级别：与 agent/logging_setup.py 的 LOG_FORMAT 对齐。 */
+export type LogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL";
+
+/** 面板筛选项；ERROR 同时覆盖 CRITICAL（文件里可能出现的最高级别）。 */
+export type LogLevelFilter = "all" | "DEBUG" | "INFO" | "WARNING" | "ERROR";
+
+/** 一行日志的结构化视图；解析失败时 level 为空、message 为整行原文。 */
+export interface LogEntry {
+  raw: string;
+  at: string;
+  level: LogLevel | "";
+  logger: string;
+  message: string;
+}
+
 /** 请求结果：成功给 data，失败给中文 error；aborted 表示被后一次请求取代。 */
 export interface Fetched<T> {
   data?: T;
@@ -155,6 +170,36 @@ export function normalizeLogs(raw: unknown, fallbackName: LogName): LogsPayload 
     path: asString(body.path),
     lines: asStringArray(body.lines),
   };
+}
+
+// 与后端 LOG_FORMAT 对齐：``2026-12-04 09:07:29 | INFO | agent.llm | 消息``。
+// message 允许包含 "|"；logger 取到下一个分隔符为止。
+const LOG_LINE_PATTERN =
+  /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})\s*\|\s*(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)\s*\|\s*([^|]*?)\s*\|\s?([\s\S]*)$/;
+
+/** 单行解析：不匹配时保留整行原文，避免结构化视图吞掉 traceback 等非标准行。 */
+export function parseLogLine(raw: string): LogEntry {
+  const text = raw.replace(/\r+$/, "");
+  const match = LOG_LINE_PATTERN.exec(text);
+  if (!match) return { raw, at: "", level: "", logger: "", message: raw };
+  const [, date, time, level, logger, message] = match;
+  return {
+    raw,
+    at: `${date} ${time}`,
+    level: level === "WARN" ? "WARNING" : (level as LogLevel),
+    logger: logger.trim(),
+    message,
+  };
+}
+
+export function parseLogLines(lines: string[]): LogEntry[] {
+  return lines.map(parseLogLine);
+}
+
+/** 级别筛选：all 原样返回；ERROR 也包含 CRITICAL。 */
+export function filterLogEntries(entries: LogEntry[], level: LogLevelFilter): LogEntry[] {
+  if (level === "all") return entries;
+  return entries.filter((entry) => entry.level === level || (level === "ERROR" && entry.level === "CRITICAL"));
 }
 
 function failure(status: number, hint?: Record<number, string>): string {

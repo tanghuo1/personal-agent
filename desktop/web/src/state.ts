@@ -36,6 +36,14 @@ export interface UsageInfo {
   outputTokens?: number;
   totalTokens?: number;
   cost?: number;
+  /** 模型请求次数；daemon 未下发时保持 undefined。 */
+  requests?: number;
+  /** 命中缓存的输入 token（兼容 cache_read / cacheRead）。 */
+  cacheRead?: number;
+  /** 写入缓存的 token（兼容 cache_write / cacheWrite）。 */
+  cacheWrite?: number;
+  /** 本轮错误计数；缺失表示没有该字段。 */
+  errors?: number;
   [key: string]: unknown;
 }
 
@@ -212,6 +220,15 @@ function resultToString(value: unknown): string {
   } catch {
     return String(value);
   }
+}
+
+/** usage 字段兼容 camelCase / snake_case；只接受有限数字，其余留 undefined。 */
+function usageNumber(data: Record<string, unknown>, ...keys: string[]): number | undefined {
+  for (const key of keys) {
+    const value = data[key];
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+  }
+  return undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -578,12 +595,17 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
 
     case "usage": {
       const a = currentAssistant(s);
-      // daemon 的 usage 键是 input / output / total（agent/llm.py）。
+      // daemon 的 usage 键是 input / output / total（agent/llm.py）；
+      // 扩展字段兼容 camelCase 与 snake_case，缺失保持 undefined。
       a.usage = {
-        inputTokens: typeof data.input === "number" ? data.input : undefined,
-        outputTokens: typeof data.output === "number" ? data.output : undefined,
-        totalTokens: typeof data.total === "number" ? data.total : undefined,
-        cost: typeof data.cost === "number" ? data.cost : undefined,
+        inputTokens: usageNumber(data, "input", "inputTokens", "input_tokens"),
+        outputTokens: usageNumber(data, "output", "outputTokens", "output_tokens"),
+        totalTokens: usageNumber(data, "total", "totalTokens", "total_tokens"),
+        cost: usageNumber(data, "cost"),
+        requests: usageNumber(data, "requests"),
+        cacheRead: usageNumber(data, "cacheRead", "cache_read"),
+        cacheWrite: usageNumber(data, "cacheWrite", "cache_write"),
+        errors: usageNumber(data, "errors"),
       };
       break;
     }

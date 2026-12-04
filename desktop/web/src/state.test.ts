@@ -139,3 +139,65 @@ describe("session summary apply", () => {
     expect(state.sessions[0].local).toBe(false);
   });
 });
+
+describe("usage event", () => {
+  const usageOf = (state: AppState) => {
+    const block = state.sessions[0].blocks.find((b) => b.kind === "assistant");
+    if (!block || block.kind !== "assistant") throw new Error("缺少 assistant block");
+    return block.usage;
+  };
+
+  it("keeps existing fields and parses camelCase extended fields", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(
+      state,
+      event(1, "usage", {
+        input: 120,
+        output: 30,
+        total: 150,
+        cost: 0.0042,
+        requests: 2,
+        cacheRead: 40,
+        cacheWrite: 10,
+        errors: 1,
+      }),
+    );
+
+    expect(usageOf(state)).toMatchObject({
+      inputTokens: 120,
+      outputTokens: 30,
+      totalTokens: 150,
+      cost: 0.0042,
+      requests: 2,
+      cacheRead: 40,
+      cacheWrite: 10,
+      errors: 1,
+    });
+  });
+
+  it("accepts snake_case cache fields and ignores non-numeric values", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(
+      state,
+      event(1, "usage", {
+        input: "100",
+        output: 20,
+        total: 120,
+        cache_read: 15,
+        cache_write: 5,
+        requests: null,
+        errors: "3",
+      }),
+    );
+
+    const usage = usageOf(state);
+    expect(usage?.inputTokens).toBeUndefined();
+    expect(usage?.outputTokens).toBe(20);
+    expect(usage?.totalTokens).toBe(120);
+    expect(usage?.cacheRead).toBe(15);
+    expect(usage?.cacheWrite).toBe(5);
+    expect(usage?.requests).toBeUndefined();
+    expect(usage?.errors).toBeUndefined();
+    expect(usage?.cost).toBeUndefined();
+  });
+});
