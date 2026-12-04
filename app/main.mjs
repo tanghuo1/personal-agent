@@ -722,7 +722,7 @@ function setupAutoUpdater() {
             }
             log("用户选择重启安装");
             quitting = true;
-            autoUpdater.quitAndInstall(false, true);
+            autoUpdater.quitAndInstall(true, true);
           })
           .catch((error) => log(`更新安装对话框异常：${error?.message ?? error}`));
       });
