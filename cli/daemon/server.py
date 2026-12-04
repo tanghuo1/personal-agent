@@ -30,8 +30,12 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from agent import config as agent_config
 
-from agent import provider
+from agent import project_rules, provider
 from agent.config import get_settings
+
+# 兼容既有测试/调用方：规则文件白名单与上限由共享模块定义。
+PROJECT_RULE_FILES = project_rules.PROJECT_RULE_FILES
+MAX_PROJECT_RULE_BYTES = project_rules.MAX_PROJECT_RULE_BYTES
 
 from . import protocol
 from .approvals import ApprovalRegistry
@@ -233,6 +237,11 @@ def _mcp_payload(status: dict[str, Any]) -> dict[str, Any]:
         "promptCount": int(status.get("prompt_count") or 0),
         "errors": [str(item) for item in status.get("errors") or []],
     }
+
+
+def _read_project_rules(root: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    """兼容入口：委托给共享的项目规则读取模块。"""
+    return project_rules.load_project_rules(root)
 
 
 class Daemon:
@@ -697,6 +706,97 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse(_mcp_payload(status))
 
+    async def tools_endpoint(request: Request) -> JSONResponse:
+        """阶段 3：工具 / 技能 / 提示词清单（仅摘要，不下发正文与 handler）。"""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from agent import skills as agent_skills
+        from tools import registry as tool_registry
+
+        def _collect() -> dict[str, Any]:
+            tools: list[dict[str, Any]] = []
+            for schema in tool_registry.get_tool_schemas():
+                function = schema.get("function") if isinstance(schema, dict) else None
+                if not isinstance(function, dict):
+                    continue
+                name = str(function.get("name") or "")
+                if not name:
+                    continue
+                entry: dict[str, Any] = {
+                    "name": name,
+                    "description": str(function.get("description") or ""),
+                }
+                parameters = function.get("parameters")
+                if isinstance(parameters, dict):
+                    entry["parameters"] = parameters
+                tools.append(entry)
+            skills = agent_skills.scan_skills()
+            prompts = agent_skills.scan_prompts()
+            return {
+                "tools": tools,
+                "skills": [
+                    {
+                        "name": str(skill.name),
+                        "description": str(skill.description or ""),
+                        "source": str(skill.source),
+                    }
+                    for skill in skills.skills
+                ],
+                "prompts": [
+                    {
+                        "name": str(prompt.name),
+                        "description": str(prompt.description or ""),
+                        "source": str(prompt.source),
+                    }
+                    for prompt in prompts.templates
+                ],
+                "warnings": [str(item) for item in [*skills.warnings, *prompts.warnings]],
+            }
+
+        try:
+            payload = await asyncio.to_thread(_collect)
+        except Exception as exc:  # noqa: BLE001 - a broken registry must not crash the app
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse(payload)
+
+    async def memory_endpoint(request: Request) -> JSONResponse:
+        """阶段 3：长期记忆事实与用户偏好。"""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from agent import memory as agent_memory
+
+        def _collect() -> dict[str, Any]:
+            facts = [
+                {
+                    "id": str(fact.get("id") or ""),
+                    "text": str(fact.get("text") or ""),
+                    "created_at": str(fact.get("created_at") or ""),
+                }
+                for fact in agent_memory.list_facts()
+            ]
+            return {"facts": facts, "preferences": agent_memory.load_preferences()}
+
+        try:
+            payload = await asyncio.to_thread(_collect)
+        except Exception as exc:  # noqa: BLE001 - memory storage must not crash the app
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse(payload)
+
+    async def project_rules_endpoint(request: Request) -> JSONResponse:
+        """阶段 3：工作区根目录下固定名称的规则文件（只读，正文有上限）。"""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            files, warnings = await asyncio.to_thread(
+                _read_project_rules, agent_config.workspace_root()
+            )
+        except Exception as exc:  # noqa: BLE001 - unreadable workspace must not crash the app
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"files": files, "warnings": warnings})
+
     async def logs_endpoint(request: Request) -> JSONResponse:
         """P3-3: tail the agent log or the desktop shell log."""
         supplied = request.headers.get("x-pa-token", "")
@@ -850,6 +950,9 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         Route("/api/sessions", list_sessions_endpoint, methods=["GET"]),
         Route("/api/models", models_endpoint, methods=["GET"]),
         Route("/api/tasks", tasks_endpoint, methods=["GET"]),
+        Route("/api/tools", tools_endpoint, methods=["GET"]),
+        Route("/api/memory", memory_endpoint, methods=["GET"]),
+        Route("/api/project-rules", project_rules_endpoint, methods=["GET"]),
         Route("/api/mcp", mcp_status_endpoint, methods=["GET"]),
         Route("/api/mcp/reload", mcp_reload_endpoint, methods=["POST"]),
         Route("/api/logs", logs_endpoint, methods=["GET"]),

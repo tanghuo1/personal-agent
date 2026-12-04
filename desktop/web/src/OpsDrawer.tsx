@@ -8,7 +8,10 @@ import type { ContextSnapshot } from "./state";
 import {
   fetchLogs,
   fetchMcp,
+  fetchMemory,
+  fetchRules,
   fetchTasks,
+  fetchTools,
   filterLogEntries,
   parseLogLines,
   reloadMcp,
@@ -20,14 +23,20 @@ import {
   type LogName,
   type LogsPayload,
   type McpStatus,
+  type MemoryPayload,
+  type MemoryPreferences,
+  type RulesPayload,
   type TasksPayload,
+  type ToolsPayload,
 } from "./ops";
 
-export type OpsTab = "tasks" | "mcp" | "context" | "logs";
+export type OpsTab = "tasks" | "mcp" | "tools" | "memory" | "context" | "logs";
 
 const TABS: { id: OpsTab; label: string }[] = [
   { id: "tasks", label: "任务" },
   { id: "mcp", label: "MCP" },
+  { id: "tools", label: "工具" },
+  { id: "memory", label: "记忆" },
   { id: "context", label: "上下文" },
   { id: "logs", label: "日志" },
 ];
@@ -51,6 +60,15 @@ const LOG_LEVELS: { id: LogLevelFilter; label: string }[] = [
   { id: "INFO", label: "INFO" },
   { id: "WARNING", label: "WARNING" },
   { id: "ERROR", label: "ERROR" },
+];
+
+const PREFERENCE_ROWS: { key: keyof MemoryPreferences; label: string }[] = [
+  { key: "name", label: "名称" },
+  { key: "persona", label: "人设" },
+  { key: "reply_length", label: "回复长度" },
+  { key: "structure", label: "结构" },
+  { key: "tone", label: "语气" },
+  { key: "extra", label: "其他" },
 ];
 
 function formatSeconds(seconds: number | null): string {
@@ -81,6 +99,22 @@ export default function OpsDrawer({
   const [reloading, setReloading] = useState(false);
   const mcpAbortRef = useRef<AbortController | null>(null);
 
+  const [tools, setTools] = useState<ToolsPayload | null>(null);
+  const [toolsError, setToolsError] = useState<string | null>(null);
+  const [toolsLoading, setToolsLoading] = useState(false);
+  const [toolsQuery, setToolsQuery] = useState("");
+  const toolsAbortRef = useRef<AbortController | null>(null);
+
+  const [rules, setRules] = useState<RulesPayload | null>(null);
+  const [rulesError, setRulesError] = useState<string | null>(null);
+  const [rulesLoading, setRulesLoading] = useState(false);
+  const rulesAbortRef = useRef<AbortController | null>(null);
+
+  const [memory, setMemory] = useState<MemoryPayload | null>(null);
+  const [memoryError, setMemoryError] = useState<string | null>(null);
+  const [memoryLoading, setMemoryLoading] = useState(false);
+  const memoryAbortRef = useRef<AbortController | null>(null);
+
   const [logName, setLogName] = useState<LogName>("agent");
   const [logLevel, setLogLevel] = useState<LogLevelFilter>("all");
   const [logs, setLogs] = useState<LogsPayload | null>(null);
@@ -90,6 +124,28 @@ export default function OpsDrawer({
 
   const logEntries = useMemo(() => (logs ? parseLogLines(logs.lines) : []), [logs]);
   const visibleLogEntries = useMemo(() => filterLogEntries(logEntries, logLevel), [logEntries, logLevel]);
+
+  const visibleTools = useMemo(() => {
+    if (!tools) return null;
+    const query = toolsQuery.trim().toLowerCase();
+    if (!query) return tools;
+    const match = (name: string, description: string, source = "") =>
+      `${name}\n${description}\n${source}`.toLowerCase().includes(query);
+    return {
+      tools: tools.tools.filter((tool) => match(tool.name, tool.description)),
+      skills: tools.skills.filter((skill) => match(skill.name, skill.description, skill.source)),
+      prompts: tools.prompts.filter((prompt) => match(prompt.name, prompt.description, prompt.source)),
+      warnings: tools.warnings,
+    };
+  }, [tools, toolsQuery]);
+
+  const hasAnyTools = tools
+    ? tools.tools.length + tools.skills.length + tools.prompts.length > 0
+    : false;
+  const preferenceCount = memory
+    ? PREFERENCE_ROWS.filter(({ key }) => memory.preferences[key]).length
+    : 0;
+  const memoryEmpty = memory ? memory.facts.length === 0 && preferenceCount === 0 : false;
 
   // 任务页签：打开即拉取，之后每 2 秒轮询；离开页签/关闭抽屉时中止在途请求。
   useEffect(() => {
@@ -139,6 +195,71 @@ export default function OpsDrawer({
     else mcpAbortRef.current?.abort();
   }, [tab, loadMcp]);
 
+  // 工具页签：切入时并行拉取工具清单与项目规则；离开时中止。
+  useEffect(() => {
+    if (tab !== "tools") {
+      toolsAbortRef.current?.abort();
+      return;
+    }
+    const controller = new AbortController();
+    toolsAbortRef.current = controller;
+    setToolsLoading(true);
+    void fetchTools(conn, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      setToolsLoading(false);
+      if (result.data) {
+        setTools(result.data);
+        setToolsError(null);
+      } else if (result.error) {
+        setToolsError(result.error);
+      }
+    });
+    return () => controller.abort();
+  }, [tab, conn]);
+
+  useEffect(() => {
+    if (tab !== "tools") {
+      rulesAbortRef.current?.abort();
+      return;
+    }
+    const controller = new AbortController();
+    rulesAbortRef.current = controller;
+    setRulesLoading(true);
+    void fetchRules(conn, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      setRulesLoading(false);
+      if (result.data) {
+        setRules(result.data);
+        setRulesError(null);
+      } else if (result.error) {
+        setRulesError(result.error);
+      }
+    });
+    return () => controller.abort();
+  }, [tab, conn]);
+
+  // 记忆页签：切入时拉取；离开时中止。
+  useEffect(() => {
+    if (tab !== "memory") {
+      memoryAbortRef.current?.abort();
+      return;
+    }
+    const controller = new AbortController();
+    memoryAbortRef.current = controller;
+    setMemoryLoading(true);
+    void fetchMemory(conn, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      setMemoryLoading(false);
+      if (result.data) {
+        setMemory(result.data);
+        setMemoryError(null);
+      } else if (result.error) {
+        setMemoryError(result.error);
+      }
+    });
+    return () => controller.abort();
+  }, [tab, conn]);
+
   const handleReload = async () => {
     if (reloading) return;
     setReloading(true);
@@ -182,6 +303,9 @@ export default function OpsDrawer({
     () => () => {
       mcpAbortRef.current?.abort();
       logAbortRef.current?.abort();
+      toolsAbortRef.current?.abort();
+      rulesAbortRef.current?.abort();
+      memoryAbortRef.current?.abort();
     },
     [],
   );
@@ -312,6 +436,209 @@ export default function OpsDrawer({
                   </li>
                 ))}
               </ul>
+            </div>
+          )}
+
+          {tab === "tools" && (
+            <div className="ops-section">
+              <div className="ops-toolbar">
+                <input
+                  type="search"
+                  className="ops-search"
+                  value={toolsQuery}
+                  onChange={(e) => setToolsQuery(e.target.value)}
+                  placeholder="搜索工具 / skills / prompts"
+                  aria-label="搜索工具"
+                />
+                <span className="ops-meta">
+                  {visibleTools
+                    ? `${visibleTools.tools.length} 个工具 · ${visibleTools.skills.length} 个 skill · ${visibleTools.prompts.length} 个 prompt`
+                    : toolsLoading
+                      ? "加载中…"
+                      : ""}
+                </span>
+              </div>
+              {toolsError && (
+                <div className="ops-error" role="alert">
+                  {toolsError}
+                </div>
+              )}
+              {tools && tools.warnings.length > 0 && (
+                <ul className="mcp-errors">
+                  {tools.warnings.map((line) => (
+                    <li key={line}>{redactSecrets(line)}</li>
+                  ))}
+                </ul>
+              )}
+              {visibleTools &&
+                visibleTools.tools.length + visibleTools.skills.length + visibleTools.prompts.length === 0 && (
+                  <div className="ops-empty">
+                    {hasAnyTools ? "没有匹配的工具、skills 或 prompts。" : "暂无可用的工具、skills 或 prompts。"}
+                  </div>
+                )}
+
+              {visibleTools && visibleTools.tools.length > 0 && (
+                <section className="ops-group">
+                  <h3 className="ops-group-title">工具</h3>
+                  <ul className="task-list">
+                    {visibleTools.tools.map((tool) => (
+                      <li key={tool.name} className="mcp-item">
+                        <div className="mcp-head">
+                          <span className="mcp-name">{redactSecrets(tool.name)}</span>
+                        </div>
+                        {tool.description && (
+                          <div className="mcp-tools">{redactSecrets(tool.description)}</div>
+                        )}
+                        {tool.parameters != null && (
+                          <details className="ops-params">
+                            <summary>参数 schema</summary>
+                            <pre className="ops-rule-body">
+                              {redactSecrets(JSON.stringify(tool.parameters, null, 2) ?? "")}
+                            </pre>
+                          </details>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              {visibleTools && visibleTools.skills.length > 0 && (
+                <section className="ops-group">
+                  <h3 className="ops-group-title">Skills</h3>
+                  <ul className="task-list">
+                    {visibleTools.skills.map((skill) => (
+                      <li key={skill.name} className="mcp-item">
+                        <div className="mcp-head">
+                          <span className="mcp-name">{redactSecrets(skill.name)}</span>
+                          {skill.source && (
+                            <span className="ops-source">来源：{redactSecrets(skill.source)}</span>
+                          )}
+                        </div>
+                        {skill.description && (
+                          <div className="mcp-tools">{redactSecrets(skill.description)}</div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              {visibleTools && visibleTools.prompts.length > 0 && (
+                <section className="ops-group">
+                  <h3 className="ops-group-title">Prompts</h3>
+                  <ul className="task-list">
+                    {visibleTools.prompts.map((prompt) => (
+                      <li key={prompt.name} className="mcp-item">
+                        <div className="mcp-head">
+                          <span className="mcp-name">{redactSecrets(prompt.name)}</span>
+                          {prompt.source && (
+                            <span className="ops-source">来源：{redactSecrets(prompt.source)}</span>
+                          )}
+                        </div>
+                        {prompt.description && (
+                          <div className="mcp-tools">{redactSecrets(prompt.description)}</div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              <section className="ops-group">
+                <details className="ops-rules">
+                  <summary>项目规则{rules ? `（${rules.files.length}）` : ""}</summary>
+                  {rulesError && (
+                    <div className="ops-error" role="alert">
+                      {rulesError}
+                    </div>
+                  )}
+                  {rulesLoading && !rules && <div className="ops-meta">加载中…</div>}
+                  {rules && rules.warnings.length > 0 && (
+                    <ul className="mcp-errors">
+                      {rules.warnings.map((line) => (
+                        <li key={line}>{redactSecrets(line)}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {rules && rules.files.length === 0 && (
+                    <div className="ops-empty">未发现项目规则文件。</div>
+                  )}
+                  {rules?.files.map((file) => (
+                    <article key={file.path || file.name} className="ops-rule">
+                      <div className="ops-rule-head">
+                        <span className="mcp-name">{redactSecrets(file.name)}</span>
+                        {file.path && (
+                          <span className="ops-path" title={file.path}>
+                            {redactSecrets(file.path)}
+                          </span>
+                        )}
+                      </div>
+                      <pre className="ops-rule-body">
+                        {file.content ? redactSecrets(file.content) : "（空文件）"}
+                      </pre>
+                    </article>
+                  ))}
+                </details>
+              </section>
+            </div>
+          )}
+
+          {tab === "memory" && (
+            <div className="ops-section">
+              <div className="ops-toolbar">
+                <span className="ops-meta">
+                  {memory
+                    ? `${memory.facts.length} 条事实 · ${preferenceCount} 项偏好`
+                    : memoryLoading
+                      ? "加载中…"
+                      : ""}
+                </span>
+              </div>
+              {memoryError && (
+                <div className="ops-error" role="alert">
+                  {memoryError}
+                </div>
+              )}
+              {memory && memoryEmpty && <div className="ops-empty">暂无记忆数据。</div>}
+              {memory && memory.facts.length > 0 && (
+                <section className="ops-group">
+                  <h3 className="ops-group-title">记忆事实</h3>
+                  <ul className="task-list">
+                    {memory.facts.map((fact) => (
+                      <li key={fact.id} className="mcp-item">
+                        <div className="mcp-head">
+                          <span className="mcp-name">{redactSecrets(fact.id)}</span>
+                          <span className="mcp-meta">
+                            {fact.created_at ? redactSecrets(fact.created_at) : "—"}
+                          </span>
+                        </div>
+                        <div className="memory-fact-text">
+                          {fact.text ? redactSecrets(fact.text) : "（空）"}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {memory && !memoryEmpty && (
+                <section className="ops-group">
+                  <h3 className="ops-group-title">偏好</h3>
+                  <table className="context-table memory-prefs">
+                    <tbody>
+                      {PREFERENCE_ROWS.map(({ key, label }) => {
+                        const value = memory.preferences[key];
+                        return (
+                          <tr key={key}>
+                            <th>{label}</th>
+                            <td>{value ? redactSecrets(value) : "—"}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </section>
+              )}
             </div>
           )}
 

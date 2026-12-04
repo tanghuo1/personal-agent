@@ -7,6 +7,8 @@ command and no MCP server is ever started.
 
 from __future__ import annotations
 
+import json
+import os
 import tempfile
 import threading
 import unittest
@@ -15,8 +17,14 @@ from unittest import mock
 
 from starlette.testclient import TestClient
 
+from agent.skills import PromptScan, PromptTemplate, Skill, SkillScan
 from agent.tasks import BackgroundTask, BackgroundTaskManager
-from daemon.server import DEFAULT_LOG_LINES, MAX_LOG_LINES, create_app
+from daemon.server import (
+    DEFAULT_LOG_LINES,
+    MAX_LOG_LINES,
+    MAX_PROJECT_RULE_BYTES,
+    create_app,
+)
 
 
 def _ok_result(stdout: str = "hi\n", exit_code: int = 0) -> dict:
@@ -58,6 +66,9 @@ class DaemonP3OpsTest(unittest.TestCase):
     def test_all_endpoints_require_a_token(self) -> None:
         endpoints = [
             ("GET", "/api/tasks"),
+            ("GET", "/api/tools"),
+            ("GET", "/api/memory"),
+            ("GET", "/api/project-rules"),
             ("GET", "/api/mcp"),
             ("POST", "/api/mcp/reload"),
             ("GET", "/api/logs?name=agent"),
@@ -318,6 +329,175 @@ class DaemonP3OpsTest(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         response = self.client.get("/api/logs?name=shell&lines=-5", headers=self.headers)
         self.assertEqual(response.status_code, 400)
+
+
+    # -- /api/tools -------------------------------------------------------
+
+    def test_tools_returns_schema_and_skill_summaries(self) -> None:
+        schemas = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "description": "read one file",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+        ]
+        skills = SkillScan(
+            skills=[
+                Skill(
+                    name="pdf",
+                    description="read pdf",
+                    body="SECRET SKILL BODY",
+                    path=Path("skills/pdf/SKILL.md"),
+                    source="project",
+                )
+            ],
+            warnings=["skill warning"],
+        )
+        prompts = PromptScan(
+            templates=[
+                PromptTemplate(
+                    name="review",
+                    description="review code",
+                    body="SECRET PROMPT BODY",
+                    path=Path("prompts/review.md"),
+                    source="user",
+                )
+            ],
+            warnings=["prompt warning"],
+        )
+        with mock.patch(
+            "tools.registry.get_tool_schemas", return_value=schemas
+        ), mock.patch(
+            "agent.skills.scan_skills", return_value=skills
+        ), mock.patch(
+            "agent.skills.scan_prompts", return_value=prompts
+        ):
+            response = self.client.get("/api/tools", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(
+            payload["tools"],
+            [
+                {
+                    "name": "read_file",
+                    "description": "read one file",
+                    "parameters": {"type": "object", "properties": {}},
+                }
+            ],
+        )
+        self.assertEqual(
+            payload["skills"],
+            [{"name": "pdf", "description": "read pdf", "source": "project"}],
+        )
+        self.assertEqual(
+            payload["prompts"],
+            [{"name": "review", "description": "review code", "source": "user"}],
+        )
+        self.assertEqual(payload["warnings"], ["skill warning", "prompt warning"])
+        self.assertNotIn("SECRET", response.text)
+
+    def test_tools_uses_the_registry_without_handlers(self) -> None:
+        response = self.client.get("/api/tools", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["tools"])
+        self.assertIsInstance(payload["skills"], list)
+        self.assertIsInstance(payload["prompts"], list)
+        names = [tool["name"] for tool in payload["tools"]]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertNotIn("echo_params", names)
+        for tool in payload["tools"]:
+            self.assertIsInstance(tool["name"], str)
+            self.assertIsInstance(tool["description"], str)
+            self.assertNotIn("handler", tool)
+            self.assertNotIn("function", tool)
+
+    # -- /api/memory ------------------------------------------------------
+
+    def test_memory_returns_facts_and_preferences(self) -> None:
+        facts = [
+            {
+                "id": "fact_001",
+                "text": "likes tea",
+                "created_at": "2026-12-01T10:00:00",
+            }
+        ]
+        (self.data_dir / "memory.json").write_text(
+            json.dumps(facts, ensure_ascii=False), encoding="utf-8"
+        )
+        (self.data_dir / "preferences.json").write_text(
+            json.dumps({"name": "老大", "tone": "简洁", "extra": {"lang": "zh"}}),
+            encoding="utf-8",
+        )
+        with mock.patch.dict(os.environ, {"DATA_DIR": str(self.data_dir)}):
+            response = self.client.get("/api/memory", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["facts"], facts)
+        preferences = payload["preferences"]
+        self.assertEqual(preferences["name"], "老大")
+        self.assertEqual(preferences["tone"], "简洁")
+        self.assertEqual(preferences["extra"], {"lang": "zh"})
+        self.assertEqual(preferences["persona"], "companion")
+
+    def test_memory_is_empty_without_stored_data(self) -> None:
+        with mock.patch.dict(os.environ, {"DATA_DIR": str(self.data_dir)}):
+            response = self.client.get("/api/memory", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["facts"], [])
+        self.assertIsInstance(payload["preferences"], dict)
+        self.assertIn("name", payload["preferences"])
+
+    # -- /api/project-rules -----------------------------------------------
+
+    def _workspace(self) -> Path:
+        workspace = self.data_dir / "workspace"
+        workspace.mkdir(exist_ok=True)
+        return workspace
+
+    def test_project_rules_empty_workspace(self) -> None:
+        workspace = self._workspace()
+        with mock.patch("agent.config.workspace_root", return_value=workspace):
+            response = self.client.get("/api/project-rules", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"files": [], "warnings": []})
+
+    def test_project_rules_reads_present_files_and_caps_content(self) -> None:
+        workspace = self._workspace()
+        (workspace / "AGENTS.md").write_text("project rules", encoding="utf-8")
+        (workspace / "CLAUDE.md").write_text(
+            "x" * (MAX_PROJECT_RULE_BYTES + 500), encoding="utf-8"
+        )
+        # A directory is not a regular file and must be ignored.
+        (workspace / "PERSONAL_AGENT.md").mkdir()
+        with mock.patch("agent.config.workspace_root", return_value=workspace):
+            response = self.client.get("/api/project-rules", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["warnings"], [])
+        files = {item["name"]: item for item in payload["files"]}
+        self.assertEqual(set(files), {"AGENTS.md", "CLAUDE.md"})
+        self.assertEqual(files["AGENTS.md"]["content"], "project rules")
+        self.assertEqual(
+            Path(files["AGENTS.md"]["path"]),
+            (workspace / "AGENTS.md").resolve(),
+        )
+        self.assertEqual(
+            len(files["CLAUDE.md"]["content"]), MAX_PROJECT_RULE_BYTES
+        )
+
+    def test_project_rules_does_not_read_outside_names(self) -> None:
+        workspace = self._workspace()
+        (self.data_dir / "secret.md").write_text("do not leak", encoding="utf-8")
+        with mock.patch("agent.config.workspace_root", return_value=workspace):
+            response = self.client.get("/api/project-rules", headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["files"], [])
+        self.assertNotIn("do not leak", response.text)
 
 
 if __name__ == "__main__":  # pragma: no cover

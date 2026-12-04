@@ -29,7 +29,7 @@ from typing import Any, Callable
 
 from langgraph.graph import END, StateGraph  # pyright: ignore[reportMissingImports]
 
-from . import config, context_audit, llm, memory, provider
+from . import config, context_audit, llm, memory, project_rules, provider
 from .state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -225,6 +225,11 @@ def _build_system_prompt(
     if isinstance(extra, dict):
         for key, value in extra.items():
             lines.append(f"补充偏好 {key}：{value}")
+
+    rules_files, _ = project_rules.load_project_rules()
+    rules_block = project_rules.rules_prompt_block(rules_files)
+    if rules_block:
+        lines.append(rules_block)
     return "\n".join(lines)
 
 

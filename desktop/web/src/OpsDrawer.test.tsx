@@ -66,6 +66,14 @@ function clickButton(label: string) {
   act(() => button!.click());
 }
 
+function setInputValue(input: HTMLInputElement, value: string) {
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  act(() => {
+    setValue!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
 afterEach(() => {
   if (root) act(() => root!.unmount());
   scope?.remove();
@@ -227,5 +235,186 @@ describe("ops drawer context tab", () => {
     expect(scope!.textContent).toContain("空闲窗口");
     expect(scope!.textContent).toContain("未知");
     expect(scope!.textContent).toContain("非精确 tokenizer");
+  });
+});
+
+describe("ops drawer tools tab", () => {
+  it("renders tools, skills, prompts, warnings and read-only project rules", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/api/tools")) {
+        return json({
+          tools: [
+            { name: "bash", description: "运行 shell 命令", parameters: { type: "object" } },
+          ],
+          skills: [{ name: "lead", description: "调度多个线程", source: "builtin" }],
+          prompts: [{ name: "review_pr", description: "审查 PR", source: "user" }],
+          warnings: ["skills 目录缺失"],
+        });
+      }
+      if (url.endsWith("/api/project-rules")) {
+        return json({
+          files: [{ name: "AGENTS.md", path: "AGENTS.md", content: "先读文档再改代码" }],
+          warnings: ["规则缓存过期"],
+        });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("工具");
+    await flush();
+
+    const text = scope!.textContent ?? "";
+    expect(text).toContain("bash");
+    expect(text).toContain("运行 shell 命令");
+    expect(text).toContain("lead");
+    expect(text).toContain("调度多个线程");
+    expect(text).toContain("来源：builtin");
+    expect(text).toContain("review_pr");
+    expect(text).toContain("审查 PR");
+    expect(text).toContain("skills 目录缺失");
+    expect(text).toContain("AGENTS.md");
+    expect(text).toContain("先读文档再改代码");
+    expect(text).toContain("规则缓存过期");
+
+    const rules = scope!.querySelector<HTMLDetailsElement>("details.ops-rules");
+    expect(rules).toBeTruthy();
+    expect(rules!.open).toBe(false);
+  });
+
+  it("filters the combined tool list by query", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/api/tools")) {
+        return json({
+          tools: [{ name: "bash", description: "运行 shell 命令" }],
+          skills: [{ name: "lead", description: "调度多个线程", source: "builtin" }],
+          prompts: [],
+          warnings: [],
+        });
+      }
+      if (url.endsWith("/api/project-rules")) return json({ files: [], warnings: [] });
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("工具");
+    await flush();
+
+    const input = scope!.querySelector<HTMLInputElement>(".ops-search");
+    expect(input).toBeTruthy();
+    setInputValue(input!, "lead");
+    await flush();
+
+    expect(scope!.textContent).toContain("lead");
+    expect(scope!.textContent).not.toContain("bash");
+    expect(scope!.textContent).toContain("0 个工具 · 1 个 skill · 0 个 prompt");
+
+    setInputValue(input!, "不存在的条目");
+    await flush();
+    expect(scope!.textContent).toContain("没有匹配的工具、skills 或 prompts。");
+  });
+
+  it("shows tools and rules errors without blocking the memory tab", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/api/tools")) return json({ error: "boom" }, 500);
+      if (url.endsWith("/api/project-rules")) return json({ error: "boom" }, 500);
+      if (url.endsWith("/api/memory")) {
+        return json({
+          facts: [{ id: "f1", text: "仍然可用", created_at: "2026-12-01T08:00:00Z" }],
+          preferences: {},
+        });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("工具");
+    await flush();
+
+    const errors = Array.from(scope!.querySelectorAll(".ops-error"))
+      .map((node) => node.textContent ?? "")
+      .join(" | ");
+    expect(errors).toContain("工具清单获取失败（HTTP 500）");
+    expect(errors).toContain("项目规则获取失败（HTTP 500）");
+
+    clickTab("记忆");
+    await flush();
+    expect(scope!.textContent).toContain("仍然可用");
+  });
+});
+
+describe("ops drawer memory tab", () => {
+  it("renders facts and preferences read-only", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/api/memory")) {
+        return json({
+          facts: [{ id: "f1", text: "喜欢乌龙茶", created_at: "2026-12-01T08:00:00Z" }],
+          preferences: {
+            name: "小肥",
+            persona: "助手",
+            reply_length: "简短",
+            structure: "列表",
+            tone: "温和",
+            extra: "先给结论",
+          },
+        });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("记忆");
+    await flush();
+
+    const text = scope!.textContent ?? "";
+    expect(text).toContain("记忆事实");
+    expect(text).toContain("f1");
+    expect(text).toContain("喜欢乌龙茶");
+    expect(text).toContain("2026-12-01T08:00:00Z");
+    expect(text).toContain("偏好");
+    expect(text).toContain("小肥");
+    expect(text).toContain("助手");
+    expect(text).toContain("回复长度");
+    expect(text).toContain("简短");
+    expect(text).toContain("列表");
+    expect(text).toContain("温和");
+    expect(text).toContain("先给结论");
+    expect(scope!.querySelector("table.memory-prefs")).toBeTruthy();
+  });
+
+  it("shows an empty state when no memory is stored", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/api/memory")) return json({ facts: [], preferences: {} });
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("记忆");
+    await flush();
+
+    expect(scope!.textContent).toContain("暂无记忆数据。");
+  });
+
+  it("shows a non-blocking error and keeps other tabs usable", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/api/memory")) return json({ error: "boom" }, 500);
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("记忆");
+    await flush();
+
+    expect(scope!.querySelector(".ops-error")?.textContent).toContain("记忆获取失败（HTTP 500）");
+
+    clickTab("任务");
+    await flush();
+    expect(scope!.textContent).toContain("暂无后台任务。");
   });
 });

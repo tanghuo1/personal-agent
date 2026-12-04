@@ -1256,3 +1256,124 @@ button {
   font-size: 11px;
   line-height: 1.5;
 }
+
+/* ------------------------------------------------------------------ */
+/* 工具 / 记忆页签（Stage 3，只读） */
+/* ------------------------------------------------------------------ */
+
+.ops-search {
+  flex: 1;
+  min-width: 170px;
+  padding: 5px 9px;
+  border: 1px solid var(--border-muted);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.ops-search:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.ops-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ops-group-title {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ops-source {
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--dim);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-params {
+  margin-top: 5px;
+}
+
+.ops-params > summary {
+  color: var(--dim);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ops-rules {
+  padding: 8px 10px;
+  border: 1px solid var(--border-muted);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.ops-rules > summary {
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ops-rules[open] > summary {
+  margin-bottom: 8px;
+}
+
+.ops-rule {
+  margin-top: 8px;
+}
+
+.ops-rule-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.ops-rule-head .ops-path {
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--dim);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ops-rule-body {
+  max-height: 200px;
+  overflow: auto;
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.3);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.memory-fact-text {
+  margin-top: 5px;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.memory-prefs th {
+  width: 84px;
+  vertical-align: top;
+}
+
+.memory-prefs td {
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

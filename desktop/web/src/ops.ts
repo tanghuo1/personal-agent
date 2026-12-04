@@ -56,6 +56,65 @@ export interface LogsPayload {
   lines: string[];
 }
 
+/** 工具/skill/prompt 清单：GET /api/tools。 */
+export interface ToolInfo {
+  name: string;
+  description: string;
+  parameters?: unknown;
+}
+
+export interface SkillInfo {
+  name: string;
+  description: string;
+  source: string;
+}
+
+export interface PromptInfo {
+  name: string;
+  description: string;
+  source: string;
+}
+
+export interface ToolsPayload {
+  tools: ToolInfo[];
+  skills: SkillInfo[];
+  prompts: PromptInfo[];
+  warnings: string[];
+}
+
+/** 记忆事实与偏好：GET /api/memory。字段名与后端契约一致（snake_case）。 */
+export interface MemoryFact {
+  id: string;
+  text: string;
+  created_at: string;
+}
+
+export interface MemoryPreferences {
+  name?: string;
+  persona?: string;
+  reply_length?: string;
+  structure?: string;
+  tone?: string;
+  extra?: string;
+}
+
+export interface MemoryPayload {
+  facts: MemoryFact[];
+  preferences: MemoryPreferences;
+}
+
+/** 项目规则文件：GET /api/project-rules（只读）。 */
+export interface RuleFile {
+  name: string;
+  path: string;
+  content: string;
+}
+
+export interface RulesPayload {
+  files: RuleFile[];
+  warnings: string[];
+}
+
 /** 日志级别：与 agent/logging_setup.py 的 LOG_FORMAT 对齐。 */
 export type LogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL";
 
@@ -172,6 +231,95 @@ export function normalizeLogs(raw: unknown, fallbackName: LogName): LogsPayload 
   };
 }
 
+function normalizeNamedEntries(raw: unknown): SkillInfo[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const out: SkillInfo[] = [];
+  for (const entry of list) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    const name = asString(row.name).trim();
+    if (!name) continue;
+    out.push({
+      name,
+      description: asString(row.description),
+      source: asString(row.source).trim(),
+    });
+  }
+  return out;
+}
+
+/** 工具清单归一化：缺名的条目丢弃，parameters 原样保留。 */
+export function normalizeTools(raw: unknown): ToolsPayload {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const tools: ToolInfo[] = [];
+  for (const entry of Array.isArray(body.tools) ? body.tools : []) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    const name = asString(row.name).trim();
+    if (!name) continue;
+    const tool: ToolInfo = { name, description: asString(row.description) };
+    if (row.parameters !== undefined && row.parameters !== null) tool.parameters = row.parameters;
+    tools.push(tool);
+  }
+  return {
+    tools,
+    skills: normalizeNamedEntries(body.skills),
+    prompts: normalizeNamedEntries(body.prompts),
+    warnings: asStringArray(body.warnings),
+  };
+}
+
+const PREFERENCE_KEYS = [
+  "name",
+  "persona",
+  "reply_length",
+  "structure",
+  "tone",
+  "extra",
+] as const;
+
+/** 记忆归一化：facts 必须带 id，偏好只保留字符串字段。 */
+export function normalizeMemory(raw: unknown): MemoryPayload {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const facts: MemoryFact[] = [];
+  for (const entry of Array.isArray(body.facts) ? body.facts : []) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    const id = asString(row.id).trim();
+    if (!id) continue;
+    facts.push({
+      id,
+      text: asString(row.text),
+      created_at: asString(row.created_at),
+    });
+  }
+  const preferences: MemoryPreferences = {};
+  const rawPrefs =
+    typeof body.preferences === "object" && body.preferences !== null
+      ? (body.preferences as Record<string, unknown>)
+      : {};
+  for (const key of PREFERENCE_KEYS) {
+    const value = rawPrefs[key];
+    if (typeof value === "string" && value.trim()) preferences[key] = value;
+  }
+  return { facts, preferences };
+}
+
+/** 项目规则归一化：name 缺失时用 path 末段兜底，两者都空则丢弃。 */
+export function normalizeRules(raw: unknown): RulesPayload {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const files: RuleFile[] = [];
+  for (const entry of Array.isArray(body.files) ? body.files : []) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    const path = asString(row.path);
+    const name = asString(row.name).trim() || path.split(/[\\/]/).pop() || "";
+    if (!name) continue;
+    files.push({ name, path, content: asString(row.content) });
+  }
+  return { files, warnings: asStringArray(body.warnings) };
+}
+
 // 与后端 LOG_FORMAT 对齐：``2026-12-04 09:07:29 | INFO | agent.llm | 消息``。
 // message 允许包含 "|"；logger 取到下一个分隔符为止。
 const LOG_LINE_PATTERN =
@@ -270,5 +418,23 @@ export function fetchLogs(
     (raw) => normalizeLogs(raw, name),
     "日志读取",
     { 400: "日志类型无效", 404: "日志文件不存在" },
+  );
+}
+
+export function fetchTools(conn: ConnectionInfo, signal?: AbortSignal): Promise<Fetched<ToolsPayload>> {
+  return request(conn, "/api/tools", { method: "GET", signal }, normalizeTools, "工具清单获取");
+}
+
+export function fetchMemory(conn: ConnectionInfo, signal?: AbortSignal): Promise<Fetched<MemoryPayload>> {
+  return request(conn, "/api/memory", { method: "GET", signal }, normalizeMemory, "记忆获取");
+}
+
+export function fetchRules(conn: ConnectionInfo, signal?: AbortSignal): Promise<Fetched<RulesPayload>> {
+  return request(
+    conn,
+    "/api/project-rules",
+    { method: "GET", signal },
+    normalizeRules,
+    "项目规则获取",
   );
 }

@@ -1,6 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionInfo } from "./protocol";
-import { fetchLogs, fetchTasks, filterLogEntries, normalizeTasks, parseLogLine, parseLogLines, reloadMcp } from "./ops";
+import {
+  fetchLogs,
+  fetchMemory,
+  fetchRules,
+  fetchTasks,
+  fetchTools,
+  filterLogEntries,
+  normalizeTasks,
+  parseLogLine,
+  parseLogLines,
+  reloadMcp,
+} from "./ops";
 
 const conn: ConnectionInfo = { wsUrl: "ws://127.0.0.1:8765/ws", token: "tk", source: "env", configured: true };
 
@@ -212,5 +223,138 @@ describe("log parsing", () => {
     expect(filterLogEntries(entries, "INFO").map((e) => e.message)).toEqual(["i"]);
     expect(filterLogEntries(entries, "WARNING").map((e) => e.message)).toEqual(["w"]);
     expect(filterLogEntries(entries, "ERROR").map((e) => e.message)).toEqual(["e", "c"]);
+  });
+});
+
+describe("tools fetching", () => {
+  it("requests /api/tools with the token and normalizes all lists", async () => {
+    const mock = stubFetch(() =>
+      json({
+        tools: [
+          { name: " bash ", description: "运行命令", parameters: { type: "object" } },
+          { name: "", description: "缺少名称" },
+          null,
+        ],
+        skills: [
+          { name: "lead", description: "调度多个线程", source: "builtin" },
+          { name: "no-source" },
+        ],
+        prompts: [{ name: "review_pr", description: "审查 PR", source: "user" }],
+        warnings: ["skills 目录缺失", 7],
+      }),
+    );
+
+    const result = await fetchTools(conn);
+    expect(result.error).toBeUndefined();
+    expect(result.data).toEqual({
+      tools: [{ name: "bash", description: "运行命令", parameters: { type: "object" } }],
+      skills: [
+        { name: "lead", description: "调度多个线程", source: "builtin" },
+        { name: "no-source", description: "", source: "" },
+      ],
+      prompts: [{ name: "review_pr", description: "审查 PR", source: "user" }],
+      warnings: ["skills 目录缺失"],
+    });
+
+    const [url, init] = mock.mock.calls[0];
+    expect(String(url)).toBe("http://127.0.0.1:8765/api/tools");
+    expect(init).toMatchObject({ method: "GET", headers: { "X-PA-Token": "tk" } });
+  });
+
+  it("reports a non-blocking error when tools cannot be read", async () => {
+    stubFetch(() => json({ error: "boom" }, 500));
+    const result = await fetchTools(conn);
+    expect(result.data).toBeUndefined();
+    expect(result.error).toBe("工具清单获取失败（HTTP 500）");
+  });
+});
+
+describe("memory fetching", () => {
+  it("requests /api/memory with the token and normalizes facts and preferences", async () => {
+    const mock = stubFetch(() =>
+      json({
+        facts: [
+          { id: " f1 ", text: "喜欢喝乌龙茶", created_at: "2026-12-01T08:00:00Z" },
+          { id: "", text: "缺少 id" },
+          null,
+        ],
+        preferences: {
+          name: "小肥",
+          persona: "助手",
+          reply_length: "简短",
+          structure: "列表",
+          tone: "温和",
+          extra: "先给结论",
+          ignored: 12,
+        },
+      }),
+    );
+
+    const result = await fetchMemory(conn);
+    expect(result.error).toBeUndefined();
+    expect(result.data).toEqual({
+      facts: [{ id: "f1", text: "喜欢喝乌龙茶", created_at: "2026-12-01T08:00:00Z" }],
+      preferences: {
+        name: "小肥",
+        persona: "助手",
+        reply_length: "简短",
+        structure: "列表",
+        tone: "温和",
+        extra: "先给结论",
+      },
+    });
+
+    const [url, init] = mock.mock.calls[0];
+    expect(String(url)).toBe("http://127.0.0.1:8765/api/memory");
+    expect(init).toMatchObject({ method: "GET", headers: { "X-PA-Token": "tk" } });
+  });
+
+  it("tolerates missing facts and empty preferences", async () => {
+    stubFetch(() => json({}));
+    const result = await fetchMemory(conn);
+    expect(result.data).toEqual({ facts: [], preferences: {} });
+  });
+
+  it("reports a non-blocking error when memory cannot be read", async () => {
+    stubFetch(() => json({ error: "boom" }, 500));
+    const result = await fetchMemory(conn);
+    expect(result.data).toBeUndefined();
+    expect(result.error).toBe("记忆获取失败（HTTP 500）");
+  });
+});
+
+describe("project rules fetching", () => {
+  it("requests /api/project-rules with the token and keeps file bodies", async () => {
+    const mock = stubFetch(() =>
+      json({
+        files: [
+          { name: "AGENTS.md", path: "AGENTS.md", content: "先读文档" },
+          { name: "", path: "docs/STYLE.md", content: "缩进两格" },
+          { name: "", path: "", content: "无路径" },
+        ],
+        warnings: ["docs 目录不存在"],
+      }),
+    );
+
+    const result = await fetchRules(conn);
+    expect(result.error).toBeUndefined();
+    expect(result.data).toEqual({
+      files: [
+        { name: "AGENTS.md", path: "AGENTS.md", content: "先读文档" },
+        { name: "STYLE.md", path: "docs/STYLE.md", content: "缩进两格" },
+      ],
+      warnings: ["docs 目录不存在"],
+    });
+
+    const [url, init] = mock.mock.calls[0];
+    expect(String(url)).toBe("http://127.0.0.1:8765/api/project-rules");
+    expect(init).toMatchObject({ method: "GET", headers: { "X-PA-Token": "tk" } });
+  });
+
+  it("reports a non-blocking error when rules cannot be read", async () => {
+    stubFetch(() => json({ error: "boom" }, 404));
+    const result = await fetchRules(conn);
+    expect(result.data).toBeUndefined();
+    expect(result.error).toBe("项目规则获取失败（HTTP 404）");
   });
 });
