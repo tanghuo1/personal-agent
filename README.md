@@ -709,6 +709,15 @@ python scripts/build_exe.py --dry-run      # 只打印 PyInstaller 参数，不�
 - 杀软误报：PyInstaller 产物可能被 Microsoft Defender 等误报（常见为 generic/heuristic 报毒）；建议自行构建并保留构建来源，必要时只对构建输出目录 `dist\` 做本地排除，不要为此关整机防护或下载来源不明的 exe。
 - exe 只能在 Windows 构建；macOS / Linux 需在各自平台打包。
 
+### 桌面端自动更新
+
+Electron 桌面端用 `electron-updater` + GitHub Releases。发布时 `app/package.json` 的 `version` 递增，并把同一版本的 `PersonalAgent-Setup-<ver>.exe`、`.blockmap` 和 `latest.yml` 上传到 Release；缺少 `latest.yml` 或文件名不一致，更新检查会失败。
+
+- 应用启动后延迟自动检查（`autoUpdater.autoDownload = false`），托盘「检查更新」可手动检查。
+- 发现新版本弹「下载 / 稍后」；下载完成弹「重启安装 / 稍后」；确认后调用 `quitAndInstall(true, true)` 静默安装并重启。
+- 首次从旧版本升级若差分校验失败，会自动回退完整下载。
+- 内部构建未签名，Windows SmartScreen 可能拦截；公开分发前应做代码签名（Azure Trusted Signing / OV 证书），否则用户需手动放行。
+
 ## 本地验证
 
 ```powershell
