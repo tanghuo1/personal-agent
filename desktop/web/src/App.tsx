@@ -1,6 +1,6 @@
 // 三栏桌面布局：会话侧栏 / 转录区 / 编辑器。中文文案。
 
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   initialState,
   isArchived,
@@ -151,7 +151,35 @@ function usageText(usage: UsageInfo): string {
   return parts.join(" · ");
 }
 
-function BlockView({ block }: { block: Block }) {
+function sameTool(a: ToolCard, b: ToolCard): boolean {
+  return (
+    a.key === b.key &&
+    a.callId === b.callId &&
+    a.name === b.name &&
+    a.status === b.status &&
+    a.params === b.params &&
+    a.result === b.result &&
+    a.error === b.error
+  );
+}
+
+function areBlocksEqual(prev: { block: Block }, next: { block: Block }): boolean {
+  const a = prev.block;
+  const b = next.block;
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "user" || b.kind === "user") {
+    return a.kind === b.kind && a.text === b.text;
+  }
+  if (a.text !== b.text || a.reasoning !== b.reasoning || a.streaming !== b.streaming) return false;
+  if (a.turnError !== b.turnError || a.usage !== b.usage) return false;
+  if (a.tools.length !== b.tools.length) return false;
+  for (let i = 0; i < a.tools.length; i += 1) {
+    if (!sameTool(a.tools[i], b.tools[i])) return false;
+  }
+  return true;
+}
+
+const BlockView = memo(function BlockView({ block }: { block: Block }) {
   if (block.kind === "user") {
     return <div className="msg user">{redactSecrets(block.text)}</div>;
   }
@@ -173,7 +201,7 @@ function BlockView({ block }: { block: Block }) {
       {block.usage && usageText(block.usage) && <div className="usage">用量：{usageText(block.usage)}</div>}
     </div>
   );
-}
+}, areBlocksEqual);
 
 // ---------------------------------------------------------------------------
 // 主组件
@@ -209,6 +237,22 @@ export default function App() {
   const [opError, setOpError] = useState<string | null>(null);
   /** 运维抽屉：关闭即卸载，任务轮询随组件清理停止。 */
   const [opsOpen, setOpsOpen] = useState(false);
+
+  // Ctrl/Cmd+K 打开运维面板；Esc 关闭。输入框内仍生效，但只在组合键时拦截。
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setOpsOpen((open) => !open);
+        return;
+      }
+      if (event.key === "Escape" && opsOpen) {
+        setOpsOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [opsOpen]);
   /** 已按摘要初始化的会话：避免 session.updated 覆盖用户正在修改的控件。 */
   const appliedConfigRef = useRef<{ id: string; hadSummary: boolean } | null>(null);
 
@@ -491,7 +535,8 @@ export default function App() {
           className="ops-open"
           onClick={() => setOpsOpen(true)}
           aria-expanded={opsOpen}
-          title="查看后台任务、MCP 状态与日志"
+          aria-keyshortcuts="Control+K Meta+K"
+          title="查看后台任务、MCP、工具、记忆与日志（Ctrl/Cmd+K）"
         >
           运维
         </button>
