@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from . import fail, ok
+from .download_tool import MAX_DOWNLOAD_BYTES, download_url
 from .example_tool import echo_params
 from .file_reader import read_text_file
 from .file_tools import edit_file, list_dir, write_file
@@ -492,6 +493,49 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         ),
         handler=_FETCH_URL_HANDLER,
         mutating=False,
+    ),
+    "download_url": ToolSpec(
+        name="download_url",
+        description=(
+            "把 http/https 链接的文件下载到工作区的 artifacts/ 目录，返回本地相对路径、"
+            "字节数、sha256、内容类型与最终 URL。只接受 http/https，文件名不允许路径穿越；"
+            "HTML 页面/错误页、超过大小上限、HTTP 错误或超时会删除临时文件并失败，"
+            "不会留下半截文件；默认不覆盖已存在的文件。下载的内容只保存、不执行。"
+            "属于 mutating 操作：readonly 拒绝；ask（默认）需真实用户审批后执行，"
+            "工具结果带 needs_confirmation 时等待用户决定，不要自行补 confirm。"
+            "当用户给出文件直链并要求保存/下载到本地时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "要下载的 http/https 链接",
+                },
+                "filename": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "可选：保存的文件名（仅文件名，不允许路径分隔符或 ..）",
+                },
+                "max_bytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_DOWNLOAD_BYTES,
+                    "description": (
+                        "可选：允许的最大字节数，默认 50 MiB，最多 200 MiB"
+                    ),
+                },
+                "overwrite": {
+                    "type": "boolean",
+                    "description": "可选：目标已存在时是否允许覆盖，默认 false",
+                },
+            },
+            ["url"],
+        ),
+        handler=download_url,
+        # 会写入 artifacts/，属 mutating；ask 模式必须经真实用户审批。
+        mutating=True,
+        confirm_required=True,
     ),
     "load_skill": ToolSpec(
         name="load_skill",

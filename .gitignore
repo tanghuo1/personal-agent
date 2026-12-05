@@ -1,5 +1,7 @@
 .env
 data/
+# download_url 的默认产物目录（工作区根下）
+artifacts/
 __pycache__/
 *.pyc
 .venv/

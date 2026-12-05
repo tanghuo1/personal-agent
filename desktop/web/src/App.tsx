@@ -20,7 +20,7 @@ import { catalogFromFetch, initialCatalog, modelLabel, withSelectedModel, type M
 import { configFromSummary, isPermissionMode } from "./sessionConfig";
 import { appendHistory, idleNavigation, recallDown, recallUp, type HistoryNavigation } from "./inputHistory";
 import { editFileDiff, type DiffRow } from "./diff";
-import { parseSearchResult } from "./toolResult";
+import { parseDownloadResult, parseSearchResult } from "./toolResult";
 import OpsDrawer from "./OpsDrawer";
 import { useWsClient } from "./ws";
 
@@ -48,6 +48,25 @@ const DECISION_LABELS: Record<string, string> = {
 /** 会话 id 需匹配 daemon 的 ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$。 */
 function newSessionId(): string {
   return `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** 人类可读字节数；下载卡用它把 bytes 显示得更紧凑。 */
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "-";
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KiB", "MiB", "GiB", "TiB"];
+  let value = bytes / 1024;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${units[index]}`;
+}
+
+/** 哈希只展示前 12 位，完整值放 title。 */
+function shortHash(value: string): string {
+  return value.length > 16 ? `${value.slice(0, 12)}…` : value;
 }
 
 function formatTime(seconds?: number): string {
@@ -83,11 +102,24 @@ const ERROR_FIELD_LABELS: ReadonlyArray<[string, string]> = [
   ["timed_out", "超时"],
   ["error_code", "错误码"],
   ["retryable", "可重试"],
+  ["side_effect_state", "副作用"],
+  ["bytes_downloaded", "已下载字节"],
+  ["max_bytes", "大小上限"],
   ["cwd", "工作目录"],
 ];
 
+const SIDE_EFFECT_LABELS: Record<string, string> = {
+  none: "无",
+  created: "已创建",
+  overwritten: "已覆盖",
+  unknown: "未知",
+};
+
 function formatErrorValue(key: string, value: unknown): string {
   if (key === "timed_out" || key === "retryable") return value === true ? "是" : "否";
+  if (key === "side_effect_state" && typeof value === "string") {
+    return SIDE_EFFECT_LABELS[value] ?? value;
+  }
   if (value === "" || value == null) return "无";
   return typeof value === "string" ? value : JSON.stringify(value);
 }
@@ -102,7 +134,11 @@ function errorFieldRows(data: Record<string, unknown> | undefined): Array<{ labe
 }
 
 function ToolCardView({ tool }: { tool: ToolCard }) {
-  const [open, setOpen] = useState(tool.status === "error");
+  const [open, setOpen] = useState(tool.status === "error" || tool.name === "download_url");
+  useEffect(() => {
+    // download_url 的产物卡默认展开，避免成功后被折叠在头部下面。
+    if (tool.name === "download_url" && tool.status === "success") setOpen(true);
+  }, [tool.name, tool.status]);
   const icon =
     tool.status === "success" ? "✓" : tool.status === "error" ? "✗" : tool.status === "pending" ? "…" : "▸";
   const statusLabel =
@@ -118,6 +154,10 @@ function ToolCardView({ tool }: { tool: ToolCard }) {
   );
   const search = useMemo(
     () => (tool.name === "web_search" && tool.status === "success" ? parseSearchResult(tool.result) : null),
+    [tool.name, tool.status, tool.result],
+  );
+  const download = useMemo(
+    () => (tool.name === "download_url" && tool.status === "success" ? parseDownloadResult(tool.result) : null),
     [tool.name, tool.status, tool.result],
   );
   const errorRows = errorFieldRows(tool.errorData);
@@ -162,7 +202,57 @@ function ToolCardView({ tool }: { tool: ToolCard }) {
           {search && search.results.length === 0 && (
             <div className="search-empty">搜索没有返回结果；请换关键词，或检查搜索 Key / 配额。</div>
           )}
-          {tool.result != null && !search && (
+          {download && (
+            <div className="artifact-card">
+              <div className="artifact-head">
+                <span className="artifact-file" title={redactSecrets(download.path || download.filename)}>
+                  {redactSecrets(download.filename)}
+                </span>
+                <span className="artifact-size">
+                  {formatBytes(download.bytes)}（{download.bytes} 字节）
+                </span>
+              </div>
+              <div className="artifact-row">
+                <span className="artifact-key">SHA-256</span>
+                {download.sha256 ? (
+                  <code title={download.sha256}>{shortHash(download.sha256)}</code>
+                ) : (
+                  <span className="artifact-muted">无</span>
+                )}
+              </div>
+              <div className="artifact-row">
+                <span className="artifact-key">来源</span>
+                {download.url ? (
+                  <a href={download.url} target="_blank" rel="noopener noreferrer">
+                    {redactSecrets(download.url)}
+                  </a>
+                ) : (
+                  <span className="artifact-muted">无</span>
+                )}
+              </div>
+              {download.finalUrl && download.finalUrl !== download.url && (
+                <div className="artifact-row">
+                  <span className="artifact-key">最终地址</span>
+                  <a href={download.finalUrl} target="_blank" rel="noopener noreferrer">
+                    {redactSecrets(download.finalUrl)}
+                  </a>
+                </div>
+              )}
+              {download.path && (
+                <div className="artifact-row">
+                  <span className="artifact-key">保存位置</span>
+                  <code title={redactSecrets(download.path)}>{redactSecrets(download.path)}</code>
+                </div>
+              )}
+              {download.contentType && (
+                <div className="artifact-row">
+                  <span className="artifact-key">类型</span>
+                  <span className="artifact-muted">{download.contentType}</span>
+                </div>
+              )}
+            </div>
+          )}
+          {tool.result != null && !search && !download && (
             <>
               <div className="label">结果</div>
               <pre>{redactSecrets(tool.result)}</pre>

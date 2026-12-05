@@ -268,6 +268,7 @@ describe("retry side-effect guard", () => {
       "write_file",
       "edit_file",
       "run_in_background",
+      "download_url",
       "mcp__filesystem__write_file",
     ]) {
       expect(isSideEffectingTool(name)).toBe(true);

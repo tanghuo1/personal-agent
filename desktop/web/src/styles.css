@@ -1629,6 +1629,70 @@ button {
   font-size: 12px;
 }
 
+/* download_url 产物卡 */
+.artifact-card {
+  margin: 4px 0 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-muted);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.artifact-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 2px;
+}
+
+.artifact-file {
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-all;
+}
+
+.artifact-size {
+  flex: 0 0 auto;
+  color: var(--dim);
+  font-size: 11px;
+}
+
+.artifact-row {
+  display: flex;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.artifact-key {
+  flex: 0 0 4.5em;
+  color: var(--dim);
+}
+
+.artifact-row code {
+  color: var(--md-code);
+  word-break: break-all;
+}
+
+.artifact-row a {
+  color: var(--link);
+  text-decoration: none;
+  word-break: break-all;
+}
+
+.artifact-row a:hover {
+  text-decoration: underline;
+}
+
+.artifact-muted {
+  color: var(--muted);
+  word-break: break-all;
+}
+
 .tool-error {
   color: var(--error);
 }

@@ -13,6 +13,16 @@ export interface ParsedSearch {
   results: SearchHit[];
 }
 
+export interface ParsedDownload {
+  filename: string;
+  path: string;
+  bytes: number;
+  sha256: string;
+  contentType: string;
+  url: string;
+  finalUrl: string;
+}
+
 function asObject(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
 }
@@ -50,5 +60,38 @@ export function parseSearchResult(raw: string | undefined): ParsedSearch | null 
     provider: typeof data.provider === "string" ? data.provider : "",
     query: typeof data.query === "string" ? data.query : "",
     results,
+  };
+}
+
+/** 只放行 http/https，避免把工具结果里的任意 scheme 当作可点击链接。 */
+function httpUrl(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : "";
+}
+
+/** 解析 download_url 的 result 字符串；非 JSON / 非下载结构返回 null。 */
+export function parseDownloadResult(raw: string | undefined): ParsedDownload | null {
+  if (!raw) return null;
+  let root: unknown;
+  try {
+    root = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const body = asObject(root);
+  if (!body) return null;
+  const data = asObject(body.data) ?? body;
+  const filename = typeof data.filename === "string" ? data.filename.trim() : "";
+  const bytes = data.bytes;
+  if (!filename || typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return null;
+  return {
+    filename,
+    path: typeof data.path === "string" ? data.path : "",
+    bytes,
+    sha256: typeof data.sha256 === "string" ? data.sha256 : "",
+    contentType: typeof data.content_type === "string" ? data.content_type : "",
+    url: httpUrl(data.url),
+    finalUrl: httpUrl(data.final_url) || httpUrl(data.url),
   };
 }

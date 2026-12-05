@@ -84,7 +84,7 @@ CLI 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先使
 | `LOG_LEVEL` | 否 | `INFO` | `DEBUG`、`INFO`、`WARNING` 或 `ERROR` 日志级别 |
 | `HISTORY_MAX_ENTRIES` | 否 | `500` | 历史 JSON 保留的最大条数，超出裁剪最旧记录；`<= 0` 表示不限制 |
 | `PERSONAL_AGENT_DEBUG` | 否 | `0` | 设为 `1` 时在控制台额外显示工具原始 JSON（INFO 日志始终只写日志文件）；兼容 `AGENT_DEBUG`、`DEBUG` |
-| `PERMISSION_MODE` | 否 | `ask` | 权限模式：`readonly`（shell 一律拒绝）、`ask`（只放行只读白名单命令）、`auto`（放行任意命令）；非法值回退 `ask`。当前只作用于 `run_shell` |
+| `PERMISSION_MODE` | 否 | `ask` | 权限模式：`readonly`（写类工具一律拒绝）、`ask`（写类工具需真实用户审批，shell 只放行只读白名单命令）、`auto`（放行）；非法值回退 `ask` |
 | `SHELL_TIMEOUT` | 否 | `30` 秒 | `run_shell` 默认超时；允许 1–600 秒（上限按 600 收敛），非数字回退默认 |
 | `SHELL_MAX_OUTPUT_CHARS` | 否 | `8000` | `run_shell` 单次输出字符上限，超出截断并标 `truncated`；非正数回退默认 |
 | `SEARCH_PROVIDER` | 否 | `tavily` | `web_search` 的搜索提供商，支持 `tavily`、`brave` |
@@ -528,7 +528,7 @@ python -c "from agent import provider; print(provider.get_usage_summary())"
 
 ### 工具
 
-CLI 注册了十五个工具：`summarize_items`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file`，加上阶段 I 的 `write_file`、`edit_file`、`list_dir`、`run_shell`、`web_search`、`fetch_url`，以及后续新增的 `load_skill`（技能自动加载）、`spawn_subagent`（只读子代理）、`run_in_background`（后台任务）；另有示例工具 `echo_params`。`echo_params` 标为 `hidden`，所以实际下发给模型的是 14 个（实测 `get_tool_schemas()` 为 14 条，注册表 15 条）。待办写入统一走 `add_todo`；工具通过 `tools/registry.py` schema 供模型选择，并统一返回 `{ok, data, message}`；写操作与 shell 受全局权限闸门约束（见《权限闸门与计划模式》）。
+CLI 注册了十六个工具：`summarize_items`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file`，加上阶段 I 的 `write_file`、`edit_file`、`list_dir`、`run_shell`、`web_search`、`fetch_url`，以及后续新增的 `download_url`（安全下载到 artifacts）、`load_skill`（技能自动加载）、`spawn_subagent`（只读子代理）、`run_in_background`（后台任务）；另有示例工具 `echo_params`。`echo_params` 标为 `hidden`，所以实际下发给模型的是 15 个（实测 `get_tool_schemas()` 为 15 条，注册表 16 条）。待办写入统一走 `add_todo`；工具通过 `tools/registry.py` schema 供模型选择，并统一返回 `{ok, data, message}`；写操作与 shell 受全局权限闸门约束（见《权限闸门与计划模式》）。
 
 | 工具 | 用途 | 参数 | 结果重点 |
 | --- | --- | --- | --- |
@@ -543,10 +543,11 @@ CLI 注册了十五个工具：`summarize_items`、`add_todo`、`list_todos`、`
 | `run_shell` | 受控执行一条命令（不经 shell 解释器，不支持管道/重定向） | `command`、`timeout?`（1–600 秒） | `exit_code`、`stdout`、`stderr`、`truncated`、`timed_out`、`duration_ms` |
 | `web_search` | 联网搜索（Tavily / Brave，按 `SEARCH_PROVIDER`） | `query`、`time_range?`（day/week/month/year） | 标题、链接、摘要、时间 |
 | `fetch_url` | 抓取 URL 正文（HTML 去导航/广告；PDF 走可选 pypdf） | `url`、`max_chars?` | `title`、`content`、`chars`、`truncated` |
+| `download_url` | 下载 http/https 文件到工作区 `artifacts/`（HTML 错误页/超限/路径穿越直接拒绝） | `url`、`filename?`、`max_bytes?`、`overwrite?` | `path`、`bytes`、`sha256`、`content_type`、`final_url`、`side_effect_state` |
 | `echo_params` | 注册表插拔示例，仅用于测试/演示（`hidden`，不下发给模型） | JSON object | 回显的 data |
 | `load_skill` | 按名载入一个技能的完整正文（模型自动加载） | `name: str` | `name`、`description`、`source`、`body` |
 | `spawn_subagent` | 派生一个**只读**子对话并返回其最终回复 | `task: str` | `reply`、`depth`、`duration_ms`、`allowed_tools` |
-| `run_in_background` | 提交一条后台命令（受 `PERMISSION_MODE` 约束） | `command: str`、`confirm?` | `task_id`、`status`、`command`、`max_tasks` |
+| `run_in_background` | 提交一条后台命令（受 `PERMISSION_MODE` 约束） | `command: str` | `task_id`、`status`、`command`、`max_tasks` |
 
 工具参数由 registry schema 在 handler 前校验，非法参数不会进入 handler。新增工具须新增 handler 并登记 `ToolSpec`，不需要改 graph 节点。`save_note` 与待办写入重叠，已移除，由 `add_todo` 统一处理。
 
@@ -554,7 +555,8 @@ CLI 注册了十五个工具：`summarize_items`、`add_todo`、`list_todos`、`
 
 - 文件工具（`read_text_file`/`write_file`/`edit_file`/`list_dir`）一律限定在项目根内，拒绝 `../` 越界与根外绝对路径。
 - `run_shell` 受 `PERMISSION_MODE` 约束：`readonly` 拒绝全部命令；`ask`（默认）只放行 `dir/ls/cat/type/head/tail/where/which/echo`、`git status|log|diff`、`python --version`，且拒绝重定向、管道、命令串联、反引号与 `$` 等元字符；`auto` 放行任意命令。命令解析成 argv 直接启动进程，因此管道与重定向天然不生效。
-- 权限模式（`PERMISSION_MODE`）对**写类工具**同样生效（阶段 III）：`readonly` 全拒；`ask` 下 `write_file` / `edit_file` / `run_shell`（非只读白名单）需 `confirm=true` 重试；`auto` 放行。实现见 `tools/registry.py::check_tool_permission()` 与 `tools/file_tools.py::_permission_gate()`，详见《权限闸门与计划模式》。
+- 权限模式（`PERMISSION_MODE`）对**写类工具**同样生效（阶段 III）：`readonly` 全拒；`ask` 下 `write_file` / `edit_file` / `run_shell`（非只读白名单）/ `download_url` 必须由真实用户审批（内核建立 `approved_tool_call` 作用域），模型自行补 `confirm` 不构成授权；`auto` 放行。实现见 `tools/registry.py::check_tool_permission()` 与各 handler 的第二层权限检查，详见《权限闸门与计划模式》。
+- `download_url` 的产物固定保存在 `<workspace>/artifacts/`：先写同目录临时文件，校验大小/内容类型后再原子改名；HTML 错误页、超过上限、HTTP 错误或超时会删除临时文件，不留半截产物；默认不覆盖已有文件，下载的内容不会被执行。
 - `web_search` 未配置密钥时返回可读失败（「未配置搜索 API Key：请设置环境变量 `SEARCH_API_KEY`（当前提供商 tavily），或 `TAVILY_API_KEY`」）；对外 HTTP 失败、非 2xx、二进制内容、非法 scheme 都转成可读提示，不抛栈。
 
 实测样例（2026-12-01，工作目录与 `DATA_DIR` 均指向临时目录）：

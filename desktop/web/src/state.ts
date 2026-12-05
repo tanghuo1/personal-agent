@@ -161,6 +161,7 @@ const TOOL_NAME: Record<string, string> = {
   web_search: "联网搜索",
   read_file: "读取文件",
   write_file: "写入文件",
+  download_url: "下载文件",
 };
 
 export function toolLabel(name: string): string {
@@ -173,6 +174,7 @@ const SIDE_EFFECT_TOOL_NAMES: Record<string, true> = {
   write_file: true,
   edit_file: true,
   run_in_background: true,
+  download_url: true,
 };
 
 /** MCP 工具名统一带 ``mcp__`` 前缀；它们可能写外部系统，按副作用处理。 */
