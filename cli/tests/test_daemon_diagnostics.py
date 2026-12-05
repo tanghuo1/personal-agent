@@ -24,6 +24,7 @@ from daemon.server import create_app
 CHECK_IDS = [
     "data-dir",
     "sessions-dir",
+    "workspace",
     "model-gateway",
     "search",
     "tools",
@@ -65,11 +66,15 @@ class DiagnosticsEndpointTest(unittest.TestCase):
         self.token = self.app.state.daemon.token
         self.headers = {"X-PA-Token": self.token}
         self.closed = _closed_port()
+        self.workspace = self.data_dir / "workspace"
+        self.workspace.mkdir()
         env = {
             "MAGPIE_BASE_URL": f"http://127.0.0.1:{self.closed}/v1",
             "MAGPIE_API_KEY": GATEWAY_SECRET,
             "SEARCH_PROVIDER": "tavily",
             "SEARCH_API_KEY": SEARCH_SECRET,
+            "PERSONAL_AGENT_WORKSPACE": "",
+            "AGENT_WORKSPACE": str(self.workspace),
         }
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
@@ -84,7 +89,10 @@ class DiagnosticsEndpointTest(unittest.TestCase):
         self.assertEqual(response.status_code, 401)
 
     def test_report_shape_and_no_secrets(self) -> None:
-        response = self.client.get("/api/diagnostics", headers=self.headers)
+        with mock.patch(
+            "agent.diagnostics.agent_config.is_frozen", return_value=True
+        ):
+            response = self.client.get("/api/diagnostics", headers=self.headers)
         self.assertEqual(response.status_code, 200)
         payload = response.json()
 
@@ -123,6 +131,12 @@ class DiagnosticsEndpointTest(unittest.TestCase):
         for forbidden in ("handler", "parameters", "description"):
             self.assertNotIn(forbidden, tools)
 
+        workspace = _check(payload, "workspace")["detail"]
+        self.assertEqual(workspace["source"], "packaged default")
+        self.assertEqual(workspace["path"], str(self.workspace.resolve()))
+        self.assertTrue(workspace["exists"])
+        self.assertTrue(workspace["writable"])
+
         daemon_detail = _check(payload, "daemon")["detail"]
         self.assertEqual(daemon_detail["protocolVersion"], protocol.PROTOCOL_VERSION)
         self.assertEqual(daemon_detail["pid"], os.getpid())
@@ -145,6 +159,8 @@ class CollectDiagnosticsTest(unittest.TestCase):
             "MAGPIE_API_KEY": GATEWAY_SECRET,
             "SEARCH_PROVIDER": "tavily",
             "SEARCH_API_KEY": SEARCH_SECRET,
+            "PERSONAL_AGENT_WORKSPACE": "",
+            "AGENT_WORKSPACE": "",
         }
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
@@ -245,6 +261,98 @@ class CollectDiagnosticsTest(unittest.TestCase):
         self.assertNotIn(GATEWAY_SECRET, json.dumps(report))
         sent_headers = client.__enter__.return_value.get.call_args.kwargs["headers"]
         self.assertIn("Authorization", sent_headers)
+
+
+    def test_workspace_defaults_to_repository_root(self) -> None:
+        with mock.patch(
+            "agent.diagnostics.agent_config.workspace_root",
+            return_value=self.data_dir,
+        ):
+            report = collect_diagnostics(
+                data_dir=self.data_dir, gateway_timeout=0.5
+            )
+        workspace = _check(report, "workspace")
+        self.assertEqual(workspace["status"], "ok")
+        self.assertEqual(workspace["detail"]["source"], "cwd")
+        self.assertEqual(workspace["detail"]["path"], str(self.data_dir))
+        self.assertTrue(workspace["detail"]["exists"])
+        self.assertTrue(workspace["detail"]["writable"])
+
+    def test_personal_agent_workspace_override_is_reported(self) -> None:
+        override = self.data_dir / "custom workspace"
+        override.mkdir()
+        with mock.patch(
+            "agent.diagnostics.agent_config.is_frozen", return_value=True
+        ):
+            with mock.patch.dict(
+                os.environ, {"PERSONAL_AGENT_WORKSPACE": str(override)}
+            ):
+                report = collect_diagnostics(
+                    data_dir=self.data_dir, gateway_timeout=0.5
+                )
+        workspace = _check(report, "workspace")
+        self.assertEqual(workspace["status"], "ok")
+        self.assertEqual(
+            workspace["detail"]["source"], "PERSONAL_AGENT_WORKSPACE"
+        )
+        self.assertEqual(workspace["detail"]["path"], str(override.resolve()))
+        self.assertTrue(workspace["detail"]["writable"])
+        self.assertEqual(
+            [path for path in override.iterdir() if path.name.startswith(".diagnostics-")],
+            [],
+        )
+
+    def test_agent_workspace_is_reported_as_packaged_default(self) -> None:
+        packaged = self.data_dir / "packaged-workspace"
+        packaged.mkdir()
+        with mock.patch(
+            "agent.diagnostics.agent_config.is_frozen", return_value=True
+        ):
+            with mock.patch.dict(
+                os.environ,
+                {"AGENT_WORKSPACE": str(packaged), "PERSONAL_AGENT_WORKSPACE": ""},
+            ):
+                report = collect_diagnostics(
+                    data_dir=self.data_dir, gateway_timeout=0.5
+                )
+        workspace = _check(report, "workspace")
+        self.assertEqual(workspace["status"], "ok")
+        self.assertEqual(workspace["detail"]["source"], "packaged default")
+        self.assertEqual(workspace["detail"]["path"], str(packaged.resolve()))
+
+    def test_missing_workspace_warns_without_creating_it(self) -> None:
+        missing = self.data_dir / "missing-workspace"
+        with mock.patch(
+            "agent.diagnostics.agent_config.is_frozen", return_value=True
+        ):
+            with mock.patch.dict(
+                os.environ, {"PERSONAL_AGENT_WORKSPACE": str(missing)}
+            ):
+                report = collect_diagnostics(
+                    data_dir=self.data_dir, gateway_timeout=0.5
+                )
+        workspace = _check(report, "workspace")
+        self.assertEqual(workspace["status"], "warn")
+        self.assertFalse(workspace["detail"]["exists"])
+        self.assertFalse(workspace["detail"]["writable"])
+        self.assertFalse(missing.exists())
+
+    def test_workspace_that_is_a_file_is_an_error(self) -> None:
+        blocker = self.data_dir / "workspace-is-a-file"
+        blocker.write_text("not a directory", encoding="utf-8")
+        with mock.patch(
+            "agent.diagnostics.agent_config.is_frozen", return_value=True
+        ):
+            with mock.patch.dict(
+                os.environ, {"PERSONAL_AGENT_WORKSPACE": str(blocker)}
+            ):
+                report = collect_diagnostics(
+                    data_dir=self.data_dir, gateway_timeout=0.5
+                )
+        workspace = _check(report, "workspace")
+        self.assertEqual(workspace["status"], "error")
+        self.assertTrue(workspace["detail"]["exists"])
+        self.assertFalse(workspace["detail"]["writable"])
 
 
 if __name__ == "__main__":

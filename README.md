@@ -739,6 +739,15 @@ python scripts/build_exe.py --dry-run      # 只打印 PyInstaller 参数，不�
 - 杀软误报：PyInstaller 产物可能被 Microsoft Defender 等误报（常见为 generic/heuristic 报毒）；建议自行构建并保留构建来源，必要时只对构建输出目录 `dist\` 做本地排除，不要为此关整机防护或下载来源不明的 exe。
 - exe 只能在 Windows 构建；macOS / Linux 需在各自平台打包。
 
+### 桌面端工作区
+
+打包态桌面端的文件 / shell 工具沙箱默认是系统「文档」目录下的
+`Personal Agent`（首次启动自动创建），由桌面壳以 `AGENT_WORKSPACE` 传给
+daemon；`PERSONAL_AGENT_WORKSPACE` 可覆盖。默认目录创建失败时壳写
+`<DATA_DIR>\shell.log` 并改用 `<DATA_DIR>\workspace`，绝不把整个用户目录当
+工作区。开发态 `electron .` 仍用仓库根，除非显式设置该变量。诊断面板
+（`/api/diagnostics`）的 `workspace` 项会显示路径、来源与可写性。
+
 ### 桌面端自动更新
 
 Electron 桌面端用 `electron-updater` + GitHub Releases。发布时 `desktop/app/package.json` 的 `version` 递增，并把同一版本的 `PersonalAgent-Setup-<ver>.exe`、`.blockmap` 和 `latest.yml` 上传到 Release；缺少 `latest.yml` 或文件名不一致，更新检查会失败。

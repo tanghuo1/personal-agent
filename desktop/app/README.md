@@ -8,6 +8,7 @@
 ```
 app/
 ├── main.mjs          # 主进程：单实例、daemon 子进程、窗口、托盘、通知
+├── workspace-path.mjs # 打包态工作区选择（默认「文档/Personal Agent」）
 ├── preload.cjs       # 只暴露 { getConnection() }
 ├── ws-observer.mjs   # 极简 WS 客户端（通知观察者用，不引第三方依赖）
 ├── icons/            # tray.png / icon.ico（electron-builder 用）
@@ -105,12 +106,30 @@ CI 构建并创建 GitHub Release（含 `latest.yml`、`.blockmap`、安装包�
 `-` 时自动标为 prerelease。若 Release 里少了 `latest.yml`，客户端永远看不到
 更新 —— 这是最常见的更新失效原因。
 
+## 工作区（文件 / shell 工具的可读写范围）
+
+打包态 daemon 的 `AGENT_WORKSPACE` 由壳显式传入：
+
+- 默认：系统「文档」目录下的 `Personal Agent`（通常为
+  `%USERPROFILE%\Documents\Personal Agent`）；首次启动自动创建。不要用整个用户目录或项目安装目录当工作区。
+- 覆盖：`PERSONAL_AGENT_WORKSPACE`（绝对路径优先；相对路径按壳进程 cwd 解析）。
+- 默认目录创建失败：壳写 `shell.log`（`创建默认工作区失败…`），改用
+  `<data_dir>\workspace` 并再记一行 `改用数据目录工作区…`；绝不回退到 home /
+  `USERPROFILE`。若备用目录也失败，仍以该路径启动 daemon，由 daemon 自己报错。
+- 开发态 `electron .` 沿用仓库根的 daemon 默认；只有显式设置
+  `PERSONAL_AGENT_WORKSPACE` 时才把它作为 `AGENT_WORKSPACE` 传入。
+
+` /api/diagnostics ` 的 `workspace` 检查给出实际路径、`exists`、`writable` 与
+`source`（`PERSONAL_AGENT_WORKSPACE` / `packaged default` / `cwd`），不含密钥。
+
 ## 文件位置
 
 | 内容 | 路径 |
 |---|---|
 | 数据目录（默认） | `%APPDATA%\personal-agent` |
 | 数据目录（覆盖） | `PERSONAL_AGENT_DATA_DIR`（壳同时以 `DATA_DIR` 传给 daemon） |
+| 工作区（默认，打包态） | 系统「文档」目录下的 `Personal Agent`；失败退到 `<data_dir>\workspace` |
+| 工作区（覆盖，打包态） | `PERSONAL_AGENT_WORKSPACE`（创建失败只记日志，仍使用该路径） |
 | daemon 端口 | `<data_dir>\daemon\port`（纯数字，原子替换写入） |
 | daemon 令牌 | `<data_dir>\daemon\token`（URL-safe 文本，原子替换写入） |
 | daemon 日志 | `<data_dir>\agent.log`；stdout/stderr 另由壳转发到控制台 |

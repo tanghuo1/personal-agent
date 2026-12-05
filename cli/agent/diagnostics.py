@@ -1,9 +1,10 @@
 """CLI-P0-01/05：桌面端只读自检报告（``GET /api/diagnostics``）。
 
-所有检查都在本地完成，不写用户文件（只会在数据目录 / 会话目录里
+所有检查都在本地完成，不写用户文件（只在数据目录 / 会话目录 / 工作区里
 创建并删除一个临时探针文件），也不会把任何密钥写进报告：
 
 - 数据目录 / 会话目录：路径与可写性；
+- 工作区：工具可访问的沙箱根、来源（覆盖 / 打包默认 / cwd）与可写性；
 - 模型网关：地址、是否配置密钥、是否可达、HTTP 状态；
 - 搜索：提供商、是否配置密钥、``web_search`` / ``fetch_url`` 是否注册；
 - 工具：可见工具数量与名称（不含 handler / 参数）；
@@ -72,6 +73,7 @@ def collect_diagnostics(
             "sessions-dir",
             lambda: _directory_check(root / agent_config.SESSIONS_DIRNAME, "sessions-dir"),
         ),
+        _run_check("workspace", _workspace_check),
         _run_check(
             "model-gateway",
             lambda: _gateway_check(settings, timeout=gateway_timeout),
@@ -143,6 +145,67 @@ def _directory_check(directory: Path, check_id: str) -> dict[str, Any]:
         "id": check_id,
         "status": "ok",
         "summary": f"{label}可写",
+        "detail": detail,
+    }
+
+
+def _workspace_check() -> dict[str, Any]:
+    """检查工具工作区（文件 / shell 工具的沙箱根）：路径、来源、可写性。"""
+    workspace, source = _workspace_location()
+    detail: dict[str, Any] = {
+        "path": str(workspace),
+        "source": source,
+        "exists": workspace.exists(),
+        "writable": False,
+    }
+
+    if not detail["exists"]:
+        return {
+            "id": "workspace",
+            "status": "warn",
+            "summary": "工作区不存在",
+            "detail": detail,
+        }
+    if not workspace.is_dir():
+        detail["error"] = "目标不是目录"
+        return {
+            "id": "workspace",
+            "status": "error",
+            "summary": "工作区不是目录",
+            "detail": detail,
+        }
+
+    try:
+        fd, name = tempfile.mkstemp(
+            prefix=_PROBE_PREFIX, suffix=".tmp", dir=str(workspace)
+        )
+        os.close(fd)
+        probe = Path(name)
+    except OSError as exc:
+        detail["error"] = f"{exc.__class__.__name__}: {exc}"
+        return {
+            "id": "workspace",
+            "status": "error",
+            "summary": "工作区不可写",
+            "detail": detail,
+        }
+
+    try:
+        probe.unlink()
+    except OSError as exc:
+        detail["error"] = f"探针文件无法删除：{exc.__class__.__name__}: {exc}"
+        return {
+            "id": "workspace",
+            "status": "error",
+            "summary": "工作区可写但无法清理临时文件",
+            "detail": detail,
+        }
+
+    detail["writable"] = True
+    return {
+        "id": "workspace",
+        "status": "ok",
+        "summary": "工作区可写",
         "detail": detail,
     }
 
@@ -386,6 +449,31 @@ def _protocol_version() -> int | None:
         return int(daemon_protocol.PROTOCOL_VERSION)
     except Exception:  # noqa: BLE001 - 独立运行时允许缺失
         return None
+
+
+def _workspace_location() -> tuple[Path, str]:
+    """解析工作区路径与来源，只用于报告展示。
+
+    与 :func:`agent.config.workspace_root` 的口径一致：开发态固定为仓库根；
+    打包态才是 ``PERSONAL_AGENT_WORKSPACE`` 覆盖 / ``AGENT_WORKSPACE``（桌面壳
+    传入的默认「文档/Personal Agent」）/ ``cwd``。
+    """
+    if not agent_config.is_frozen():
+        return agent_config.workspace_root(), "cwd"
+    override = _env("PERSONAL_AGENT_WORKSPACE")
+    if override:
+        return _path_from_env(override), "PERSONAL_AGENT_WORKSPACE"
+    if _env(agent_config.WORKSPACE_ENV):
+        return _path_from_env(_env(agent_config.WORKSPACE_ENV)), "packaged default"
+    return agent_config.workspace_root(), "cwd"
+
+
+def _path_from_env(value: str) -> Path:
+    """把环境变量里的路径转成绝对路径；解析失败也返回一个 Path，不抛错。"""
+    try:
+        return Path(value).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return Path(value).expanduser().absolute()
 
 
 def _env(name: str) -> str:

@@ -40,6 +40,11 @@ import {
   DEFAULT_STABLE_HEALTH_MS,
   ExitKind,
 } from "./daemon-restart-policy.mjs";
+import {
+  defaultWorkspaceDir,
+  fallbackWorkspaceDir,
+  prepareWorkspace,
+} from "./workspace-path.mjs";
 
 import {
   app,
@@ -85,6 +90,35 @@ const DAEMON_DIR = path.join(DATA_DIR, "daemon");
 const LOG_FILE = path.join(DATA_DIR, "shell.log");
 const LOG_MAX_BYTES = 2 * 1024 * 1024; // 约 2 MB，超出后滚动为 shell.log.1
 let logBytes = -1; // 首次写入时再取文件大小。
+
+// 打包态工作区：默认「文档/Personal Agent」，创建失败才退到 <data_dir>/workspace，
+// 绝不回退到整个用户目录（home / USERPROFILE）。开发态沿用 daemon 的默认根，
+// 只有显式设置 PERSONAL_AGENT_WORKSPACE 时才把它作为 AGENT_WORKSPACE 传入。
+let workspace = null;
+
+function resolvePackagedWorkspace() {
+  if (workspace) return workspace;
+  let documents = "";
+  try {
+    documents = app.getPath("documents");
+  } catch (error) {
+    log(`读取系统「文档」目录失败：${error?.message ?? error}`);
+  }
+  const fallbackPath = fallbackWorkspaceDir(DATA_DIR);
+  workspace = prepareWorkspace({
+    override: process.env.PERSONAL_AGENT_WORKSPACE,
+    // 读不到「文档」目录时直接落到数据目录，仍然不会用 home。
+    defaultPath: documents ? defaultWorkspaceDir(documents) : fallbackPath,
+    fallbackPath,
+    ensureDir: (directory) => mkdirSync(directory, { recursive: true }),
+    log,
+  });
+  log(
+    `工作区：${workspace.path}（来源 ${workspace.source}` +
+      `${workspace.fallback ? "，默认目录不可用" : ""}）`,
+  );
+  return workspace;
+}
 
 /** 当前 shell.log 放不下这一行时，滚动成 shell.log.1 再新建。 */
 function rotateLog() {
@@ -280,13 +314,14 @@ class DaemonProcess {
         DATA_DIR,
         PERSONAL_AGENT_DATA_DIR: DATA_DIR,
         ...(isPackaged
-          ? {
-              AGENT_WORKSPACE:
-                process.env.PERSONAL_AGENT_WORKSPACE?.trim() ||
-                process.env.USERPROFILE ||
-                app.getPath("home"),
-            }
-          : {}),
+          ? { AGENT_WORKSPACE: resolvePackagedWorkspace().path }
+          : process.env.PERSONAL_AGENT_WORKSPACE?.trim()
+            ? {
+                AGENT_WORKSPACE: path.resolve(
+                  process.env.PERSONAL_AGENT_WORKSPACE.trim(),
+                ),
+              }
+            : {}),
       },
     });
     log(`守护进程已启动：pid=${this.child.pid ?? "?"}（${exe} ${args.join(" ")}）`);
