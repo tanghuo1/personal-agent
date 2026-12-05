@@ -480,6 +480,25 @@ export default function App() {
     dispatch({ type: "abort-intent", sessionId: active.info.id });
   };
 
+  /** 错误横幅的重试：重发当前会话最后一条用户消息，不伪造工具调用结果。 */
+  const retryLastTurn = () => {
+    if (!active || active.isStreaming || !ws.ready) return;
+    const lastUser = active.blocks
+      .slice()
+      .reverse()
+      .find((block) => block.kind === "user" && block.text.trim().length > 0);
+    if (!lastUser || lastUser.kind !== "user") return;
+    const requestId = newRequestId();
+    ws.sendPrompt(
+      requestId,
+      active.info.id,
+      lastUser.text,
+      planMode ? "plan" : "normal",
+      permission,
+      model,
+    );
+  };
+
   const newSession = () => {
     dispatch({ type: "new-session", sessionId: newSessionId() });
   };
@@ -654,7 +673,14 @@ export default function App() {
           </details>
         )}
 
-        {state.lastError && <div className="error-banner">{state.lastError}</div>}
+        {state.lastError && (
+          <div className="error-banner" role="alert">
+            <span>{state.lastError}</span>
+            <button type="button" onClick={retryLastTurn} disabled={!active || active.isStreaming || !ws.ready}>
+              重试上一条
+            </button>
+          </div>
+        )}
 
         {active &&
           active.pendingApprovals.map((a) => {

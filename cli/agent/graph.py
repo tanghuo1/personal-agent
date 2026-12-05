@@ -186,6 +186,11 @@ def _build_system_prompt(
     lines.extend(_expression_rules(reply_length, structure))
     lines.append(f"回复风格要求：{tone}。")
     lines.append("回答使用简体中文，信息准确、可执行；不确定时如实说明。")
+    lines.append(
+        "任务处理要求：多步骤任务先用一句话说明目标和步骤再执行，不要只给结论；"
+        "需要工具时按顺序调用，并在得到结果后核对关键事实（文件、命令输出、搜索结果）再回答。"
+        "工具失败时说明失败原因与下一步，不编造成功结果；简单问答保持简洁。"
+    )
     lines.append("需要汇总信息或管理待办时，可以调用已注册的工具；不需要时直接自然对话。")
     lines.append(
         "如果系统提示末尾列出了可用技能，需要某个技能的详细步骤时调用 "
