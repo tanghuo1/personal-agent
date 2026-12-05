@@ -48,6 +48,7 @@ class CliRunTests(unittest.TestCase):
     def test_one_shot_mode_returns_reply_and_zero(self) -> None:
         """覆盖规格 3.1.2：一次性参数传入内核、输出回复并成功退出。"""
         import main
+        from cli import app as cli_app
 
         with patch.dict(
             os.environ,
@@ -58,7 +59,13 @@ class CliRunTests(unittest.TestCase):
             with patch("builtins.print") as print_output:
                 exit_code = main.main()
 
-        run_agent.assert_called_once_with("你好 CLI")
+        args, kwargs = run_agent.call_args
+        self.assertEqual(args, ("你好 CLI",))
+        self.assertIs(
+            kwargs.get("approval_handler"),
+            cli_app._terminal_approval_handler,
+            "一次性模式也必须携带真实终端审批回调",
+        )
         self.assertEqual(exit_code, 0)
         self.assertTrue(any("你好，已处理。" in str(call) for call in print_output.call_args_list))
 

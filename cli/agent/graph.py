@@ -54,6 +54,7 @@ def set_tool_observer(observer: Callable[[str, dict[str, Any]], None] | None) ->
 # 工具注册表由 tools/ 并行开发；尚未合入时降级为“工具不可用”，不影响纯对话。
 try:
     from tools.registry import (
+        approved_tool_call,
         check_tool_permission,
         get_handler,
         get_tool_schemas,
@@ -64,6 +65,7 @@ except Exception:  # noqa: BLE001 - 注册表缺失属于并行开发期的预�
     get_tool_schemas = None  # type: ignore[assignment]
     validate_params = None  # type: ignore[assignment]
     check_tool_permission = None  # type: ignore[assignment]
+    approved_tool_call = None  # type: ignore[assignment]
     _REGISTRY_AVAILABLE = False
 else:
     _REGISTRY_AVAILABLE = True
@@ -196,14 +198,15 @@ def _build_system_prompt(
         "如果系统提示末尾列出了可用技能，需要某个技能的详细步骤时调用 "
         "load_skill 获取它的完整说明，再按说明继续本轮回答。"
     )
-    # R9：文件写操作的确认规则。工具在 ask 模式下未获同意时返回
-    # data.needs_confirmation=true，模型必须先把动作告知用户并征求同意。
+    # R9：文件写操作的确认规则。工具在 ask 模式下未获用户审批时返回
+    # data.needs_confirmation=true；确认只能来自真实用户/UI，模型不能自我授权。
     lines.append(
-        "文件写操作（write_file/edit_file）的确认规则："
+        "文件写操作与命令执行的确认规则："
         "当工具结果中的 data.needs_confirmation 为 true 时，说明当前是 ask 模式、"
-        "你尚未获得用户同意；此时必须先向用户说明将要做什么（动作、目标文件、"
-        "改动要点）并请求同意，等用户明确同意后再带 confirm=true 重新调用同一工具；"
-        "用户拒绝或未明确同意时放弃该操作，不要反复重试。"
+        "系统正在等待用户决定；此时必须先向用户说明将要做什么（动作、目标、"
+        "改动要点）并让用户在当前终端/界面确认或拒绝。"
+        "不要自行在工具参数里补 confirm，也不要反复重试同一调用；"
+        "用户拒绝或未作出决定时放弃该操作。"
         "readonly 模式下写操作一律被拒绝，应告知用户切换权限模式，而不是重试。"
     )
 
@@ -544,8 +547,10 @@ def _execute_tool(
     返回结构异常都不向上抛出。
 
     阶段 III（P1 #12）：handler 之前先过全局权限闸门
-    ``tools.registry.check_tool_permission``（readonly / ask / plan / 工具子集）；
-    工具自身的权限检查保留不动（重复拦截无害）。
+    ``tools.registry.check_tool_permission``（readonly / ask / plan / 工具子集）。
+    模型参数里的 ``confirm`` 一律先剥离，不能自我授权；只有 ``approval_handler``
+    返回 allow 后才以 ``approved=True`` 重试闸门，并在 handler 执行期间建立
+    审批作用域。工具自身的权限检查保留不动（重复拦截无害）。
 
     工具状态通过 ``callbacks.on_tool_state`` 广播，顺序为
     ``start`` → （``ok`` 或 ``error``）→ ``end``。
@@ -573,13 +578,10 @@ def _execute_tool(
         return result
 
     # 阶段 III：分发前的全局权限闸门（readonly / ask / plan / 工具子集）。
-    # 有审批回调时（desktop daemon），模型自己带的 confirm=true 不能绕过 UI：
-    # 先剥掉它，让闸门产生 needs_confirmation，再由用户决定；批准后
-    # _approve_tool_call 会重新补上 confirm 并通过闸门。CLI 没有审批回调，
-    # 保持“模型征求用户后带 confirm 重试”的旧语义。
-    gate_params = params
-    if approval_handler is not None and params.get("confirm") is True:
-        gate_params = {key: value for key, value in params.items() if key != "confirm"}
+    # 模型自己带的 confirm=true 永远不是授权来源：无论 CLI 还是 daemon，
+    # 都先剥掉它让闸门产生 needs_confirmation，再由真实用户/UI 决定；
+    # 批准后 _approve_tool_call 以 approved=True 重试并通过闸门。
+    gate_params = {key: value for key, value in params.items() if key != "confirm"}
     denial = _check_permission(
         name,
         gate_params,
@@ -587,6 +589,7 @@ def _execute_tool(
         allowed_tools=allowed_tools,
         permission_mode=permission_mode,
     )
+    approval_granted = False
     if denial is not None:
         approved = _approve_tool_call(
             name,
@@ -604,9 +607,13 @@ def _execute_tool(
             _notify_tool_state(callbacks, name, "end")
             return denial
         params = approved
+        approval_granted = True
 
     # P1-2：分发前按 schema 校验参数，不合法直接返回错误，不进入 handler。
-    errors = _validate_tool_params(name, params)
+    # confirm 是内核给旧 handler 的内部字段，不属于模型可见 schema，校验时忽略。
+    errors = _validate_tool_params(
+        name, {key: value for key, value in params.items() if key != "confirm"}
+    )
     if errors:
         logger.warning("工具参数校验失败 name=%s：%s", name, "；".join(errors))
         result = {
@@ -626,7 +633,13 @@ def _execute_tool(
         else None
     )
     try:
-        result = handler(params)
+        if approval_granted and approved_tool_call is not None:
+            # 只有真实审批回调返回 allow 后才建立作用域，handler 的第二层
+            # 权限检查据此放行；模型参数本身无法伪造该作用域。
+            with approved_tool_call(name):
+                result = handler(params)
+        else:
+            result = handler(params)
     except Exception as exc:  # 工具内部异常不得中断主循环
         logger.error(
             "工具执行异常 name=%s duration=%.3fs：%s",
@@ -692,6 +705,7 @@ def _approve_tool_call(
         mode=mode,
         allowed_tools=allowed_tools,
         permission_mode=permission_mode,
+        approved=True,
     )
     if retry is not None:
         logger.warning("审批放行后仍被拦截 name=%s：%s", name, retry.get("message"))
@@ -707,11 +721,13 @@ def _check_permission(
     mode: str | None = None,
     allowed_tools: list[str] | None = None,
     permission_mode: str | None = None,
+    approved: bool = False,
 ) -> dict[str, Any] | None:
     """调用注册表权限闸门；注册表不可用或闸门异常时放行（不阻断主流程）。
 
     参数：name 为工具名，params 为参数，mode 为会话模式，allowed_tools 为子集，
-    permission_mode 为本轮显式权限（daemon 并发隔离；None 读全局配置）。
+    permission_mode 为本轮显式权限（daemon 并发隔离；None 读全局配置），
+    approved 表示本轮调用已获真实用户/UI 批准（只有审批回调 allow 后才为 True）。
     返回：拦截结果或 None；异常只记日志并返回 None。
     """
     if check_tool_permission is None:
@@ -723,6 +739,7 @@ def _check_permission(
             permission_mode=permission_mode,
             plan_mode=_is_plan_mode(mode),
             allowed_tools=allowed_tools,
+            approved=approved,
         )
     except Exception as exc:  # noqa: BLE001 - 闸门异常不得阻断工具主流程
         logger.error("权限闸门异常 name=%s：%s", name, exc, exc_info=True)
@@ -1178,7 +1195,8 @@ def run_agent(
             :func:`set_tool_observer` 的全局观察者（CLI）。
         approval_handler 为阻塞式审批回调：``handler(name, params, denial)``
             返回 ``allow_once`` / ``allow_always`` / ``deny``；仅在权限闸门
-            返回 ``needs_confirmation`` 时调用。``None`` 保持旧行为。
+            返回 ``needs_confirmation`` 时调用。``None`` 表示没有真实审批来源，
+            ask 模式的 mutating 调用一律维持拒绝（绝不自动放行）。
     """
     # 阶段 II：首次调用前把 MCP 工具挂进注册表（幂等，失败静默降级）。
     # 子代理（allowed_tools 非 None）不触发 MCP 注册，避免多一层网络等待。

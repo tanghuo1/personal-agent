@@ -116,7 +116,7 @@ magpie personal-agent default       # 还原
 `summarize_items` `add_todo` `list_todos` `complete_todo` `read_text_file` `write_file` `edit_file` `list_dir` `run_shell` `web_search` `fetch_url` `load_skill` `spawn_subagent` `run_in_background`
 
 ### 行为要点
-- **权限**：`readonly` 拒绝所有 mutating 工具；`ask`（默认）写文件/shell 需 `confirm=true`（模型先征求你同意再重试）；`auto` 放行
+- **权限**：`readonly` 拒绝所有 mutating 工具；`ask`（默认）写文件/shell/后台任务/MCP 工具必须由真实用户在当前终端或界面审批，模型参数里的 `confirm` 不授权；`auto` 放行
 - **Plan 模式**：`/plan` 后只下发只读工具，写操作被闸门拒绝；`/apply` 退出；Footer 显示「计划模式」
 - **子代理**：`spawn_subagent` 只读子集、深度 1、60s、不写历史
 - **MCP**：`data/mcp.json` 配 stdio/HTTP server，工具自动成 `mcp__server__tool`；prompts 走 `/mcp__server__prompt`
@@ -135,7 +135,7 @@ magpie personal-agent default       # 还原
 5. **非 TTY 降级**：管道/一次性/CI 一律纯文本、无边框、无 ANSI 背景；所有 UI 改动必须保持这条（测试会抓）。
 6. **流式与 TTFT**：非流式请求没有首块事件，TTFT 省略不伪造；TPS 可由输出 token/耗时推导。
 7. **上下文宽度**：中文/emoji 按显示宽度（`unicodedata.east_asian_width`），禁止 `len()`。
-8. **权限统一闸门**：新工具要在 `ToolSpec` 标 `mutating`/`confirm_required`，否则绕过权限。
+8. **权限统一闸门**：`ToolSpec` 默认 `mutating=True` / `confirm_required=True`（未知即高风险）；只读工具必须显式标 `mutating=False`。`ask` 模式只认 `approved=True`（来自真实审批回调）或 `readonly_call`，模型参数里的 `confirm` 永不授权；MCP server 的 `readOnlyHint`/`destructiveHint` 同样不可信。
 9. **测试纪律**：任何改动后 905 项必须全绿；UI 契约变更要同步改测试，不允许为过测试放宽规格行为。
 10. **不要提交**：`.env`、`data/`、`dist/`、`build/`、`*.egg-info`、`*.zip`（均在 `.gitignore`）。
 

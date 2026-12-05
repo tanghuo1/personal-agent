@@ -100,6 +100,7 @@ class RegistryTests(unittest.TestCase):
             description="测试注册表新增 handler 无需更改 graph 节点。",
             parameters={"type": "object", "properties": {}, "additionalProperties": False},
             handler=lambda params: expected,
+            mutating=False,
         )
         data_dir = tempfile.TemporaryDirectory(prefix="personal-agent-registry-example-")
         self.addCleanup(data_dir.cleanup)

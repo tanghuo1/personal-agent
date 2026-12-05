@@ -3,8 +3,8 @@
 按 ``agent.config`` 的权限模式分级放行：
 
 - ``readonly``：一律拒绝执行任何命令；
-- ``ask``（默认）：只放行白名单内的只读命令，其余需用户确认
-  （``confirm=true`` 重试）或切到 ``auto``；
+- ``ask``（默认）：只放行白名单内的只读命令，其余必须由真实用户/UI 审批后
+  执行（模型参数里的 ``confirm`` 不是授权来源）；
 - ``auto``：放行任意命令，超时默认 30 秒、输出超限自动截断。
 
 实现要点：命令**不经 shell 解释器**执行，而是解析成 argv 后直接启动进程，
@@ -61,6 +61,22 @@ WINDOWS_BUILTINS: frozenset[str] = frozenset(
 )
 # 超时的 exit code 约定（与 GNU timeout 一致）。
 TIMEOUT_EXIT_CODE = 124
+
+
+def _call_approved(action: str) -> bool:
+    """判断当前 run_shell 调用是否已获真实用户/UI 批准。
+
+    审批作用域只能由内核在审批回调返回 allow 后建立；模型参数里的
+    ``confirm`` 不会被当作授权依据。注册表不可用时保守拒绝。
+    """
+    try:
+        from tools.registry import is_tool_call_approved
+    except Exception:  # noqa: BLE001 - 注册表不可用时保守拒绝
+        return False
+    try:
+        return bool(is_tool_call_approved(action))
+    except Exception:  # noqa: BLE001 - 判定异常按未批准处理
+        return False
 
 
 def _workspace_root() -> Path:
@@ -165,12 +181,14 @@ def _truncate(text: str, limit: int) -> tuple[str, bool]:
 def run_shell(params: dict) -> dict:
     """在受控权限模式下执行一条命令。
 
-    参数：params = {"command": str, "timeout": int|float（可选，单位秒）,
-          "confirm": bool（可选，ask 模式下用户同意后置 true）}。
+    参数：params = {"command": str, "timeout": int|float（可选，单位秒）}。
           timeout 省略时用 ``config.get_shell_timeout()``（默认 30 秒）。
+          ``confirm`` 仅为内部旧调用方保留，不再参与授权（必须已有审批作用域）。
     返回：执行完成时 ok 为 True，data = {"command", "exit_code", "stdout", "stderr",
-          "truncated", "timed_out", "duration_ms", "cwd"}；
-          权限拒绝、命令为空等情形返回 ok: false。
+          "truncated", "timed_out", "duration_ms", "cwd", "error_code", "retryable",
+          "side_effect_state"}；超时与非 0 退出返回 ok: false，但同样保留
+          上述结构化证据（error_code 分别为 "timeout" / "nonzero_exit"）；
+          权限拒绝、命令为空等情形返回 ok: false 且 data 为空。
     """
     try:
         return _run_shell_impl(params)
@@ -200,17 +218,19 @@ def _run_shell_impl(params: dict) -> dict:
     if not argv:
         return fail(f"命令无法解析为可执行参数：{command!r}")
 
-    # ask 模式：只读白名单内的命令直接放行；其余必须先经用户确认
-    # （注册表闸门返回 needs_confirmation，模型带 confirm=true 重试）。
-    confirmed = checked.get("confirm") is True
-    if mode == _config.PERMISSION_MODE_ASK and not _is_whitelisted(command, argv):
-        if not confirmed:
-            return fail(
-                f"命令不在只读白名单内，已拒绝：{command!r}；"
-                "当前权限模式为 ask，只允许 dir/ls/cat/type/head/tail/git status/git log/"
-                "git diff/python --version/where/which/echo；"
-                "用户同意后带 confirm=true 重试，或把权限模式切换为 auto"
-            )
+    # ask 模式：只读白名单内的命令直接放行；其余必须已获真实用户审批
+    # （内核在审批回调返回 allow 后建立作用域）。模型自带的 confirm 不授权。
+    if (
+        mode == _config.PERMISSION_MODE_ASK
+        and not _is_whitelisted(command, argv)
+        and not _call_approved("run_shell")
+    ):
+        return fail(
+            f"命令不在只读白名单内，已拒绝：{command!r}；"
+            "当前权限模式为 ask，只允许 dir/ls/cat/type/head/tail/git status/git log/"
+            "git diff/python --version/where/which/echo；"
+            "其他命令需要用户在终端/界面审批，或把权限模式切换为 auto"
+        )
 
     timeout = checked.get("timeout")
     if timeout is None:
@@ -255,8 +275,11 @@ def _run_shell_impl(params: dict) -> dict:
             "timed_out": True,
             "duration_ms": duration,
             "cwd": str(root),
+            "error_code": "timeout",
+            "retryable": True,
+            "side_effect_state": "unknown",
         }
-        return ok(data, f"命令超时（>{timeout:.0f} 秒）已终止")
+        return fail(f"命令超时（>{timeout:.0f} 秒）已终止", data)
     except FileNotFoundError:
         return fail(f"未找到命令：{argv[0]!r}")
     except (OSError, ValueError) as exc:
@@ -276,12 +299,17 @@ def _run_shell_impl(params: dict) -> dict:
         "timed_out": False,
         "duration_ms": duration,
         "cwd": str(root),
+        "error_code": "",
+        "retryable": False,
+        "side_effect_state": "none",
     }
     message = f"命令执行完成，退出码 {completed.returncode}"
     if truncated:
         message += f"（输出超过 {max_chars} 字符，已截断）"
     if completed.returncode != 0:
-        return fail(f"{message}；stderr: {stderr.strip()[:500]}")
+        data["error_code"] = "nonzero_exit"
+        data["side_effect_state"] = "unknown"
+        return fail(f"{message}；stderr: {stderr.strip()[:500]}", data)
     return ok(data, message)
 
 

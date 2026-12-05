@@ -12,9 +12,10 @@
 写操作与 :mod:`tools.shell_tool` 同口径受 ``agent.config.get_permission_mode()`` 约束：
 
 - ``readonly``：write_file/edit_file 一律拒绝；
-- ``ask``（默认）：未带 ``params["confirm"]=true`` 时返回 ``needs_confirmation``，
-  由上层向用户请求同意后带 ``confirm=true`` 重试；
-- ``auto``：无需 confirm，直接执行。
+- ``ask``（默认）：只有真实用户/UI 审批后（内核通过
+  ``tools.registry.approved_tool_call`` 建立作用域）才执行；模型参数里的
+  ``confirm`` 不是授权来源，未获审批时返回 ``needs_confirmation``；
+- ``auto``：无需确认，直接执行。
 
 ``list_dir`` / ``read_text_file`` 属于只读操作，不受该闸门影响。
 """
@@ -152,29 +153,28 @@ def _describe_entry(path: Path, name: str, is_dir: bool) -> dict:
     return entry
 
 
-def _read_confirm(params: dict) -> tuple[bool, str | None]:
-    """读取并校验 ``params["confirm"]``。
+def _call_approved(action: str) -> bool:
+    """判断当前调用是否已获真实用户/UI 批准。
 
-    参数：params 为工具入参字典。
-    返回：(是否已确认, 错误说明)；缺省或 None 视为未确认且不报错。
+    审批作用域只能由内核在审批回调返回 allow 后建立；模型参数里的
+    ``confirm`` 不会被当作授权依据。注册表不可用时按未批准处理（保守拒绝）。
     """
-    if "confirm" not in params:
-        return False, None
-    value = params["confirm"]
-    if value is None:
-        return False, None
-    if not isinstance(value, bool):
-        return False, "confirm 必须是布尔值"
-    return value, None
+    try:
+        from tools.registry import is_tool_call_approved
+    except Exception:  # noqa: BLE001 - 注册表不可用时保守拒绝
+        return False
+    try:
+        return bool(is_tool_call_approved(action))
+    except Exception:  # noqa: BLE001 - 判定异常按未批准处理
+        return False
 
 
-def _permission_gate(action: str, path: str, confirm: bool) -> dict | None:
+def _permission_gate(action: str, path: str) -> dict | None:
     """按当前权限模式判断写操作是否放行。
 
-    参数：action 为工具动作名（write_file/edit_file），path 为用户给的路径，
-          confirm 为用户是否已明确同意本次写操作。
+    参数：action 为工具动作名（write_file/edit_file），path 为用户给的路径。
     返回：None 表示放行；否则返回可直接回给调用方的拒绝结果。
-          ask 模式未确认时，data 带 ``needs_confirmation``/``action``/``path``。
+          ask 模式未获审批时，data 带 ``needs_confirmation``/``action``/``path``。
     """
     mode = _config.get_permission_mode()
     if mode == _config.PERMISSION_MODE_READONLY:
@@ -182,7 +182,7 @@ def _permission_gate(action: str, path: str, confirm: bool) -> dict | None:
             f"当前为只读模式（PERMISSION_MODE=readonly），拒绝 {action} 写操作：{path}；"
             "如需修改文件请把权限模式切换为 ask 或 auto"
         )
-    if mode == _config.PERMISSION_MODE_ASK and not confirm:
+    if mode == _config.PERMISSION_MODE_ASK and not _call_approved(action):
         return {
             "ok": False,
             "data": {
@@ -192,8 +192,8 @@ def _permission_gate(action: str, path: str, confirm: bool) -> dict | None:
             },
             "message": (
                 f"需要用户确认后才能执行：{action} {path}；"
-                "请先向用户说明将要做什么并征得同意，"
-                "用户明确同意后再带 confirm=true 重试"
+                "请先把将要做什么告知用户，并等待用户在终端/界面作出决定；"
+                "不要自行补 confirm 或反复重试"
             ),
         }
     return None
@@ -202,12 +202,12 @@ def _permission_gate(action: str, path: str, confirm: bool) -> dict | None:
 def write_file(params: dict) -> dict:
     """在项目根目录内新建或覆盖文本文件。
 
-    参数：params = {"path": str, "content": str, "overwrite": bool（可选，默认 False），
-          "confirm": bool（可选，ask 模式下需用户同意后置 true）}。
+    参数：params = {"path": str, "content": str, "overwrite": bool（可选，默认 False）}。
           path 为项目根内的相对路径（或根内绝对路径），content 为写入的 UTF-8 文本。
+          ``confirm`` 仅为内部旧调用方保留，不再参与授权（必须已有审批作用域）。
     返回：成功时 data = {"path", "bytes", "created", "overwritten", "parent_created"}；
           路径越界、已存在且未允许覆盖、写入失败时返回 ok: false；
-          只读模式或 ask 模式未确认时拒绝，其中 ask 未确认的 data 带 needs_confirmation。
+          只读模式或 ask 模式未获审批时拒绝，其中 ask 未审批的 data 带 needs_confirmation。
     """
     checked, error = validate_params(params)
     if error or checked is None:
@@ -217,10 +217,7 @@ def write_file(params: dict) -> dict:
     if not isinstance(raw_path, str) or not raw_path.strip():
         return fail("path 必须是非空字符串")
 
-    confirm, confirm_error = _read_confirm(checked)
-    if confirm_error:
-        return fail(confirm_error)
-    blocked = _permission_gate(ACTION_WRITE_FILE, raw_path.strip(), confirm)
+    blocked = _permission_gate(ACTION_WRITE_FILE, raw_path.strip())
     if blocked is not None:
         return blocked
 
@@ -274,12 +271,12 @@ def write_file(params: dict) -> dict:
 def edit_file(params: dict) -> dict:
     """对项目根目录内的文本文件做精确字符串替换。
 
-    参数：params = {"path": str, "old": str, "new": str,
-          "confirm": bool（可选，ask 模式下需用户同意后置 true）}。
+    参数：params = {"path": str, "old": str, "new": str}。
           old 为要替换的原串（不可为空），new 为替换后的新串。
+          ``confirm`` 仅为内部旧调用方保留，不再参与授权（必须已有审批作用域）。
     返回：成功时 data = {"path", "replacements", "old_length", "new_length", "bytes"}；
           old 命中 0 次或多次时返回 ok: false（多次命中时要求补充上下文，不做猜测）；
-          只读模式或 ask 模式未确认时拒绝，其中 ask 未确认的 data 带 needs_confirmation。
+          只读模式或 ask 模式未获审批时拒绝，其中 ask 未审批的 data 带 needs_confirmation。
     """
     checked, error = validate_params(params)
     if error or checked is None:
@@ -289,10 +286,7 @@ def edit_file(params: dict) -> dict:
     if not isinstance(raw_path, str) or not raw_path.strip():
         return fail("path 必须是非空字符串")
 
-    confirm, confirm_error = _read_confirm(checked)
-    if confirm_error:
-        return fail(confirm_error)
-    blocked = _permission_gate(ACTION_EDIT_FILE, raw_path.strip(), confirm)
+    blocked = _permission_gate(ACTION_EDIT_FILE, raw_path.strip())
     if blocked is not None:
         return blocked
 

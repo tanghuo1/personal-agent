@@ -85,7 +85,13 @@ class StreamingAssistantTests(_StreamCase):
         """chunk 逐块累积（streaming=True），最后用最终回复覆盖，不重复。"""
         observed: list[tuple[str, bool, str]] = []
 
-        def agent(text: str, *, history: Any = None, callbacks: Any = None) -> str:
+        def agent(
+            text: str,
+            *,
+            history: Any = None,
+            callbacks: Any = None,
+            approval_handler: Any = None,
+        ) -> str:
             self.assertIsNotNone(callbacks, "必须把回调注册表传进内核（否则不会流式）")
             callbacks.on_first_content(time.perf_counter())
             for chunk in ("你", "好", "呀"):
@@ -111,7 +117,13 @@ class StreamingAssistantTests(_StreamCase):
         """chunk 到达前助手消息已存在（避免首块无处可写 / 顺序错乱）。"""
         seen: list[list[str]] = []
 
-        def agent(text: str, *, history: Any = None, callbacks: Any = None) -> str:
+        def agent(
+            text: str,
+            *,
+            history: Any = None,
+            callbacks: Any = None,
+            approval_handler: Any = None,
+        ) -> str:
             seen.append([item.role for item in self.driver.transcript.snapshot()])
             callbacks.on_chunk("x")
             return "x"
@@ -122,7 +134,13 @@ class StreamingAssistantTests(_StreamCase):
 
     def test_first_content_only_first_wins(self) -> None:
         """``on_first_content`` 只认第一次：工具后第二轮请求不重置 TTFT。"""
-        def agent(text: str, *, history: Any = None, callbacks: Any = None) -> str:
+        def agent(
+            text: str,
+            *,
+            history: Any = None,
+            callbacks: Any = None,
+            approval_handler: Any = None,
+        ) -> str:
             callbacks.on_first_content(time.perf_counter())
             callbacks.on_first_content(time.perf_counter() + 10.0)
             return "ok"
@@ -134,7 +152,13 @@ class StreamingAssistantTests(_StreamCase):
 
     def test_non_stream_fallback_keeps_ttft_empty(self) -> None:
         """整段兜底/非流式：只有一次成品 chunk，不伪造 TTFT。"""
-        def agent(text: str, *, history: Any = None, callbacks: Any = None) -> str:
+        def agent(
+            text: str,
+            *,
+            history: Any = None,
+            callbacks: Any = None,
+            approval_handler: Any = None,
+        ) -> str:
             callbacks.on_chunk("整段回复")
             return "整段回复"
 
@@ -145,7 +169,13 @@ class StreamingAssistantTests(_StreamCase):
 
     def test_missing_usage_stays_none(self) -> None:
         """流式网关不给 usage：input/output 保持 ``None``，不补 0。"""
-        def agent(text: str, *, history: Any = None, callbacks: Any = None) -> str:
+        def agent(
+            text: str,
+            *,
+            history: Any = None,
+            callbacks: Any = None,
+            approval_handler: Any = None,
+        ) -> str:
             callbacks.on_chunk("好")
             return "好"
 
@@ -158,7 +188,13 @@ class StreamingAssistantTests(_StreamCase):
         """流式期间 busy=True（Editor spinner），结束清除。"""
         inside: dict[str, Any] = {}
 
-        def agent(text: str, *, history: Any = None, callbacks: Any = None) -> str:
+        def agent(
+            text: str,
+            *,
+            history: Any = None,
+            callbacks: Any = None,
+            approval_handler: Any = None,
+        ) -> str:
             callbacks.on_chunk("半")
             inside["busy"] = self.driver.busy
             inside["state"] = str(self.driver.state or "")
@@ -173,7 +209,13 @@ class StreamingAssistantTests(_StreamCase):
 
     def test_interrupt_converges_stream_and_reraises(self) -> None:
         """Ctrl+C：收敛流式占位（不再转圈）后原样上抛，busy 清除。"""
-        def agent(text: str, *, history: Any = None, callbacks: Any = None) -> str:
+        def agent(
+            text: str,
+            *,
+            history: Any = None,
+            callbacks: Any = None,
+            approval_handler: Any = None,
+        ) -> str:
             callbacks.on_chunk("半句")
             raise KeyboardInterrupt
 
@@ -189,7 +231,13 @@ class StreamingAssistantTests(_StreamCase):
 
     def test_exception_discards_streaming_placeholder(self) -> None:
         """异常：去掉空占位消息，只留错误消息（不留空气泡）。"""
-        def agent(text: str, *, history: Any = None, callbacks: Any = None) -> str:
+        def agent(
+            text: str,
+            *,
+            history: Any = None,
+            callbacks: Any = None,
+            approval_handler: Any = None,
+        ) -> str:
             raise RuntimeError("boom")
 
         self.run_turn(agent)
@@ -270,7 +318,13 @@ class ToolStateTests(_StreamCase):
 
     def test_turn_end_closes_leftover_rows(self) -> None:
         """整轮结束时把还挂着的工具行收敛（异常/截断不会永远转圈）。"""
-        def agent(text: str, *, history: Any = None, callbacks: Any = None) -> str:
+        def agent(
+            text: str,
+            *,
+            history: Any = None,
+            callbacks: Any = None,
+            approval_handler: Any = None,
+        ) -> str:
             callbacks.on_tool_state("bash", "requested")
             return "done"
 

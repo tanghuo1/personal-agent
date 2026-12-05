@@ -111,6 +111,48 @@ describe("tool call correlation", () => {
     expect(tools.find((t) => t.callId === "r1")?.status).toBe("success");
     expect(tools.find((t) => t.callId === "r2")?.status).toBe("running");
   });
+
+  it("keeps structured failure evidence instead of dropping it", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(
+      state,
+      event(1, "tool.start", { name: "run_shell", callId: "c1", params: { command: "sleep" } }),
+    );
+    state = reducer(
+      state,
+      event(2, "tool.end", {
+        name: "run_shell",
+        callId: "c1",
+        ok: false,
+        error: "命令超时（>1 秒）已终止",
+        result: {
+          ok: false,
+          message: "命令超时（>1 秒）已终止",
+          data: {
+            exit_code: 124,
+            timed_out: true,
+            error_code: "timeout",
+            retryable: true,
+            cwd: "C:\\tmp",
+          },
+        },
+      }),
+    );
+
+    const card = assistantTools(state).find((t) => t.callId === "c1");
+    expect(card).toMatchObject({
+      status: "error",
+      error: "命令超时（>1 秒）已终止",
+      errorData: {
+        exit_code: 124,
+        timed_out: true,
+        error_code: "timeout",
+        retryable: true,
+        cwd: "C:\\tmp",
+      },
+    });
+    expect(card?.result).toBeUndefined();
+  });
 });
 
 describe("session summary apply", () => {

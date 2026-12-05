@@ -102,7 +102,13 @@ class _DriverCase(unittest.TestCase):
     def reasoning_agent(self, record: list[str] | None = None) -> Any:
         """假内核：先发 3 段推理、再发正文，返回最终回复。"""
 
-        def agent(text: str, *, history: Any = None, callbacks: Any = None) -> str:
+        def agent(
+            text: str,
+            *,
+            history: Any = None,
+            callbacks: Any = None,
+            approval_handler: Any = None,
+        ) -> str:
             del text, history
             self.assertIsNotNone(callbacks, "必须把回调注册表传进内核")
             self.assertIsNotNone(
@@ -136,7 +142,13 @@ class ReasoningWiringTests(_DriverCase):
     def test_reasoning_without_data_leaves_thinking_empty(self) -> None:
         """内核不发推理时 ``thinking`` 保持空串（渲染端因此一行都不画）。"""
 
-        def agent(text: str, *, history: Any = None, callbacks: Any = None) -> str:
+        def agent(
+            text: str,
+            *,
+            history: Any = None,
+            callbacks: Any = None,
+            approval_handler: Any = None,
+        ) -> str:
             del text, history
             callbacks.on_chunk("只有正文")
             return "只有正文"
@@ -147,7 +159,13 @@ class ReasoningWiringTests(_DriverCase):
     def test_empty_reasoning_fragment_is_ignored(self) -> None:
         """空分片不触发消息更新（不刷屏、不产生空行）。"""
 
-        def agent(text: str, *, history: Any = None, callbacks: Any = None) -> str:
+        def agent(
+            text: str,
+            *,
+            history: Any = None,
+            callbacks: Any = None,
+            approval_handler: Any = None,
+        ) -> str:
             del text, history
             callbacks.on_reasoning("")
             callbacks.on_reasoning(None)  # type: ignore[arg-type]
@@ -387,7 +405,13 @@ class MouseCopyAppWiringTests(_DriverCase):
     def test_click_code_block_head_copies_code(self) -> None:
         """点助手代码块标题行：复制代码原文（不含围栏）。"""
 
-        def agent(text: str, *, history: Any = None, callbacks: Any = None) -> str:
+        def agent(
+            text: str,
+            *,
+            history: Any = None,
+            callbacks: Any = None,
+            approval_handler: Any = None,
+        ) -> str:
             del text, history
             callbacks.on_chunk("```py\nx = 1\n```")
             return "```py\nx = 1\n```"
@@ -429,7 +453,13 @@ class MouseCopyAppWiringTests(_DriverCase):
     def test_tool_row_click_toggles_card(self) -> None:
         """点工具行：展开卡片（说明 App 的 Chat 控件与折叠卡接线正常）。"""
 
-        def agent(text: str, *, history: Any = None, callbacks: Any = None) -> str:
+        def agent(
+            text: str,
+            *,
+            history: Any = None,
+            callbacks: Any = None,
+            approval_handler: Any = None,
+        ) -> str:
             del text, history
             callbacks.on_tool_state("bash", "requested")
             callbacks.on_tool_state("bash", "ok")

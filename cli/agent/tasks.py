@@ -84,6 +84,10 @@ class BackgroundTask:
     exit_code: int | None = None
     error: str = ""
     timed_out: bool = False
+    # 提交时的权限模式与审批结果：工作线程不继承 contextvar，必须显式携带，
+    # 否则环境变量在 with patch 退出后变化会让后台任务按错误模式执行。
+    permission_mode: str | None = None
+    approved: bool = False
 
     @property
     def duration_s(self) -> float | None:
@@ -155,10 +159,19 @@ class BackgroundTaskManager:
         self._closed = False
 
     # -- 任务提交与查询 ---------------------------------------------------
-    def submit(self, command: str, *, task_id: str | None = None) -> BackgroundTask:
+    def submit(
+        self,
+        command: str,
+        *,
+        task_id: str | None = None,
+        permission_mode: str | None = None,
+        approved: bool = False,
+    ) -> BackgroundTask:
         """提交一条命令到后台，立即返回任务记录（状态 ``queued``）。
 
-        参数：command 为命令串；task_id 为可选显式 id（测试用）。
+        参数：command 为命令串；task_id 为可选显式 id（测试用）；
+        permission_mode 为提交时的权限模式（工作线程沿用，不读可能已变化的
+        进程环境）；approved 表示该命令已在提交前获得真实用户审批。
         返回：新建的 :class:`BackgroundTask`。
         异常：命令为空、或管理器已关闭时抛 ``ValueError`` / ``RuntimeError``。
         """
@@ -171,7 +184,12 @@ class BackgroundTaskManager:
             self._ensure_workers()
             if task_id is None:
                 task_id = f"bg_{next(self._counter)}"
-            task = BackgroundTask(id=task_id, command=body)
+            task = BackgroundTask(
+                id=task_id,
+                command=body,
+                permission_mode=permission_mode,
+                approved=approved,
+            )
             self._tasks[task.id] = task
             self._order.append(task.id)
         self._queue.put(task)
@@ -292,15 +310,29 @@ class BackgroundTaskManager:
         result: dict[str, Any]
         try:
             # 复用受控 shell：argv 直启、权限分级、超时与截断规则完全一致。
+            # 工作线程不继承提交方的 contextvar，因此显式恢复提交时的权限模式
+            # 与审批结果；confirm 字段不再参与授权。
+            from tools import registry
             from tools.shell_tool import run_shell
 
-            result = run_shell(
-                {
-                    "command": task.command,
-                    "confirm": True,
-                    "timeout": self.timeout_s,
-                }
+            token = (
+                config.set_permission_override(task.permission_mode)
+                if task.permission_mode is not None
+                else None
             )
+            try:
+                if task.approved:
+                    with registry.approved_tool_call("run_shell"):
+                        result = run_shell(
+                            {"command": task.command, "timeout": self.timeout_s}
+                        )
+                else:
+                    result = run_shell(
+                        {"command": task.command, "timeout": self.timeout_s}
+                    )
+            finally:
+                if token is not None:
+                    config.reset_permission_override(token)
         except Exception as exc:  # noqa: BLE001 - 后台任务绝不能把异常抛给线程
             logger.error("后台任务 %s 执行异常：%s", task.id, exc, exc_info=True)
             result = {"ok": False, "data": {}, "message": f"任务执行异常：{exc}"}
@@ -378,14 +410,16 @@ def run_in_background(params: dict) -> dict:
     权限口径（与注册表闸门叠加）：
 
     - ``readonly``：一律拒绝；
-    - ``ask``：必须 ``confirm=true``（用户已同意），否则返回可读拒绝；
+    - ``ask``：必须已获真实用户/UI 审批（内核在审批回调返回 allow 后建立
+      作用域），否则返回可读拒绝；模型参数里的 ``confirm`` 不是授权来源；
     - ``auto``：直接放行。
 
-    参数：params = {"command": str, "confirm": bool（可选）}。
+    参数：params = {"command": str}。
     返回：``{"ok": True, "data": {"task_id", "status", "command", "max_tasks"},
           "message": ...}``；被拒绝或命令非法时 ``ok: False``。
     """
     from tools import fail, ok
+    from tools.registry import is_tool_call_approved
 
     if not isinstance(params, dict):
         return fail("params 必须是 dict 类型")
@@ -399,15 +433,21 @@ def run_in_background(params: dict) -> dict:
             "当前为只读模式（PERMISSION_MODE=readonly），拒绝提交后台任务；"
             "如需执行请把权限模式切换为 auto"
         )
-    if mode == config.PERMISSION_MODE_ASK and params.get("confirm") is not True:
+    if mode == config.PERMISSION_MODE_ASK and not is_tool_call_approved(
+        "run_in_background"
+    ):
         return fail(
-            "后台任务会执行命令，当前权限模式为 ask，必须先向用户说明将要执行的命令，"
-            "用户明确同意后带 confirm=true 重新调用；或把权限模式切换为 auto。"
+            "后台任务会执行命令，当前权限模式为 ask，必须先由用户在终端/界面审批；"
+            "模型不要自行补 confirm，或把权限模式切换为 auto。"
         )
 
     manager = get_manager()
     try:
-        task = manager.submit(command)
+        task = manager.submit(
+            command,
+            permission_mode=mode,
+            approved=mode == config.PERMISSION_MODE_ASK,
+        )
     except (RuntimeError, ValueError) as exc:
         return fail(f"提交后台任务失败：{exc}")
 

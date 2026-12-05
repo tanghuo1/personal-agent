@@ -4,14 +4,15 @@
 
 - ``readonly``：写文件/编辑文件一律拒绝，返回 ``ok: false`` 并说明当前为只读模式；
 - ``ask``（默认）：
-  - 未带 ``params["confirm"]=true`` → ``ok: false``，``data`` 为
+  - 未获真实用户/UI 审批 → ``ok: false``，``data`` 为
     ``{"needs_confirmation": true, "action": ..., "path": ...}``，
     message 明确「需要用户确认后才能执行」；
-  - 带 ``confirm=true`` → 正常执行；
-- ``auto``：不要求 confirm，直接执行。
+  - 模型自带的 ``confirm=true`` 不授权，仍返回 needs_confirmation；
+  - 内核在审批回调返回 allow 后建立 ``approved_tool_call`` 作用域才正常执行；
+- ``auto``：不要求确认，直接执行。
 
 同时验收：``list_dir`` / ``read_text_file`` 不受影响、``run_shell`` 行为不变、
-注册表 schema 暴露可选 ``confirm`` 且模型可见、系统提示包含确认规则。
+注册表 schema 不再向模型暴露 ``confirm``、系统提示要求等待真实用户决定。
 
 隔离方式：``agent.config.PROJECT_ROOT`` patch 到临时目录，真正落盘读写，
 不触碰仓库文件；每个用例按需 patch ``PERMISSION_MODE``。
@@ -64,8 +65,20 @@ class PermissionCase(unittest.TestCase):
         root_patch.start()
         self.addCleanup(root_patch.stop)
 
-    def call(self, tool, params: dict, mode: str) -> dict:
-        """在指定权限模式下调用工具，并校验统一返回结构。"""
+    def call(self, tool, params: dict, mode: str, *, approved_as: str | None = None) -> dict:
+        """在指定权限模式下调用工具，并校验统一返回结构。
+
+        ``approved_as`` 非空时模拟内核在真实用户审批后建立的作用域
+        （模型参数里的 confirm 本身不产生该作用域）。
+        """
+        if approved_as is None:
+            return self._invoke(tool, params, mode)
+        from tools import registry
+
+        with registry.approved_tool_call(approved_as):
+            return self._invoke(tool, params, mode)
+
+    def _invoke(self, tool, params: dict, mode: str) -> dict:
         with patch.dict(os.environ, {"PERMISSION_MODE": mode}):
             result = tool(params)
         self.assertIsInstance(result, dict)
@@ -185,17 +198,28 @@ class AskModeTests(PermissionCase):
         self.assertFalse((self.root / "a.txt").exists())
 
     def test_write_file_confirmed_executes(self) -> None:
-        """ask × confirm=true：正常写入。"""
+        """ask × 真实审批作用域：正常写入（confirm 字段本身不授权）。"""
+        result = self.call(
+            self.file_tools.write_file,
+            {"path": "a.txt", "content": "hello", "confirm": True},
+            "ask",
+            approved_as="write_file",
+        )
+        self.assertIs(result["ok"], True)
+        self.assertEqual(self.read_text("a.txt"), "hello")
+
+    def test_write_file_confirm_alone_is_not_authorization(self) -> None:
+        """ask × 仅模型自带 confirm=true：仍返回 needs_confirmation，不落盘。"""
         result = self.call(
             self.file_tools.write_file,
             {"path": "a.txt", "content": "hello", "confirm": True},
             "ask",
         )
-        self.assertIs(result["ok"], True)
-        self.assertEqual(self.read_text("a.txt"), "hello")
+        self.assert_needs_confirmation(result, "write_file", "a.txt")
+        self.assertFalse((self.root / "a.txt").exists())
 
     def test_write_file_retry_after_user_rejection(self) -> None:
-        """ask × 用户拒绝后模型再次不带 confirm 调用：仍未执行，文件不存在。"""
+        """ask × 用户拒绝后模型再次调用：仍未执行；真实审批后才落盘。"""
         for _ in range(2):
             result = self.call(
                 self.file_tools.write_file, {"path": "a.txt", "content": "x"}, "ask"
@@ -203,11 +227,12 @@ class AskModeTests(PermissionCase):
             self.assert_needs_confirmation(result, "write_file", "a.txt")
         self.assertFalse((self.root / "a.txt").exists())
 
-        # 用户随后明确同意：带 confirm=true 才落盘。
+        # 用户随后明确同意：内核建立审批作用域后才落盘。
         approved = self.call(
             self.file_tools.write_file,
             {"path": "a.txt", "content": "x", "confirm": True},
             "ask",
+            approved_as="write_file",
         )
         self.assertIs(approved["ok"], True)
         self.assertEqual(self.read_text("a.txt"), "x")
@@ -224,12 +249,13 @@ class AskModeTests(PermissionCase):
         self.assertEqual(target.read_text(encoding="utf-8"), "old\n")
 
     def test_edit_file_confirmed_executes(self) -> None:
-        """ask × confirm=true：正常替换。"""
+        """ask × 真实审批作用域：正常替换。"""
         self.write_text("a.txt", "old\n")
         result = self.call(
             self.file_tools.edit_file,
             {"path": "a.txt", "old": "old", "new": "new", "confirm": True},
             "ask",
+            approved_as="edit_file",
         )
         self.assertIs(result["ok"], True)
         self.assertEqual(self.read_text("a.txt"), "new\n")
@@ -246,16 +272,16 @@ class AskModeTests(PermissionCase):
             self.assert_needs_confirmation(result, "edit_file", "a.txt")
         self.assertEqual(target.read_text(encoding="utf-8"), "old\n")
 
-    def test_non_boolean_confirm_rejected(self) -> None:
-        """confirm 非布尔值：直接报错，不当作已确认。"""
+    def test_non_boolean_confirm_does_not_authorize(self) -> None:
+        """confirm 非布尔值也不会被当作已确认：仍返回 needs_confirmation。"""
         result = self.call(
             self.file_tools.write_file,
             {"path": "a.txt", "content": "x", "confirm": "yes"},
             "ask",
         )
         self.assertIs(result["ok"], False)
-        self.assertNotIn("needs_confirmation", result["data"])
-        self.assertIn("confirm 必须是布尔值", result["message"])
+        self.assertIs(result["data"].get("needs_confirmation"), True)
+        self.assertFalse((self.root / "a.txt").exists())
 
     def test_read_tools_do_not_need_confirmation(self) -> None:
         """ask 下只读工具不受闸门影响。"""
@@ -311,47 +337,38 @@ class AutoModeTests(PermissionCase):
 
 
 class SchemaAndPromptTests(unittest.TestCase):
-    """注册表 schema 与系统提示必须让模型知道 confirm 协议。"""
+    """注册表 schema 与系统提示：confirm 不再暴露给模型，审批来自真实用户。"""
 
-    def test_confirm_parameter_is_model_visible(self) -> None:
-        """get_tool_schemas() 中 write_file/edit_file 带可选 confirm。"""
+    def test_confirm_parameter_is_not_model_visible(self) -> None:
+        """get_tool_schemas() 中写工具不再带 confirm（模型无法自我授权）。"""
         registry = require_module(self, "tools.registry")
         schemas = {
             item["function"]["name"]: item["function"]
             for item in registry.get_tool_schemas()
         }
-        for name in ("write_file", "edit_file"):
-            self.assertIn(name, schemas)
-            parameters = schemas[name]["parameters"]
-            confirm = parameters["properties"].get("confirm")
-            self.assertIsInstance(confirm, dict, f"{name} 缺少 confirm 参数")
-            self.assertEqual(confirm.get("type"), "boolean")
-            self.assertIn("ask", confirm.get("description", ""))
-            self.assertNotIn("confirm", parameters.get("required", []))
+        for name in ("write_file", "edit_file", "run_shell", "run_in_background"):
+            with self.subTest(tool=name):
+                self.assertIn(name, schemas)
+                properties = schemas[name]["parameters"].get("properties", {})
+                self.assertNotIn("confirm", properties)
 
-    def test_registry_accepts_confirm(self) -> None:
-        """分发前校验：confirm 为布尔值时通过，非布尔值时给出结构化错误。"""
+    def test_registry_schema_rejects_model_supplied_confirm(self) -> None:
+        """分发前校验：模型自带的 confirm 是额外参数，直接拒绝。"""
         registry = require_module(self, "tools.registry")
-        self.assertEqual(
-            registry.validate_params(
-                "write_file", {"path": "a.txt", "content": "x", "confirm": True}
-            ),
-            [],
-        )
         errors = registry.validate_params(
-            "write_file", {"path": "a.txt", "content": "x", "confirm": "yes"}
+            "write_file", {"path": "a.txt", "content": "x", "confirm": True}
         )
         self.assertTrue(errors)
-        self.assertIn("confirm", errors[0])
+        self.assertTrue(any("confirm" in error for error in errors), errors)
 
-    def test_system_prompt_mentions_confirmation_rule(self) -> None:
-        """系统提示包含 needs_confirmation → 征求同意 → confirm=true 重试的规则。"""
+    def test_system_prompt_mentions_user_approval(self) -> None:
+        """系统提示要求等待真实用户决定，而不是让模型补 confirm。"""
         graph = require_module(self, "agent.graph")
         prompt = graph._build_system_prompt({}, [], [])
         self.assertIn("needs_confirmation", prompt)
-        self.assertIn("confirm=true", prompt)
-        self.assertIn("用户明确同意", prompt)
+        self.assertIn("不要自行", prompt)
         self.assertIn("readonly", prompt)
+        self.assertNotIn("confirm=true", prompt)
 
 
 if __name__ == "__main__":  # pragma: no cover

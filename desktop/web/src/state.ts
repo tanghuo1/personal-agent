@@ -29,6 +29,8 @@ export interface ToolCard {
   params: Record<string, unknown>;
   result?: string;
   error?: string;
+  /** 工具失败时的结构化证据（exit_code / timed_out / error_code / retryable / cwd 等）。 */
+  errorData?: Record<string, unknown>;
 }
 
 export interface UsageInfo {
@@ -237,6 +239,31 @@ function resultToString(value: unknown): string {
   } catch {
     return String(value);
   }
+}
+
+/** 从工具失败信封（{ok:false,data,message}）里取出结构化证据。 */
+function structuredErrorData(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const data = record.data;
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    const entries = Object.entries(data as Record<string, unknown>);
+    if (entries.length > 0) return data as Record<string, unknown>;
+  }
+  // 兼容直接带证据字段的失败对象（没有外层 data 信封）。
+  const evidenceKeys = ["exit_code", "timed_out", "error_code", "retryable", "cwd"];
+  if (evidenceKeys.some((key) => record[key] !== undefined)) return record;
+  return undefined;
+}
+
+/** 失败原因优先用可读 message，避免把整个信封当字符串塞进错误卡片。 */
+function errorMessage(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const message = (value as Record<string, unknown>).message;
+    if (typeof message === "string" && message) return message;
+  }
+  return resultToString(value);
 }
 
 /** usage 字段兼容 camelCase / snake_case；只接受有限数字，其余留 undefined。 */
@@ -552,11 +579,19 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
           target = last;
         }
       }
+      const failure = data.error ?? data.result;
       if (target) {
         target.status = ok ? "success" : "error";
         if (callId) target.callId = callId;
-        if (!ok) target.error = resultToString(data.error ?? data.result);
-        else target.result = resultToString(data.result);
+        if (!ok) {
+          target.error = errorMessage(failure);
+          target.errorData = structuredErrorData(data.result ?? data.error);
+          target.result = undefined;
+        } else {
+          target.result = resultToString(data.result);
+          target.error = undefined;
+          target.errorData = undefined;
+        }
       } else {
         a.tools.push({
           key: callId ?? `${msg.turnId}:${msg.seq}`,
@@ -565,7 +600,8 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
           status: ok ? "success" : "error",
           params: {},
           result: ok ? resultToString(data.result) : undefined,
-          error: ok ? undefined : resultToString(data.error ?? data.result),
+          error: ok ? undefined : errorMessage(failure),
+          errorData: ok ? undefined : structuredErrorData(data.result ?? data.error),
         });
       }
       break;

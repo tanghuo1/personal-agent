@@ -159,7 +159,7 @@ class PermissionGateTests(TempWorkspaceCase):
                 self.assertIsNone(self.gate(name, params, permission_mode="readonly"))
 
     def test_ask_requires_confirm_for_write_file(self) -> None:
-        """ask：写文件未带 confirm=true → needs_confirmation；带了就放行。"""
+        """ask：写文件需真实审批；模型自带 confirm=true 不放行。"""
         params = {"path": "ask.txt", "content": "x"}
         result = self.gate("write_file", params, permission_mode="ask")
         self.assert_denied(result, text="需要用户确认")
@@ -168,7 +168,12 @@ class PermissionGateTests(TempWorkspaceCase):
         self.assertEqual(result["data"].get("action"), "write_file")
         self.assertEqual(result["data"].get("path"), "ask.txt")
 
+        # 真实审批通过后才放行。
         self.assertIsNone(
+            self.gate("write_file", params, permission_mode="ask", approved=True)
+        )
+        # 模型自带的 confirm 不能替代审批。
+        self.assertIsNotNone(
             self.gate(
                 "write_file", {**params, "confirm": True}, permission_mode="ask"
             )
@@ -188,7 +193,7 @@ class PermissionGateTests(TempWorkspaceCase):
         )
 
     def test_ask_shell_whitelist_needs_no_confirm_others_do(self) -> None:
-        """ask：shell 白名单内的只读命令免确认，白名单外需 confirm=true。"""
+        """ask：shell 白名单内免审批，白名单外需真实审批。"""
         self.assertIsNone(
             self.gate("run_shell", {"command": "git status"}, permission_mode="ask")
         )
@@ -203,6 +208,15 @@ class PermissionGateTests(TempWorkspaceCase):
         self.assertIs(result["data"].get("needs_confirmation"), True)
         self.assertEqual(result["data"].get("command"), "python -c \"print(1)\"")
         self.assertIsNone(
+            self.gate(
+                "run_shell",
+                {"command": "python -c \"print(1)\""},
+                permission_mode="ask",
+                approved=True,
+            )
+        )
+        # 模型自带的 confirm 不放行。
+        self.assertIsNotNone(
             self.gate(
                 "run_shell",
                 {"command": "python -c \"print(1)\"", "confirm": True},

@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import copy
 import importlib
 import inspect
@@ -73,13 +75,18 @@ class ToolSpec:
     parameters 为参数 JSON Schema，handler 为 func(params: dict) -> dict 执行函数，
     hidden 为 True 时不应下发给模型（P3-12：仅保留注册与直接调用能力）。
 
-    阶段 III（P1 #12）新增权限分级标注：
+    阶段 III（P1 #12）新增权限分级标注（默认保守：未显式声明的工具按会改动处理）：
     - ``mutating``：True 表示会改动工作区或执行命令（write_file / edit_file /
-      run_shell / add_todo / complete_todo）。``readonly`` 权限与计划模式一律拒绝；
-    - ``confirm_required``：True 表示 ``ask`` 权限下必须带 ``confirm=true``
-      （写文件与 shell）；待办类低风险写为 False，不打断对话；
+      run_shell / add_todo / complete_todo，以及所有 MCP 工具）。
+      ``readonly`` 权限与计划模式一律拒绝；只读工具必须显式标 False；
+    - ``confirm_required``：True 表示 ``ask`` 权限下必须先获得用户/UI 的审批
+      （写文件、shell、MCP 工具）；待办类低风险写显式标 False，不打断对话；
     - ``readonly_call``：可选判定函数，返回 True 表示「这一次调用等价于只读」
       （run_shell 复用它豁免 ask 模式下白名单内的只读命令确认）。
+
+    注意：``params["confirm"]`` 不是授权来源。模型可以自行编造该字段，
+    因此权限判定只认 ``check_tool_permission(approved=True)``（由真实用户
+    审批回调驱动）或 ``readonly_call``。
     """
 
     name: str
@@ -87,9 +94,43 @@ class ToolSpec:
     parameters: dict[str, Any]
     handler: Callable[[dict], dict]
     hidden: bool = False
-    mutating: bool = False
-    confirm_required: bool = False
+    mutating: bool = True
+    confirm_required: bool = True
     readonly_call: Callable[[dict], bool] | None = None
+
+
+# 本次调用是否已经获得真实用户/UI 批准。
+# 审批只能由上层（CLI 终端回调 / desktop 审批界面）在拿到用户决定后
+# 通过 :func:`approved_tool_call` 建立作用域；模型参数里的 confirm 永远
+# 不会写入这个上下文，因此不能自我授权。contextvar 与线程/协程隔离，
+# 并发 turn（daemon）之间不会互相放行。
+_APPROVED_CALLS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "approved_tool_calls", default=frozenset()
+)
+
+
+@contextlib.contextmanager
+def approved_tool_call(name: str):
+    """在 ``with`` 作用域内标记 ``name`` 已获用户批准。
+
+    参数：name 为工具名。
+    返回：上下文管理器；退出时恢复原批准集合。
+    """
+    current = _APPROVED_CALLS.get()
+    token = _APPROVED_CALLS.set(current | {str(name)})
+    try:
+        yield
+    finally:
+        _APPROVED_CALLS.reset(token)
+
+
+def is_tool_call_approved(name: str) -> bool:
+    """判断当前作用域内 ``name`` 是否已获真实用户批准。
+
+    参数：name 为工具名。
+    返回：在 :func:`approved_tool_call` 作用域内返回 True，否则 False。
+    """
+    return str(name) in _APPROVED_CALLS.get()
 
 
 def _object_schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -218,6 +259,8 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             ["items"],
         ),
         handler=summarize_items,
+        # 只读：不修改工作区。
+        mutating=False,
     ),
     "add_todo": ToolSpec(
         name="add_todo",
@@ -229,6 +272,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         handler=add_todo,
         # 低风险写：readonly 拒绝，ask 不要求确认。
         mutating=True,
+        confirm_required=False,
     ),
     "list_todos": ToolSpec(
         name="list_todos",
@@ -244,6 +288,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             [],
         ),
         handler=list_todos,
+        mutating=False,
     ),
     "complete_todo": ToolSpec(
         name="complete_todo",
@@ -255,6 +300,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         handler=complete_todo,
         # 低风险写：readonly 拒绝，ask 不要求确认。
         mutating=True,
+        confirm_required=False,
     ),
     "read_text_file": ToolSpec(
         name="read_text_file",
@@ -273,13 +319,15 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             ["path"],
         ),
         handler=read_text_file,
+        mutating=False,
     ),
     "write_file": ToolSpec(
         name="write_file",
         description=(
             "在项目工作目录内新建或覆盖 UTF-8 文本文件（路径不得超出项目根）。"
-            "写操作受权限模式约束：readonly 一律拒绝；ask（默认）需用户同意后带 "
-            "confirm=true 重试，否则返回 needs_confirmation；auto 无需确认。"
+            "写操作受权限模式约束：readonly 一律拒绝；ask（默认）由真实用户审批后执行，"
+            "工具结果会带 needs_confirmation，等待用户决定即可，不要自行补 confirm；"
+            "auto 无需确认。"
             "目标已存在且未指定 overwrite=true 时拒绝写入，需改用 edit_file 或显式要求覆盖。"
             "当用户要求创建文件、写入内容、覆盖保存文档时使用。"
         ),
@@ -298,12 +346,6 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
                     "type": "boolean",
                     "description": "可选：目标已存在时是否允许覆盖，默认 false",
                 },
-                "confirm": {
-                    "type": "boolean",
-                    "description": (
-                        "可选：ask 模式下需用户同意后置 true 才能执行；auto 模式无需设置"
-                    ),
-                },
             },
             ["path", "content"],
         ),
@@ -317,8 +359,9 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         description=(
             "对项目工作目录内的文本文件做精确字符串替换：old 必须唯一命中，"
             "命中 0 次或多次都直接报错（多次命中时需补充更长且唯一的上下文，不会猜测）。"
-            "写操作受权限模式约束：readonly 一律拒绝；ask（默认）需用户同意后带 "
-            "confirm=true 重试，否则返回 needs_confirmation；auto 无需确认。"
+            "写操作受权限模式约束：readonly 一律拒绝；ask（默认）由真实用户审批后执行，"
+            "工具结果会带 needs_confirmation，等待用户决定即可，不要自行补 confirm；"
+            "auto 无需确认。"
             "当用户要求修改文件中的某段内容、替换关键词时使用。"
         ),
         parameters=_object_schema(
@@ -336,12 +379,6 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
                 "new": {
                     "type": "string",
                     "description": "替换后的新文本",
-                },
-                "confirm": {
-                    "type": "boolean",
-                    "description": (
-                        "可选：ask 模式下需用户同意后置 true 才能执行；auto 模式无需设置"
-                    ),
                 },
             },
             ["path", "old", "new"],
@@ -374,14 +411,15 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             [],
         ),
         handler=list_dir,
+        mutating=False,
     ),
     "run_shell": ToolSpec(
         name="run_shell",
         description=(
             "在受控权限模式下执行一条命令。权限模式 readonly 一律拒绝；"
             "ask 仅放行只读白名单命令（dir/ls/cat/type/head/tail/git status/git log/"
-            "git diff/python --version/where/which/echo），白名单外的命令需用户同意后带 "
-            "confirm=true 重试；auto 放行任意命令。"
+            "git diff/python --version/where/which/echo），白名单外的命令由真实用户审批后执行；"
+            "auto 放行任意命令。工具结果带 needs_confirmation 时等待用户决定，不要自行补 confirm。"
             "命令不经 shell 解释器执行（不支持管道与重定向），默认超时 30 秒、"
             "输出超过 8000 字符自动截断。当用户要求执行命令、运行脚本、查看 git 状态时使用。"
         ),
@@ -397,13 +435,6 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
                     "minimum": 1,
                     "maximum": 600,
                     "description": "可选：超时秒数，默认取配置 SHELL_TIMEOUT（30 秒）",
-                },
-                "confirm": {
-                    "type": "boolean",
-                    "description": (
-                        "可选：ask 模式下白名单外的命令需用户同意后置 true 才能执行；"
-                        "白名单内的只读命令与 auto 模式无需设置"
-                    ),
                 },
             },
             ["command"],
@@ -436,6 +467,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             ["query"],
         ),
         handler=_WEB_SEARCH_HANDLER,
+        mutating=False,
     ),
     "fetch_url": ToolSpec(
         name="fetch_url",
@@ -459,6 +491,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             ["url"],
         ),
         handler=_FETCH_URL_HANDLER,
+        mutating=False,
     ),
     "load_skill": ToolSpec(
         name="load_skill",
@@ -479,6 +512,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             ["name"],
         ),
         handler=load_skill,
+        mutating=False,
     ),
     "spawn_subagent": ToolSpec(
         name="spawn_subagent",
@@ -505,6 +539,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             ["task"],
         ),
         handler=_spawn_subagent_handler,
+        mutating=False,
     ),
     "run_in_background": ToolSpec(
         name="run_in_background",
@@ -512,7 +547,8 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             "把一条命令放到后台线程池执行（最多 3 个并发，可配 BG_MAX_TASKS；"
             "超时默认 600 秒），立即返回 task_id，不阻塞当前对话；"
             "进度与输出尾部用 /tasks 查看。权限：只在 PERMISSION_MODE=auto 下可用；"
-            "ask 模式必须先征得用户同意并带 confirm=true 重试（readonly 一律拒绝）。"
+            "ask 模式必须先由真实用户审批（工具结果带 needs_confirmation，不要自行补 confirm）；"
+            "readonly 一律拒绝。"
             "命令的解析、argv 直启、截断与白名单规则与 run_shell 完全一致。"
             "当用户要跑一条耗时较长的命令（几十秒以上）、又不想等它跑完时使用。"
         ),
@@ -522,12 +558,6 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
                     "type": "string",
                     "minLength": 1,
                     "description": "要在后台执行的命令及其参数，例如 \"python build.py\"",
-                },
-                "confirm": {
-                    "type": "boolean",
-                    "description": (
-                        "可选：ask 模式下需用户同意后置 true 才能提交；auto 模式无需设置"
-                    ),
                 },
             },
             ["command"],
@@ -553,6 +583,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         handler=echo_params,
         # P3-12：示例工具不下发给模型，但保留注册表与 get_handler 直接调用。
         hidden=True,
+        mutating=False,
     ),
 }
 
@@ -705,11 +736,12 @@ def get_handler(name: str) -> Callable[[dict], dict] | None:
 MODE_NORMAL = "normal"
 MODE_PLAN = "plan"
 
-# 需要用户确认时的协议字段（与 file_tools 保持一致，模型按这个协议重试）。
+# 需要用户确认时的协议字段（与 file_tools 保持一致）。
+# 注意：确认只能来自真实用户/UI 审批，模型不能通过补 confirm 自我授权。
 _NEEDS_CONFIRM_MESSAGE = (
     "需要用户确认后才能执行（当前 PERMISSION_MODE=ask）："
-    "请先向用户说明将要做什么（动作、目标、影响），用户明确同意后带 confirm=true 重新调用；"
-    "用户拒绝或未明确同意时放弃该操作，不要反复重试。"
+    "请先把将要做什么（动作、目标、影响）告知用户，并等待用户在当前终端/界面作出决定；"
+    "不要自行补 confirm 或反复重试。用户拒绝或未作出决定时放弃该操作。"
 )
 
 
@@ -737,6 +769,7 @@ def check_tool_permission(
     permission_mode: str | None = None,
     plan_mode: bool = False,
     allowed_tools: Iterable[str] | None = None,
+    approved: bool = False,
 ) -> dict[str, Any] | None:
     """分发前的全局权限闸门（readonly / ask / plan / 工具子集）。
 
@@ -745,8 +778,9 @@ def check_tool_permission(
     - ``allowed_tools`` 非空限制：不在子集内的工具一律拒绝（子代理用）；
     - 计划模式（``plan_mode``）：一律拒绝（写文件/执行命令被禁用）；
     - ``readonly`` 权限：一律拒绝；
-    - ``ask`` 权限 + ``confirm_required``：需 ``params["confirm"] is True``；
-      其中 ``readonly_call`` 判定为只读的调用（如白名单内 shell）免确认；
+    - ``ask`` 权限 + ``confirm_required``：必须 ``approved=True``（由真实
+      用户/UI 审批回调驱动）或 ``readonly_call`` 判定为只读；``params["confirm"]``
+      是模型可编造的参数，永远不作为授权依据；
     - ``auto``：不要求确认。
 
     参数：
@@ -754,6 +788,8 @@ def check_tool_permission(
         permission_mode 为权限模式，缺省时读 ``config.get_permission_mode()``。
         plan_mode 为 True 时按计划模式拦截。
         allowed_tools 为可选工具子集（子代理）；None 表示不限制。
+        approved 为 True 表示本轮调用已获真实用户/UI 批准（只能由审批回调
+            返回 allow 后由内核设置）。
     返回：拦截时的工具失败结果；放行时返回 ``None``。
     """
     spec = TOOL_REGISTRY.get(name) if isinstance(name, str) else None
@@ -791,8 +827,7 @@ def check_tool_permission(
         )
 
     if mode == "ask" and spec.confirm_required:
-        confirmed = values.get("confirm") is True
-        if not confirmed and not _call_is_readonly(spec, values):
+        if not approved and not _call_is_readonly(spec, values):
             data: dict[str, Any] = {
                 "needs_confirmation": True,
                 "action": name,
@@ -883,7 +918,9 @@ __all__ = [
     "MODE_PLAN",
     "ToolSpec",
     "TOOL_REGISTRY",
+    "approved_tool_call",
     "check_tool_permission",
+    "is_tool_call_approved",
     "validate_params",
     "get_tool_schemas",
     "get_handler",

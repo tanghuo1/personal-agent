@@ -91,6 +91,8 @@ def _make_extra_tool_spec(function: dict[str, Any], handler: Any) -> Any:
         description=function.get("description", ""),
         parameters=function.get("parameters", {}),
         handler=handler,
+        # 示例工具只回显参数，不改动工作区。
+        mutating=False,
     )
 
 

@@ -827,11 +827,16 @@ def _register_server_tools(connection: "_ServerConnection") -> int:
             or f"MCP 工具 {remote_name}（来自 MCP server {connection.name}）"
         )
         schema = _normalize_schema(getattr(tool, "inputSchema", None))
+        # 安全默认：MCP server 的 annotations（readOnlyHint/destructiveHint）
+        # 只是远端自述，不能作为授权依据。所有远端工具一律按 mutating 处理，
+        # ask 模式必须由真实用户/UI 审批后才执行。
         spec = ToolSpec(
             name=full_name,
             description=description,
             parameters=schema,
             handler=_make_handler(connection, remote_name, full_name),
+            mutating=True,
+            confirm_required=True,
         )
         try:
             if register_tool(spec, overwrite=True):

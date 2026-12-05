@@ -23,13 +23,14 @@ def ok(data: dict, message: str) -> dict:
     return {"ok": True, "data": data, "message": message}
 
 
-def fail(message: str) -> dict:
+def fail(message: str, data: dict | None = None) -> dict:
     """构造失败结果。
 
-    参数：message 为失败原因说明。
-    返回：{"ok": False, "data": {}, "message": message}。
+    参数：message 为失败原因说明；data 可选，携带结构化失败证据
+          （例如超时/非 0 退出的 exit_code、stdout、stderr）。
+    返回：{"ok": False, "data": data 或 {}, "message": message}。
     """
-    return {"ok": False, "data": {}, "message": message}
+    return {"ok": False, "data": data if data is not None else {}, "message": message}
 
 
 def is_serializable(value: Any) -> bool:

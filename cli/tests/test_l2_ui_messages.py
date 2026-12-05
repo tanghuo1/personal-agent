@@ -305,7 +305,9 @@ class ScreenReplTests(unittest.TestCase):
             *,
             observer: Any = None,
             callbacks: Any = None,
+            approval_handler: Any = None,
         ) -> str:
+            del approval_handler
             captured["observer"] = observer
             observer("tool_start", {"name": "bash", "params": {"command": "ls"}})
             observer("tool_end", {"name": "bash", "result": {"ok": True, "message": "ok"}})

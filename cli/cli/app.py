@@ -208,6 +208,7 @@ def run_agent(
     *,
     history: list[dict[str, Any]] | None = None,
     callbacks: Any = None,
+    approval_handler: Any = None,
 ) -> str:
     """调用内核处理一轮输入，返回回复文本。
 
@@ -216,13 +217,104 @@ def run_agent(
         history 为可选的会话上下文覆盖（``/clear`` 后由 CLI 传入会话内消息）；
         callbacks 为可选的流式回调注册表（``llm.StreamCallbacks``）；
             传了就由内核自动走流式，不传则保持非流式（旧行为逐字不变）。
+        approval_handler 为可选的用户审批回调；传了才写入内核，
+            不传时保持旧调用形态（测试与离线脚本因此不受影响）。
     """
     # 延迟导入内核：避免缺少 langgraph 等依赖时导入阶段就失败。
     from agent.graph import run_agent as kernel_run_agent
 
+    extra: dict[str, Any] = {}
+    if approval_handler is not None:
+        extra["approval_handler"] = approval_handler
     if callbacks is None:
-        return kernel_run_agent(user_input, history=history)
-    return kernel_run_agent(user_input, history=history, callbacks=callbacks)
+        return kernel_run_agent(user_input, history=history, **extra)
+    return kernel_run_agent(
+        user_input, history=history, callbacks=callbacks, **extra
+    )
+
+
+# ask 模式下的终端审批：只认用户在当前终端的真实输入。
+# 非 TTY、EOF、Ctrl+C、超时或任何读取异常一律按拒绝处理，绝不自动放行。
+APPROVAL_ALLOW_WORDS = frozenset({"y", "yes", "是", "同意", "允许", "ok", "allow"})
+APPROVAL_TIMEOUT_ENV = "PERSONAL_AGENT_APPROVAL_TIMEOUT"
+
+
+def _approval_timeout() -> float:
+    """读取可选的终端审批超时秒数；未配置或非法时返回 0（一直等待）。"""
+    raw = os.environ.get(APPROVAL_TIMEOUT_ENV, "").strip()
+    if not raw:
+        return 0.0
+    try:
+        value = float(raw)
+    except ValueError:
+        return 0.0
+    return value if value > 0 else 0.0
+
+
+def _approval_target(params: dict[str, Any]) -> str:
+    """从工具参数里提取给用户看的审批目标（路径/命令/任务描述）。"""
+    for key in ("path", "command", "task", "query", "url"):
+        value = params.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _terminal_approval_handler(
+    name: str, params: dict[str, Any], denial: dict[str, Any]
+) -> str:
+    """在终端向用户展示工具调用并读取 y/n 决定。
+
+    参数：name 为工具名，params 为模型给的参数，denial 为权限闸门的拒绝结果。
+    返回：``allow_once`` 或 ``deny``；没有可交互终端时返回 ``deny``。
+    """
+    stream = getattr(sys, "stdin", None)
+    try:
+        interactive = bool(stream is not None and stream.isatty())
+    except Exception:  # noqa: BLE001 - 判定失败按非交互处理
+        interactive = False
+    if not interactive:
+        logger.warning("无交互终端，工具审批按拒绝处理：%s", name)
+        return "deny"
+
+    target = _approval_target(params if isinstance(params, dict) else {})
+    print("")
+    print(f"需要确认：{name}")
+    if target:
+        print(f"目标：{target}")
+    print("允许本次操作？[y/N] ", end="", flush=True)
+
+    timeout = _approval_timeout()
+    answer: str | None = None
+    if timeout <= 0:
+        try:
+            answer = input()
+        except (EOFError, KeyboardInterrupt):
+            answer = None
+        except Exception as exc:  # noqa: BLE001 - 读取失败按拒绝处理
+            logger.warning("读取工具审批输入失败：%s", exc)
+            answer = None
+    else:
+        box: dict[str, str | None] = {"value": None}
+
+        def _read() -> None:
+            try:
+                box["value"] = input()
+            except Exception:  # noqa: BLE001 - 后台读取失败按拒绝处理
+                box["value"] = None
+
+        reader = threading.Thread(target=_read, daemon=True)
+        reader.start()
+        reader.join(timeout)
+        if reader.is_alive():
+            logger.warning("工具审批超时，按拒绝处理：%s", name)
+            print("")
+            return "deny"
+        answer = box.get("value")
+
+    if answer is not None and answer.strip().lower() in APPROVAL_ALLOW_WORDS:
+        return "allow_once"
+    return "deny"
 
 
 # 退出命令（忽略大小写；中文命令不受大小写影响）。
@@ -1258,12 +1350,15 @@ def _run_round(
     *,
     observer: Any = None,
     callbacks: Any = None,
+    approval_handler: Any = None,
 ) -> str:
     """调用内核处理一轮输入，返回回复文本。
 
     工具调用过程通过内核的观察者回调实时展示；``observer`` 缺省用打印版
     （L1 滚动区），全屏界面传自己的观察者把工具事件写进消息模型。
     ``callbacks`` 非空时内核自动走流式（契约见 ``docs/l2-stream-backend-report.md``）。
+    ``approval_handler`` 非空时传入内核，用于 ask 模式的真实用户审批；
+    为 None 时保持旧调用形态（测试/离线脚本按原参数断言）。
     ``session.mode`` 为 ``plan`` 时把计划模式写进内核（普通模式保持旧调用形态）。
     """
     from agent.graph import set_tool_observer
@@ -1274,6 +1369,8 @@ def _run_round(
     extra: dict[str, Any] = {}
     if _session_mode(session) == "plan":
         extra["mode"] = "plan"
+    if approval_handler is not None:
+        extra["approval_handler"] = approval_handler
     try:
         override = session.history_override()
         # 非流式（callbacks=None）时保持旧调用形式逐字不变：旧用例/探针会断言
@@ -1330,7 +1427,9 @@ def _run_once(text: str, style: Style) -> int:
     session = Session(config.get_settings().history_limit)
 
     try:
-        reply = _run_round(text, session, style)
+        reply = _run_round(
+            text, session, style, approval_handler=_terminal_approval_handler
+        )
     except ImportError as exc:
         logger.error("内核加载失败（缺少依赖）：%s", exc, exc_info=True)
         print(error_line("内核加载失败：缺少依赖，请先执行 pip install -r requirements.txt。"))
@@ -1870,6 +1969,7 @@ class _ScreenRepl:
                 self.style,
                 observer=self._tool_observer(),
                 callbacks=self._stream_callbacks(assistant.id),
+                approval_handler=_terminal_approval_handler,
             )
         except ImportError as exc:
             logger.error("内核加载失败（缺少依赖）：%s", exc, exc_info=True)
@@ -2335,7 +2435,9 @@ def _run_repl(style: Style) -> int:
         before = _usage_snapshot()
         started = time.monotonic()
         try:
-            reply = _run_round(text, session, style)
+            reply = _run_round(
+                text, session, style, approval_handler=_terminal_approval_handler
+            )
         except ImportError as exc:
             logger.error("内核加载失败（缺少依赖）：%s", exc, exc_info=True)
             print(error_line("内核加载失败：缺少依赖，请先执行 pip install -r requirements.txt。"))

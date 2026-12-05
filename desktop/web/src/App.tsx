@@ -77,6 +77,29 @@ function DiffPreview({ rows }: { rows: DiffRow[] }) {
   );
 }
 
+const ERROR_FIELD_LABELS: ReadonlyArray<[string, string]> = [
+  ["exit_code", "退出码"],
+  ["timed_out", "超时"],
+  ["error_code", "错误码"],
+  ["retryable", "可重试"],
+  ["cwd", "工作目录"],
+];
+
+function formatErrorValue(key: string, value: unknown): string {
+  if (key === "timed_out" || key === "retryable") return value === true ? "是" : "否";
+  if (value === "" || value == null) return "无";
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+/** 只展示失败证据里的关键字段，不把整个 data 当原始 JSON 倒出来。 */
+function errorFieldRows(data: Record<string, unknown> | undefined): Array<{ label: string; value: string }> {
+  if (!data) return [];
+  return ERROR_FIELD_LABELS.filter(([key]) => data[key] !== undefined).map(([key, label]) => ({
+    label,
+    value: formatErrorValue(key, data[key]),
+  }));
+}
+
 function ToolCardView({ tool }: { tool: ToolCard }) {
   const [open, setOpen] = useState(tool.status === "error");
   const icon =
@@ -96,6 +119,7 @@ function ToolCardView({ tool }: { tool: ToolCard }) {
     () => (tool.name === "web_search" && tool.status === "success" ? parseSearchResult(tool.result) : null),
     [tool.name, tool.status, tool.result],
   );
+  const errorRows = errorFieldRows(tool.errorData);
 
   return (
     <div className="tool-card" data-status={tool.status}>
@@ -149,6 +173,19 @@ function ToolCardView({ tool }: { tool: ToolCard }) {
               <pre className="tool-error">{redactSecrets(tool.error)}</pre>
             </>
           )}
+          {errorRows.length > 0 && (
+            <>
+              <div className="label">错误详情</div>
+              <dl className="tool-error-data">
+                {errorRows.map((row) => (
+                  <div className="row" key={row.label}>
+                    <dt>{row.label}</dt>
+                    <dd>{redactSecrets(row.value)}</dd>
+                  </div>
+                ))}
+              </dl>
+            </>
+          )}
         </div>
       )}
     </div>
@@ -183,7 +220,8 @@ function sameTool(a: ToolCard, b: ToolCard): boolean {
     a.status === b.status &&
     a.params === b.params &&
     a.result === b.result &&
-    a.error === b.error
+    a.error === b.error &&
+    a.errorData === b.errorData
   );
 }
 

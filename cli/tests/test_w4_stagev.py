@@ -4,7 +4,7 @@
 
 - **后台任务**（``agent/tasks.py`` + ``run_in_background`` 工具 + ``/tasks``）：
   真实命令跑完为 ``ok``；超时标 ``error``；并发不超过 ``BG_MAX_TASKS``；
-  输出只留尾部 2000 字；权限口径（readonly 拒绝 / ask 需 confirm / auto 放行）；
+  输出只留尾部 2000 字；权限口径（readonly 拒绝 / ask 真实审批 / auto 放行）；
 - **桌面通知**（``cli/notify.py``）：``NOTIFY_DESKTOP`` 开关、Windows toast 脚本、
   macOS / Linux 分支、全部失败回退终端 bell；
 - **多会话**（``cli/sessions.py`` + ``/session``）：new/list/switch、Transcript 与
@@ -224,13 +224,21 @@ class RunInBackgroundToolCase(_TempDataMixin):
         self.assertIn("只读", result["message"])
 
     def test_ask_requires_confirm(self) -> None:
+        from tools import registry
+
         with patch.dict(os.environ, {"PERMISSION_MODE": "ask"}):
             denied = tasks_module.run_in_background({"command": _py("print(1)")})
             self.assertFalse(denied["ok"])
-            self.assertIn("confirm", denied["message"])
-            allowed = tasks_module.run_in_background(
-                {"command": _py("print(9)"), "confirm": True}
+            self.assertIn("审批", denied["message"])
+            # 模型自带 confirm 不授权。
+            model_confirm = tasks_module.run_in_background(
+                {"command": _py("print(1)"), "confirm": True}
             )
+            self.assertFalse(model_confirm["ok"])
+            with registry.approved_tool_call("run_in_background"):
+                allowed = tasks_module.run_in_background(
+                    {"command": _py("print(9)")}
+                )
             self.assertTrue(allowed["ok"], allowed)
             task_id = allowed["data"]["task_id"]
         finished = _wait_task(tasks_module.get_manager(), task_id)
@@ -267,6 +275,15 @@ class RunInBackgroundToolCase(_TempDataMixin):
         assert ask is not None
         self.assertTrue(ask["data"]["needs_confirmation"])
         self.assertIsNone(
+            tools_check(
+                "run_in_background",
+                {"command": "echo hi"},
+                permission_mode="ask",
+                approved=True,
+            )
+        )
+        # 模型自带 confirm 不放行。
+        self.assertIsNotNone(
             tools_check(
                 "run_in_background",
                 {"command": "echo hi", "confirm": True},

@@ -20,6 +20,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 _ENV_KEYS = (
@@ -297,7 +298,10 @@ class ConversationConsoleTests(unittest.TestCase):
         """跑一轮假对话，返回 (退出码, stdout, stderr)。"""
         kernel_logger = logging.getLogger("agent.graph")
 
-        def fake_run_agent(text: str) -> str:
+        def fake_run_agent(
+            text: str, *, approval_handler: Any = None, **_kwargs: Any
+        ) -> str:
+            del approval_handler
             kernel_logger.info("收到输入，长度=%d", len(text))
             kernel_logger.info("模型回复已生成")
             return "你好，我在。"

@@ -6,7 +6,8 @@
   非白名单命令与含元字符的命令一律拒绝，且**不执行**；
 - ``auto``：放行任意命令；
 - 输出超过 ``SHELL_MAX_OUTPUT_CHARS`` 时截断并标注，``truncated`` 为 True；
-- 任何失败都返回 ``{"ok": False, "data": {}, "message": <可读中文>}``，不抛栈。
+- 任何失败都返回 ``{"ok": False, "data": <结构化证据或 {}>, "message": <可读中文>}``，
+  不抛栈；超时与非 0 退出保留 exit_code/stdout/stderr 等证据。
 
 命令选择：只跑 ``echo`` / ``git status`` / ``sys.executable --version`` 这类
 无副作用命令，绝不执行删除、安装或网络写操作。
@@ -110,8 +111,11 @@ class AskModeTests(ShellToolCase):
             self.assertEqual(result["data"]["exit_code"], 0)
             self.assertEqual(result["data"]["command"], "git status")
         else:
-            # 非 0 退出时只回可读提示，不带执行结果结构。
-            self.assertEqual(result["data"], {})
+            # 非 0 退出仍是失败，但结构化证据（真实退出码）不能丢。
+            self.assertNotEqual(result["data"]["exit_code"], 0)
+            self.assertIs(result["data"]["timed_out"], False)
+            self.assertEqual(result["data"]["error_code"], "nonzero_exit")
+            self.assertEqual(result["data"]["command"], "git status")
             self.assertIn("退出码", result["message"])
 
     def test_ask_rejects_non_whitelisted_command(self) -> None:

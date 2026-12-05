@@ -1606,3 +1606,28 @@ button {
 .tool-error {
   color: var(--error);
 }
+
+.tool-error-data {
+  margin: 2px 0 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tool-error-data .row {
+  display: flex;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.tool-error-data dt {
+  color: var(--dim);
+  min-width: 4.5em;
+  flex: 0 0 auto;
+}
+
+.tool-error-data dd {
+  margin: 0;
+  color: var(--muted);
+  word-break: break-all;
+}

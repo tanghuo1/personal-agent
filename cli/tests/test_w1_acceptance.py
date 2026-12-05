@@ -4,12 +4,13 @@
 
 - ``PERMISSION_MODE=readonly``：``write_file`` / ``edit_file`` 一律 ``ok: false``，
   文件不得被创建或修改；
-- ``ask``（默认）：未确认时 ``ok: false`` 且 ``data["needs_confirmation"] is True``，
-  文件不动；``confirm: true`` 时正常写入/替换；
+- ``ask``（默认）：未获真实用户审批时 ``ok: false`` 且
+  ``data["needs_confirmation"] is True``，文件不动；内核在审批回调返回 allow 后
+  建立 ``approved_tool_call`` 作用域才正常写入/替换；
 - ``auto``：无需确认，直接成功；
-- 注册表 schema：``write_file`` / ``edit_file`` 都有一个布尔参数 ``confirm``，
-  且不是必填项（模型可省略），类型错误会被 ``validate_params`` 拦下；
-- 系统提示里要有「确认」相关规则（模型知道什么时候该先问用户）。
+- 注册表 schema：``write_file`` / ``edit_file`` 不再暴露 ``confirm`` 参数，
+  模型自带的 ``confirm`` 会被当作额外参数拒绝，不能自我授权；
+- 系统提示里要有「确认」相关规则（模型知道等待真实用户决定）。
 
 隔离要求：``PROJECT_ROOT`` 指向临时目录（写文件落在临时目录，不碰仓库）、
 ``DATA_DIR`` / ``APPDATA`` 一律临时目录，不联网、不起子进程。
@@ -73,22 +74,46 @@ class PermissionCase(unittest.TestCase):
         self.addCleanup(env_patch.stop)
 
     # -- 调用工具（走注册表的 schema 校验 + handler，等价于内核分发） --------
-    def call_tool(self, name: str, params: dict[str, Any], mode: str | None) -> dict:
+    def call_tool(
+        self,
+        name: str,
+        params: dict[str, Any],
+        mode: str | None,
+        *,
+        approved_as: str | None = None,
+    ) -> dict:
         """按指定权限模式调用工具，并校验统一返回结构。
 
         参数：name 为工具名，params 为入参，mode 为 ``PERMISSION_MODE``
         （``None`` 表示从环境中移除该变量，走默认值）。
+        ``approved_as`` 非空时模拟真实用户审批后内核建立的作用域；
+        ``confirm`` 是内部旧字段，不属于模型可见 schema，校验时忽略。
         返回：工具的返回字典（``{"ok", "data", "message"}``）。
         """
         handler = self.registry.get_handler(name)
         self.assertTrue(callable(handler), f"注册表里没有工具 {name}")
 
         environment = {"PERMISSION_MODE": mode} if mode is not None else {}
-        with patch.dict(os.environ, environment, clear=False):
-            if mode is None:
-                os.environ.pop("PERMISSION_MODE", None)
-            self.assertEqual(self.registry.validate_params(name, params), [], "入参未通过 schema 校验")
-            result = handler(params)
+        schema_params = {
+            key: value for key, value in params.items() if key != "confirm"
+        }
+
+        def invoke() -> dict:
+            with patch.dict(os.environ, environment, clear=False):
+                if mode is None:
+                    os.environ.pop("PERMISSION_MODE", None)
+                self.assertEqual(
+                    self.registry.validate_params(name, schema_params),
+                    [],
+                    "入参未通过 schema 校验",
+                )
+                return handler(params)
+
+        if approved_as is None:
+            result = invoke()
+        else:
+            with self.registry.approved_tool_call(approved_as):
+                result = invoke()
 
         self.assertIsInstance(result, dict)
         self.assertEqual(set(result), {"ok", "data", "message"}, f"{name} 返回结构不符合约定")
@@ -181,9 +206,12 @@ class AskModeTests(PermissionCase):
         self.assertFalse((self.root / "ask.txt").exists(), "未确认前不应写文件")
 
     def test_write_with_confirm_succeeds(self) -> None:
-        """ask 模式 + confirm=true：真正写进临时目录并返回路径与字节数。"""
-        result = self.write_file(
-            {"path": "ask-ok.txt", "content": "已确认写入", "confirm": True}, "ask"
+        """ask 模式 + 真实审批作用域：真正写进临时目录并返回路径与字节数。"""
+        result = self.call_tool(
+            "write_file",
+            {"path": "ask-ok.txt", "content": "已确认写入", "confirm": True},
+            "ask",
+            approved_as="write_file",
         )
 
         self.assertIs(result["ok"], True, f"确认后应成功：{result}")
@@ -191,6 +219,15 @@ class AskModeTests(PermissionCase):
         self.assertEqual(self.read("ask-ok.txt"), "已确认写入")
         self.assertIn("ask-ok.txt", result["data"].get("path", ""))
         self.assertIs(result["data"].get("needs_confirmation", False), False)
+
+    def test_write_with_model_confirm_only_is_rejected(self) -> None:
+        """ask 模式仅模型自带 confirm=true：没有审批作用域，仍要求确认。"""
+        result = self.write_file(
+            {"path": "ask-model.txt", "content": "x", "confirm": True}, "ask"
+        )
+
+        self.assert_needs_confirmation(result)
+        self.assertFalse((self.root / "ask-model.txt").exists())
 
     def test_edit_without_confirm_needs_confirmation(self) -> None:
         """ask 模式缺 confirm 的编辑被拦下，文件内容不变。"""
@@ -204,12 +241,14 @@ class AskModeTests(PermissionCase):
         self.assertEqual(self.read("edit-ask.txt"), "旧内容\n", "未确认前文件被改动了")
 
     def test_edit_with_confirm_succeeds(self) -> None:
-        """ask 模式 + confirm=true 的编辑真正生效。"""
+        """ask 模式 + 真实审批作用域：编辑真正生效。"""
         self.seed_file("edit-ok.txt", "旧内容\n")
 
-        result = self.edit_file(
+        result = self.call_tool(
+            "edit_file",
             {"path": "edit-ok.txt", "old": "旧内容", "new": "新内容", "confirm": True},
             "ask",
+            approved_as="edit_file",
         )
 
         self.assertIs(result["ok"], True, f"确认后应成功：{result}")
@@ -256,59 +295,44 @@ class AutoModeTests(PermissionCase):
 
 
 class ConfirmSchemaTests(PermissionCase):
-    """注册表 schema：``confirm`` 是可选的布尔参数。"""
+    """注册表 schema：``confirm`` 不再暴露给模型，不能作为授权参数。"""
 
-    def test_confirm_is_declared_as_boolean(self) -> None:
-        """两个写工具都在 parameters 里声明 confirm: boolean。"""
+    def test_confirm_is_not_declared(self) -> None:
+        """两个写工具的 parameters 里都不再有 confirm。"""
         for name in WRITE_TOOLS:
-            spec = self.registry.TOOL_REGISTRY.get(name)
-            self.assertIsNotNone(spec, f"注册表缺少工具 {name}")
-            properties = spec.parameters.get("properties") or {}
-            self.assertIn("confirm", properties, f"{name} 的参数 schema 缺 confirm")
-            self.assertEqual(
-                properties["confirm"].get("type"),
-                "boolean",
-                f"{name} 的 confirm 应为 boolean：{properties['confirm']!r}",
-            )
-            self.assertNotIn(
-                "confirm", spec.parameters.get("required") or [], f"{name} 不应把 confirm 设为必填"
-            )
+            with self.subTest(tool=name):
+                spec = self.registry.TOOL_REGISTRY.get(name)
+                self.assertIsNotNone(spec, f"注册表缺少工具 {name}")
+                properties = spec.parameters.get("properties") or {}
+                self.assertNotIn("confirm", properties)
+                self.assertNotIn("confirm", spec.parameters.get("required") or [])
 
-    def test_confirm_is_visible_in_tool_schemas(self) -> None:
-        """下发给模型的 tools 里也能看到 confirm（模型才知道要补参数）。"""
+    def test_confirm_is_not_visible_in_tool_schemas(self) -> None:
+        """下发给模型的 tools 里也看不到 confirm（模型无法自我授权）。"""
         schemas = {
             item["function"]["name"]: item["function"] for item in self.registry.get_tool_schemas()
         }
         for name in WRITE_TOOLS:
-            self.assertIn(name, schemas, f"模型可见工具里缺少 {name}")
-            self.assertIn("confirm", schemas[name]["parameters"].get("properties", {}))
+            with self.subTest(tool=name):
+                self.assertIn(name, schemas, f"模型可见工具里缺少 {name}")
+                self.assertNotIn(
+                    "confirm", schemas[name]["parameters"].get("properties", {})
+                )
 
-    def test_confirm_rejects_non_boolean(self) -> None:
-        """confirm 传非布尔值被 schema 校验拦下。"""
+    def test_confirm_is_rejected_as_extra_parameter(self) -> None:
+        """模型自带的 confirm（无论布尔与否）都被 schema 校验拦下。"""
         for name, params in (
             ("write_file", {"path": "x.txt", "content": "x", "confirm": "yes"}),
             ("edit_file", {"path": "x.txt", "old": "a", "new": "b", "confirm": 1}),
+            ("write_file", {"path": "x.txt", "content": "x", "confirm": True}),
         ):
-            errors = self.registry.validate_params(name, params)
-            self.assertTrue(errors, f"{name} 应拒绝非布尔 confirm")
-            self.assertTrue(
-                any("confirm" in error for error in errors), f"{name} 错误信息未指明 confirm：{errors}"
-            )
-
-    def test_schema_accepts_confirm_true(self) -> None:
-        """合法入参（含 confirm=true）通过 schema 校验。"""
-        self.assertEqual(
-            self.registry.validate_params(
-                "write_file", {"path": "ok.txt", "content": "x", "confirm": True}
-            ),
-            [],
-        )
-        self.assertEqual(
-            self.registry.validate_params(
-                "edit_file", {"path": "ok.txt", "old": "a", "new": "b", "confirm": True}
-            ),
-            [],
-        )
+            with self.subTest(tool=name, confirm=params["confirm"]):
+                errors = self.registry.validate_params(name, params)
+                self.assertTrue(errors, f"{name} 应拒绝额外 confirm")
+                self.assertTrue(
+                    any("confirm" in error for error in errors),
+                    f"{name} 错误信息未指明 confirm：{errors}",
+                )
 
 
 class SystemPromptConfirmationTests(PermissionCase):
