@@ -5,9 +5,12 @@
 //   - code === 0：正常退出 → never restart；
 //   - 其它 code / signal / 未知状态：异常退出 → 允许自动重启。
 //
-// 自动重启最多 3 次，且只统计最近 5 分钟内发生的尝试；延迟固定为
-// 1s / 2s / 4s。健康连接建立后调用 reset() 清空窗口，避免一次偶发崩溃
-// 永久锁死自动恢复。手动重试不经过本策略，只有自动重启才 consume()。
+// 自动重启最多 3 次，且只统计最近 5 分钟内发生的尝试；退避延迟为
+// 1s / 2s / 4s（由连续失败次数决定）。滚动配额与健康状态分开维护：
+//   - reset()       只重置连续失败/退避，短暂健康不会补回配额；
+//   - markStable()  连续健康满 DEFAULT_STABLE_HEALTH_MS 后才清空配额。
+// 否则崩溃循环靠几秒的健康连接就能无限续命。手动重试不经过本策略，
+// 只有自动重启才 consume()。
 
 export const ExitKind = Object.freeze({
   NORMAL: "normal",
@@ -17,6 +20,8 @@ export const ExitKind = Object.freeze({
 export const DEFAULT_RESTART_LIMIT = 3;
 export const DEFAULT_RESTART_WINDOW_MS = 5 * 60 * 1000;
 export const DEFAULT_RESTART_DELAYS_MS = Object.freeze([1000, 2000, 4000]);
+// 连续健康满 60 秒才算稳定，允许清空 5 分钟滚动重启配额。
+export const DEFAULT_STABLE_HEALTH_MS = 60 * 1000;
 
 function normalizedCode(code) {
   return Number.isInteger(code) ? code : null;
@@ -88,6 +93,11 @@ export function classifyExit(exit = {}) {
  * plan() 只预览下一次尝试，不占用次数；consume() 才真正记录一次自动重启。
  * 分开的好处：倒计时尚未执行就被用户手动重试取消时，这次没有发生过的
  * 尝试不会被计入 5 分钟窗口。
+ *
+ * 状态分成两份，互不覆盖：
+ *   - attempts：5 分钟滚动窗口内的自动重启时间戳，只有 markStable() 能清空；
+ *   - consecutiveFailures：连续自动重启失败次数，决定 1s→2s→4s 退避，
+ *     reset()（短暂健康）与 markStable() 都会清零。
  */
 export function createRestartPolicy(options = {}) {
   const maxAttempts = options.maxAttempts ?? DEFAULT_RESTART_LIMIT;
@@ -110,6 +120,7 @@ export function createRestartPolicy(options = {}) {
   }
 
   let attempts = [];
+  let consecutiveFailures = 0;
 
   function prune(at) {
     const cutoff = at - windowMs;
@@ -137,7 +148,7 @@ export function createRestartPolicy(options = {}) {
         attempt,
         maxAttempts,
         remaining: maxAttempts - attempt,
-        delayMs: delaysMs[Math.min(attempt - 1, delaysMs.length - 1)],
+        delayMs: delaysMs[Math.min(consecutiveFailures, delaysMs.length - 1)],
         windowMs,
       };
     },
@@ -147,12 +158,19 @@ export function createRestartPolicy(options = {}) {
       prune(at);
       if (attempts.length >= maxAttempts) return false;
       attempts.push(at);
+      consecutiveFailures += 1;
       return true;
     },
 
-    /** 健康连接建立后清空窗口。 */
+    /** 短暂健康：只清空连续失败/退避，滚动配额保持不变。 */
     reset() {
+      consecutiveFailures = 0;
+    },
+
+    /** 连续健康满稳定窗口：清空滚动配额与退避。 */
+    markStable() {
       attempts = [];
+      consecutiveFailures = 0;
     },
 
     /** 当前窗口内的自动重启次数。 */

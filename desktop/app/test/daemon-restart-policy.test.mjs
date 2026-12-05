@@ -6,6 +6,7 @@ import {
   DEFAULT_RESTART_DELAYS_MS,
   DEFAULT_RESTART_LIMIT,
   DEFAULT_RESTART_WINDOW_MS,
+  DEFAULT_STABLE_HEALTH_MS,
   ExitKind,
 } from "../daemon-restart-policy.mjs";
 
@@ -131,17 +132,43 @@ test("重启策略：窗口只统计最近 5 分钟内的尝试", () => {
   assert.equal(policy.plan(now + 11_000).allowed, true);
 });
 
-test("重启策略：reset 清理窗口并重新从第 1 次开始", () => {
+test("重启策略：稳定健康窗口默认 60 秒", () => {
+  assert.equal(DEFAULT_STABLE_HEALTH_MS, 60_000);
+});
+
+test("重启策略：reset 只重置连续失败退避，不清空滚动窗口", () => {
   const policy = createRestartPolicy();
   const now = 30_000;
   policy.consume(now);
-  policy.consume(now + 1);
-  policy.consume(now + 2);
-  assert.equal(policy.plan(now).allowed, false);
+  assert.equal(policy.plan(now).delayMs, 2000);
 
   policy.reset();
-  assert.equal(policy.count(now), 0);
   const planned = policy.plan(now);
+  assert.equal(planned.allowed, true);
+  assert.equal(planned.attempt, 2); // 配额仍记着第一次自动重启
+  assert.equal(planned.delayMs, 1000); // 退避回到第一次
+  assert.equal(policy.count(now), 1);
+
+  policy.consume(now + 1);
+  policy.consume(now + 2);
+  assert.equal(policy.plan(now + 2).allowed, false);
+  policy.reset();
+  assert.equal(policy.count(now + 2), 3);
+  assert.equal(policy.plan(now + 2).allowed, false);
+});
+
+test("重启策略：连续健康满稳定窗口后 markStable 才清空配额", () => {
+  const policy = createRestartPolicy();
+  const now = 50_000;
+  policy.consume(now);
+  policy.consume(now + 1);
+  policy.consume(now + 2);
+  assert.equal(policy.count(now + 2), 3);
+  assert.equal(policy.plan(now + 2).allowed, false);
+
+  policy.markStable();
+  assert.equal(policy.count(now + 2), 0);
+  const planned = policy.plan(now + 2);
   assert.equal(planned.allowed, true);
   assert.equal(planned.attempt, 1);
   assert.equal(planned.delayMs, 1000);

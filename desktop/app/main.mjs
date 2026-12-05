@@ -13,8 +13,10 @@
 // PERSONAL_AGENT_DATA_DIR 只是壳自身的便捷变量。
 //
 // 故障策略：daemon 异常退出时按 1s / 2s / 4s 退避自动重启，最多 3 次 / 5 分钟
-// （daemon-restart-policy.mjs）。用尽后显示错误页（带「重试」按钮），改为手动
-// 重试；退出、用户停止、正常退出码 0 一律不自动重启，避免崩溃/重启死循环。
+// （daemon-restart-policy.mjs）。健康连接建立后不会立刻清空配额：连续健康满
+// 60 秒才重置，短暂健康后的再次崩溃仍占用窗口。用尽后显示错误页（带「重试」
+// 按钮），改为手动重试；退出、用户停止、正常退出码 0 一律不自动重启，避免
+// 崩溃/重启死循环。
 
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -35,6 +37,7 @@ import { classifyNavigation, NavigationKind } from "./navigation-policy.mjs";
 import {
   classifyExit,
   createRestartPolicy,
+  DEFAULT_STABLE_HEALTH_MS,
   ExitKind,
 } from "./daemon-restart-policy.mjs";
 
@@ -291,6 +294,7 @@ class DaemonProcess {
     this.child.stderr.on("data", (chunk) => logChunk("daemon", chunk));
     this.child.on("error", (error) => {
       this.exitCode = -1;
+      cancelStableReset();
       const verdict = classifyExit({
         code: -1,
         signal: null,
@@ -302,6 +306,7 @@ class DaemonProcess {
     });
     this.child.on("exit", (code, signal) => {
       this.exitCode = code ?? -1;
+      cancelStableReset();
       const verdict = classifyExit({
         code,
         signal,
@@ -412,6 +417,9 @@ const daemonProcess = new DaemonProcess();
 const restartPolicy = createRestartPolicy();
 let restartTimer = null;
 let autoRestartActive = false;
+// 稳定健康重置：健康检查通过只启动计时，连续健康满窗口后才清空重启配额。
+let stableResetTimer = null;
+let healthySince = null;
 
 const TRAY_ICON = path.join(__dirname, "icons", "tray.png");
 
@@ -617,12 +625,59 @@ function cancelAutoRestart() {
   return true;
 }
 
+/** 取消稳定健康计时；崩溃/退出/停止时调用，死亡连接绝不能重置配额。 */
+function cancelStableReset() {
+  if (stableResetTimer !== null) {
+    clearTimeout(stableResetTimer);
+    stableResetTimer = null;
+  }
+  healthySince = null;
+}
+
+/** 稳定健康计时到点：清空滚动配额；定时器提前触发时先补足剩余时间。 */
+function finishStableReset() {
+  stableResetTimer = null;
+  if (quitting || healthySince === null) {
+    healthySince = null;
+    return;
+  }
+  const elapsed = Date.now() - healthySince;
+  const remaining = DEFAULT_STABLE_HEALTH_MS - elapsed;
+  if (remaining > 0) {
+    stableResetTimer = setTimeout(finishStableReset, remaining);
+    return;
+  }
+  healthySince = null;
+  restartPolicy.markStable();
+  log(
+    `守护进程已连续健康 ${DEFAULT_STABLE_HEALTH_MS / 1000} 秒：` +
+      "自动重启配额已重置",
+  );
+}
+
+/**
+ * 健康检查通过：只重置连续失败/退避，滚动配额留到连续健康满
+ * DEFAULT_STABLE_HEALTH_MS。短暂健康后的再次崩溃仍占用配额。
+ */
+function noteDaemonHealthy() {
+  if (quitting) return;
+  restartPolicy.reset();
+  if (stableResetTimer !== null) return; // 已在同一个连续健康区间内
+  healthySince = Date.now();
+  stableResetTimer = setTimeout(finishStableReset, DEFAULT_STABLE_HEALTH_MS);
+  log(
+    `守护进程健康：连续健康 ${DEFAULT_STABLE_HEALTH_MS / 1000} 秒后` +
+      "才重置自动重启配额",
+  );
+}
+
 /**
  * 异常退出入口：只在没有手动重试/自动重启在进行时排队一次。
  * 退避与配额完全由 restartPolicy 决定，避免崩溃后热循环。
  */
 function handleDaemonCrash(verdict, detailOverride) {
   if (quitting) return;
+  cancelStableReset();
   const detail = detailOverride || verdict.detail;
   log(`守护进程异常退出：${detail}`);
   if (retryInFlight) {
@@ -694,7 +749,10 @@ async function runAutoRestart(attempt, maxAttempts) {
       return;
     }
     if (ok) {
-      log(`自动重启 ${attempt}/${maxAttempts}：成功，计数已由健康连接重置`);
+      log(
+        `自动重启 ${attempt}/${maxAttempts}：成功，` +
+          `连续健康满 ${DEFAULT_STABLE_HEALTH_MS / 1000} 秒后才重置配额`,
+      );
       return;
     }
     log(`自动重启 ${attempt}/${maxAttempts}：失败`);
@@ -1145,12 +1203,11 @@ async function connectToDaemon() {
         log("应用正在退出：放弃本次健康连接");
         return false;
       }
-      restartPolicy.reset();
+      noteDaemonHealthy();
       const details = health.payload ?? {};
       log(
         `守护进程健康检查通过（pid=${details.pid ?? "?"} ` +
-          `version=${details.version ?? "?"} protocol=${details.protocol ?? "?"}），` +
-          "自动重启计数已重置",
+          `version=${details.version ?? "?"} protocol=${details.protocol ?? "?"}）`,
       );
       startNotificationObserver(conn);
       return true;
@@ -1204,6 +1261,7 @@ let shutdownDone = false;
 async function shutdown() {
   quitting = true;
   cancelAutoRestart();
+  cancelStableReset();
   stopUpdateSchedule();
   stopNotificationObserver();
   if (tray) {
