@@ -160,6 +160,16 @@ def _expression_rules(reply_length: str, structure: str) -> list[str]:
     return rules
 
 
+# 联网调研与写作的引用规则（B09）：只引用真正抓到的来源，事实与推断分开。
+_RESEARCH_CITATION_PROMPT = (
+    "联网调研与写作任务：先用 web_search 找到候选来源，再用 fetch_url 抓取正文；"
+    "引用时必须给出工具结果中实际出现过的来源 URL，只能写真正抓取成功的链接，"
+    "不得编造、补全或声称抓取过未实际抓取的来源；抓取失败就如实说明未获取。"
+    "写报告时把「已验证事实」（来自实际抓取到的内容或工具输出）与「推断」"
+    "（基于事实的判断、假设或外推）分开列出，推断不得写成已验证结论。"
+)
+
+
 def _build_system_prompt(
     preferences: dict[str, Any],
     todos: list[dict[str, Any]],
@@ -194,6 +204,7 @@ def _build_system_prompt(
         "工具失败时说明失败原因与下一步，不编造成功结果；简单问答保持简洁。"
     )
     lines.append("需要汇总信息或管理待办时，可以调用已注册的工具；不需要时直接自然对话。")
+    lines.append(_RESEARCH_CITATION_PROMPT)
     lines.append(
         "如果系统提示末尾列出了可用技能，需要某个技能的详细步骤时调用 "
         "load_skill 获取它的完整说明，再按说明继续本轮回答。"
