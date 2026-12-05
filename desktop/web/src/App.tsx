@@ -701,6 +701,7 @@ export default function App() {
           conn={ws.conn}
           onClose={() => setOpsOpen(false)}
           context={state.context}
+          sessionId={state.activeId}
         />
       )}
     </div>

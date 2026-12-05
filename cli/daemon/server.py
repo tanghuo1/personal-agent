@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
+import json
 import logging
 import math
 import os
@@ -52,6 +53,9 @@ MAX_SUBSCRIPTIONS_PER_CONNECTION = 64
 
 # A user-visible session title is a label, not a document: keep it short.
 MAX_SESSION_TITLE_LENGTH = 80
+
+# Checkpoint labels are shown in the rewind menu; same budget as titles.
+MAX_CHECKPOINT_LABEL_LENGTH = 80
 
 # P3-3 运维接口的固定参数。
 #: 日志接口一次最多返回的行数（请求更大的值时截断到上限）。
@@ -1041,6 +1045,112 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             lock.release()
         return JSONResponse({"deleted": session_id})
 
+    async def list_checkpoints_endpoint(request: Request) -> JSONResponse:
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            session_id = validate_session_id(request.path_params["session_id"])
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        if daemon.store.get_session(session_id) is None:
+            return JSONResponse({"error": "session not found"}, status_code=404)
+        checkpoints = await asyncio.to_thread(
+            daemon.store.list_checkpoints, session_id
+        )
+        return JSONResponse({"checkpoints": checkpoints})
+
+    async def create_checkpoint_endpoint(request: Request) -> JSONResponse:
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            session_id = validate_session_id(request.path_params["session_id"])
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        raw = await request.body()
+        body: dict[str, Any] = {}
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+            if not isinstance(parsed, dict):
+                return JSONResponse({"error": "body must be an object"}, status_code=400)
+            body = parsed
+        label = body.get("label", "")
+        if not isinstance(label, str):
+            return JSONResponse({"error": "label must be a string"}, status_code=400)
+        if len(label) > MAX_CHECKPOINT_LABEL_LENGTH:
+            return JSONResponse(
+                {
+                    "error": (
+                        "label must be at most "
+                        f"{MAX_CHECKPOINT_LABEL_LENGTH} characters"
+                    )
+                },
+                status_code=400,
+            )
+        checkpoint = await asyncio.to_thread(
+            daemon.store.create_checkpoint, session_id, label
+        )
+        if checkpoint is None:
+            return JSONResponse({"error": "session not found"}, status_code=404)
+        return JSONResponse({"checkpoint": checkpoint}, status_code=201)
+
+    async def restore_checkpoint_endpoint(request: Request) -> JSONResponse:
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            session_id = validate_session_id(request.path_params["session_id"])
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        checkpoint_id = request.path_params["checkpoint_id"]
+        if daemon.store.get_session(session_id) is None:
+            return JSONResponse({"error": "session not found"}, status_code=404)
+        # A restore rewinds the event log the running turn is appending to;
+        # refusing while streaming keeps the worker and the client from
+        # pointing past the rewind. The lock also covers the window between
+        # "a prompt was accepted" and "the worker registered itself".
+        lock = daemon.runtime.session_lock(session_id)
+        if not lock.acquire(blocking=False):
+            return JSONResponse(
+                {"error": "session has an active turn"}, status_code=409
+            )
+        try:
+            if daemon.runtime.is_streaming(session_id):
+                return JSONResponse(
+                    {"error": "session has an active turn"}, status_code=409
+                )
+            result = await asyncio.to_thread(
+                daemon.store.restore_checkpoint, session_id, checkpoint_id
+            )
+            if result is None:
+                return JSONResponse(
+                    {"error": "checkpoint not found"}, status_code=404
+                )
+            # Pending approvals belong to turns that no longer exist after
+            # the rewind; deny them so no worker waits on a dead turn.
+            for pending in daemon.approvals.pending(session_id):
+                daemon.approvals.resolve(pending["id"], protocol.APPROVAL_DENY)
+            daemon.events.publish(
+                session_id,
+                checkpoint_id,
+                protocol.EVENT_SESSION_UPDATED,
+                {"id": session_id},
+            )
+            summary = daemon.store.session_summary(session_id)
+        finally:
+            lock.release()
+        return JSONResponse(
+            {
+                "checkpoint": result["checkpoint"],
+                "session": summary,
+                "restored": True,
+            }
+        )
+
     routes: list[Any] = [
         WebSocketRoute("/ws", websocket_endpoint),
         Route("/api/sessions", list_sessions_endpoint, methods=["GET"]),
@@ -1057,6 +1167,21 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         Route("/api/mcp", mcp_status_endpoint, methods=["GET"]),
         Route("/api/mcp/reload", mcp_reload_endpoint, methods=["POST"]),
         Route("/api/logs", logs_endpoint, methods=["GET"]),
+        Route(
+            "/api/sessions/{session_id}/checkpoints",
+            list_checkpoints_endpoint,
+            methods=["GET"],
+        ),
+        Route(
+            "/api/sessions/{session_id}/checkpoints",
+            create_checkpoint_endpoint,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/sessions/{session_id}/checkpoints/{checkpoint_id}/restore",
+            restore_checkpoint_endpoint,
+            methods=["POST"],
+        ),
         Route(
             "/api/sessions/{session_id}",
             patch_session_endpoint,

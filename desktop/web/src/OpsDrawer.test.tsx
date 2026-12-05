@@ -40,12 +40,20 @@ function stubFetch(handler: (url: string, init?: RequestInit) => JsonResponse) {
 let root: Root | null = null;
 let scope: HTMLDivElement | null = null;
 
-function renderDrawer(context?: ContextSnapshot) {
+function renderDrawer(context?: ContextSnapshot, sessionId?: string, reloadPage?: () => void) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => {
-    root!.render(<OpsDrawer conn={conn} onClose={() => {}} context={context} />);
+    root!.render(
+      <OpsDrawer
+        conn={conn}
+        onClose={() => {}}
+        context={context}
+        sessionId={sessionId}
+        reloadPage={reloadPage}
+      />,
+    );
   });
   scope = container;
   return container;
@@ -108,6 +116,7 @@ afterEach(() => {
   root = null;
   scope = null;
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -606,5 +615,154 @@ describe("ops drawer memory tab", () => {
 
     expect(scope!.querySelector(".ops-error")?.textContent).toContain("偏好保存失败（HTTP 500）");
     expect(findInput("偏好名称").value).toBe("小鱼");
+  });
+});
+
+describe("ops drawer checkpoints", () => {
+  const checkpoint = {
+    id: "c1",
+    label: "发布前",
+    lastSeq: 12,
+    stateVersion: 1,
+    createdAt: "2026-12-05T10:00:00Z",
+  };
+
+  function stubCheckpointApi(handlers: {
+    list?: () => JsonResponse;
+    create?: (label: string) => JsonResponse;
+    restore?: () => JsonResponse;
+  }) {
+    return stubFetch((url, init) => {
+      if (url.endsWith("/api/sessions/s1/checkpoints")) {
+        if (init?.method === "POST") {
+          const body = JSON.parse(String(init.body ?? "{}"));
+          return handlers.create?.(String(body.label)) ?? json({ error: "unexpected" }, 500);
+        }
+        return handlers.list?.() ?? json({ checkpoints: [] });
+      }
+      if (url.endsWith("/api/sessions/s1/checkpoints/c1/restore")) {
+        return handlers.restore?.() ?? json({ error: "unexpected" }, 500);
+      }
+      if (url.endsWith("/api/memory")) return json({ facts: [], preferences: {} });
+      return json({ tasks: [], active: 0 });
+    });
+  }
+
+  it("loads checkpoints for the active session and shows label, time and sequence", async () => {
+    const mock = stubCheckpointApi({
+      list: () => json({ checkpoints: [checkpoint] }),
+    });
+
+    renderDrawer(undefined, "s1");
+    await flush();
+    clickTab("记忆");
+    await flush();
+
+    const text = scope!.textContent ?? "";
+    expect(text).toContain("检查点");
+    expect(text).toContain("发布前");
+    expect(text).toContain("seq 12");
+    expect(text).toContain("2026-12-05T10:00:00Z");
+
+    const listCall = mock.mock.calls.find(([url]) =>
+      String(url).endsWith("/api/sessions/s1/checkpoints"),
+    );
+    expect(listCall?.[1]).toMatchObject({ method: "GET", headers: { "X-PA-Token": "tk" } });
+  });
+
+  it("creates a checkpoint through POST and appends it to the list", async () => {
+    const mock = stubCheckpointApi({
+      list: () => json({ checkpoints: [] }),
+      create: (label) =>
+        json({
+          checkpoint: { id: "c2", label, lastSeq: 13, stateVersion: 1, createdAt: "2026-12-05T10:05:00Z" },
+        }),
+    });
+
+    renderDrawer(undefined, "s1");
+    await flush();
+    clickTab("记忆");
+    await flush();
+    expect(scope!.textContent).toContain("暂无检查点。");
+
+    setInputValue(findInput("检查点标签"), "发布前");
+    clickButton("创建检查点");
+    await flush();
+
+    const createCall = mock.mock.calls.find(
+      ([url, init]) => String(url).endsWith("/api/sessions/s1/checkpoints") && init?.method === "POST",
+    );
+    expect(createCall?.[1]).toMatchObject({
+      method: "POST",
+      headers: { "X-PA-Token": "tk", "Content-Type": "application/json" },
+    });
+    expect(JSON.parse(String(createCall?.[1]?.body))).toEqual({ label: "发布前" });
+    expect(scope!.textContent).toContain("检查点已创建");
+    expect(scope!.textContent).toContain("发布前");
+    expect(findInput("检查点标签").value).toBe("");
+  });
+
+  it("confirms then restores a checkpoint and triggers the page reload hook", async () => {
+    const reloadPage = vi.fn();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const mock = stubCheckpointApi({
+      list: () => json({ checkpoints: [checkpoint] }),
+      restore: () => json({ restored: true }),
+    });
+
+    renderDrawer(undefined, "s1", reloadPage);
+    await flush();
+    clickTab("记忆");
+    await flush();
+
+    clickButton("恢复");
+    await flush();
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    const restoreCall = mock.mock.calls.find(([url]) =>
+      String(url).endsWith("/api/sessions/s1/checkpoints/c1/restore"),
+    );
+    expect(restoreCall?.[1]).toMatchObject({
+      method: "POST",
+      headers: { "X-PA-Token": "tk" },
+    });
+    expect(scope!.textContent).toContain("已恢复到检查点「发布前」");
+    expect(reloadPage).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the list intact and skips reload when restore is rejected", async () => {
+    const reloadPage = vi.fn();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    stubCheckpointApi({
+      list: () => json({ checkpoints: [checkpoint] }),
+      restore: () => json({ error: "not_found" }, 404),
+    });
+
+    renderDrawer(undefined, "s1", reloadPage);
+    await flush();
+    clickTab("记忆");
+    await flush();
+
+    clickButton("恢复");
+    await flush();
+
+    expect(scope!.textContent).toContain("检查点恢复失败（检查点不存在）");
+    expect(scope!.textContent).toContain("发布前");
+    expect(reloadPage).not.toHaveBeenCalled();
+  });
+
+  it("does not fetch checkpoints without an active session", async () => {
+    const mock = stubFetch(() => json({ tasks: [], active: 0 }));
+
+    renderDrawer();
+    await flush();
+    clickTab("记忆");
+    await flush();
+
+    expect(scope!.textContent).toContain("未选择会话；检查点需要真实会话。");
+    const checkpointCalls = mock.mock.calls.filter(([url]) =>
+      String(url).includes("/checkpoints"),
+    );
+    expect(checkpointCalls).toHaveLength(0);
   });
 });

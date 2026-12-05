@@ -103,6 +103,24 @@ export interface MemoryPayload {
   preferences: MemoryPreferences;
 }
 
+/** 会话检查点：GET /api/sessions/{id}/checkpoints。 */
+export interface Checkpoint {
+  id: string;
+  label: string;
+  lastSeq: number | null;
+  stateVersion: number | null;
+  createdAt: string;
+}
+
+export interface CheckpointsPayload {
+  checkpoints: Checkpoint[];
+}
+
+/** POST /api/sessions/{id}/checkpoints/{cid}/restore 的响应。 */
+export interface RestoreCheckpointResult {
+  restored: boolean;
+}
+
 /** PATCH /api/preferences 的请求体：只带需要更新的字段。 */
 export interface PreferencesPatch {
   name?: string;
@@ -316,6 +334,41 @@ export function normalizeMemory(raw: unknown): MemoryPayload {
   return { facts, preferences: normalizePreferences(body.preferences) };
 }
 
+function asTimestamp(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "" : date.toISOString();
+  }
+  return "";
+}
+
+/** 单个检查点归一化：缺 id 视为无效；时间戳兼容数字与 snake_case。 */
+export function normalizeCheckpoint(raw: unknown): Checkpoint | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const row = raw as Record<string, unknown>;
+  const id = asString(row.id).trim();
+  if (!id) return null;
+  return {
+    id,
+    label: asString(row.label),
+    lastSeq: pickNumber(row, "lastSeq", "last_seq"),
+    stateVersion: pickNumber(row, "stateVersion", "state_version"),
+    createdAt: asTimestamp(row.createdAt ?? row.created_at),
+  };
+}
+
+/** 检查点列表归一化：保留顺序，丢弃畸形条目。 */
+export function normalizeCheckpoints(raw: unknown): CheckpointsPayload {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const checkpoints: Checkpoint[] = [];
+  for (const entry of Array.isArray(body.checkpoints) ? body.checkpoints : []) {
+    const checkpoint = normalizeCheckpoint(entry);
+    if (checkpoint) checkpoints.push(checkpoint);
+  }
+  return { checkpoints };
+}
+
 /** 项目规则归一化：name 缺失时用 path 末段兜底，两者都空则丢弃。 */
 export function normalizeRules(raw: unknown): RulesPayload {
   const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
@@ -438,6 +491,73 @@ export function fetchTools(conn: ConnectionInfo, signal?: AbortSignal): Promise<
 
 export function fetchMemory(conn: ConnectionInfo, signal?: AbortSignal): Promise<Fetched<MemoryPayload>> {
   return request(conn, "/api/memory", { method: "GET", signal }, normalizeMemory, "记忆获取");
+}
+
+function checkpointPath(sessionId: string, suffix = ""): string {
+  return `/api/sessions/${encodeURIComponent(sessionId)}/checkpoints${suffix}`;
+}
+
+/** GET /api/sessions/{id}/checkpoints：返回该会话的全部检查点。 */
+export function fetchCheckpoints(
+  conn: ConnectionInfo,
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<Fetched<CheckpointsPayload>> {
+  return request(
+    conn,
+    checkpointPath(sessionId),
+    { method: "GET", signal },
+    normalizeCheckpoints,
+    "检查点获取",
+    { 404: "会话不存在" },
+  );
+}
+
+/** POST /api/sessions/{id}/checkpoints：创建后返回单个检查点。 */
+export function createCheckpoint(
+  conn: ConnectionInfo,
+  sessionId: string,
+  label: string,
+  signal?: AbortSignal,
+): Promise<Fetched<Checkpoint>> {
+  return request(
+    conn,
+    checkpointPath(sessionId),
+    {
+      method: "POST",
+      signal,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label }),
+    },
+    (raw) => {
+      const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+      const checkpoint = normalizeCheckpoint(body.checkpoint);
+      if (!checkpoint) throw new Error("响应缺少 checkpoint");
+      return checkpoint;
+    },
+    "检查点创建",
+    { 400: "标签无效", 404: "会话不存在" },
+  );
+}
+
+/** POST /api/sessions/{id}/checkpoints/{cid}/restore：恢复会话状态。 */
+export function restoreCheckpoint(
+  conn: ConnectionInfo,
+  sessionId: string,
+  checkpointId: string,
+  signal?: AbortSignal,
+): Promise<Fetched<RestoreCheckpointResult>> {
+  return request(
+    conn,
+    checkpointPath(sessionId, `/${encodeURIComponent(checkpointId)}/restore`),
+    { method: "POST", signal },
+    (raw) => {
+      const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+      return { restored: body.restored === true };
+    },
+    "检查点恢复",
+    { 404: "检查点不存在" },
+  );
 }
 
 /** PATCH /api/preferences：部分更新偏好，返回 daemon 合并后的偏好（{preferences:{...}}）。 */

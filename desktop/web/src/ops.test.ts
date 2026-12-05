@@ -1,16 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionInfo } from "./protocol";
 import {
+  createCheckpoint,
+  fetchCheckpoints,
   fetchLogs,
   fetchMemory,
   fetchRules,
   fetchTasks,
   fetchTools,
   filterLogEntries,
+  normalizeCheckpoints,
   normalizeTasks,
   parseLogLine,
   parseLogLines,
   reloadMcp,
+  restoreCheckpoint,
   savePreferences,
 } from "./ops";
 
@@ -410,5 +414,137 @@ describe("project rules fetching", () => {
     const result = await fetchRules(conn);
     expect(result.data).toBeUndefined();
     expect(result.error).toBe("项目规则获取失败（HTTP 404）");
+  });
+});
+
+describe("checkpoint listing", () => {
+  it("requests /api/sessions/{id}/checkpoints with the token and normalizes rows", async () => {
+    const mock = stubFetch(() =>
+      json({
+        checkpoints: [
+          {
+            id: " c1 ",
+            label: "before refactor",
+            lastSeq: 42,
+            stateVersion: 3,
+            createdAt: "2026-12-05T09:00:00Z",
+          },
+          { id: "", label: "缺少 id" },
+          { id: "c2", label: 7, last_seq: "9", state_version: 4, created_at: 1_700_000_000_000 },
+        ],
+      }),
+    );
+
+    const result = await fetchCheckpoints(conn, "s1");
+    expect(result.error).toBeUndefined();
+    expect(result.data).toEqual({
+      checkpoints: [
+        {
+          id: "c1",
+          label: "before refactor",
+          lastSeq: 42,
+          stateVersion: 3,
+          createdAt: "2026-12-05T09:00:00Z",
+        },
+        {
+          id: "c2",
+          label: "",
+          lastSeq: null,
+          stateVersion: 4,
+          createdAt: new Date(1_700_000_000_000).toISOString(),
+        },
+      ],
+    });
+
+    const [url, init] = mock.mock.calls[0];
+    expect(String(url)).toBe("http://127.0.0.1:8765/api/sessions/s1/checkpoints");
+    expect(init).toMatchObject({ method: "GET", headers: { "X-PA-Token": "tk" } });
+  });
+
+  it("encodes session ids and reports a missing session", async () => {
+    const mock = stubFetch(() => json({ error: "not_found" }, 404));
+    const result = await fetchCheckpoints(conn, "s/1");
+    expect(String(mock.mock.calls[0][0])).toBe(
+      "http://127.0.0.1:8765/api/sessions/s%2F1/checkpoints",
+    );
+    expect(result.data).toBeUndefined();
+    expect(result.error).toBe("检查点获取失败（会话不存在）");
+  });
+
+  it("treats a missing checkpoints array as empty", () => {
+    expect(normalizeCheckpoints({})).toEqual({ checkpoints: [] });
+    expect(normalizeCheckpoints(null)).toEqual({ checkpoints: [] });
+  });
+});
+
+describe("checkpoint creation", () => {
+  it("POSTs the label and returns the created checkpoint", async () => {
+    const mock = stubFetch(() =>
+      json({
+        checkpoint: {
+          id: "c2",
+          label: "发布前",
+          lastSeq: 12,
+          stateVersion: 1,
+          createdAt: "2026-12-05T10:00:00Z",
+        },
+      }),
+    );
+
+    const result = await createCheckpoint(conn, "s1", "发布前");
+    expect(result.error).toBeUndefined();
+    expect(result.data).toEqual({
+      id: "c2",
+      label: "发布前",
+      lastSeq: 12,
+      stateVersion: 1,
+      createdAt: "2026-12-05T10:00:00Z",
+    });
+
+    const [url, init] = mock.mock.calls[0];
+    expect(String(url)).toBe("http://127.0.0.1:8765/api/sessions/s1/checkpoints");
+    expect(init).toMatchObject({
+      method: "POST",
+      headers: { "X-PA-Token": "tk", "Content-Type": "application/json" },
+    });
+    expect(JSON.parse(String(init?.body))).toEqual({ label: "发布前" });
+  });
+
+  it("reports a rejected label without throwing", async () => {
+    stubFetch(() => json({ error: "invalid" }, 400));
+    const result = await createCheckpoint(conn, "s1", " ");
+    expect(result.data).toBeUndefined();
+    expect(result.error).toBe("检查点创建失败（标签无效）");
+  });
+
+  it("reports a malformed success response instead of an empty checkpoint", async () => {
+    stubFetch(() => json({ checkpoint: null }));
+    const result = await createCheckpoint(conn, "s1", "发布前");
+    expect(result.data).toBeUndefined();
+    expect(result.error).toContain("检查点创建失败");
+  });
+});
+
+describe("checkpoint restore", () => {
+  it("POSTs to the restore endpoint and returns the restored flag", async () => {
+    const mock = stubFetch(() => json({ restored: true }));
+
+    const result = await restoreCheckpoint(conn, "s1", "c1");
+    expect(result.error).toBeUndefined();
+    expect(result.data).toEqual({ restored: true });
+
+    const [url, init] = mock.mock.calls[0];
+    expect(String(url)).toBe("http://127.0.0.1:8765/api/sessions/s1/checkpoints/c1/restore");
+    expect(init).toMatchObject({ method: "POST", headers: { "X-PA-Token": "tk" } });
+  });
+
+  it("encodes checkpoint ids and reports a missing checkpoint", async () => {
+    const mock = stubFetch(() => json({ error: "not_found" }, 404));
+    const result = await restoreCheckpoint(conn, "s1", "c/1");
+    expect(String(mock.mock.calls[0][0])).toBe(
+      "http://127.0.0.1:8765/api/sessions/s1/checkpoints/c%2F1/restore",
+    );
+    expect(result.data).toBeUndefined();
+    expect(result.error).toBe("检查点恢复失败（检查点不存在）");
   });
 });

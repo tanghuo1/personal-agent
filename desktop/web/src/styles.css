@@ -1429,3 +1429,36 @@ button {
   font-size: 12px;
   color: var(--muted);
 }
+
+.checkpoint-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.checkpoint-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border-muted);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.checkpoint-form input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.checkpoint-form .ops-btn {
+  margin-left: 0;
+  flex: none;
+}
+
+.checkpoint-restore {
+  flex: none;
+  margin-left: auto;
+}

@@ -123,6 +123,18 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS approvals_session_idx
                     ON approvals(session_id, status);
+                CREATE TABLE IF NOT EXISTS session_checkpoints (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    last_seq INTEGER NOT NULL,
+                    state_version INTEGER NOT NULL,
+                    config TEXT NOT NULL DEFAULT '{}',
+                    created_at REAL NOT NULL,
+                    FOREIGN KEY(session_id) REFERENCES sessions(id)
+                );
+                CREATE INDEX IF NOT EXISTS session_checkpoints_session_idx
+                    ON session_checkpoints(session_id, created_at);
                 """
             )
             self._migrate_schema(connection)
@@ -287,6 +299,9 @@ class Store:
             connection.execute("DELETE FROM events WHERE session_id = ?", (session_id,))
             connection.execute("DELETE FROM approvals WHERE session_id = ?", (session_id,))
             connection.execute("DELETE FROM turns WHERE session_id = ?", (session_id,))
+            connection.execute(
+                "DELETE FROM session_checkpoints WHERE session_id = ?", (session_id,)
+            )
             connection.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         return True
 
@@ -562,6 +577,152 @@ class Store:
             rows = connection.execute(query + " ORDER BY created_at", args).fetchall()
         return [_approval_dict(row) for row in rows]
 
+    def create_checkpoint(
+        self, session_id: str, label: str = ""
+    ) -> dict[str, Any] | None:
+        """Snapshot the session config and its current event position.
+
+        The snapshot is read in the same transaction that writes the row, so
+        the stored ``last_seq``/``state_version`` belong to one consistent
+        session state. Returns ``None`` when the session does not exist.
+        """
+        identifier = uuid.uuid4().hex
+        with self._write_lock, self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            seq_row = connection.execute(
+                "SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            config = {
+                "model": row["model"],
+                "permission_mode": row["permission_mode"],
+                "mode": row["mode"],
+                "title": row["title"],
+                "archived": bool(row["archived"]),
+            }
+            connection.execute(
+                """
+                INSERT INTO session_checkpoints(
+                    id, session_id, label, last_seq, state_version, config, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    identifier,
+                    session_id,
+                    label,
+                    int(seq_row["seq"]),
+                    int(row["state_version"]),
+                    json.dumps(config, ensure_ascii=False),
+                    self._now(),
+                ),
+            )
+            checkpoint = connection.execute(
+                "SELECT * FROM session_checkpoints WHERE id = ?", (identifier,)
+            ).fetchone()
+        assert checkpoint is not None
+        return _checkpoint_dict(checkpoint)
+
+    def list_checkpoints(self, session_id: str) -> list[dict[str, Any]]:
+        """Newest checkpoint first."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM session_checkpoints
+                WHERE session_id = ? ORDER BY created_at DESC, id
+                """,
+                (session_id,),
+            ).fetchall()
+        return [_checkpoint_dict(row) for row in rows]
+
+    def get_checkpoint(
+        self, session_id: str, checkpoint_id: str
+    ) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM session_checkpoints
+                WHERE id = ? AND session_id = ?
+                """,
+                (checkpoint_id, session_id),
+            ).fetchone()
+        return _checkpoint_dict(row) if row is not None else None
+
+    def restore_checkpoint(
+        self, session_id: str, checkpoint_id: str
+    ) -> dict[str, Any] | None:
+        """Rewind a session to a checkpoint in one transaction.
+
+        Everything the checkpoint did not contain is dropped: events past its
+        sequence, turns started after it, and pending approvals (which belong
+        to a turn that is being rewound). The session config and state version
+        are restored from the snapshot and ``updated_at`` is bumped so the
+        session list reorders. Returns the checkpoint plus the restored
+        session summary, or ``None`` when either row is unknown.
+        """
+        with self._write_lock, self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            checkpoint = connection.execute(
+                """
+                SELECT * FROM session_checkpoints
+                WHERE id = ? AND session_id = ?
+                """,
+                (checkpoint_id, session_id),
+            ).fetchone()
+            if checkpoint is None:
+                return None
+            config = json.loads(checkpoint["config"])
+            created_at = float(checkpoint["created_at"])
+            connection.execute(
+                "DELETE FROM events WHERE session_id = ? AND seq > ?",
+                (session_id, int(checkpoint["last_seq"])),
+            )
+            connection.execute(
+                """
+                DELETE FROM approvals
+                WHERE session_id = ? AND status = 'pending'
+                """,
+                (session_id,),
+            )
+            connection.execute(
+                "DELETE FROM turns WHERE session_id = ? AND started_at > ?",
+                (session_id, created_at),
+            )
+            connection.execute(
+                """
+                UPDATE sessions SET model = ?, permission_mode = ?, mode = ?,
+                    title = ?, archived = ?, state_version = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    config.get("model"),
+                    config.get("permission_mode"),
+                    config.get("mode", "normal"),
+                    config.get("title"),
+                    1 if config.get("archived") else 0,
+                    int(checkpoint["state_version"]),
+                    self._now(),
+                    session_id,
+                ),
+            )
+            restored = connection.execute(
+                "SELECT * FROM sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        assert restored is not None
+        return {
+            "checkpoint": _checkpoint_dict(checkpoint),
+            "session": _session_summary(restored),
+        }
+
 
 def _session_dict(row: sqlite3.Row) -> dict[str, Any]:
     result = dict(row)
@@ -598,6 +759,17 @@ def _approval_dict(row: sqlite3.Row) -> dict[str, Any]:
     result.update(approvalId=result["id"], sessionId=result["session_id"],
                   turnId=result["turn_id"])
     return result
+
+
+def _checkpoint_dict(row: sqlite3.Row) -> dict[str, Any]:
+    """Protocol-shaped checkpoint (camelCase keys, as the UI expects)."""
+    return {
+        "id": row["id"],
+        "label": row["label"],
+        "lastSeq": int(row["last_seq"]),
+        "stateVersion": int(row["state_version"]),
+        "createdAt": float(row["created_at"]),
+    }
 
 
 # Functional entry points keep persistence convenient for embedding and tests.

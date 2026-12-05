@@ -6,6 +6,8 @@ import { redactSecrets } from "./markdown";
 import type { ConnectionInfo } from "./protocol";
 import type { ContextSnapshot } from "./state";
 import {
+  createCheckpoint,
+  fetchCheckpoints,
   fetchLogs,
   fetchMcp,
   fetchMemory,
@@ -15,11 +17,13 @@ import {
   filterLogEntries,
   parseLogLines,
   reloadMcp,
+  restoreCheckpoint,
   savePreferences,
   LOG_LABELS,
   LOG_LINES,
   LOG_NAMES,
   TASKS_POLL_MS,
+  type Checkpoint,
   type LogLevelFilter,
   type LogName,
   type LogsPayload,
@@ -148,10 +152,15 @@ export default function OpsDrawer({
   conn,
   onClose,
   context,
+  sessionId,
+  reloadPage,
 }: {
   conn: ConnectionInfo;
   onClose: () => void;
   context?: ContextSnapshot;
+  sessionId?: string | null;
+  /** 恢复检查点后重建页面；测试注入桩函数，避免触发真实 reload。 */
+  reloadPage?: () => void;
 }) {
   const [tab, setTab] = useState<OpsTab>("tasks");
 
@@ -185,6 +194,15 @@ export default function OpsDrawer({
   const [prefError, setPrefError] = useState<string | null>(null);
   // 保存期间到达的 GET /api/memory 不能重置表单，否则会覆盖用户输入。
   const prefSavingRef = useRef(false);
+
+  const [checkpoints, setCheckpoints] = useState<Checkpoint[] | null>(null);
+  const [checkpointsError, setCheckpointsError] = useState<string | null>(null);
+  const [checkpointsLoading, setCheckpointsLoading] = useState(false);
+  const [checkpointLabel, setCheckpointLabel] = useState("");
+  const [checkpointCreating, setCheckpointCreating] = useState(false);
+  const [checkpointRestoring, setCheckpointRestoring] = useState<string | null>(null);
+  const [checkpointNotice, setCheckpointNotice] = useState<string | null>(null);
+  const checkpointAbortRef = useRef<AbortController | null>(null);
 
   const [logName, setLogName] = useState<LogName>("agent");
   const [logLevel, setLogLevel] = useState<LogLevelFilter>("all");
@@ -335,6 +353,38 @@ export default function OpsDrawer({
     return () => controller.abort();
   }, [tab, conn]);
 
+  // 检查点依赖真实会话：没有 sessionId 时不发请求，只显示提示。
+  useEffect(() => {
+    if (tab !== "memory") {
+      checkpointAbortRef.current?.abort();
+      return;
+    }
+    if (!sessionId) {
+      checkpointAbortRef.current?.abort();
+      setCheckpoints(null);
+      setCheckpointsError(null);
+      setCheckpointsLoading(false);
+      setCheckpointNotice(null);
+      return;
+    }
+    const controller = new AbortController();
+    checkpointAbortRef.current = controller;
+    setCheckpoints(null);
+    setCheckpointsError(null);
+    setCheckpointsLoading(true);
+    setCheckpointNotice(null);
+    void fetchCheckpoints(conn, sessionId, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      setCheckpointsLoading(false);
+      if (result.data) {
+        setCheckpoints(result.data.checkpoints);
+      } else if (result.error) {
+        setCheckpointsError(result.error);
+      }
+    });
+    return () => controller.abort();
+  }, [tab, conn, sessionId]);
+
   const changePreference = (key: PreferenceField, value: string) => {
     setPrefSaved(false);
     setPrefDraft((prev) => ({ ...prev, [key]: value }));
@@ -367,6 +417,43 @@ export default function OpsDrawer({
     } else if (result.error) {
       setPrefError(result.error);
     }
+  };
+
+  const handleCreateCheckpoint = async () => {
+    const label = checkpointLabel.trim();
+    if (!label || checkpointCreating || !sessionId) return;
+    setCheckpointCreating(true);
+    setCheckpointsError(null);
+    setCheckpointNotice(null);
+    const result = await createCheckpoint(conn, sessionId, label);
+    setCheckpointCreating(false);
+    const created = result.data;
+    if (created) {
+      setCheckpoints((prev) => (prev ? [...prev, created] : [created]));
+      setCheckpointLabel("");
+      setCheckpointNotice("检查点已创建");
+    } else if (result.error) {
+      setCheckpointsError(result.error);
+    }
+  };
+
+  // 恢复后由 daemon 截断事件日志；整页刷新才能据此重建对话与状态。
+  const handleRestoreCheckpoint = async (checkpoint: Checkpoint) => {
+    if (!sessionId || checkpointRestoring) return;
+    const label = checkpoint.label || checkpoint.id;
+    if (!window.confirm(`恢复到检查点「${label}」？当前对话将从该检查点重建。`)) return;
+    setCheckpointRestoring(checkpoint.id);
+    setCheckpointsError(null);
+    setCheckpointNotice(null);
+    const result = await restoreCheckpoint(conn, sessionId, checkpoint.id);
+    if (result.error) {
+      setCheckpointRestoring(null);
+      setCheckpointsError(result.error);
+      return;
+    }
+    setCheckpointRestoring(null);
+    setCheckpointNotice(`已恢复到检查点「${label}」，正在刷新…`);
+    (reloadPage ?? (() => window.location.reload()))();
   };
 
   const handleReload = async () => {
@@ -415,6 +502,7 @@ export default function OpsDrawer({
       toolsAbortRef.current?.abort();
       rulesAbortRef.current?.abort();
       memoryAbortRef.current?.abort();
+      checkpointAbortRef.current?.abort();
     },
     [],
   );
@@ -710,6 +798,71 @@ export default function OpsDrawer({
                 </div>
               )}
               {memory && memoryEmpty && <div className="ops-empty">暂无记忆数据。</div>}
+              <section className="ops-group checkpoint-section">
+                <h3 className="ops-group-title">检查点</h3>
+                {!sessionId ? (
+                  <div className="ops-empty">未选择会话；检查点需要真实会话。</div>
+                ) : (
+                  <>
+                    <div className="checkpoint-form">
+                      <input
+                        type="text"
+                        value={checkpointLabel}
+                        onChange={(e) => setCheckpointLabel(e.target.value)}
+                        placeholder="检查点标签"
+                        aria-label="检查点标签"
+                      />
+                      <button
+                        type="button"
+                        className="ops-btn"
+                        onClick={() => void handleCreateCheckpoint()}
+                        disabled={checkpointCreating || !checkpointLabel.trim()}
+                      >
+                        {checkpointCreating ? "创建中…" : "创建检查点"}
+                      </button>
+                    </div>
+                    {checkpointNotice && (
+                      <div className="pref-status" role="status">
+                        {checkpointNotice}
+                      </div>
+                    )}
+                    {checkpointsError && (
+                      <div className="ops-error" role="alert">
+                        {checkpointsError}
+                      </div>
+                    )}
+                    {checkpointsLoading && !checkpoints && <div className="ops-meta">加载中…</div>}
+                    {checkpoints && checkpoints.length === 0 && (
+                      <div className="ops-empty">暂无检查点。</div>
+                    )}
+                    {checkpoints && checkpoints.length > 0 && (
+                      <ul className="task-list">
+                        {checkpoints.map((checkpoint) => (
+                          <li key={checkpoint.id} className="mcp-item">
+                            <div className="mcp-head">
+                              <span className="mcp-name" title={checkpoint.id}>
+                                {redactSecrets(checkpoint.label || checkpoint.id)}
+                              </span>
+                              <span className="mcp-meta">
+                                seq {checkpoint.lastSeq ?? "—"} ·{" "}
+                                {checkpoint.createdAt ? redactSecrets(checkpoint.createdAt) : "—"}
+                              </span>
+                              <button
+                                type="button"
+                                className="ops-btn checkpoint-restore"
+                                onClick={() => void handleRestoreCheckpoint(checkpoint)}
+                                disabled={checkpointRestoring !== null}
+                              >
+                                {checkpointRestoring === checkpoint.id ? "恢复中…" : "恢复"}
+                              </button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                )}
+              </section>
               {memory && memory.facts.length > 0 && (
                 <section className="ops-group">
                   <h3 className="ops-group-title">记忆事实</h3>
