@@ -47,6 +47,7 @@ export interface RunItem {
   id: string;
   requestId: string;
   sessionId: string;
+  /** running / done / paused_budget / outcome_unknown / aborted / error */
   status: string;
   prompt: string;
   reply: string | null;

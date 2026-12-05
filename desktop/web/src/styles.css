@@ -754,6 +754,32 @@ button {
   cursor: default;
 }
 
+/* 重试副作用保护提示（非阻塞，可关闭） */
+.retry-notice {
+  margin: 0 20px 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--warning);
+  background: rgba(205, 154, 34, 0.12);
+  color: var(--warning);
+  font-size: 12px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.retry-notice button {
+  flex: 0 0 auto;
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--warning);
+  background: transparent;
+  color: var(--warning);
+  cursor: pointer;
+  font-size: 11px;
+}
+
 /* ------------------------------------------------------------------ */
 /* 编辑器（composer） */
 /* ------------------------------------------------------------------ */

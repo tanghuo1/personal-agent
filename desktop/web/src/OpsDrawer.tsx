@@ -71,6 +71,7 @@ const RUN_STATUS_LABELS: Record<string, string> = {
   running: "运行中",
   done: "完成",
   paused_budget: "预算暂停",
+  outcome_unknown: "结果未知",
   aborted: "已取消",
   error: "失败",
 };

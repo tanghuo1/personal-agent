@@ -205,6 +205,18 @@ describe("ops drawer", () => {
               finishedAt: 2,
               budget: { limit: 12, used: 1, exhausted: false },
             },
+            {
+              id: "run-3",
+              requestId: "req-3",
+              sessionId: "s1",
+              status: "outcome_unknown",
+              prompt: "守护进程中断的任务",
+              reply: null,
+              error: "daemon restarted before this turn finished",
+              startedAt: 0.5,
+              finishedAt: 0.7,
+              budget: { limit: 12, used: 0, exhausted: false },
+            },
           ],
         });
       }
@@ -219,6 +231,8 @@ describe("ops drawer", () => {
     expect(text).toContain("预算暂停");
     expect(text).toContain("整理六个步骤");
     expect(text).toContain("模型请求失败");
+    expect(text).toContain("结果未知");
+    expect(text).toContain("守护进程中断的任务");
     expect(text).toContain("工具 12/12");
 
     const urls = mock.mock.calls.map(([url]) => String(url));

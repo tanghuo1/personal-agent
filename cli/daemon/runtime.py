@@ -125,8 +125,19 @@ class Runtime:
         with self._state_lock:
             if self._closed:
                 raise RuntimeError("Runtime is closed")
+        # B07：同一个 requestId 的重发是幂等请求，不是新回合。必须在拿
+        # 会话锁之前返回已存在的 turn，否则重复请求会撞上 BusyError（回合
+        # 仍在跑）或再跑一次模型/工具（回合已结束）。
+        existing_turn = self.store.get_turn_by_request(session_id, request_id)
+        if existing_turn is not None:
+            return existing_turn
         lock = self._session_lock(session_id)
         if not lock.acquire(blocking=False):
+            # 上面的查询与拿锁之间可能有并发重复请求已经创建了 turn；
+            # 再查一次，命中就返回同一个 turn，而不是报忙。
+            existing_turn = self.store.get_turn_by_request(session_id, request_id)
+            if existing_turn is not None:
+                return existing_turn
             raise BusyError(session_id)
 
         try:

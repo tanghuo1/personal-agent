@@ -2,6 +2,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
+  hasSuccessfulSideEffect,
   initialState,
   isArchived,
   reducer,
@@ -297,6 +298,8 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [showArchived, setShowArchived] = useState(false);
   const [opError, setOpError] = useState<string | null>(null);
+  /** “重试上一条”被副作用保护拦下时的非阻塞提示。 */
+  const [retryNotice, setRetryNotice] = useState<string | null>(null);
   /** 运维抽屉：关闭即卸载，任务轮询随组件清理停止。 */
   const [opsOpen, setOpsOpen] = useState(false);
 
@@ -492,12 +495,14 @@ export default function App() {
   }, [state.activeId, ws.ready]);
 
   const selectSession = (id: string) => {
+    setRetryNotice(null);
     dispatch({ type: "switch", sessionId: id });
   };
 
   const send = () => {
     const text = draft.trim();
     if (!text || !ws.ready) return;
+    setRetryNotice(null);
     const sessionId = state.activeId ?? newSessionId();
     const requestId = newRequestId();
     // 新建会话先本地插入；首次 prompt 到达 daemon 时才在服务端落库。
@@ -526,6 +531,20 @@ export default function App() {
       .reverse()
       .find((block) => block.kind === "user" && block.text.trim().length > 0);
     if (!lastUser || lastUser.kind !== "user") return;
+    // B07：如果最后一个助手块里已经有成功的副作用工具，重发原 prompt
+    // 会让模型把 run_shell / write_file / MCP 等再执行一遍。这里只提示，
+    // 不发送任何帧；用户确认后可以手动发新的请求。
+    const lastAssistant = active.blocks
+      .slice()
+      .reverse()
+      .find((block) => block.kind === "assistant");
+    if (lastAssistant && hasSuccessfulSideEffect(lastAssistant)) {
+      setRetryNotice(
+        "上一轮已成功执行会改变系统的工具，重试会重复副作用。已阻止重发；请确认结果后手动发送新请求。",
+      );
+      return;
+    }
+    setRetryNotice(null);
     const requestId = newRequestId();
     ws.sendPrompt(
       requestId,
@@ -716,6 +735,15 @@ export default function App() {
             <span>{state.lastError}</span>
             <button type="button" onClick={retryLastTurn} disabled={!active || active.isStreaming || !ws.ready}>
               重试上一条
+            </button>
+          </div>
+        )}
+
+        {retryNotice && (
+          <div className="retry-notice" role="status">
+            <span>{retryNotice}</span>
+            <button type="button" onClick={() => setRetryNotice(null)}>
+              知道了
             </button>
           </div>
         )}

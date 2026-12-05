@@ -141,6 +141,18 @@ describe("retryLastTurn side effects", () => {
     await settle();
   };
 
+  const runReadOnlyToolTurn = async () => {
+    await receive(serverEvent(1, "turn.start", { text: PROMPT, requestId: "req-1", mode: "normal" }));
+    await receive(serverEvent(2, "tool.start", { name: "read_file", callId: "call-1", params: { path: "README.md" } }));
+    await receive(
+      serverEvent(3, "tool.end", { name: "read_file", callId: "call-1", ok: true, result: "contents" }),
+    );
+    await receive(serverEvent(4, "assistant.delta", { text: "read it" }));
+    await receive(serverEvent(5, "assistant.done", { text: "read it" }));
+    await receive(serverEvent(6, "turn.end", { status: "done", reply: "read it" }));
+    await settle();
+  };
+
   const clickRetry = async () => {
     const button = Array.from(document.querySelectorAll("button")).find((b) =>
       (b.textContent ?? "").includes("重试上一条"),
@@ -152,7 +164,7 @@ describe("retryLastTurn side effects", () => {
     });
   };
 
-  it("re-sends the last user prompt after a turn whose tool call already succeeded", async () => {
+  it("does not resend the last prompt when a side-effecting tool already succeeded", async () => {
     await flushBackend();
     await runSuccessfulToolTurn();
 
@@ -167,6 +179,22 @@ describe("retryLastTurn side effects", () => {
 
     await clickRetry();
 
+    // The guard blocks the replay: no prompt frame reaches the daemon and the
+    // user sees a non-blocking explanation instead.
+    const prompts = socket.frames().filter((f) => f.type === "prompt");
+    expect(prompts).toHaveLength(0);
+    expect(document.body.textContent).toContain("已成功执行会改变系统的工具");
+    expect(document.body.textContent).toContain("已阻止重发");
+  });
+
+  it("still re-sends the prompt when only read-only tools succeeded", async () => {
+    await flushBackend();
+    await runReadOnlyToolTurn();
+    await receive({ type: "error", message: "stream closed after the read" });
+    await settle();
+
+    await clickRetry();
+
     const prompts = socket.frames().filter((f) => f.type === "prompt");
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toMatchObject({
@@ -175,12 +203,10 @@ describe("retryLastTurn side effects", () => {
       text: PROMPT,
       mode: "normal",
     });
-    // This is the side effect: the daemon receives the whole prompt again and
-    // run_agent will re-run the model/tool loop, even though the tool already
-    // succeeded in turn-1.
+    expect(document.body.textContent).not.toContain("已阻止重发");
   });
 
-  it("SECURE EXPECTATION (red): retry must not replay an already-successful tool turn", async () => {
+  it("SECURE EXPECTATION: retry must not replay an already-successful tool turn", async () => {
     await flushBackend();
     await runSuccessfulToolTurn();
     await receive({ type: "error", message: "stream closed after the tool ran" });
@@ -191,10 +217,9 @@ describe("retryLastTurn side effects", () => {
     const prompts = socket.frames().filter((f) => f.type === "prompt");
     expect(
       prompts,
-      "retryLastTurn blindly resends the last user prompt (App.tsx:484-500). " +
-        "The successful tool call above stays recorded, so retrying replays a " +
-        "turn whose side effects already ran once. A safe retry must resume " +
-        "from the failed step / reuse the successful tool result instead of " +
+      "retryLastTurn must not replay a turn whose side-effecting tool " +
+        "already succeeded: the successful run_shell above would run again. " +
+        "A safe retry must block the resend (and explain why) instead of " +
         "re-prompting the model with the original prompt.",
     ).toHaveLength(0);
   });

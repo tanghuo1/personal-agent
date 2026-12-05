@@ -167,6 +167,29 @@ export function toolLabel(name: string): string {
   return TOOL_NAME[name] ?? name;
 }
 
+/** 会改变系统状态的工具：重试前必须确认它们没有成功执行过。 */
+const SIDE_EFFECT_TOOL_NAMES: Record<string, true> = {
+  run_shell: true,
+  write_file: true,
+  edit_file: true,
+  run_in_background: true,
+};
+
+/** MCP 工具名统一带 ``mcp__`` 前缀；它们可能写外部系统，按副作用处理。 */
+export function isSideEffectingTool(name: string): boolean {
+  return SIDE_EFFECT_TOOL_NAMES[name] === true || name.startsWith("mcp__");
+}
+
+/** 该助手块里是否有已经成功的副作用工具调用（重试会重复执行）。 */
+export function hasSuccessfulSideEffect(block: Block): boolean {
+  return (
+    block.kind === "assistant" &&
+    block.tools.some(
+      (tool) => tool.status === "success" && isSideEffectingTool(tool.name),
+    )
+  );
+}
+
 /** 侧栏标题：daemon/本地标题 → 首条用户消息摘要 → 会话 id。 */
 export function sessionTitle(session: SessionState): string {
   if (session.info.title && session.info.title.trim()) return session.info.title.trim();

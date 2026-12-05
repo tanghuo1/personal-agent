@@ -28,6 +28,11 @@ RECOVERY_ERROR_MESSAGE = "daemon restarted before this turn finished"
 #: again (with a larger budget or a narrower task); nothing is replayed.
 STATUS_PAUSED_BUDGET = "paused_budget"
 
+#: Terminal status for a turn that was still ``running`` when the daemon
+#: stopped. The worker may or may not have executed side effects before it
+#: died, so the outcome is unknown; it must not be replayed automatically.
+STATUS_OUTCOME_UNKNOWN = "outcome_unknown"
+
 
 class Store:
     """Small thread-safe SQLite store; each operation uses a fresh connection."""
@@ -517,6 +522,28 @@ class Store:
             row = connection.execute("SELECT * FROM turns WHERE id = ?", (turn_id,)).fetchone()
         return _turn_dict(row) if row is not None else None
 
+    def get_turn_by_request(
+        self, session_id: str, request_id: str
+    ) -> dict[str, Any] | None:
+        """The turn a client already submitted for ``(session_id, request_id)``.
+
+        ``turns`` carries ``UNIQUE(session_id, request_id)``, so this is the
+        idempotency lookup used before creating a new turn: a retried prompt
+        with the same request id must return the existing row instead of
+        running the model and its tools a second time.
+        """
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM turns
+                WHERE session_id = ? AND request_id = ?
+                ORDER BY started_at, id
+                LIMIT 1
+                """,
+                (session_id, request_id),
+            ).fetchone()
+        return _turn_dict(row) if row is not None else None
+
     def active_turn(self, session_id: str) -> dict[str, Any] | None:
         with self._connection() as connection:
             row = connection.execute(
@@ -529,23 +556,31 @@ class Store:
         return _turn_dict(row) if row is not None else None
 
     def recover_running_turns(self) -> int:
-        """Mark turns left ``running`` by a dead process as failed.
+        """Mark turns left ``running`` by a dead process as outcome unknown.
 
         A turn only leaves ``running`` when the worker finishes it. If the
         daemon is killed mid-turn the row stays ``running`` forever and the
         session looks busy to every later start. On startup every such row is
-        closed with an error message and a finish stamp; turns that already
-        finished keep their status, reply, and stamp.
+        closed with ``outcome_unknown``: the process cannot know whether the
+        tool side effects ran, so the turn is neither a success nor a plain
+        failure and is never replayed automatically. An existing error detail
+        is preserved; only a missing one gets the recovery message.
 
         Returns the number of recovered turns.
         """
         with self._write_lock, self._connection() as connection:
             cursor = connection.execute(
                 """
-                UPDATE turns SET status = 'error', error = ?, finished_at = ?
+                UPDATE turns
+                SET status = ?,
+                    error = CASE
+                        WHEN error IS NULL OR error = '' THEN ?
+                        ELSE error
+                    END,
+                    finished_at = ?
                 WHERE status = 'running'
                 """,
-                (RECOVERY_ERROR_MESSAGE, self._now()),
+                (STATUS_OUTCOME_UNKNOWN, RECOVERY_ERROR_MESSAGE, self._now()),
             )
             return int(cursor.rowcount or 0)
 

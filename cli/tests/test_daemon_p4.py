@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 from daemon.server import Daemon, DaemonConfig
-from daemon.store import RECOVERY_ERROR_MESSAGE, Store
+from daemon.store import RECOVERY_ERROR_MESSAGE, STATUS_OUTCOME_UNKNOWN, Store
 
 
 # ---------------------------------------------------------------------------
@@ -95,12 +95,12 @@ class StoreRecoveryTest(unittest.TestCase):
         self.db_path = self.store.db_path
         self.store.upsert_session("s1")
 
-    def test_running_turn_becomes_error(self) -> None:
+    def test_running_turn_becomes_outcome_unknown(self) -> None:
         turn_id = _insert_turn(self.db_path, "s1", "r1")
         recovered = self.store.recover_running_turns()
         self.assertEqual(recovered, 1)
         row = _turn_row(self.db_path, turn_id)
-        self.assertEqual(row["status"], "error")
+        self.assertEqual(row["status"], STATUS_OUTCOME_UNKNOWN)
         self.assertEqual(row["error"], RECOVERY_ERROR_MESSAGE)
         self.assertEqual(row["error"], "daemon restarted before this turn finished")
         self.assertIsNotNone(row["finished_at"])
@@ -130,7 +130,7 @@ class StoreRecoveryTest(unittest.TestCase):
         self.assertEqual(recovered, 2)
         for turn_id in (first, second):
             row = _turn_row(self.db_path, turn_id)
-            self.assertEqual(row["status"], "error")
+            self.assertEqual(row["status"], STATUS_OUTCOME_UNKNOWN)
             self.assertEqual(row["error"], RECOVERY_ERROR_MESSAGE)
 
     def test_second_call_is_idempotent(self) -> None:
@@ -152,7 +152,9 @@ class StoreRecoveryTest(unittest.TestCase):
             self.db_path, "s2", "r2", status="done", reply="ok", finished_at=99.0
         )
         self.assertEqual(self.store.recover_running_turns(), 1)
-        self.assertEqual(_turn_row(self.db_path, running)["status"], "error")
+        self.assertEqual(
+            _turn_row(self.db_path, running)["status"], STATUS_OUTCOME_UNKNOWN
+        )
         untouched = _turn_row(self.db_path, finished)
         self.assertEqual(untouched["status"], "done")
         self.assertEqual(untouched["reply"], "ok")
@@ -190,7 +192,7 @@ class DaemonStartupRecoveryTest(unittest.TestCase):
         daemon = self._daemon()
         self.assertEqual(daemon.recovered_turns, 1)
         running_row = _turn_row(store.db_path, running)
-        self.assertEqual(running_row["status"], "error")
+        self.assertEqual(running_row["status"], STATUS_OUTCOME_UNKNOWN)
         self.assertEqual(running_row["error"], RECOVERY_ERROR_MESSAGE)
         self.assertIsNotNone(running_row["finished_at"])
         finished_row = _turn_row(store.db_path, finished)
@@ -225,7 +227,9 @@ class DaemonStartupRecoveryTest(unittest.TestCase):
         daemon = self._daemon()
         self.assertEqual(daemon.recovered_turns, 2)
         for turn_id in (first, second):
-            self.assertEqual(_turn_row(store.db_path, turn_id)["status"], "error")
+            self.assertEqual(
+                _turn_row(store.db_path, turn_id)["status"], STATUS_OUTCOME_UNKNOWN
+            )
 
     def test_second_daemon_over_same_dir_is_a_no_op(self) -> None:
         store = Store(self.data_dir)
@@ -237,7 +241,7 @@ class DaemonStartupRecoveryTest(unittest.TestCase):
         second = self._daemon()
         self.assertEqual(second.recovered_turns, 0)
         again = _turn_row(store.db_path, turn_id)
-        self.assertEqual(again["status"], "error")
+        self.assertEqual(again["status"], STATUS_OUTCOME_UNKNOWN)
         self.assertEqual(again["error"], settled["error"])
         self.assertEqual(again["finished_at"], settled["finished_at"])
 

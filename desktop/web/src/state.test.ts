@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { initialState, reducer, type AppState } from "./state";
+import {
+  hasSuccessfulSideEffect,
+  initialState,
+  isSideEffectingTool,
+  reducer,
+  type AppState,
+  type Block,
+} from "./state";
 import type { EventName } from "./protocol";
 
 const snap = (sessionId: string, lastSeq: number, approvals: string[] = []) => ({
@@ -243,6 +250,44 @@ describe("usage event", () => {
     expect(usage?.cost).toBeUndefined();
   });
 });
+describe("retry side-effect guard", () => {
+  const assistantWith = (
+    name: string,
+    status: "pending" | "running" | "success" | "error",
+  ): Block => ({
+    kind: "assistant",
+    text: "done",
+    reasoning: "",
+    streaming: false,
+    tools: [{ key: "tool-1", name, status, params: {} }],
+  });
+
+  it("treats mutating tools and MCP tools as side effects", () => {
+    for (const name of [
+      "run_shell",
+      "write_file",
+      "edit_file",
+      "run_in_background",
+      "mcp__filesystem__write_file",
+    ]) {
+      expect(isSideEffectingTool(name)).toBe(true);
+    }
+    expect(isSideEffectingTool("read_file")).toBe(false);
+    expect(isSideEffectingTool("web_search")).toBe(false);
+  });
+
+  it("blocks retry only after a side-effecting tool succeeded", () => {
+    expect(hasSuccessfulSideEffect(assistantWith("run_shell", "success"))).toBe(true);
+    expect(hasSuccessfulSideEffect(assistantWith("mcp__github__create_issue", "success"))).toBe(
+      true,
+    );
+    expect(hasSuccessfulSideEffect(assistantWith("run_shell", "error"))).toBe(false);
+    expect(hasSuccessfulSideEffect(assistantWith("write_file", "running"))).toBe(false);
+    expect(hasSuccessfulSideEffect(assistantWith("read_file", "success"))).toBe(false);
+    expect(hasSuccessfulSideEffect({ kind: "user", text: "hi" })).toBe(false);
+  });
+});
+
 describe("context event", () => {
   it("stores estimated context categories and clamps unknown window", () => {
     let state = reducer(initialState(), snap("s1", 0));
