@@ -12,8 +12,9 @@
 // 子进程只认 DATA_DIR（agent.config），所以启动时把 DATA_DIR 设成同一路径；
 // PERSONAL_AGENT_DATA_DIR 只是壳自身的便捷变量。
 //
-// 故障策略：daemon 崩溃只显示错误页（带「重试」按钮），不自动重启 —— 避免
-// 崩溃/重启死循环。重试由用户触发，且同一时刻只允许一个重试在跑。
+// 故障策略：daemon 异常退出时按 1s / 2s / 4s 退避自动重启，最多 3 次 / 5 分钟
+// （daemon-restart-policy.mjs）。用尽后显示错误页（带「重试」按钮），改为手动
+// 重试；退出、用户停止、正常退出码 0 一律不自动重启，避免崩溃/重启死循环。
 
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -31,6 +32,11 @@ import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { connectWs } from "./ws-observer.mjs";
 import { classifyNavigation, NavigationKind } from "./navigation-policy.mjs";
+import {
+  classifyExit,
+  createRestartPolicy,
+  ExitKind,
+} from "./daemon-restart-policy.mjs";
 
 import {
   app,
@@ -125,6 +131,52 @@ function delay(ms) {
 
 function raceTimeout(promise, ms) {
   return Promise.race([promise, delay(ms).then(() => false)]);
+}
+
+// 健康检查必须轻量：只打本机 /api/health，2 秒内不返回即判定本次连接失败。
+const HEALTH_CHECK_TIMEOUT_MS = 2000;
+
+/**
+ * 调用守护进程的鉴权健康检查。
+ * 返回 `{ ok: true, payload }` 或 `{ ok: false, reason }`；从不抛异常。
+ */
+async function checkDaemonHealth(conn, timeoutMs = HEALTH_CHECK_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`http://127.0.0.1:${conn.port}/api/health`, {
+      headers: { "x-pa-token": conn.token },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const body = await response.json();
+        if (body?.error) detail = `（${body.error}）`;
+      } catch {
+        // 错误响应体不是 JSON —— 状态码已经足够。
+      }
+      return { ok: false, reason: `HTTP ${response.status}${detail}` };
+    }
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      return { ok: false, reason: "响应不是合法 JSON" };
+    }
+    if (!payload || payload.ok !== true) {
+      return { ok: false, reason: "健康检查返回 ok !== true" };
+    }
+    return { ok: true, payload };
+  } catch (error) {
+    const reason =
+      error?.name === "AbortError"
+        ? `健康检查超时（${timeoutMs}ms）`
+        : String(error?.message ?? error);
+    return { ok: false, reason };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** 读 port/token 文件；任一无有效值即返回 null（容忍原子替换窗口）。 */
@@ -239,26 +291,47 @@ class DaemonProcess {
     this.child.stderr.on("data", (chunk) => logChunk("daemon", chunk));
     this.child.on("error", (error) => {
       this.exitCode = -1;
-      this.onUnexpectedExit(`无法启动守护进程：${error.message}`);
+      const verdict = classifyExit({
+        code: -1,
+        signal: null,
+        stopping: this.stopping,
+        quitting,
+      });
+      log(`守护进程启动失败：${error.message}（分类 ${verdict.kind}）`);
+      this.onUnexpectedExit(verdict, `无法启动守护进程：${error.message}`);
     });
     this.child.on("exit", (code, signal) => {
       this.exitCode = code ?? -1;
-      if (this.stopping || quitting) {
-        log(`守护进程已停止（code=${code ?? "未知"} signal=${signal ?? "无"}）`);
+      const verdict = classifyExit({
+        code,
+        signal,
+        stopping: this.stopping,
+        quitting,
+      });
+      log(
+        `守护进程退出分类：${verdict.kind}（${verdict.detail}）` +
+          ` autoRestart=${verdict.autoRestart} silent=${verdict.silent}`,
+      );
+      if (verdict.kind === ExitKind.UNEXPECTED) {
+        this.onUnexpectedExit(verdict);
         return;
       }
-      this.onUnexpectedExit(
-        `守护进程已退出（码 ${code ?? "未知"}${signal ? `，信号 ${signal}` : ""}）`,
+      if (verdict.silent || this.reported) return;
+      // 正常退出码 0：不自动重启，但仍给出可操作的错误页。
+      this.reported = true;
+      stopNotificationObserver();
+      showFailure(
+        `守护进程已正常退出（${verdict.detail}）。\n点击「重试」重新启动守护进程。`,
       );
     });
   }
 
-  /** 非预期退出：显示错误页，不自动重启（避免崩溃循环）。 */
-  onUnexpectedExit(reason) {
+  /** 非预期退出：交给重启策略；手动停止/退出/已上报时不重复处理。 */
+  onUnexpectedExit(verdict, detailOverride) {
     if (this.stopping || quitting || this.reported) return;
     this.reported = true;
     stopNotificationObserver();
-    showFailure(`${reason}\n点击「重试」重新启动守护进程。`);
+    handleDaemonCrash(verdict, detailOverride);
   }
 
   /** 向整棵进程树发终止信号；force=true 时强制结束。 */
@@ -334,6 +407,11 @@ let quitting = false;
 let lastFailure = "";
 let retryInFlight = false;
 const daemonProcess = new DaemonProcess();
+
+// 自动重启状态：restartPolicy 只统计自动尝试；手动重试取消倒计时且不占用配额。
+const restartPolicy = createRestartPolicy();
+let restartTimer = null;
+let autoRestartActive = false;
 
 const TRAY_ICON = path.join(__dirname, "icons", "tray.png");
 
@@ -513,16 +591,125 @@ function loadErrorPage(window, message, mode = "error") {
     });
 }
 
-/** 记录并展示启动失败原因；同时停掉通知观察者（它连的是旧端口）。 */
-function showFailure(message) {
+/** 记录并展示失败原因；同时停掉通知观察者（它连的是旧端口）。 */
+function showFailure(message, label = "启动失败") {
   lastFailure = String(message);
-  log(`启动失败：${lastFailure.replace(/\s*\n\s*/g, " ")}`);
+  log(`${label}：${lastFailure.replace(/\s*\n\s*/g, " ")}`);
   stopNotificationObserver();
   if (mainWindow && !mainWindow.isDestroyed()) {
     loadErrorPage(mainWindow, lastFailure, "error");
     // 托盘隐藏状态下出错：把窗口叫回前台，否则用户看不到任何反馈。
     if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 异常退出 → 有界自动重启
+// ---------------------------------------------------------------------------
+
+/** 取消尚未执行的自动重启；返回是否真的取消了。 */
+function cancelAutoRestart() {
+  if (restartTimer === null) return false;
+  clearTimeout(restartTimer);
+  restartTimer = null;
+  log("已取消排队中的自动重启");
+  return true;
+}
+
+/**
+ * 异常退出入口：只在没有手动重试/自动重启在进行时排队一次。
+ * 退避与配额完全由 restartPolicy 决定，避免崩溃后热循环。
+ */
+function handleDaemonCrash(verdict, detailOverride) {
+  if (quitting) return;
+  const detail = detailOverride || verdict.detail;
+  log(`守护进程异常退出：${detail}`);
+  if (retryInFlight) {
+    log("手动重试进行中：本次退出由手动重试流程处理，不再排队自动重启");
+    return;
+  }
+  if (autoRestartActive) {
+    log("自动重启进行中：本次退出由当前自动重启流程处理");
+    return;
+  }
+  if (restartTimer !== null) {
+    log("已有自动重启在倒计时：忽略重复的退出事件");
+    return;
+  }
+  scheduleAutoRestart({ detail, failedAttempt: false });
+}
+
+/** 按策略排队下一次自动重启；用尽时显示可手动重试的失败页。 */
+function scheduleAutoRestart({ detail, failedAttempt }) {
+  if (quitting) return;
+  const plan = restartPolicy.plan();
+  if (!plan.allowed) {
+    const minutes = Math.max(1, Math.round(plan.windowMs / 60000));
+    const message =
+      `守护进程异常退出（${detail}）。\n` +
+      `自动重启已达上限（${plan.maxAttempts}/${plan.maxAttempts}，` +
+      `${minutes} 分钟内），已停止自动重启。\n` +
+      "请查看壳日志与守护进程日志，修复后点击「重试」手动启动。";
+    log(
+      `自动重启已达上限（${plan.maxAttempts}/${plan.maxAttempts}，` +
+        `${minutes} 分钟窗口），转为手动重试`,
+    );
+    showFailure(message, "自动重启放弃");
+    return;
+  }
+
+  const message = failedAttempt
+    ? `自动重启失败，正在重试（${plan.attempt}/${plan.maxAttempts}），` +
+      `${plan.delayMs}ms 后执行…`
+    : `守护进程异常退出（${detail}），正在自动重启（${plan.attempt}/${plan.maxAttempts}）…`;
+  showFailure(message, failedAttempt ? "自动重启失败" : "自动重启");
+  log(`计划自动重启 ${plan.attempt}/${plan.maxAttempts}：${plan.delayMs}ms 后执行`);
+
+  restartTimer = setTimeout(() => {
+    restartTimer = null;
+    if (quitting) return;
+    if (!restartPolicy.consume()) {
+      log("自动重启配额在等待期间已用尽，转为手动重试");
+      showFailure(
+        "自动重启配额已用尽，已停止自动重启。\n" +
+          "请查看壳日志与守护进程日志，修复后点击「重试」手动启动。",
+        "自动重启放弃",
+      );
+      return;
+    }
+    runAutoRestart(plan.attempt, plan.maxAttempts);
+  }, plan.delayMs);
+}
+
+/** 执行一次自动重启；连接或健康检查失败都算这次尝试失败。 */
+async function runAutoRestart(attempt, maxAttempts) {
+  if (quitting) return;
+  autoRestartActive = true;
+  try {
+    log(`自动重启 ${attempt}/${maxAttempts}：开始`);
+    const ok = await connectToDaemon();
+    if (quitting) {
+      log(`自动重启 ${attempt}/${maxAttempts}：应用正在退出，放弃后续尝试`);
+      return;
+    }
+    if (ok) {
+      log(`自动重启 ${attempt}/${maxAttempts}：成功，计数已由健康连接重置`);
+      return;
+    }
+    log(`自动重启 ${attempt}/${maxAttempts}：失败`);
+    if (daemonProcess.isRunning()) {
+      // 连接失败但进程还活着：结束它，下一次尝试才能真正从头启动。
+      log("自动重启失败：终止无响应的守护进程，准备下一次尝试");
+      try {
+        await daemonProcess.stopAndWait(2000);
+      } catch (error) {
+        log(`终止无响应的守护进程失败：${error?.message ?? error}`);
+      }
+    }
+    scheduleAutoRestart({ detail: "自动重启失败", failedAttempt: true });
+  } finally {
+    autoRestartActive = false;
   }
 }
 
@@ -895,6 +1082,7 @@ function stopUpdateSchedule() {
  * 返回 false 表示失败（错误页已由本函数或退出回调展示）。
  */
 async function connectToDaemon() {
+  if (quitting) return false;
   stopNotificationObserver();
   connection = null;
 
@@ -934,6 +1122,36 @@ async function connectToDaemon() {
     try {
       await mainWindow.loadURL(url);
       log(`已加载 ${url}`);
+      // 页面加载完成 ≠ daemon 可用：鉴权探活失败同样按本次连接失败处理。
+      const health = await checkDaemonHealth(conn);
+      if (!health.ok) {
+        log(`守护进程健康检查失败：${health.reason}`);
+        if (daemonProcess.isRunning()) {
+          log("健康检查失败：终止无响应的守护进程，供下一次重试重新启动");
+          try {
+            await daemonProcess.stopAndWait(1500);
+          } catch (error) {
+            log(`终止无响应的守护进程失败：${error?.message ?? error}`);
+          }
+        }
+        showFailure(
+          `守护进程健康检查失败：${health.reason}\n` +
+            "本次连接按失败处理；请检查 shell.log 后点击「重试」。",
+          "健康检查失败",
+        );
+        return false;
+      }
+      if (quitting) {
+        log("应用正在退出：放弃本次健康连接");
+        return false;
+      }
+      restartPolicy.reset();
+      const details = health.payload ?? {};
+      log(
+        `守护进程健康检查通过（pid=${details.pid ?? "?"} ` +
+          `version=${details.version ?? "?"} protocol=${details.protocol ?? "?"}），` +
+          "自动重启计数已重置",
+      );
       startNotificationObserver(conn);
       return true;
     } catch (error) {
@@ -945,12 +1163,17 @@ async function connectToDaemon() {
   return false;
 }
 
-/** 重试入口：同一时刻只允许一个；失败不再自动重试。 */
+/** 重试入口：同一时刻只允许一个；手动重试不得占用自动重启配额。 */
 async function retryDaemon() {
   if (quitting || retryInFlight) return;
+  if (autoRestartActive) {
+    log("自动重启正在进行：忽略手动重试");
+    return;
+  }
+  const canceled = cancelAutoRestart();
   retryInFlight = true;
   try {
-    log("用户触发重试");
+    log(canceled ? "用户触发重试（已取消排队中的自动重启）" : "用户触发重试");
     if (mainWindow && !mainWindow.isDestroyed()) {
       loadErrorPage(mainWindow, "正在重新连接守护进程…", "starting");
     }
@@ -980,6 +1203,7 @@ let shutdownDone = false;
 
 async function shutdown() {
   quitting = true;
+  cancelAutoRestart();
   stopUpdateSchedule();
   stopNotificationObserver();
   if (tray) {

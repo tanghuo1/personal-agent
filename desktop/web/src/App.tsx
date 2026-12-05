@@ -19,6 +19,7 @@ import { catalogFromFetch, initialCatalog, modelLabel, withSelectedModel, type M
 import { configFromSummary, isPermissionMode } from "./sessionConfig";
 import { appendHistory, idleNavigation, recallDown, recallUp, type HistoryNavigation } from "./inputHistory";
 import { editFileDiff, type DiffRow } from "./diff";
+import { parseSearchResult } from "./toolResult";
 import OpsDrawer from "./OpsDrawer";
 import { useWsClient } from "./ws";
 
@@ -91,6 +92,10 @@ function ToolCardView({ tool }: { tool: ToolCard }) {
     () => (tool.name === "edit_file" ? editFileDiff(tool.params) : null),
     [tool.name, tool.params],
   );
+  const search = useMemo(
+    () => (tool.name === "web_search" && tool.status === "success" ? parseSearchResult(tool.result) : null),
+    [tool.name, tool.status, tool.result],
+  );
 
   return (
     <div className="tool-card" data-status={tool.status}>
@@ -113,7 +118,26 @@ function ToolCardView({ tool }: { tool: ToolCard }) {
               <pre>{redactSecrets(paramsText)}</pre>
             </>
           )}
-          {tool.result != null && (
+          {search && search.results.length > 0 && (
+            <>
+              <div className="label">搜索结果{search.provider ? `（${search.provider}）` : ""}</div>
+              <ol className="search-results">
+                {search.results.map((hit) => (
+                  <li key={hit.url}>
+                    <a href={hit.url} target="_blank" rel="noopener noreferrer">
+                      {redactSecrets(hit.title)}
+                    </a>
+                    {hit.published && <span className="search-published">{hit.published}</span>}
+                    {hit.snippet && <div className="search-snippet">{redactSecrets(hit.snippet)}</div>}
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
+          {search && search.results.length === 0 && (
+            <div className="search-empty">搜索没有返回结果；请换关键词，或检查搜索 Key / 配额。</div>
+          )}
+          {tool.result != null && !search && (
             <>
               <div className="label">结果</div>
               <pre>{redactSecrets(tool.result)}</pre>
@@ -121,8 +145,8 @@ function ToolCardView({ tool }: { tool: ToolCard }) {
           )}
           {tool.error != null && (
             <>
-              <div className="label">错误</div>
-              <pre>{redactSecrets(tool.error)}</pre>
+              <div className="label">错误原因</div>
+              <pre className="tool-error">{redactSecrets(tool.error)}</pre>
             </>
           )}
         </div>

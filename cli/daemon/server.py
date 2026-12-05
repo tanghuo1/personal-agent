@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
+import importlib.metadata
 import json
 import logging
 import math
@@ -46,6 +47,18 @@ from .runtime import BusyError, Runtime, validate_session_id
 from .store import Store
 
 logger = logging.getLogger(__name__)
+
+
+def _package_version() -> str:
+    """安装版本；源码态未安装元数据时给一个稳定的非空值。"""
+    try:
+        return importlib.metadata.version("personal-agent-cli")
+    except Exception:  # noqa: BLE001 - version metadata damage must not break serve
+        return "0.0.0"
+
+
+#: /api/health 的版本字段；在导入时读取一次，请求路径不做文件/网络 I/O。
+DAEMON_VERSION = _package_version()
 
 # A single socket may watch this many sessions at most; beyond that the
 # connection is a misbehaving client and must not keep the daemon busy.
@@ -701,6 +714,24 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         yield
         await asyncio.to_thread(daemon.close)
 
+    async def health_endpoint(request: Request) -> JSONResponse:
+        """CLI-P0-02: 轻量、鉴权的存活探针。
+
+        只读进程内常量，不访问模型、文件或网络；桌面端在每次连接/重启后
+        用它判定 daemon 是否真正可用。响应不含 token 或任何密钥。
+        """
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        return JSONResponse(
+            {
+                "ok": True,
+                "pid": os.getpid(),
+                "version": DAEMON_VERSION,
+                "protocol": protocol.PROTOCOL_VERSION,
+            }
+        )
+
     async def list_sessions_endpoint(request: Request) -> JSONResponse:
         supplied = request.headers.get("x-pa-token", "")
         if not _token_matches(supplied, daemon.token):
@@ -1172,6 +1203,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     routes: list[Any] = [
         WebSocketRoute("/ws", websocket_endpoint),
+        Route("/api/health", health_endpoint, methods=["GET"]),
         Route("/api/sessions", list_sessions_endpoint, methods=["GET"]),
         Route("/api/models", models_endpoint, methods=["GET"]),
         Route("/api/tasks", tasks_endpoint, methods=["GET"]),

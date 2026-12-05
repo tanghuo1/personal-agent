@@ -11,7 +11,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/navigation-policy.test.mjs test/ws-observer.test.mjs",
+    "test": "node --test test/navigation-policy.test.mjs test/ws-observer.test.mjs test/daemon-restart-policy.test.mjs",
     "build": "electron-builder --win nsis portable -c electron-builder.config.cjs --publish never",
     "build:dir": "electron-builder --win --dir -c electron-builder.config.cjs --publish never"
   },
@@ -37,6 +37,7 @@
     "files": [
       "main.mjs",
       "navigation-policy.mjs",
+      "daemon-restart-policy.mjs",
       "preload.cjs",
       "ws-observer.mjs",
       "error.html",
