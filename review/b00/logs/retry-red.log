@@ -1,0 +1,34 @@
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+
+ RUN  v2.1.9 D:/私人agent/review/b00
+
+ ❯ retry-side-effect.test.tsx (2 tests | 1 failed) 136ms
+   × retryLastTurn side effects > SECURE EXPECTATION (red): retry must not replay an already-successful tool turn 45ms
+     → retryLastTurn blindly resends the last user prompt (App.tsx:484-500). The successful tool call above stays recorded, so retrying replays a turn whose side effects already ran once. A safe retry must resume from the failed step / reuse the successful tool result instead of re-prompting the model with the original prompt.: expected [ { type: 'prompt', …(6) } ] to have a length of +0 but got 1
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  retry-side-effect.test.tsx > retryLastTurn side effects > SECURE EXPECTATION (red): retry must not replay an already-successful tool turn
+AssertionError: retryLastTurn blindly resends the last user prompt (App.tsx:484-500). The successful tool call above stays recorded, so retrying replays a turn whose side effects already ran once. A safe retry must resume from the failed step / reuse the successful tool result instead of re-prompting the model with the original prompt.: expected [ { type: 'prompt', …(6) } ] to have a length of +0 but got 1
+
+- Expected
++ Received
+
+- 0
++ 1
+
+ ❯ retry-side-effect.test.tsx:199:7
+    197|         "from the failed step / reuse the successful tool result inste…
+    198|         "re-prompting the model with the original prompt.",
+    199|     ).toHaveLength(0);
+       |       ^
+    200|   });
+    201| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 passed (2)
+   Start at  19:13:44
+   Duration  1.97s (transform 152ms, setup 0ms, collect 212ms, tests 136ms, environment 631ms, prepare 80ms)
+

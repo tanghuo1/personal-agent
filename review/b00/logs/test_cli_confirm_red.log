@@ -1,0 +1,27 @@
+test_central_gate_rejects_model_supplied_confirm (__main__.CliConfirmSourceRedTest.test_central_gate_rejects_model_supplied_confirm)
+Secure: ask gate must not accept a model-authored confirm=true. ... FAIL
+test_file_tool_does_not_write_on_model_supplied_confirm (__main__.CliConfirmSourceRedTest.test_file_tool_does_not_write_on_model_supplied_confirm)
+Secure: model-authored confirm=true must not reach the filesystem. ... FAIL
+
+======================================================================
+FAIL: test_central_gate_rejects_model_supplied_confirm (__main__.CliConfirmSourceRedTest.test_central_gate_rejects_model_supplied_confirm)
+Secure: ask gate must not accept a model-authored confirm=true.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\私人agent\review\b00\test_cli_confirm_red.py", line 70, in test_central_gate_rejects_model_supplied_confirm
+    self.assertIsNotNone(
+AssertionError: unexpectedly None : BUG: ask-mode central gate (tools.registry.check_tool_permission) returned None for write_file with model-supplied confirm=true. No user/UI decision exists in params; the model can bypass confirmation by emitting confirm=true. Expected a denial/needs_confirmation unless an out-of-band approval is present.
+
+======================================================================
+FAIL: test_file_tool_does_not_write_on_model_supplied_confirm (__main__.CliConfirmSourceRedTest.test_file_tool_does_not_write_on_model_supplied_confirm)
+Secure: model-authored confirm=true must not reach the filesystem.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\私人agent\review\b00\test_cli_confirm_red.py", line 83, in test_file_tool_does_not_write_on_model_supplied_confirm
+    self.assertFalse(
+AssertionError: True is not false : BUG: tools.file_tools.write_file wrote C:\Users\aaa\AppData\Local\Temp\tmpkq8j9y58\pwned.txt because the caller/model passed confirm=true (result={'ok': True, 'data': {'path': 'pwned.txt', 'bytes': 42, 'created': True, 'overwritten': False, 'parent_created': False}, 'message': '已写入文件：pwned.txt（42 字节）'}). The ask gate accepted model arguments as user authorization; expected needs_confirmation and no file.
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.006s
+
+FAILED (failures=2)

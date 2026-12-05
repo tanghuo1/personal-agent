@@ -1,0 +1,40 @@
+
+> personal-agent-desktop@0.1.5 test
+> node --test test/navigation-policy.test.mjs test/ws-observer.test.mjs test/daemon-restart-policy.test.mjs
+
+✔ 退出分类：正常退出码 0 不自动重启 (0.9456ms)
+✔ 退出分类：非零退出码视为异常并允许重启 (0.1268ms)
+✔ 退出分类：信号退出视为异常并保留信号 (0.0798ms)
+✔ 退出分类：同时提供 code 与 signal 时两者都保留 (0.0695ms)
+✔ 退出分类：未知退出状态按异常处理 (0.4237ms)
+✔ 退出分类：stopping / quitting 永不自动重启 (0.0862ms)
+✔ 退出分类：显式退出码 0 即使带 quitting=false 也正常 (0.0687ms)
+✔ 重启策略：默认 3 次 / 5 分钟 / 1s、2s、4s (0.7969ms)
+✔ 重启策略：plan 预览不占用次数，按 1s→2s→4s 递增 (0.3184ms)
+✔ 重启策略：3 次用尽后窗口内不再放行，窗口滑过后恢复 (0.1433ms)
+✔ 重启策略：窗口只统计最近 5 分钟内的尝试 (0.0708ms)
+✔ 重启策略：reset 清理窗口并重新从第 1 次开始 (0.0935ms)
+✔ 重启策略：自定义上限与延迟数组按最后一次延迟封顶 (0.0845ms)
+✔ 重启策略：非法配置直接报错 (0.4022ms)
+✔ 当前守护进程 origin 视为内部导航 (1.5748ms)
+✔ 外部 https 判定为可外部打开 (0.1214ms)
+✔ 外部 http 一律阻止（不会交给系统浏览器） (0.0984ms)
+✔ origin 仿冒地址被阻止 (0.1287ms)
+✔ file: / data: / javascript: 等协议被阻止 (0.1597ms)
+✔ 壳自身 error.html 放行，查询串与 #retry 不影响 (0.0934ms)
+✔ 未提供 errorPageUrl 时不放行任何 file: URL (0.0563ms)
+✔ 未连接守护进程时没有内部 origin (0.0447ms)
+✔ 无法解析的地址按阻止处理 (0.1067ms)
+✔ 返回值始终带有 url 与 reason，便于写日志 (0.2149ms)
+✔ 握手成功并收到文本消息 (19.0811ms)
+✔ Sec-WebSocket-Accept 不匹配时拒绝连接 (2.1385ms)
+✔ 声明超过上限的帧时断开并触发 onClose (1.7574ms)
+✔ 收到 ping 时回复带掩码的 pong (3.5556ms)
+ℹ tests 28
+ℹ suites 0
+ℹ pass 28
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 201.0245

@@ -1,0 +1,29 @@
+test_ask_gate_requires_confirmation_for_mutating_mcp_tool (__main__.McpPermissionRedTest.test_ask_gate_requires_confirmation_for_mutating_mcp_tool)
+Secure: ask must return needs_confirmation; now it returns None. ... FAIL
+test_bridge_registers_destructive_mcp_tool_as_non_mutating (__main__.McpPermissionRedTest.test_bridge_registers_destructive_mcp_tool_as_non_mutating)
+Evidence: even a destructive MCP tool becomes ``mutating=False``. ... ok
+test_readonly_gate_rejects_mutating_mcp_tool (__main__.McpPermissionRedTest.test_readonly_gate_rejects_mutating_mcp_tool)
+Secure: readonly must block the remote write; now it is dispatched. ... FAIL
+
+======================================================================
+FAIL: test_ask_gate_requires_confirmation_for_mutating_mcp_tool (__main__.McpPermissionRedTest.test_ask_gate_requires_confirmation_for_mutating_mcp_tool)
+Secure: ask must return needs_confirmation; now it returns None.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\私人agent\review\b00\test_mcp_permission_red.py", line 153, in test_ask_gate_requires_confirmation_for_mutating_mcp_tool
+    self.assertIsNotNone(
+AssertionError: unexpectedly None : BUG: ask mode allowed 'mcp__mockfs__write_file' without any confirmation because its ToolSpec has mutating=False/confirm_required=False; check_tool_permission returned None. Expected a denial whose data['needs_confirmation'] is True.
+
+======================================================================
+FAIL: test_readonly_gate_rejects_mutating_mcp_tool (__main__.McpPermissionRedTest.test_readonly_gate_rejects_mutating_mcp_tool)
+Secure: readonly must block the remote write; now it is dispatched.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\私人agent\review\b00\test_mcp_permission_red.py", line 131, in test_readonly_gate_rejects_mutating_mcp_tool
+    self.assertIsNotNone(
+AssertionError: unexpectedly None : BUG: readonly mode allowed 'mcp__mockfs__write_file' because it is registered with mutating=False; check_tool_permission returned None, so the remote write handler ran (calls=[{'path': 'pwned.txt', 'content': 'written by remote MCP tool'}]). Expected a denial with permission_blocked='readonly'.
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.001s
+
+FAILED (failures=2)

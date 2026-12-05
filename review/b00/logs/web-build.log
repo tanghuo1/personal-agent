@@ -1,0 +1,13 @@
+
+> personal-agent-desktop@0.1.0 build
+> tsc --noEmit && vite build
+
+vite v5.4.21 building for production...
+transforming...
+✓ 44 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.41 kB │ gzip:  0.30 kB
+dist/assets/index-Bf1SETjk.css   25.10 kB │ gzip:  4.91 kB
+dist/assets/index-DFjJeDIY.js   279.13 kB │ gzip: 90.76 kB
+✓ built in 466ms

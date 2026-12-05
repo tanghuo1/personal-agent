@@ -1,0 +1,28 @@
+B00 runtime red reproductions — commands and results
+Repo: D:/私人agent  HEAD: 1aebd30
+Product files edited: none. All artifacts under review/b00/.
+
+1) Restart budget reset (pure policy + main health reset)
+   Command (cwd D:/私人agent):
+     node --test review/b00/test_restart_budget_red.mjs
+   Exit: 1
+   Result: 2 tests, 1 pass (control), 1 fail (RED)
+   RED evidence: 24 automatic restarts allowed in 4.8 minutes by simulating
+   plan()/consume()/reset() after only 3s of health, instead of the expected
+   maximum of 3 per rolling 5-minute window. After the last reset(),
+   policy.count()=0 and plan.allowed=true. Observed attempt number is always 1.
+   Full output: review/b00/logs/B00RuntimeRed-node.log
+
+2) Shell timeout envelope
+   Command (cwd D:/私人agent):
+     ./.venv/Scripts/python.exe review/b00/test_shell_timeout_red.py -v
+   Exit: 1
+   Result: 2 tests, 1 pass (control), 1 fail (RED)
+   RED evidence: a harmless `python -c "import time; time.sleep(5)"` run with
+   timeout=1 returns ok=true with data.timed_out=true, exit_code=124,
+   duration_ms ~1015, message "命令超时（>1 秒）已终止". Expected ok=false with the
+   same structured timeout evidence.
+   Full output: review/b00/logs/B00RuntimeRed-python.log
+
+Isolation: shell test uses a temp DATA_DIR/AGENT_WORKSPACE and a temp cwd
+(via agent.config.workspace_root patch); no destructive command is executed.

@@ -1,0 +1,16 @@
+test_checkpoint_restore_splits_ui_events_from_model_history (__main__.CheckpointRecoveryConsistencyTest.test_checkpoint_restore_splits_ui_events_from_model_history) ... FAIL
+test_restore_leaves_history_file_bytes_untouched (__main__.CheckpointRecoveryConsistencyTest.test_restore_leaves_history_file_bytes_untouched)
+Pinpoint the missing step: restore never rewrites history.json. ... ok
+
+======================================================================
+FAIL: test_checkpoint_restore_splits_ui_events_from_model_history (__main__.CheckpointRecoveryConsistencyTest.test_checkpoint_restore_splits_ui_events_from_model_history)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\私人agent\review\b00\test_recovery_consistency_red.py", line 156, in test_checkpoint_restore_splits_ui_events_from_model_history
+    self.assertNotIn(
+AssertionError: 'now delete the obsolete branch' unexpectedly found in 'summarise the repository\nsummary: a desktop agent with a daemon\nnow delete the obsolete branch\ndeleted the branch' : checkpoint restore is inconsistent: the UI was rewound to seq 4, but model history.json still contains the post-checkpoint prompt/reply pair. The next model call will reason over history the user just rewound. Restore must roll back (or snapshot/restore) the per-session history file.
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.304s
+
+FAILED (failures=1)

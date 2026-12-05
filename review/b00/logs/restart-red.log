@@ -1,0 +1,58 @@
+✖ RED: a short-lived healthy connection must not refill the rolling restart budget (1.0823ms)
+✔ control: without reset(), the policy stops after the configured limit (0.253ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 1
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 87.7762
+
+✖ failing tests:
+
+test at review\b00\test_restart_budget_red.mjs:34:1
+✖ RED: a short-lived healthy connection must not refill the rolling restart budget (1.0823ms)
+  AssertionError [ERR_ASSERTION]: Restart budget was refilled by short-lived health connections.
+  Expected: at most 3 automatic restarts in any rolling 5-minute window; a healthy connection that precedes the next crash by only 3s must not clear the budget.
+  Actual: 24 automatic restarts were allowed within 4.8 minutes; after the last reset() policy.count()=0 and next plan.allowed=true.
+  Observed plan() sequence:
+  #1 t=+0s allowed=true attempt=1 count=0
+  #2 t=+12s allowed=true attempt=1 count=0
+  #3 t=+24s allowed=true attempt=1 count=0
+  #4 t=+36s allowed=true attempt=1 count=0
+  #5 t=+48s allowed=true attempt=1 count=0
+  #6 t=+60s allowed=true attempt=1 count=0
+  #7 t=+72s allowed=true attempt=1 count=0
+  #8 t=+84s allowed=true attempt=1 count=0
+  #9 t=+96s allowed=true attempt=1 count=0
+  #10 t=+108s allowed=true attempt=1 count=0
+  #11 t=+120s allowed=true attempt=1 count=0
+  #12 t=+132s allowed=true attempt=1 count=0
+  #13 t=+144s allowed=true attempt=1 count=0
+  #14 t=+156s allowed=true attempt=1 count=0
+  #15 t=+168s allowed=true attempt=1 count=0
+  #16 t=+180s allowed=true attempt=1 count=0
+  #17 t=+192s allowed=true attempt=1 count=0
+  #18 t=+204s allowed=true attempt=1 count=0
+  #19 t=+216s allowed=true attempt=1 count=0
+  #20 t=+228s allowed=true attempt=1 count=0
+  #21 t=+240s allowed=true attempt=1 count=0
+  #22 t=+252s allowed=true attempt=1 count=0
+  #23 t=+264s allowed=true attempt=1 count=0
+  #24 t=+276s allowed=true attempt=1 count=0
+  
+  24 !== 3
+  
+      at TestContext.<anonymous> (file:///D:/%E7%A7%81%E4%BA%BAagent/review/b00/test_restart_budget_red.mjs:70:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 24,
+    expected: 3,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

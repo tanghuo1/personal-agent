@@ -1,0 +1,31 @@
+test_short_command_remains_successful (__main__.ShellTimeoutRedTest.test_short_command_remains_successful)
+Control: the ok=false assertion above is about timeouts, not all commands. ... ok
+test_timeout_must_be_a_failure_with_structured_evidence (__main__.ShellTimeoutRedTest.test_timeout_must_be_a_failure_with_structured_evidence) ... FAIL
+
+======================================================================
+FAIL: test_timeout_must_be_a_failure_with_structured_evidence (__main__.ShellTimeoutRedTest.test_timeout_must_be_a_failure_with_structured_evidence)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\私人agent\review\b00\test_shell_timeout_red.py", line 73, in test_timeout_must_be_a_failure_with_structured_evidence
+    self.assertIs(
+AssertionError: True is not False : A command killed by the timeout returned ok=true; callers treat it as a completed execution. Expected ok=false.
+Envelope:
+{
+  "ok": true,
+  "data": {
+    "command": "\"D:\\私人agent\\.venv\\Scripts\\python.exe\" -c \"import time; time.sleep(5)\"",
+    "exit_code": 124,
+    "stdout": "",
+    "stderr": "",
+    "truncated": false,
+    "timed_out": true,
+    "duration_ms": 1015,
+    "cwd": "C:\\Users\\aaa\\AppData\\Local\\Temp\\b00-shell-cwd-w2b7yq80"
+  },
+  "message": "命令超时（>1 秒）已终止"
+}
+
+----------------------------------------------------------------------
+Ran 2 tests in 1.077s
+
+FAILED (failures=1)
