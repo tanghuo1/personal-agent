@@ -142,6 +142,22 @@ export interface RulesPayload {
   warnings: string[];
 }
 
+/** 单项诊断状态：GET /api/diagnostics（只读）。 */
+export type DiagnosticStatus = "ok" | "warn" | "error";
+
+export interface DiagnosticCheck {
+  id: string;
+  status: DiagnosticStatus;
+  summary: string;
+  detail?: string;
+}
+
+export interface DiagnosticsPayload {
+  ok: boolean;
+  checks: DiagnosticCheck[];
+  generatedAt: string;
+}
+
 /** 日志级别：与 agent/logging_setup.py 的 LOG_FORMAT 对齐。 */
 export type LogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL";
 
@@ -384,6 +400,38 @@ export function normalizeRules(raw: unknown): RulesPayload {
   return { files, warnings: asStringArray(body.warnings) };
 }
 
+/** 诊断归一化：缺 id 的条目丢弃；未知状态按 warn 处理，避免把异常静默标成正常。 */
+export function normalizeDiagnostics(raw: unknown): DiagnosticsPayload {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const checks: DiagnosticCheck[] = [];
+  for (const entry of Array.isArray(body.checks) ? body.checks : []) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    const id = asString(row.id).trim();
+    if (!id) continue;
+    const detail = asString(row.detail);
+    const status: DiagnosticStatus =
+      row.status === "ok" || row.status === "warn" || row.status === "error"
+        ? row.status
+        : "warn";
+    const check: DiagnosticCheck = { id, status, summary: asString(row.summary) };
+    if (detail.trim()) check.detail = detail;
+    checks.push(check);
+  }
+  return {
+    ok: typeof body.ok === "boolean" ? body.ok : checks.every((check) => check.status === "ok"),
+    checks,
+    generatedAt: asTimestamp(body.generatedAt ?? body.generated_at),
+  };
+}
+
+/** 整体状态：error 优先于 warn；ok=false 且无异常明细时按 error 显示。 */
+export function diagnosticsOverallStatus(payload: DiagnosticsPayload): DiagnosticStatus {
+  if (payload.checks.some((check) => check.status === "error")) return "error";
+  if (payload.checks.some((check) => check.status === "warn")) return "warn";
+  return payload.ok ? "ok" : "error";
+}
+
 // 与后端 LOG_FORMAT 对齐：``2026-12-04 09:07:29 | INFO | agent.llm | 消息``。
 // message 允许包含 "|"；logger 取到下一个分隔符为止。
 const LOG_LINE_PATTERN =
@@ -591,5 +639,20 @@ export function fetchRules(conn: ConnectionInfo, signal?: AbortSignal): Promise<
     { method: "GET", signal },
     normalizeRules,
     "项目规则获取",
+  );
+}
+
+/** GET /api/diagnostics：只读健康检查，不触发任何修复动作。 */
+export function fetchDiagnostics(
+  conn: ConnectionInfo,
+  signal?: AbortSignal,
+): Promise<Fetched<DiagnosticsPayload>> {
+  return request(
+    conn,
+    "/api/diagnostics",
+    { method: "GET", signal },
+    normalizeDiagnostics,
+    "诊断获取",
+    { 404: "诊断接口不可用" },
   );
 }

@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import OpsDrawer from "./OpsDrawer";
+import { setRedactionSecrets } from "./markdown";
 import type { ConnectionInfo } from "./protocol";
 import type { ContextSnapshot } from "./state";
 
@@ -118,6 +119,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  setRedactionSecrets([]);
 });
 
 describe("ops drawer", () => {
@@ -764,5 +766,132 @@ describe("ops drawer checkpoints", () => {
       String(url).includes("/checkpoints"),
     );
     expect(checkpointCalls).toHaveLength(0);
+  });
+});
+
+describe("ops drawer diagnostics tab", () => {
+  it("fetches on tab entry, shows loading, then renders mixed statuses and redacts details", async () => {
+    let resolveDiagnostics: ((value: JsonResponse) => void) | null = null;
+    const mock = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/diagnostics")) {
+        const { promise, resolve } = Promise.withResolvers<JsonResponse>();
+        resolveDiagnostics = resolve;
+        return promise;
+      }
+      return Promise.resolve(json({ tasks: [], active: 0 }));
+    });
+    vi.stubGlobal("fetch", mock);
+    setRedactionSecrets(["diag-secret-token"]);
+
+    renderDrawer();
+    await flush();
+    expect(
+      mock.mock.calls.filter(([url]) => String(url).endsWith("/api/diagnostics")),
+    ).toHaveLength(0);
+
+    clickTab("诊断");
+    await flush();
+
+    expect(scope!.textContent).toContain("加载中…");
+    const refreshing = Array.from(scope!.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "刷新中…",
+    );
+    expect(refreshing).toBeTruthy();
+    expect(refreshing!.disabled).toBe(true);
+
+    act(() =>
+      resolveDiagnostics?.(
+        json({
+          ok: false,
+          generatedAt: "2026-12-05T12:00:00Z",
+          checks: [
+            { id: "config", status: "ok", summary: "配置可读" },
+            {
+              id: "mcp",
+              status: "warn",
+              summary: "一个 server 离线",
+              detail: "github: 连接超时",
+            },
+            {
+              id: "auth",
+              status: "error",
+              summary: "令牌校验失败",
+              detail: "token diag-secret-token 无效",
+            },
+          ],
+        }),
+      ),
+    );
+    await flush();
+
+    const text = scope!.textContent ?? "";
+    expect(text).toContain("整体状态");
+    expect(text).toContain("3 项检查");
+    expect(text).toContain("生成于 2026-12-05T12:00:00Z");
+    expect(text).toContain("配置可读");
+    expect(text).toContain("一个 server 离线");
+    expect(text).toContain("github: 连接超时");
+    expect(text).toContain("令牌校验失败");
+    expect(text).not.toContain("diag-secret-token");
+    expect(text).toContain("token *** 无效");
+
+    const overall = scope!.querySelector(".diag-overall");
+    expect(overall?.getAttribute("data-status")).toBe("error");
+    expect(overall?.querySelector(".diag-status")?.textContent).toBe("错误");
+
+    const items = Array.from(scope!.querySelectorAll<HTMLLIElement>(".diag-item"));
+    expect(items.map((item) => item.getAttribute("data-status"))).toEqual(["ok", "warn", "error"]);
+    expect(items[0].querySelector(".diag-status")?.textContent).toBe("正常");
+    expect(items[1].querySelector(".diag-status")?.textContent).toBe("警告");
+    expect(items[2].querySelector(".diag-status")?.textContent).toBe("错误");
+    expect(items[2].querySelector(".diag-detail")?.textContent).toBe("token *** 无效");
+
+    const diagCalls = mock.mock.calls.filter(([url]) =>
+      String(url).endsWith("/api/diagnostics"),
+    );
+    expect(diagCalls).toHaveLength(1);
+    expect(diagCalls[0][1]).toMatchObject({ method: "GET", headers: { "X-PA-Token": "tk" } });
+  });
+
+  it("shows an independent error and retries through the refresh button", async () => {
+    let calls = 0;
+    const mock = stubFetch((url) => {
+      if (url.endsWith("/api/diagnostics")) {
+        calls += 1;
+        if (calls === 1) return json({ error: "boom" }, 500);
+        return json({
+          ok: true,
+          generatedAt: "2026-12-05T12:05:00Z",
+          checks: [{ id: "daemon", status: "ok", summary: "运行正常" }],
+        });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("诊断");
+    await flush();
+
+    expect(scope!.querySelector(".ops-error")?.textContent).toContain(
+      "诊断获取失败（HTTP 500）",
+    );
+
+    clickButton("刷新");
+    await flush();
+
+    expect(scope!.querySelector(".ops-error")).toBeNull();
+    expect(scope!.textContent).toContain("daemon");
+    expect(scope!.textContent).toContain("运行正常");
+    expect(scope!.querySelector(".diag-overall")?.getAttribute("data-status")).toBe("ok");
+
+    const diagCalls = mock.mock.calls.filter(([url]) =>
+      String(url).endsWith("/api/diagnostics"),
+    );
+    expect(diagCalls).toHaveLength(2);
+    for (const [, init] of diagCalls) {
+      expect(init).toMatchObject({ method: "GET", headers: { "X-PA-Token": "tk" } });
+    }
   });
 });

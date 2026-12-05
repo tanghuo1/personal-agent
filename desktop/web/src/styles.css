@@ -1086,6 +1086,87 @@ button {
 .mcp-item[data-status="online"] .mcp-status { color: var(--success); border-color: var(--success); }
 .mcp-item[data-status="offline"] .mcp-status { color: var(--error); border-color: var(--error); }
 
+.diag-overall {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-muted);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 12px;
+}
+
+.diag-overall[data-status="warn"] { border-color: var(--warning); }
+.diag-overall[data-status="error"] { border-color: var(--error); }
+
+.diag-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.diag-item {
+  padding: 8px 10px;
+  border: 1px solid var(--border-muted);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 12px;
+}
+
+.diag-item[data-status="warn"] { border-color: var(--warning); }
+.diag-item[data-status="error"] { border-color: var(--error); }
+
+.diag-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.diag-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color: var(--link);
+}
+
+.diag-status {
+  margin-left: auto;
+  padding: 0 8px;
+  border: 1px solid var(--border-muted);
+  border-radius: 999px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.diag-status[data-status="ok"] { color: var(--success); border-color: var(--success); }
+.diag-status[data-status="warn"] { color: var(--warning); border-color: var(--warning); }
+.diag-status[data-status="error"] { color: var(--error); border-color: var(--error); }
+
+.diag-summary {
+  margin-top: 5px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.diag-detail {
+  max-height: 200px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.3);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
 .task-duration,
 .task-exit,
 .mcp-meta {

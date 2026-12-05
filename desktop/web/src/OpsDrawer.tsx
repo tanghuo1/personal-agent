@@ -1,4 +1,4 @@
-// 运维抽屉：任务 / MCP / 日志三个页签。关闭即卸载，轮询随 effect 清理停止。
+// 运维抽屉：任务 / MCP / 工具 / 记忆 / 上下文 / 日志 / 诊断页签。关闭即卸载，轮询随 effect 清理停止。
 // 所有请求带 X-PA-Token；失败只在面板内提示，不阻塞对话与审批。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -7,7 +7,9 @@ import type { ConnectionInfo } from "./protocol";
 import type { ContextSnapshot } from "./state";
 import {
   createCheckpoint,
+  diagnosticsOverallStatus,
   fetchCheckpoints,
+  fetchDiagnostics,
   fetchLogs,
   fetchMcp,
   fetchMemory,
@@ -24,6 +26,8 @@ import {
   LOG_NAMES,
   TASKS_POLL_MS,
   type Checkpoint,
+  type DiagnosticStatus,
+  type DiagnosticsPayload,
   type LogLevelFilter,
   type LogName,
   type LogsPayload,
@@ -36,7 +40,7 @@ import {
   type ToolsPayload,
 } from "./ops";
 
-export type OpsTab = "tasks" | "mcp" | "tools" | "memory" | "context" | "logs";
+export type OpsTab = "tasks" | "mcp" | "tools" | "memory" | "context" | "logs" | "diagnostics";
 
 const TABS: { id: OpsTab; label: string }[] = [
   { id: "tasks", label: "任务" },
@@ -45,7 +49,14 @@ const TABS: { id: OpsTab; label: string }[] = [
   { id: "memory", label: "记忆" },
   { id: "context", label: "上下文" },
   { id: "logs", label: "日志" },
+  { id: "diagnostics", label: "诊断" },
 ];
+
+const DIAGNOSTIC_STATUS_LABELS: Record<DiagnosticStatus, string> = {
+  ok: "正常",
+  warn: "警告",
+  error: "错误",
+};
 
 const TASK_STATUS_LABELS: Record<string, string> = {
   queued: "排队",
@@ -211,6 +222,11 @@ export default function OpsDrawer({
   const [logsLoading, setLogsLoading] = useState(false);
   const logAbortRef = useRef<AbortController | null>(null);
 
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsPayload | null>(null);
+  const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
+  const diagnosticsAbortRef = useRef<AbortController | null>(null);
+
   const logEntries = useMemo(() => (logs ? parseLogLines(logs.lines) : []), [logs]);
   const visibleLogEntries = useMemo(() => filterLogEntries(logEntries, logLevel), [logEntries, logLevel]);
 
@@ -235,6 +251,9 @@ export default function OpsDrawer({
     ? PREFERENCE_ROWS.filter(({ key }) => memory.preferences[key]).length
     : 0;
   const memoryEmpty = memory ? memory.facts.length === 0 && preferenceCount === 0 : false;
+  const diagnosticsStatus: DiagnosticStatus | null = diagnostics
+    ? diagnosticsOverallStatus(diagnostics)
+    : null;
 
   // 任务页签：打开即拉取，之后每 2 秒轮询；离开页签/关闭抽屉时中止在途请求。
   useEffect(() => {
@@ -494,6 +513,28 @@ export default function OpsDrawer({
     else logAbortRef.current?.abort();
   }, [tab, logName, loadLogs]);
 
+  const loadDiagnostics = useCallback(async () => {
+    diagnosticsAbortRef.current?.abort();
+    const controller = new AbortController();
+    diagnosticsAbortRef.current = controller;
+    setDiagnosticsLoading(true);
+    const result = await fetchDiagnostics(conn, controller.signal);
+    if (controller.signal.aborted) return;
+    setDiagnosticsLoading(false);
+    if (result.data) {
+      setDiagnostics(result.data);
+      setDiagnosticsError(null);
+    } else if (result.error) {
+      setDiagnosticsError(result.error);
+    }
+  }, [conn]);
+
+  // 诊断页签：切入时拉取一次，只在用户点「刷新」时重取；离开时中止。
+  useEffect(() => {
+    if (tab === "diagnostics") void loadDiagnostics();
+    else diagnosticsAbortRef.current?.abort();
+  }, [tab, loadDiagnostics]);
+
   // 卸载 / 关闭：中止在途请求（任务轮询由上面的清理负责）。
   useEffect(
     () => () => {
@@ -503,6 +544,7 @@ export default function OpsDrawer({
       rulesAbortRef.current?.abort();
       memoryAbortRef.current?.abort();
       checkpointAbortRef.current?.abort();
+      diagnosticsAbortRef.current?.abort();
     },
     [],
   );
@@ -1109,6 +1151,63 @@ export default function OpsDrawer({
                       : `最近 ${LOG_LINES} 行`}
                 </pre>
               )}
+            </div>
+          )}
+
+          {tab === "diagnostics" && (
+            <div className="ops-section">
+              <div className="ops-toolbar">
+                <span className="ops-meta">
+                  {diagnostics
+                    ? `${diagnostics.checks.length} 项检查`
+                    : diagnosticsLoading
+                      ? "加载中…"
+                      : ""}
+                </span>
+                {diagnostics?.generatedAt && (
+                  <span className="ops-meta dim">生成于 {redactSecrets(diagnostics.generatedAt)}</span>
+                )}
+                <button
+                  type="button"
+                  className="ops-btn"
+                  onClick={() => void loadDiagnostics()}
+                  disabled={diagnosticsLoading}
+                >
+                  {diagnosticsLoading ? "刷新中…" : "刷新"}
+                </button>
+              </div>
+              {diagnosticsError && (
+                <div className="ops-error" role="alert">
+                  {diagnosticsError}
+                </div>
+              )}
+              {diagnosticsStatus && (
+                <div className="diag-overall" data-status={diagnosticsStatus}>
+                  <span className="ops-meta">整体状态</span>
+                  <span className="diag-status" data-status={diagnosticsStatus}>
+                    {DIAGNOSTIC_STATUS_LABELS[diagnosticsStatus]}
+                  </span>
+                </div>
+              )}
+              {diagnostics && diagnostics.checks.length === 0 && (
+                <div className="ops-empty">暂无诊断项。</div>
+              )}
+              <ul className="diag-list">
+                {diagnostics?.checks.map((check) => (
+                  <li key={check.id} className="diag-item" data-status={check.status}>
+                    <div className="diag-head">
+                      <span className="diag-id" title={redactSecrets(check.id)}>
+                        {redactSecrets(check.id)}
+                      </span>
+                      <span className="diag-status" data-status={check.status}>
+                        {DIAGNOSTIC_STATUS_LABELS[check.status]}
+                      </span>
+                    </div>
+                    <div className="diag-summary">{redactSecrets(check.summary)}</div>
+                    {check.detail && <pre className="diag-detail">{redactSecrets(check.detail)}</pre>}
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
         </div>

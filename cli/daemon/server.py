@@ -837,6 +837,25 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse(payload)
 
+    async def diagnostics_endpoint(request: Request) -> JSONResponse:
+        """CLI-P0-01/05: read-only self-check report for the desktop."""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from agent import diagnostics as agent_diagnostics
+
+        def _collect() -> dict[str, Any]:
+            return agent_diagnostics.collect_diagnostics(
+                data_dir=daemon.config.data_dir,
+                protocol_version=protocol.PROTOCOL_VERSION,
+            )
+
+        try:
+            report = await asyncio.to_thread(_collect)
+        except Exception as exc:  # noqa: BLE001 - a broken self-check must not crash the app
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse(report)
+
     async def memory_endpoint(request: Request) -> JSONResponse:
         """阶段 3：长期记忆事实与用户偏好。"""
         supplied = request.headers.get("x-pa-token", "")
@@ -1157,6 +1176,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         Route("/api/models", models_endpoint, methods=["GET"]),
         Route("/api/tasks", tasks_endpoint, methods=["GET"]),
         Route("/api/tools", tools_endpoint, methods=["GET"]),
+        Route("/api/diagnostics", diagnostics_endpoint, methods=["GET"]),
         Route("/api/memory", memory_endpoint, methods=["GET"]),
         Route(
             "/api/preferences",

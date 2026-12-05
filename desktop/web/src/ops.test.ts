@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionInfo } from "./protocol";
 import {
   createCheckpoint,
+  diagnosticsOverallStatus,
   fetchCheckpoints,
+  fetchDiagnostics,
   fetchLogs,
   fetchMemory,
   fetchRules,
@@ -10,6 +12,7 @@ import {
   fetchTools,
   filterLogEntries,
   normalizeCheckpoints,
+  normalizeDiagnostics,
   normalizeTasks,
   parseLogLine,
   parseLogLines,
@@ -546,5 +549,63 @@ describe("checkpoint restore", () => {
     );
     expect(result.data).toBeUndefined();
     expect(result.error).toBe("检查点恢复失败（检查点不存在）");
+  });
+});
+
+describe("diagnostics fetching", () => {
+  it("requests /api/diagnostics with the token and normalizes mixed checks", async () => {
+    const mock = stubFetch(() =>
+      json({
+        ok: false,
+        generatedAt: "2026-12-05T12:00:00Z",
+        checks: [
+          { id: " config ", status: "ok", summary: "配置可读", detail: "" },
+          { id: "mcp", status: "warn", summary: "一个 server 离线", detail: "github: 连接超时" },
+          { id: "daemon", status: "error", summary: "daemon 无响应" },
+          { id: "unknown", status: "weird", summary: "未知状态" },
+          { id: "", status: "ok", summary: "缺少 id" },
+          null,
+        ],
+      }),
+    );
+
+    const result = await fetchDiagnostics(conn);
+    expect(result.error).toBeUndefined();
+    expect(result.data).toEqual({
+      ok: false,
+      generatedAt: "2026-12-05T12:00:00Z",
+      checks: [
+        { id: "config", status: "ok", summary: "配置可读" },
+        { id: "mcp", status: "warn", summary: "一个 server 离线", detail: "github: 连接超时" },
+        { id: "daemon", status: "error", summary: "daemon 无响应" },
+        { id: "unknown", status: "warn", summary: "未知状态" },
+      ],
+    });
+
+    const [url, init] = mock.mock.calls[0];
+    expect(String(url)).toBe("http://127.0.0.1:8765/api/diagnostics");
+    expect(init).toMatchObject({ method: "GET", headers: { "X-PA-Token": "tk" } });
+  });
+
+  it("reports a non-blocking error when diagnostics cannot be read", async () => {
+    stubFetch(() => json({ error: "boom" }, 500));
+    const result = await fetchDiagnostics(conn);
+    expect(result.data).toBeUndefined();
+    expect(result.error).toBe("诊断获取失败（HTTP 500）");
+  });
+
+  it("treats a missing checks list as empty and derives overall ok", () => {
+    expect(normalizeDiagnostics(null)).toEqual({ ok: true, checks: [], generatedAt: "" });
+    expect(normalizeDiagnostics({ checks: [] })).toEqual({ ok: true, checks: [], generatedAt: "" });
+  });
+
+  it("derives an overall status with error over warn and ok=false as error", () => {
+    const check = (status: "ok" | "warn" | "error") => ({ id: status, status, summary: "" });
+    expect(diagnosticsOverallStatus({ ok: true, checks: [check("ok")], generatedAt: "" })).toBe("ok");
+    expect(diagnosticsOverallStatus({ ok: true, checks: [check("warn")], generatedAt: "" })).toBe("warn");
+    expect(
+      diagnosticsOverallStatus({ ok: false, checks: [check("warn"), check("error")], generatedAt: "" }),
+    ).toBe("error");
+    expect(diagnosticsOverallStatus({ ok: false, checks: [], generatedAt: "" })).toBe("error");
   });
 });
