@@ -176,6 +176,66 @@ describe("ops drawer", () => {
     expect(mock).toHaveBeenCalledTimes(2);
   });
 
+  it("fetches /api/runs alongside tasks and renders status, prompt and error", async () => {
+    const mock = stubFetch((url) => {
+      if (url.includes("/api/runs")) {
+        return json({
+          runs: [
+            {
+              id: "run-1",
+              requestId: "req-1",
+              sessionId: "s1",
+              status: "paused_budget",
+              prompt: "整理六个步骤",
+              reply: "已达到单轮工具调用上限",
+              error: "",
+              startedAt: 10,
+              finishedAt: 12,
+              budget: { limit: 12, used: 12, exhausted: true },
+            },
+            {
+              id: "run-2",
+              requestId: "req-2",
+              sessionId: "s1",
+              status: "error",
+              prompt: "失败的任务",
+              reply: null,
+              error: "模型请求失败",
+              startedAt: 1,
+              finishedAt: 2,
+              budget: { limit: 12, used: 1, exhausted: false },
+            },
+          ],
+        });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer(undefined, "s1");
+    await flush();
+
+    const text = scope!.textContent ?? "";
+    expect(text).toContain("运行记录");
+    expect(text).toContain("预算暂停");
+    expect(text).toContain("整理六个步骤");
+    expect(text).toContain("模型请求失败");
+    expect(text).toContain("工具 12/12");
+
+    const urls = mock.mock.calls.map(([url]) => String(url));
+    expect(urls.some((url) => url.endsWith("/api/tasks"))).toBe(true);
+    expect(urls.some((url) => url.endsWith("/api/runs?sessionId=s1"))).toBe(true);
+  });
+
+  it("does not request runs without an active session", async () => {
+    const mock = stubFetch(() => json({ tasks: [], active: 0 }));
+
+    renderDrawer();
+    await flush();
+
+    const urls = mock.mock.calls.map(([url]) => String(url));
+    expect(urls.some((url) => url.includes("/api/runs"))).toBe(false);
+  });
+
   it("refreshes MCP status through POST /api/mcp/reload", async () => {
     const offline = {
       enabled: true,

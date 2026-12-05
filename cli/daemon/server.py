@@ -80,6 +80,10 @@ DEFAULT_LOG_LINES = 200
 #: 日志接口允许的文件名白名单：名字决定路径，名字外的任何输入一律拒绝。
 LOG_NAMES = ("agent", "shell")
 
+#: /api/runs 默认与最大返回条数（run 记录是追加式，必须给响应体上限）。
+DEFAULT_RUNS_LIMIT = 50
+MAX_RUNS_LIMIT = 200
+
 # /api/preferences 的字段与取值约束（与 agent.memory.DEFAULT_PREFERENCES 对齐）。
 PREFERENCES_FIELDS = ("name", "tone", "persona", "reply_length", "structure", "extra")
 PREFERENCES_PERSONAS = ("companion", "assistant", "analyst", "coach")
@@ -243,6 +247,35 @@ def _task_payload(task: Any) -> dict[str, Any]:
         "exitCode": getattr(task, "exit_code", None),
         "error": str(getattr(task, "error", "") or ""),
         "output": str(getattr(task, "output", "") or ""),
+    }
+
+
+def _run_payload(run: dict[str, Any]) -> dict[str, Any]:
+    """Map one persisted turn (run record) to the B06 wire shape.
+
+    Only user-facing fields are exposed: the daemon token, headers, or any
+    other transport secret never enters a run record.
+    """
+    budget_limit = run.get("toolBudget")
+    return {
+        "id": str(run.get("id", "")),
+        "requestId": str(run.get("requestId", "")),
+        "sessionId": str(run.get("sessionId", "")),
+        "status": str(run.get("status", "")),
+        "prompt": str(run.get("prompt") or ""),
+        "reply": run.get("reply"),
+        "error": run.get("error"),
+        "startedAt": float(run.get("started_at") or 0.0),
+        "finishedAt": (
+            float(run["finished_at"])
+            if run.get("finished_at") is not None
+            else None
+        ),
+        "budget": {
+            "limit": int(budget_limit) if budget_limit is not None else None,
+            "used": int(run.get("toolCalls") or 0),
+            "exhausted": bool(run.get("budgetExhausted")),
+        },
     }
 
 
@@ -783,6 +816,41 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse({"tasks": records, "active": active})
 
+    async def runs_endpoint(request: Request) -> JSONResponse:
+        """B06: persisted run records for one session (newest first).
+
+        ``turns`` is the durable run log; a run is one submitted prompt with
+        its terminal status, reply/error, timestamps and tool budget. The
+        endpoint is token-authenticated and returns no transport secrets.
+        """
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        raw_session_id = request.query_params.get("sessionId", "").strip()
+        if not raw_session_id:
+            return JSONResponse({"error": "sessionId is required"}, status_code=400)
+        try:
+            session_id = validate_session_id(raw_session_id)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        limit = DEFAULT_RUNS_LIMIT
+        raw_limit = request.query_params.get("limit", "")
+        if raw_limit.strip():
+            try:
+                limit = int(raw_limit)
+            except ValueError:
+                return JSONResponse({"error": "limit must be an integer"}, status_code=400)
+            if limit < 1:
+                return JSONResponse({"error": "limit must be positive"}, status_code=400)
+            limit = min(limit, MAX_RUNS_LIMIT)
+        if await asyncio.to_thread(daemon.store.get_session, session_id) is None:
+            return JSONResponse({"error": "session not found"}, status_code=404)
+        try:
+            turns = await asyncio.to_thread(daemon.store.list_turns, session_id, limit)
+        except Exception as exc:  # noqa: BLE001 - the store must not crash the app
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"runs": [_run_payload(run) for run in turns]})
+
     async def mcp_status_endpoint(request: Request) -> JSONResponse:
         """P3-3: MCP server status (tools, prompts, errors)."""
         supplied = request.headers.get("x-pa-token", "")
@@ -1207,6 +1275,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         Route("/api/sessions", list_sessions_endpoint, methods=["GET"]),
         Route("/api/models", models_endpoint, methods=["GET"]),
         Route("/api/tasks", tasks_endpoint, methods=["GET"]),
+        Route("/api/runs", runs_endpoint, methods=["GET"]),
         Route("/api/tools", tools_endpoint, methods=["GET"]),
         Route("/api/diagnostics", diagnostics_endpoint, methods=["GET"]),
         Route("/api/memory", memory_endpoint, methods=["GET"]),

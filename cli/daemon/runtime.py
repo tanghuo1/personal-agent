@@ -19,7 +19,7 @@ from agent.llm import StreamCallbacks, get_last_usage
 from . import protocol
 from .approvals import ApprovalRegistry
 from .events import EventHub
-from .store import Store
+from .store import STATUS_PAUSED_BUDGET, Store
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +151,12 @@ class Runtime:
                 with self._state_lock:
                     self._always_allowed.pop(session_id, None)
                 self.store.clear_session_always_allowed(session_id)
-            turn = self.store.create_turn(session_id, request_id, text)
+            turn = self.store.create_turn(
+                session_id,
+                request_id,
+                text,
+                tool_budget=max(0, int(settings.tool_call_limit)),
+            )
             active = ActiveTurn(turn["id"], request_id, session_id, threading.Event())
             with self._state_lock:
                 self._active[session_id] = active
@@ -217,6 +222,14 @@ class Runtime:
         reply = ""
         status = "done"
         error_message: str | None = None
+        # B06：本轮工具预算。默认值保证即使 run_agent 被替换（测试/嵌入）
+        # 也能在 run 记录里看到配置上限；真实运行由预算观察者回填。
+        budget: dict[str, Any] = {
+            "limit": max(0, int(get_settings().tool_call_limit)),
+            "used": 0,
+            "exhausted": False,
+        }
+        budget_observer = lambda info: budget.update(info)  # noqa: E731
         callbacks = StreamCallbacks(
             on_chunk=lambda chunk: self._emit(
                 active, protocol.EVENT_ASSISTANT_DELTA, {"text": chunk}
@@ -243,6 +256,7 @@ class Runtime:
                     "sessionId": active.session_id,
                     "text": text,
                     "mode": mode,
+                    "toolBudget": budget["limit"],
                 },
             )
             context = TurnContext(
@@ -258,8 +272,20 @@ class Runtime:
                 tool_observer=observer,
                 approval_handler=approval_handler,
                 mode=mode,
+                budget_observer=budget_observer,
             )
             self._check_cancel(active)
+            # 预算耗尽不是正常 done：模型还想调用工具，但本轮不再继续。
+            # 不自动重放；用户可换更大预算或缩小任务后重新发问。
+            if budget.get("exhausted"):
+                status = STATUS_PAUSED_BUDGET
+                logger.info(
+                    "Daemon turn paused on tool budget: session=%s turn=%s used=%s limit=%s",
+                    active.session_id,
+                    active.id,
+                    budget.get("used"),
+                    budget.get("limit"),
+                )
             self._emit(active, protocol.EVENT_ASSISTANT_DONE, {"text": reply})
             usage = get_last_usage()
             if usage is not None:
@@ -281,13 +307,29 @@ class Runtime:
                 logger.exception("Could not persist daemon turn error")
         finally:
             # turn.end is terminal bookkeeping and is emitted even after abort.
-            data: dict[str, Any] = {"status": status, "reply": reply}
+            data: dict[str, Any] = {
+                "status": status,
+                "reply": reply,
+                "budget": {
+                    "limit": int(budget.get("limit") or 0),
+                    "used": int(budget.get("used") or 0),
+                    "exhausted": bool(budget.get("exhausted")),
+                },
+            }
             if error_message:
                 data["message"] = error_message
             try:
                 # Persist the terminal status before announcing it so a client
                 # reacting to turn.end always sees a settled snapshot.
-                self.store.finish_turn(active.id, status, reply=reply, error=error_message)
+                self.store.finish_turn(
+                    active.id,
+                    status,
+                    reply=reply,
+                    error=error_message,
+                    tool_calls=int(budget.get("used") or 0),
+                    tool_budget=int(budget.get("limit") or 0),
+                    budget_exhausted=bool(budget.get("exhausted")),
+                )
                 self.events.publish(active.session_id, active.id, protocol.EVENT_TURN_END, data)
                 # The session row changed (state version, updated_at, model,
                 # permission mode): tell the client so its session list is not

@@ -79,7 +79,8 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(settings.history_limit, self.config.DEFAULT_HISTORY_LIMIT)
         self.assertEqual(settings.history_limit, 10)
         self.assertEqual(settings.tool_call_limit, self.config.DEFAULT_TOOL_CALL_LIMIT)
-        self.assertEqual(settings.tool_call_limit, 3)
+        # B06：试用预算 12；改默认值时同步更新本文档与 README/AGENT_SPEC。
+        self.assertEqual(settings.tool_call_limit, 12)
         self.assertEqual(
             settings.request_timeout, self.config.DEFAULT_REQUEST_TIMEOUT
         )

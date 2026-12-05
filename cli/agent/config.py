@@ -38,7 +38,10 @@ DEFAULT_HISTORY_LIMIT = 10
 DEFAULT_REQUEST_TIMEOUT = 30.0
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_MAX_TOKENS = 1024
-DEFAULT_TOOL_CALL_LIMIT = 3
+# 单轮工具调用预算（B06）。窗口 12 是试用值：够跑完一段 6+ 步的小任务，
+# 又能在失控循环时及时暂停。超过预算的调用会被丢弃，daemon 把该轮标成
+# ``paused_budget``，不会自动重放。可用 ``TOOL_CALL_LIMIT`` 覆盖。
+DEFAULT_TOOL_CALL_LIMIT = 12
 DEFAULT_LOG_LEVEL = "INFO"
 
 # ---------------------------------------------------------------------------

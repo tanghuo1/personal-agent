@@ -78,7 +78,7 @@ CLI 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先使
 | `OPENAI_BASE_URL` | 否 | `https://api.openai.com/v1` | 旧版 OpenAI 兼容网关地址 |
 | `OPENAI_API_KEY` | 否 | 空 | 旧版 OpenAI 兼容密钥 |
 | `HISTORY_LIMIT` | 否 | `10` | 带入上下文的历史条数 |
-| `TOOL_CALL_LIMIT` | 否 | `3` | 单轮最大工具调用次数 |
+| `TOOL_CALL_LIMIT` | 否 | `12` | 单轮工具调用预算（B06 试用值）；用完则本轮以 `paused_budget` 结束，不自动重放 |
 | `REQUEST_TIMEOUT` | 否 | `30` 秒 | 模型/网关请求超时 |
 | `DATA_DIR` | 否 | 项目根目录 `data/` | 本地记忆及日志目录 |
 | `LOG_LEVEL` | 否 | `INFO` | `DEBUG`、`INFO`、`WARNING` 或 `ERROR` 日志级别 |

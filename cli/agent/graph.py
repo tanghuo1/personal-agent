@@ -876,6 +876,12 @@ def model_node(state: AgentState) -> dict[str, Any]:
         reply = _extract_content(
             message, fallback="已达到单轮工具调用上限，未能继续执行工具。"
         )
+        # B06：预算耗尽时明确发出信号，daemon 据此把本轮标记为 paused_budget。
+        return {
+            "reply": reply,
+            "messages": call_messages + [{"role": "assistant", "content": reply}],
+            "budget_exhausted": True,
+        }
     else:
         reply = _extract_content(
             message,
@@ -909,6 +915,7 @@ def tool_node(state: AgentState) -> dict[str, Any]:
 
     # P2-6：单批多工具调用在进入循环前先按剩余额度截断。
     # limit <= 0 表示本轮不允许执行任何工具（与旧版循环内守卫一致）。
+    budget_exhausted = bool(state.get("budget_exhausted"))
     if limit > 0:
         remaining = max(0, limit - len(results))
         if len(pending) > remaining:
@@ -919,7 +926,10 @@ def tool_node(state: AgentState) -> dict[str, Any]:
                 remaining,
             )
             pending = pending[:remaining]
+            budget_exhausted = True
     else:
+        if pending:
+            budget_exhausted = True
         pending = []
 
     for call in pending:
@@ -928,6 +938,7 @@ def tool_node(state: AgentState) -> dict[str, Any]:
             continue
         if len(results) >= limit:
             logger.warning("单轮工具调用达到上限 %d，停止继续调用", limit)
+            budget_exhausted = True
             break
 
         name = str(call.get("name") or "")
@@ -985,6 +996,7 @@ def tool_node(state: AgentState) -> dict[str, Any]:
         "pending_tool_calls": [],
         "tool_results": results,
         "error": error,
+        "budget_exhausted": budget_exhausted,
     }
 
 
@@ -1170,6 +1182,7 @@ def run_agent(
     context: Any | None = None,
     tool_observer: Callable[[str, dict[str, Any]], None] | None = None,
     approval_handler: Callable[[str, dict[str, Any], dict[str, Any]], str] | None = None,
+    budget_observer: Callable[[dict[str, Any]], None] | None = None,
 ) -> str:
     """内核对外唯一入口：处理一轮用户输入，返回最终回复文本。
 
@@ -1197,6 +1210,10 @@ def run_agent(
             返回 ``allow_once`` / ``allow_always`` / ``deny``；仅在权限闸门
             返回 ``needs_confirmation`` 时调用。``None`` 表示没有真实审批来源，
             ask 模式的 mutating 调用一律维持拒绝（绝不自动放行）。
+        budget_observer 为本轮工具预算观察者（B06）：图运行结束后调用一次，
+            参数为 ``{"limit": int, "used": int, "exhausted": bool}``；
+            ``exhausted`` 为 True 表示因 ``TOOL_CALL_LIMIT`` 丢弃了工具调用。
+            daemon 据此把轮次结束状态标成 ``paused_budget``。
     """
     # 阶段 II：首次调用前把 MCP 工具挂进注册表（幂等，失败静默降级）。
     # 子代理（allowed_tools 非 None）不触发 MCP 注册，避免多一层网络等待。
@@ -1218,11 +1235,29 @@ def run_agent(
         "context": context,
         "tool_observer": tool_observer,
         "approval_handler": approval_handler,
+        "budget_exhausted": False,
     }
     if history is not None:
         initial["history"] = history
     elif not persist_history:
         # 子代理独立对话：不读主会话历史，也不让历史文件泄露进来。
         initial["history"] = []
-    result = graph.invoke(initial)
+    limit = max(0, config.get_settings().tool_call_limit)
+    # 一次工具调用要走 model→tool 两个节点；默认 recursion_limit 25 会在
+    # 第 12 次调用附近提前报错，反而看不到 paused_budget。按预算放宽，
+    # 预算本身仍是硬边界。
+    result = graph.invoke(
+        initial, config={"recursion_limit": max(25, 2 * limit + 10)}
+    )
+    if budget_observer is not None:
+        try:
+            budget_observer(
+                {
+                    "limit": limit,
+                    "used": len(result.get("tool_results") or []),
+                    "exhausted": bool(result.get("budget_exhausted")),
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - 观察者异常不得吞掉本轮回复
+            logger.warning("工具预算观察者异常（已忽略）：%s", exc)
     return result.get("reply") or ""

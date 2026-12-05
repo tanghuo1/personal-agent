@@ -43,6 +43,13 @@ class AgentState(TypedDict, total=False):
     error: str | None
     """本轮可读错误信息；正常为 None。"""
 
+    budget_exhausted: bool
+    """本轮是否因 ``TOOL_CALL_LIMIT`` 丢弃了模型请求的工具调用（B06）。
+
+    为 True 时模型仍有未执行的工具调用，但预算已用完：本轮不是正常完成，
+    daemon 据此把轮次结束状态标成 ``paused_budget``，不自动重放。
+    """
+
     reply: str
     """最终要展示给用户的回复文本。"""
 

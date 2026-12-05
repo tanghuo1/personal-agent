@@ -23,6 +23,11 @@ class SessionNotFoundError(KeyError):
 #: Error written on turns that were still running when the daemon died.
 RECOVERY_ERROR_MESSAGE = "daemon restarted before this turn finished"
 
+#: Terminal status for a turn that used up ``TOOL_CALL_LIMIT`` while the model
+#: still wanted tools. It is neither a success nor a failure: the user can ask
+#: again (with a larger budget or a narrower task); nothing is replayed.
+STATUS_PAUSED_BUDGET = "paused_budget"
+
 
 class Store:
     """Small thread-safe SQLite store; each operation uses a fresh connection."""
@@ -93,6 +98,9 @@ class Store:
                     error TEXT,
                     started_at REAL NOT NULL DEFAULT (0),
                     finished_at REAL,
+                    tool_calls INTEGER NOT NULL DEFAULT 0,
+                    tool_budget INTEGER,
+                    budget_exhausted INTEGER NOT NULL DEFAULT 0,
                     UNIQUE(session_id, request_id),
                     FOREIGN KEY(session_id) REFERENCES sessions(id)
                 );
@@ -158,6 +166,22 @@ class Store:
         if "archived" not in columns:
             connection.execute(
                 "ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"
+            )
+        # B06：工具预算记录。旧库的 turns 表没有这三列，升级时补齐；
+        # ``tool_budget`` 允许为空（旧轮次不知道当时的配置上限）。
+        turn_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(turns)").fetchall()
+        }
+        if "tool_calls" not in turn_columns:
+            connection.execute(
+                "ALTER TABLE turns ADD COLUMN tool_calls INTEGER NOT NULL DEFAULT 0"
+            )
+        if "tool_budget" not in turn_columns:
+            connection.execute("ALTER TABLE turns ADD COLUMN tool_budget INTEGER")
+        if "budget_exhausted" not in turn_columns:
+            connection.execute(
+                "ALTER TABLE turns ADD COLUMN budget_exhausted INTEGER NOT NULL DEFAULT 0"
             )
 
     def upsert_session(
@@ -414,6 +438,8 @@ class Store:
         request_id: str,
         text: str = "",
         turn_id: str | None = None,
+        *,
+        tool_budget: int | None = None,
     ) -> dict[str, Any]:
         identifier = turn_id or uuid.uuid4().hex
         with self._write_lock, self._connection() as connection:
@@ -423,13 +449,16 @@ class Store:
                 raise SessionNotFoundError(session_id)
             connection.execute(
                 """
-                INSERT INTO turns(id, session_id, request_id, prompt, started_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO turns(
+                    id, session_id, request_id, prompt, started_at, tool_budget
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (identifier, session_id, request_id, text, self._now()),
+                (identifier, session_id, request_id, text, self._now(), tool_budget),
             )
         return {"id": identifier, "turnId": identifier, "sessionId": session_id,
-                "requestId": request_id, "status": "running", "prompt": text}
+                "requestId": request_id, "status": "running", "prompt": text,
+                "toolBudget": tool_budget}
 
     def finish_turn(
         self,
@@ -437,15 +466,51 @@ class Store:
         status: str = "done",
         reply: str | None = None,
         error: str | None = None,
+        *,
+        tool_calls: int | None = None,
+        tool_budget: int | None = None,
+        budget_exhausted: bool | None = None,
     ) -> None:
+        """Settle a turn; budget fields are only written when provided.
+
+        ``COALESCE`` keeps a later call (for example a recovery path) from
+        clearing values a completed turn already carries.
+        """
+        exhausted = None if budget_exhausted is None else (1 if budget_exhausted else 0)
         with self._write_lock, self._connection() as connection:
             connection.execute(
                 """
                 UPDATE turns SET status = ?, reply = ?, error = ?,
-                    finished_at = ? WHERE id = ?
+                    finished_at = ?,
+                    tool_calls = COALESCE(?, tool_calls),
+                    tool_budget = COALESCE(?, tool_budget),
+                    budget_exhausted = COALESCE(?, budget_exhausted)
+                WHERE id = ?
                 """,
-                (status, reply, error, self._now(), turn_id),
+                (
+                    status,
+                    reply,
+                    error,
+                    self._now(),
+                    tool_calls,
+                    tool_budget,
+                    exhausted,
+                    turn_id,
+                ),
             )
+
+    def list_turns(
+        self, session_id: str, limit: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Run records for one session, newest first (``turns`` is the log)."""
+        query = "SELECT * FROM turns WHERE session_id = ? ORDER BY started_at DESC, id"
+        args: list[Any] = [session_id]
+        if limit is not None:
+            query += " LIMIT ?"
+            args.append(max(1, int(limit)))
+        with self._connection() as connection:
+            rows = connection.execute(query, args).fetchall()
+        return [_turn_dict(row) for row in rows]
 
     def get_turn(self, turn_id: str) -> dict[str, Any] | None:
         with self._connection() as connection:
@@ -749,6 +814,11 @@ def _turn_dict(row: sqlite3.Row) -> dict[str, Any]:
     result = dict(row)
     result.update(id=result["id"], turnId=result["id"], sessionId=result["session_id"],
                   requestId=result["request_id"])
+    # B06：turns 同时是 run 记录，补齐 JSON 友好的预算字段。
+    result["toolCalls"] = int(result.get("tool_calls") or 0)
+    budget = result.get("tool_budget")
+    result["toolBudget"] = int(budget) if budget is not None else None
+    result["budgetExhausted"] = bool(result.get("budget_exhausted"))
     return result
 
 

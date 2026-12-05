@@ -8,11 +8,13 @@ import {
   fetchLogs,
   fetchMemory,
   fetchRules,
+  fetchRuns,
   fetchTasks,
   fetchTools,
   filterLogEntries,
   normalizeCheckpoints,
   normalizeDiagnostics,
+  normalizeRuns,
   normalizeTasks,
   parseLogLine,
   parseLogLines,
@@ -127,6 +129,67 @@ describe("task mapping", () => {
     const result = await fetchTasks(conn);
     expect(result.data).toBeUndefined();
     expect(result.error).toContain("令牌无效");
+  });
+});
+
+describe("run mapping", () => {
+  it("maps run status, prompt, error and budget, and drops rows without id", () => {
+    const payload = normalizeRuns({
+      runs: [
+        {
+          id: "r1",
+          requestId: "req1",
+          sessionId: "s1",
+          status: "paused_budget",
+          prompt: "整理仓库",
+          reply: "已达到单轮工具调用上限",
+          error: null,
+          startedAt: 10,
+          finishedAt: 12.5,
+          budget: { limit: 12, used: 12, exhausted: true },
+        },
+        { id: "r2", status: "done", toolCalls: 6, tool_budget: 12, budgetExhausted: false },
+        { requestId: "missing-id" },
+        null,
+      ],
+    });
+
+    expect(payload.runs.map((run) => run.id)).toEqual(["r1", "r2"]);
+    expect(payload.runs[0]).toMatchObject({
+      requestId: "req1",
+      sessionId: "s1",
+      status: "paused_budget",
+      prompt: "整理仓库",
+      reply: "已达到单轮工具调用上限",
+      error: null,
+      startedAt: 10,
+      finishedAt: 12.5,
+      budget: { limit: 12, used: 12, exhausted: true },
+    });
+    expect(payload.runs[1]).toMatchObject({
+      budget: { limit: 12, used: 6, exhausted: false },
+    });
+    expect(normalizeRuns(null)).toEqual({ runs: [] });
+  });
+
+  it("requests /api/runs with the session id and token", async () => {
+    const mock = stubFetch(() =>
+      json({ runs: [{ id: "r1", status: "done", prompt: "hi", budget: { limit: 12, used: 0 } }] }),
+    );
+    const result = await fetchRuns(conn, "s 1");
+
+    expect(result.error).toBeUndefined();
+    expect(result.data?.runs[0].status).toBe("done");
+    const [url, init] = mock.mock.calls[0];
+    expect(String(url)).toBe("http://127.0.0.1:8765/api/runs?sessionId=s%201");
+    expect(init).toMatchObject({ method: "GET", headers: { "X-PA-Token": "tk" } });
+  });
+
+  it("reports a missing session as a non-blocking error", async () => {
+    stubFetch(() => json({ error: "session not found" }, 404));
+    const result = await fetchRuns(conn, "missing");
+    expect(result.data).toBeUndefined();
+    expect(result.error).toBe("运行记录获取失败（会话不存在）");
   });
 });
 

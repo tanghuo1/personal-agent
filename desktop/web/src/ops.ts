@@ -1,4 +1,4 @@
-// 运维面板 API：GET /api/tasks、/api/mcp、POST /api/mcp/reload、GET /api/logs。
+// 运维面板 API：GET /api/tasks、GET /api/runs、/api/mcp、POST /api/mcp/reload、GET /api/logs。
 // 全部带 X-PA-Token；失败只回中文说明（不抛），面板据此做非阻塞提示。
 // 形状以 P3-3 契约为准（camelCase）；同时容忍 snake_case，便于旧 daemon 联调。
 
@@ -31,6 +31,33 @@ export interface TaskItem {
 export interface TasksPayload {
   tasks: TaskItem[];
   active: number;
+}
+
+/** B06 运行记录：GET /api/runs?sessionId=...（turns 表即 run 日志）。 */
+export interface RunBudget {
+  /** 本轮工具调用上限；旧记录未知时为 null。 */
+  limit: number | null;
+  /** 已执行的工具调用数。 */
+  used: number;
+  /** 是否因预算耗尽丢弃了模型请求的工具调用（状态 paused_budget）。 */
+  exhausted: boolean;
+}
+
+export interface RunItem {
+  id: string;
+  requestId: string;
+  sessionId: string;
+  status: string;
+  prompt: string;
+  reply: string | null;
+  error: string | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+  budget: RunBudget;
+}
+
+export interface RunsPayload {
+  runs: RunItem[];
 }
 
 export interface McpServerInfo {
@@ -227,6 +254,46 @@ export function normalizeTasks(raw: unknown): TasksPayload {
     tasks,
     active: active ?? tasks.filter((t) => t.status === "running" || t.status === "queued").length,
   };
+}
+
+function normalizeRunBudget(row: Record<string, unknown>): RunBudget {
+  const raw = typeof row.budget === "object" && row.budget !== null
+    ? (row.budget as Record<string, unknown>)
+    : {};
+  const limit =
+    pickNumber(raw, "limit") ?? pickNumber(row, "toolBudget", "tool_budget");
+  const used =
+    pickNumber(raw, "used") ?? pickNumber(row, "toolCalls", "tool_calls") ?? 0;
+  let exhausted = raw.exhausted === true;
+  if (typeof raw.exhausted !== "boolean") {
+    exhausted = row.budgetExhausted === true || row.budget_exhausted === true;
+  }
+  return { limit, used, exhausted };
+}
+
+/** 运行记录归一化：字段缺失时退默认值，缺 id 的条目丢弃。 */
+export function normalizeRuns(raw: unknown): RunsPayload {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const runs: RunItem[] = [];
+  for (const entry of Array.isArray(body.runs) ? body.runs : []) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    const id = asString(row.id).trim();
+    if (!id) continue;
+    runs.push({
+      id,
+      requestId: asString(row.requestId) || asString(row.request_id),
+      sessionId: asString(row.sessionId) || asString(row.session_id),
+      status: asString(row.status) || "unknown",
+      prompt: asString(row.prompt),
+      reply: typeof row.reply === "string" ? row.reply : null,
+      error: typeof row.error === "string" ? row.error : null,
+      startedAt: pickNumber(row, "startedAt", "started_at"),
+      finishedAt: pickNumber(row, "finishedAt", "finished_at"),
+      budget: normalizeRunBudget(row),
+    });
+  }
+  return { runs };
 }
 
 /** MCP 状态归一化：promptCount 缺失时按 prompts 长度推算。 */
@@ -505,6 +572,23 @@ export function fetchTasks(conn: ConnectionInfo, signal?: AbortSignal): Promise<
     { method: "GET", signal },
     normalizeTasks,
     "任务列表获取",
+  );
+}
+
+/** GET /api/runs?sessionId=...：任务页签的运行记录（最新在前）。 */
+export function fetchRuns(
+  conn: ConnectionInfo,
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<Fetched<RunsPayload>> {
+  const query = `?sessionId=${encodeURIComponent(sessionId)}`;
+  return request(
+    conn,
+    `/api/runs${query}`,
+    { method: "GET", signal },
+    normalizeRuns,
+    "运行记录获取",
+    { 400: "会话 id 无效", 404: "会话不存在" },
   );
 }
 

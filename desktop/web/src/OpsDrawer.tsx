@@ -14,6 +14,7 @@ import {
   fetchMcp,
   fetchMemory,
   fetchRules,
+  fetchRuns,
   fetchTasks,
   fetchTools,
   filterLogEntries,
@@ -36,6 +37,7 @@ import {
   type MemoryPreferences,
   type PreferencesPatch,
   type RulesPayload,
+  type RunsPayload,
   type TasksPayload,
   type ToolsPayload,
 } from "./ops";
@@ -62,6 +64,14 @@ const TASK_STATUS_LABELS: Record<string, string> = {
   queued: "排队",
   running: "运行中",
   ok: "完成",
+  error: "失败",
+};
+
+const RUN_STATUS_LABELS: Record<string, string> = {
+  running: "运行中",
+  done: "完成",
+  paused_budget: "预算暂停",
+  aborted: "已取消",
   error: "失败",
 };
 
@@ -177,6 +187,8 @@ export default function OpsDrawer({
 
   const [tasks, setTasks] = useState<TasksPayload | null>(null);
   const [tasksError, setTasksError] = useState<string | null>(null);
+  const [runs, setRuns] = useState<RunsPayload | null>(null);
+  const [runsError, setRunsError] = useState<string | null>(null);
 
   const [mcp, setMcp] = useState<McpStatus | null>(null);
   const [mcpError, setMcpError] = useState<string | null>(null);
@@ -263,14 +275,30 @@ export default function OpsDrawer({
     const load = async () => {
       if (inFlight) return;
       inFlight = true;
-      const result = await fetchTasks(conn, controller.signal);
+      const [taskResult, runResult] = await Promise.all([
+        fetchTasks(conn, controller.signal),
+        sessionId
+          ? fetchRuns(conn, sessionId, controller.signal)
+          : Promise.resolve(null),
+      ]);
       inFlight = false;
-      if (controller.signal.aborted || result.aborted) return;
-      if (result.data) {
-        setTasks(result.data);
+      if (controller.signal.aborted) return;
+      if (taskResult.data) {
+        setTasks(taskResult.data);
         setTasksError(null);
-      } else if (result.error) {
-        setTasksError(result.error);
+      } else if (taskResult.error) {
+        setTasksError(taskResult.error);
+      }
+      if (runResult) {
+        if (runResult.data) {
+          setRuns(runResult.data);
+          setRunsError(null);
+        } else if (runResult.error) {
+          setRunsError(runResult.error);
+        }
+      } else {
+        setRuns(null);
+        setRunsError(null);
       }
     };
     void load();
@@ -279,7 +307,7 @@ export default function OpsDrawer({
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [tab, conn]);
+  }, [tab, conn, sessionId]);
 
   const loadMcp = useCallback(async () => {
     mcpAbortRef.current?.abort();
@@ -627,6 +655,57 @@ export default function OpsDrawer({
                   </li>
                 ))}
               </ul>
+
+              {sessionId && (
+                <section className="ops-group">
+                  <h3 className="ops-group-title">运行记录</h3>
+                  <div className="ops-toolbar">
+                    <span className="ops-meta">
+                      {runs ? `${runs.runs.length} 条（最新在前）` : "加载中…"}
+                    </span>
+                    <span className="ops-meta dim">turns 持久化</span>
+                  </div>
+                  {runsError && (
+                    <div className="ops-error" role="alert">
+                      {runsError}
+                    </div>
+                  )}
+                  {runs && runs.runs.length === 0 && (
+                    <div className="ops-empty">暂无运行记录。</div>
+                  )}
+                  <ul className="task-list">
+                    {runs?.runs.map((run) => (
+                      <li key={run.id} className="task-item" data-status={run.status}>
+                        <div className="task-head">
+                          <span className="task-id" title={run.id}>
+                            {run.id}
+                          </span>
+                          <span className="task-status">
+                            {RUN_STATUS_LABELS[run.status] ?? run.status}
+                          </span>
+                          <span className="task-duration">
+                            {formatSeconds(
+                              run.finishedAt != null && run.startedAt != null
+                                ? run.finishedAt - run.startedAt
+                                : null,
+                            )}
+                          </span>
+                          <span className="task-exit">
+                            工具 {run.budget.used}
+                            {run.budget.limit != null ? `/${run.budget.limit}` : ""}
+                          </span>
+                        </div>
+                        <div className="task-command" title={run.prompt}>
+                          {redactSecrets(run.prompt)}
+                        </div>
+                        {run.error && (
+                          <div className="task-error">{redactSecrets(run.error)}</div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
             </div>
           )}
 

@@ -148,8 +148,9 @@ class RunAgentWiringTest(unittest.TestCase):
         def __init__(self) -> None:
             self.initial: dict | None = None
 
-        def invoke(self, initial: dict) -> dict:
+        def invoke(self, initial: dict, config: dict | None = None) -> dict:
             self.initial = initial
+            self.config = config
             return {"reply": "ok"}
 
     def test_context_and_observer_reach_initial_state(self) -> None:
