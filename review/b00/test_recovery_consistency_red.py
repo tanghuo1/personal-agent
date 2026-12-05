@@ -1,31 +1,18 @@
-"""RED reproduction: checkpoint restore rewinds UI events, not model history.
+"""Checkpoint restore rewinds UI events, config and model history together.
 
 Run from the repository root:
 
     .venv/Scripts/python.exe review/b00/test_recovery_consistency_red.py
 
-What the daemon currently does
-------------------------------
-``Store.restore_checkpoint`` (cli/daemon/store.py) deletes rows from the
-SQLite ``events`` / ``turns`` / ``approvals`` tables and restores the session
-config. It never touches ``<data_dir>/sessions/<id>/history.json``, which is
-the file ``Runtime.start_turn`` hands to ``TurnContext.history_file`` and
-``agent.graph.run_agent`` reads as model input / appends to after a turn.
-
-So after "restore checkpoint" (or after a daemon restart that leaves the
-event log at the checkpoint) the UI replays only the pre-checkpoint
-transcript while the next model call still sees the post-checkpoint turns,
-including prompts and tool outcomes the user has visually rewound.
-
-Expected secure behavior
-------------------------
-After a checkpoint restore, the UI-visible transcript and the model's
-conversation input describe the same history: post-checkpoint entries must
-not survive in the model history file.
-
-The test below is intentionally red on the current tree. It first proves the
-event log really is rewound (so the observation is about the split, not a
-missing restore), then asserts the model history was rewound too.
+B08 fix
+-------
+``Store.create_checkpoint`` now snapshots ``<data_dir>/sessions/<id>/history.json``
+(the file ``Runtime.start_turn``/``agent.graph.run_agent`` uses as model input)
+into ``session_checkpoints.history``. ``Store.restore_checkpoint`` writes that
+snapshot back to the same path inside the SQLite transaction, so a restore
+rewinds the UI-visible transcript and the model's conversation input to the
+same point. Legacy checkpoints (``history IS NULL``) report
+``historyRestored=False`` plus a warning instead of silently splitting.
 
 Uses only a temporary directory; no real DATA_DIR, keys, or sessions.
 """
@@ -119,19 +106,23 @@ class CheckpointRecoveryConsistencyTest(unittest.TestCase):
         return "\n".join(str(entry.get("content", "")) for entry in entries)
 
     # -- reproduction ----------------------------------------------------
-    def test_checkpoint_restore_splits_ui_events_from_model_history(self) -> None:
+    def test_checkpoint_restore_rewinds_ui_and_model_history_together(self) -> None:
         self._run_turn("req-1", TURN1_USER, TURN1_REPLY, tool=False)
         checkpoint = self.store.create_checkpoint(SESSION_ID, "after turn 1")
         assert checkpoint is not None
+        self.assertTrue(checkpoint["hasHistory"])
         checkpoint_seq = self.store.last_seq(SESSION_ID)
 
         later_turn_id = self._run_turn("req-2", TURN2_USER, TURN2_REPLY, tool=True)
         self.assertGreater(self.store.last_seq(SESSION_ID), checkpoint_seq)
+        self.assertIn(TURN2_USER, self._model_history_text())
 
         result = self.store.restore_checkpoint(SESSION_ID, checkpoint["id"])
         assert result is not None
+        self.assertTrue(result["historyRestored"])
+        self.assertIsNone(result["historyWarning"])
 
-        # 1. The UI event log is genuinely rewound: this half is not the bug.
+        # 1. The UI event log is rewound.
         visible = self._visible_transcript()
         self.assertIn(TURN1_USER, visible)
         self.assertNotIn(TURN2_USER, visible, "restore must remove post-checkpoint UI events")
@@ -139,51 +130,35 @@ class CheckpointRecoveryConsistencyTest(unittest.TestCase):
         self.assertEqual(self.store.last_seq(SESSION_ID), checkpoint_seq)
         self.assertIsNone(self.store.get_turn(later_turn_id))
 
-        # 2. The model history file is still unrewound (documents the split).
+        # 2. SECURE EXPECTATION: UI transcript and model input agree.
         model_text = self._model_history_text()
         self.assertIn(TURN1_USER, model_text)
-        self.assertIn(
-            TURN2_USER,
-            model_text,
-            "current behavior: history.json keeps post-checkpoint prompts",
-        )
-        self.assertFalse(
-            self.history_path.with_suffix(".json.bak").exists(),
-            "current behavior: restore does not even snapshot history.json",
-        )
-
-        # 3. SECURE EXPECTATION (red today): UI transcript and model input agree.
+        self.assertIn(TURN1_REPLY, model_text)
         self.assertNotIn(
             TURN2_USER,
             model_text,
-            "checkpoint restore is inconsistent: the UI was rewound to seq "
-            f"{checkpoint_seq}, but model history.json still contains the "
-            "post-checkpoint prompt/reply pair. The next model call will reason "
-            "over history the user just rewound. Restore must roll back (or "
-            "snapshot/restore) the per-session history file.",
+            "checkpoint restore is inconsistent: the UI was rewound but "
+            "model history.json still contains the post-checkpoint prompt. "
+            "The next model call would reason over history the user rewound.",
         )
-        self.assertNotIn(
-            TURN2_REPLY,
-            model_text,
-            "post-checkpoint assistant reply still present in model input",
-        )
+        self.assertNotIn(TURN2_REPLY, model_text)
 
-    def test_restore_leaves_history_file_bytes_untouched(self) -> None:
-        """Pinpoint the missing step: restore never rewrites history.json."""
+    def test_restore_rewrites_history_file_to_checkpoint_snapshot(self) -> None:
         self._run_turn("req-1", TURN1_USER, TURN1_REPLY, tool=False)
         checkpoint = self.store.create_checkpoint(SESSION_ID, "cp")
         assert checkpoint is not None
+        snapshot = json.loads(self.history_path.read_bytes())
+
         self._run_turn("req-2", TURN2_USER, TURN2_REPLY, tool=True)
-        before = self.history_path.read_bytes()
+        self.assertNotEqual(json.loads(self.history_path.read_bytes()), snapshot)
 
         self.store.restore_checkpoint(SESSION_ID, checkpoint["id"])
 
-        after = self.history_path.read_bytes()
-        self.assertEqual(
-            json.loads(before),
-            json.loads(after),
-            "current behavior observed: restore_checkpoint does not write history.json",
-        )
+        restored = json.loads(self.history_path.read_bytes())
+        self.assertEqual(restored, snapshot)
+        contents = "\n".join(str(entry.get("content", "")) for entry in restored)
+        self.assertIn(TURN1_USER, contents)
+        self.assertNotIn(TURN2_USER, contents)
 
 
 if __name__ == "__main__":

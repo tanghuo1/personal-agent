@@ -1,0 +1,7 @@
+test_checkpoint_restore_rewinds_ui_and_model_history_together (__main__.CheckpointRecoveryConsistencyTest.test_checkpoint_restore_rewinds_ui_and_model_history_together) ... ok
+test_restore_rewrites_history_file_to_checkpoint_snapshot (__main__.CheckpointRecoveryConsistencyTest.test_restore_rewrites_history_file_to_checkpoint_snapshot) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.348s
+
+OK

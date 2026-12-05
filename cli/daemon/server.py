@@ -44,7 +44,7 @@ from . import protocol
 from .approvals import ApprovalRegistry
 from .events import EventHub
 from .runtime import BusyError, Runtime, validate_session_id
-from .store import Store
+from .store import HistoryRestoreError, Store
 
 logger = logging.getLogger(__name__)
 
@@ -1241,9 +1241,18 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
                 return JSONResponse(
                     {"error": "session has an active turn"}, status_code=409
                 )
-            result = await asyncio.to_thread(
-                daemon.store.restore_checkpoint, session_id, checkpoint_id
-            )
+            try:
+                result = await asyncio.to_thread(
+                    daemon.store.restore_checkpoint, session_id, checkpoint_id
+                )
+            except HistoryRestoreError as exc:
+                # The store rolled the SQLite rewind back; nothing was
+                # restored, so do not publish session.updated or claim
+                # ``restored``.
+                return JSONResponse(
+                    {"error": f"could not restore session history: {exc}"},
+                    status_code=500,
+                )
             if result is None:
                 return JSONResponse(
                     {"error": "checkpoint not found"}, status_code=404
@@ -1266,6 +1275,8 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
                 "checkpoint": result["checkpoint"],
                 "session": summary,
                 "restored": True,
+                "historyRestored": result["historyRestored"],
+                "historyWarning": result["historyWarning"],
             }
         )
 

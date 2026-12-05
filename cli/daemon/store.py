@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
+import tempfile
 import threading
 import time
 import uuid
@@ -18,6 +20,14 @@ from . import protocol
 
 class SessionNotFoundError(KeyError):
     """Raised when a turn references a session that has not been created."""
+
+
+class HistoryRestoreError(RuntimeError):
+    """Raised when a checkpoint's history snapshot cannot be written back.
+
+    The SQLite rewind is rolled back before this propagates, so callers must
+    not report the restore as successful.
+    """
 
 
 #: Error written on turns that were still running when the daemon died.
@@ -34,11 +44,54 @@ STATUS_PAUSED_BUDGET = "paused_budget"
 STATUS_OUTCOME_UNKNOWN = "outcome_unknown"
 
 
+def _write_bytes_atomic(path: Path, payload: bytes) -> None:
+    """Atomically replace ``path`` with ``payload``.
+
+    Unlike ``agent.memory.paths.write_json_atomic`` this does not swallow
+    errors: checkpoint restore must be able to roll the SQLite transaction
+    back and report failure when the history file cannot be written.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f"{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _write_history_atomic(path: Path, text: str) -> None:
+    """Write a checkpoint's JSON history snapshot atomically."""
+    _write_bytes_atomic(path, text.encode("utf-8"))
+
+
+def _restore_history_file(path: Path, previous: bytes | None) -> None:
+    """Best-effort rollback of a history write after a failed DB commit."""
+    try:
+        if previous is None:
+            path.unlink(missing_ok=True)
+        else:
+            _write_bytes_atomic(path, previous)
+    except OSError:
+        pass
+
+
 class Store:
     """Small thread-safe SQLite store; each operation uses a fresh connection."""
 
     def __init__(self, data_dir: str | Path | None = None) -> None:
         base = Path(data_dir) if data_dir is not None else get_settings().data_dir
+        self.data_dir = base
         daemon_dir = base / "daemon"
         daemon_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = daemon_dir / "events.db"
@@ -143,6 +196,7 @@ class Store:
                     last_seq INTEGER NOT NULL,
                     state_version INTEGER NOT NULL,
                     config TEXT NOT NULL DEFAULT '{}',
+                    history TEXT,
                     created_at REAL NOT NULL,
                     FOREIGN KEY(session_id) REFERENCES sessions(id)
                 );
@@ -187,6 +241,19 @@ class Store:
         if "budget_exhausted" not in turn_columns:
             connection.execute(
                 "ALTER TABLE turns ADD COLUMN budget_exhausted INTEGER NOT NULL DEFAULT 0"
+            )
+        # B08：checkpoint 同时快照每会话的模型历史（history.json）。
+        # 旧库的 checkpoint 没有快照，迁移后为 NULL（无法回滚历史），
+        # restore 会以 historyRestored=False + warning 明确告知。
+        checkpoint_columns = {
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA table_info(session_checkpoints)"
+            ).fetchall()
+        }
+        if "history" not in checkpoint_columns:
+            connection.execute(
+                "ALTER TABLE session_checkpoints ADD COLUMN history TEXT"
             )
 
     def upsert_session(
@@ -677,14 +744,48 @@ class Store:
             rows = connection.execute(query + " ORDER BY created_at", args).fetchall()
         return [_approval_dict(row) for row in rows]
 
+    def _session_history_path(self, session_id: str) -> Path | None:
+        """``<data_dir>/sessions/<id>/history.json``, or ``None`` if it escapes."""
+        sessions_root = (self.data_dir / "sessions").resolve()
+        target = (sessions_root / session_id / "history.json").resolve()
+        if not target.is_relative_to(sessions_root):
+            return None
+        return target
+
+    def _history_snapshot(self, session_id: str) -> str:
+        """Snapshot the model history of a session as JSON text.
+
+        A missing/corrupt file is snapshotted as an empty list: that is exactly
+        what ``load_history`` feeds the model in that state, so restoring the
+        checkpoint must reproduce it instead of leaving post-checkpoint turns
+        behind.
+        """
+        path = self._session_history_path(session_id)
+        if path is None:
+            return "[]"
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return "[]"
+        except OSError:
+            return "[]"
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return "[]"
+        if not isinstance(parsed, list):
+            return "[]"
+        return json.dumps(parsed, ensure_ascii=False)
+
     def create_checkpoint(
         self, session_id: str, label: str = ""
     ) -> dict[str, Any] | None:
-        """Snapshot the session config and its current event position.
+        """Snapshot the session config, event position and model history.
 
         The snapshot is read in the same transaction that writes the row, so
-        the stored ``last_seq``/``state_version`` belong to one consistent
-        session state. Returns ``None`` when the session does not exist.
+        the stored ``last_seq``/``state_version``/history belong to one
+        consistent session state. Returns ``None`` when the session does not
+        exist.
         """
         identifier = uuid.uuid4().hex
         with self._write_lock, self._connection() as connection:
@@ -694,6 +795,7 @@ class Store:
             ).fetchone()
             if row is None:
                 return None
+            history = self._history_snapshot(session_id)
             seq_row = connection.execute(
                 "SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE session_id = ?",
                 (session_id,),
@@ -708,8 +810,9 @@ class Store:
             connection.execute(
                 """
                 INSERT INTO session_checkpoints(
-                    id, session_id, label, last_seq, state_version, config, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    id, session_id, label, last_seq, state_version, config,
+                    history, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     identifier,
@@ -718,6 +821,7 @@ class Store:
                     int(seq_row["seq"]),
                     int(row["state_version"]),
                     json.dumps(config, ensure_ascii=False),
+                    history,
                     self._now(),
                 ),
             )
@@ -755,72 +859,123 @@ class Store:
     def restore_checkpoint(
         self, session_id: str, checkpoint_id: str
     ) -> dict[str, Any] | None:
-        """Rewind a session to a checkpoint in one transaction.
+        """Rewind a session's events, config and model history to a checkpoint.
 
         Everything the checkpoint did not contain is dropped: events past its
         sequence, turns started after it, and pending approvals (which belong
         to a turn that is being rewound). The session config and state version
         are restored from the snapshot and ``updated_at`` is bumped so the
-        session list reorders. Returns the checkpoint plus the restored
-        session summary, or ``None`` when either row is unknown.
+        session list reorders.
+
+        The history file is written inside the same SQLite transaction. If the
+        write fails, the transaction is rolled back and
+        ``HistoryRestoreError`` is raised, so no half-restored state is
+        reported. If the commit itself fails after the file was replaced, the
+        previous file bytes are put back (best effort). A legacy checkpoint
+        with no history snapshot restores only the database and reports
+        ``historyRestored=False`` plus a warning.
+
+        Returns the checkpoint plus the restored session summary, or ``None``
+        when either row is unknown.
         """
-        with self._write_lock, self._connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute(
-                "SELECT * FROM sessions WHERE id = ?", (session_id,)
-            ).fetchone()
-            if row is None:
-                return None
-            checkpoint = connection.execute(
-                """
-                SELECT * FROM session_checkpoints
-                WHERE id = ? AND session_id = ?
-                """,
-                (checkpoint_id, session_id),
-            ).fetchone()
-            if checkpoint is None:
-                return None
-            config = json.loads(checkpoint["config"])
-            created_at = float(checkpoint["created_at"])
-            connection.execute(
-                "DELETE FROM events WHERE session_id = ? AND seq > ?",
-                (session_id, int(checkpoint["last_seq"])),
-            )
-            connection.execute(
-                """
-                DELETE FROM approvals
-                WHERE session_id = ? AND status = 'pending'
-                """,
-                (session_id,),
-            )
-            connection.execute(
-                "DELETE FROM turns WHERE session_id = ? AND started_at > ?",
-                (session_id, created_at),
-            )
-            connection.execute(
-                """
-                UPDATE sessions SET model = ?, permission_mode = ?, mode = ?,
-                    title = ?, archived = ?, state_version = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    config.get("model"),
-                    config.get("permission_mode"),
-                    config.get("mode", "normal"),
-                    config.get("title"),
-                    1 if config.get("archived") else 0,
-                    int(checkpoint["state_version"]),
-                    self._now(),
-                    session_id,
-                ),
-            )
-            restored = connection.execute(
-                "SELECT * FROM sessions WHERE id = ?", (session_id,)
-            ).fetchone()
+        history_path: Path | None = None
+        previous_history: bytes | None = None
+        previous_history_known = True
+        history_written = False
+        try:
+            with self._write_lock, self._connection() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute(
+                    "SELECT * FROM sessions WHERE id = ?", (session_id,)
+                ).fetchone()
+                if row is None:
+                    return None
+                checkpoint = connection.execute(
+                    """
+                    SELECT * FROM session_checkpoints
+                    WHERE id = ? AND session_id = ?
+                    """,
+                    (checkpoint_id, session_id),
+                ).fetchone()
+                if checkpoint is None:
+                    return None
+                config = json.loads(checkpoint["config"])
+                created_at = float(checkpoint["created_at"])
+                snapshot = checkpoint["history"]
+                history_warning: str | None = None
+                history_restored = False
+                if snapshot is None:
+                    history_warning = (
+                        "checkpoint has no history snapshot (created by an "
+                        "older daemon); model history was not rewound"
+                    )
+                else:
+                    history_path = self._session_history_path(session_id)
+                    if history_path is None:
+                        raise HistoryRestoreError(
+                            "session history path escapes the sessions directory"
+                        )
+                connection.execute(
+                    "DELETE FROM events WHERE session_id = ? AND seq > ?",
+                    (session_id, int(checkpoint["last_seq"])),
+                )
+                connection.execute(
+                    """
+                    DELETE FROM approvals
+                    WHERE session_id = ? AND status = 'pending'
+                    """,
+                    (session_id,),
+                )
+                connection.execute(
+                    "DELETE FROM turns WHERE session_id = ? AND started_at > ?",
+                    (session_id, created_at),
+                )
+                connection.execute(
+                    """
+                    UPDATE sessions SET model = ?, permission_mode = ?, mode = ?,
+                        title = ?, archived = ?, state_version = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        config.get("model"),
+                        config.get("permission_mode"),
+                        config.get("mode", "normal"),
+                        config.get("title"),
+                        1 if config.get("archived") else 0,
+                        int(checkpoint["state_version"]),
+                        self._now(),
+                        session_id,
+                    ),
+                )
+                if snapshot is not None:
+                    # Written last, just before the commit: a failure here
+                    # rolls the database changes back.
+                    assert history_path is not None
+                    try:
+                        previous_history = history_path.read_bytes()
+                    except FileNotFoundError:
+                        previous_history = None
+                    except OSError:
+                        previous_history_known = False
+                    try:
+                        _write_history_atomic(history_path, snapshot)
+                    except OSError as exc:
+                        raise HistoryRestoreError(str(exc)) from exc
+                    history_written = True
+                    history_restored = True
+                restored = connection.execute(
+                    "SELECT * FROM sessions WHERE id = ?", (session_id,)
+                ).fetchone()
+        except BaseException:
+            if history_written and previous_history_known and history_path is not None:
+                _restore_history_file(history_path, previous_history)
+            raise
         assert restored is not None
         return {
             "checkpoint": _checkpoint_dict(checkpoint),
             "session": _session_summary(restored),
+            "historyRestored": history_restored,
+            "historyWarning": history_warning,
         }
 
 
@@ -867,13 +1022,18 @@ def _approval_dict(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _checkpoint_dict(row: sqlite3.Row) -> dict[str, Any]:
-    """Protocol-shaped checkpoint (camelCase keys, as the UI expects)."""
+    """Protocol-shaped checkpoint (camelCase keys, as the UI expects).
+
+    The history body is deliberately not exposed: list responses only report
+    whether a snapshot exists.
+    """
     return {
         "id": row["id"],
         "label": row["label"],
         "lastSeq": int(row["last_seq"]),
         "stateVersion": int(row["state_version"]),
         "createdAt": float(row["created_at"]),
+        "hasHistory": row["history"] is not None,
     }
 
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
 import tempfile
 import threading
 import time
@@ -13,7 +15,7 @@ from starlette.testclient import TestClient
 
 from daemon import protocol
 from daemon.server import MAX_CHECKPOINT_LABEL_LENGTH, create_app
-from daemon.store import Store
+from daemon.store import HistoryRestoreError, Store
 
 
 class CheckpointStoreTest(unittest.TestCase):
@@ -100,6 +102,127 @@ class CheckpointStoreTest(unittest.TestCase):
         )
         self.assertIsNone(self.store.get_turn(later_turn["id"]))
         self.assertEqual(self.store.pending_approvals("s1"), [])
+
+    def _history_path(self, session_id: str = "s1") -> Path:
+        return self.store.data_dir / "sessions" / session_id / "history.json"
+
+    def _write_history(self, entries: list[dict], session_id: str = "s1") -> Path:
+        path = self._history_path(session_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def test_restore_rewinds_model_history_file(self) -> None:
+        self.store.upsert_session("s1")
+        before = [{"role": "user", "content": "first"}]
+        self._write_history(before)
+        checkpoint = self.store.create_checkpoint("s1", "before turn 2")
+        assert checkpoint is not None
+        self.assertTrue(checkpoint["hasHistory"])
+
+        after = before + [{"role": "user", "content": "second"}]
+        self._write_history(after)
+
+        result = self.store.restore_checkpoint("s1", checkpoint["id"])
+        assert result is not None
+        self.assertTrue(result["historyRestored"])
+        self.assertIsNone(result["historyWarning"])
+        self.assertEqual(json.loads(self._history_path().read_bytes()), before)
+
+    def test_checkpoint_without_history_file_restores_empty_history(self) -> None:
+        self.store.upsert_session("s1")
+        checkpoint = self.store.create_checkpoint("s1")
+        assert checkpoint is not None
+        self.assertTrue(checkpoint["hasHistory"])
+        self._write_history([{"role": "user", "content": "post-checkpoint"}])
+
+        self.store.restore_checkpoint("s1", checkpoint["id"])
+
+        self.assertEqual(json.loads(self._history_path().read_bytes()), [])
+
+    def test_restore_legacy_checkpoint_reports_missing_history(self) -> None:
+        self.store.upsert_session("s1")
+        before = [{"role": "user", "content": "first"}]
+        self._write_history(before)
+        checkpoint = self.store.create_checkpoint("s1")
+        assert checkpoint is not None
+        with self.store._connection() as connection:
+            connection.execute(
+                "UPDATE session_checkpoints SET history = NULL WHERE id = ?",
+                (checkpoint["id"],),
+            )
+
+        after = before + [{"role": "user", "content": "second"}]
+        self._write_history(after)
+
+        result = self.store.restore_checkpoint("s1", checkpoint["id"])
+        assert result is not None
+        self.assertFalse(result["historyRestored"])
+        self.assertIn("no history snapshot", result["historyWarning"])
+        self.assertEqual(json.loads(self._history_path().read_bytes()), after)
+        legacy = self.store.get_checkpoint("s1", checkpoint["id"])
+        assert legacy is not None
+        self.assertFalse(legacy["hasHistory"])
+
+    def test_history_write_failure_rolls_back_database_rewind(self) -> None:
+        self.store.upsert_session("s1", model="m1")
+        self.store.append_event("s1", self._event(1, protocol.EVENT_ASSISTANT_DELTA))
+        self._write_history([{"role": "user", "content": "first"}])
+        checkpoint = self.store.create_checkpoint("s1")
+        assert checkpoint is not None
+
+        self.store.append_event("s1", self._event(2, protocol.EVENT_ASSISTANT_DELTA))
+        later_turn = self.store.create_turn("s1", "r2", "later")
+        after = [
+            {"role": "user", "content": "first"},
+            {"role": "user", "content": "second"},
+        ]
+        self._write_history(after)
+
+        with mock.patch(
+            "daemon.store._write_history_atomic", side_effect=OSError("disk full")
+        ):
+            with self.assertRaises(HistoryRestoreError):
+                self.store.restore_checkpoint("s1", checkpoint["id"])
+
+        # Nothing in SQLite was rewound, and the file still holds the newer
+        # history: the caller must report a failed restore.
+        self.assertEqual(self.store.last_seq("s1"), 2)
+        self.assertIsNotNone(self.store.get_turn(later_turn["id"]))
+        self.assertEqual(json.loads(self._history_path().read_bytes()), after)
+
+    def test_migration_adds_history_column_and_legacy_rows_stay_null(self) -> None:
+        self.store.upsert_session("s1")
+        checkpoint = self.store.create_checkpoint("s1")
+        assert checkpoint is not None
+        connection = sqlite3.connect(self.store.db_path)
+        try:
+            connection.execute(
+                "ALTER TABLE session_checkpoints DROP COLUMN history"
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        # Reopening runs the idempotent migration twice over the same DB.
+        migrated = Store(self.store.data_dir)
+        Store(self.store.data_dir)
+        with migrated._connection() as connection:
+            columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(session_checkpoints)"
+                ).fetchall()
+            }
+        self.assertIn("history", columns)
+
+        legacy = migrated.get_checkpoint("s1", checkpoint["id"])
+        assert legacy is not None
+        self.assertFalse(legacy["hasHistory"])
+        result = migrated.restore_checkpoint("s1", checkpoint["id"])
+        assert result is not None
+        self.assertFalse(result["historyRestored"])
+        self.assertIn("no history snapshot", result["historyWarning"])
 
     def test_restore_unknown_session_or_checkpoint_is_none(self) -> None:
         self.store.upsert_session("s1")
@@ -195,8 +318,10 @@ class CheckpointEndpointTest(unittest.TestCase):
         self.assertEqual([item["id"] for item in checkpoints], [second["id"], first["id"]])
         self.assertEqual(
             set(checkpoints[0]),
-            {"id", "label", "lastSeq", "stateVersion", "createdAt"},
+            {"id", "label", "lastSeq", "stateVersion", "createdAt", "hasHistory"},
         )
+        self.assertTrue(all(item["hasHistory"] for item in checkpoints))
+        self.assertNotIn("history", checkpoints[0])
 
     def test_create_rejects_bad_labels_and_unknown_session(self) -> None:
         self.store.upsert_session("s1")
@@ -250,6 +375,9 @@ class CheckpointEndpointTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
         self.assertTrue(body["restored"])
+        self.assertTrue(body["historyRestored"])
+        self.assertIsNone(body["historyWarning"])
+        self.assertTrue(body["checkpoint"]["hasHistory"])
         self.assertEqual(body["checkpoint"]["id"], checkpoint["id"])
         session = body["session"]
         self.assertEqual(session["model"], "m1")
@@ -265,6 +393,43 @@ class CheckpointEndpointTest(unittest.TestCase):
         self.assertEqual(events[-1]["name"], protocol.EVENT_SESSION_UPDATED)
         self.assertIsNone(self.store.get_turn(later_turn["id"]))
         self.assertEqual(self.store.pending_approvals("s1"), [])
+
+    def test_restore_history_write_failure_returns_500_and_keeps_state(self) -> None:
+        self.store.upsert_session("s1")
+        self.store.append_event("s1", self._event(1, protocol.EVENT_ASSISTANT_DELTA))
+        checkpoint = self._create()
+        self.store.append_event("s1", self._event(2, protocol.EVENT_ASSISTANT_DELTA))
+        later_turn = self.store.create_turn("s1", "r2", "later")
+
+        history_path = self.data_dir / "sessions" / "s1" / "history.json"
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        history_path.write_text(
+            json.dumps([{"role": "user", "content": "post-checkpoint"}]),
+            encoding="utf-8",
+        )
+
+        with mock.patch(
+            "daemon.store._write_history_atomic", side_effect=OSError("disk full")
+        ):
+            response = self.client.post(
+                f"/api/sessions/s1/checkpoints/{checkpoint['id']}/restore",
+                headers=self.headers,
+            )
+
+        self.assertEqual(response.status_code, 500, response.text)
+        body = response.json()
+        self.assertNotIn("restored", body)
+        self.assertIn("history", body["error"])
+        # The SQLite rewind was rolled back and no session.updated event was
+        # published for a restore that did not happen.
+        self.assertEqual(
+            [event["seq"] for event in self.store.list_events("s1")], [1, 2]
+        )
+        self.assertIsNotNone(self.store.get_turn(later_turn["id"]))
+        self.assertEqual(
+            json.loads(history_path.read_bytes()),
+            [{"role": "user", "content": "post-checkpoint"}],
+        )
 
     def test_restore_rejects_wrong_session_and_unknown_ids(self) -> None:
         self.store.upsert_session("s1")
