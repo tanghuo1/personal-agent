@@ -817,9 +817,10 @@ def check_tool_permission(
 ) -> dict[str, Any] | None:
     """分发前的全局权限闸门（readonly / ask / plan / 工具子集）。
 
-    只读工具（``mutating=False``）直接放行；只拦截 ``mutating`` 工具：
+    ``allowed_tools`` 限制先于只读放行判定：不在子集内的工具一律拒绝（子代理用，
+    包括非 ``mutating`` 工具）；只读工具（``mutating=False``）随后直接放行，
+    只拦截 ``mutating`` 工具：
 
-    - ``allowed_tools`` 非空限制：不在子集内的工具一律拒绝（子代理用）；
     - 计划模式（``plan_mode``）：一律拒绝（写文件/执行命令被禁用）；
     - ``readonly`` 权限：一律拒绝；
     - ``ask`` 权限 + ``confirm_required``：必须 ``approved=True``（由真实
@@ -837,10 +838,8 @@ def check_tool_permission(
     返回：拦截时的工具失败结果；放行时返回 ``None``。
     """
     spec = TOOL_REGISTRY.get(name) if isinstance(name, str) else None
-    if spec is None or not spec.mutating:
-        return None
-    values: dict[str, Any] = params if isinstance(params, dict) else {}
-
+    # 工具子集先于「只读工具直接放行」判定：子代理的白名单必须连非 mutating
+    # 工具（例如 spawn_subagent）也拦得住，否则模型伪造一次调用就能越权。
     if allowed_tools is not None:
         allow = {str(item) for item in allowed_tools}
         if name not in allow:
@@ -849,6 +848,9 @@ def check_tool_permission(
                 f"可用工具：{', '.join(sorted(allow)) or '（无）'}。",
                 {"permission_blocked": "allowed_tools", "tool": name},
             )
+    if spec is None or not spec.mutating:
+        return None
+    values: dict[str, Any] = params if isinstance(params, dict) else {}
 
     if plan_mode:
         return _denied(

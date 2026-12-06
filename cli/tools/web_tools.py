@@ -11,9 +11,9 @@
 - ``SEARCH_API_KEY``：搜索服务密钥；留空时按提供商回退到
   ``TAVILY_API_KEY`` / ``BRAVE_API_KEY``。
 
-代理语义与 ``agent/provider.py`` 保持一致：公网地址使用环境代理
-（``trust_env`` 默认开启，读取 ``HTTP_PROXY`` / ``HTTPS_PROXY`` / ``NO_PROXY``），
-``127.0.0.1`` / ``localhost`` / ``::1`` 直连（``trust_env=False``）。
+代理语义：搜索请求沿用 ``agent/provider.py`` 的环境代理配置；``fetch_url``
+使用共享出站策略，禁用自动重定向与环境代理，逐跳校验目标并固定已校验
+IP，拒绝本机/内网/链路本地/保留地址。
 
 可选依赖：PDF 文本提取使用 ``pypdf``，未安装时 ``fetch_url`` 返回
 “未安装 pypdf” 的可读提示，不写入 ``requirements.txt``。
@@ -31,7 +31,7 @@ from urllib.parse import urlsplit
 
 import httpx  # pyright: ignore[reportMissingImports]
 
-from . import fail, ok, validate_params
+from . import fail, ok, outbound_policy, validate_params
 
 # 搜索 / 抓取的网络超时（秒）；失败快速返回，不做重试。
 SEARCH_TIMEOUT = 12.0
@@ -77,7 +77,8 @@ _BRAVE_FRESHNESS = {"day": "pd", "week": "pw", "month": "pm", "year": "py"}
 
 _LOCAL_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
 
-_USER_AGENT = "Mozilla/5.0 (compatible; personal-agent/1.0; +https://github.com/tanghuo1/personal-agent)"
+_USER_AGENT = outbound_policy.USER_AGENT
+MAX_REDIRECTS = outbound_policy.MAX_REDIRECTS
 
 # 需要整块丢弃的标签（导航、页脚、脚本、样式等）。
 _SKIP_TAGS = frozenset(
@@ -165,18 +166,47 @@ def _is_local_host(host: str) -> bool:
     return lowered in _LOCAL_HOSTNAMES or lowered.endswith(".localhost")
 
 
-def _client_options(url: str, timeout: float) -> dict[str, Any]:
-    """按 URL 主机决定 httpx 客户端参数（沿用本机代理语义）。"""
+def _client_options(
+    url: str,
+    timeout: float,
+    *,
+    follow_redirects: bool = True,
+    strict_transport: bool = False,
+) -> dict[str, Any]:
+    """按 URL 主机决定 httpx 客户端参数（本机地址直连，不走代理）。
+
+    ``fetch_url`` 传 ``follow_redirects=False`` 与 ``strict_transport=True``：
+    重定向由工具逐跳校验，连接固定到已校验 IP，不能交给环境代理重新解析。
+    """
     host = urlsplit(url).hostname or ""
     options: dict[str, Any] = {
         "timeout": timeout,
         "headers": {"User-Agent": _USER_AGENT},
-        "follow_redirects": True,
+        "follow_redirects": follow_redirects,
     }
-    if _is_local_host(host):
-        # 本机地址直连，绕过系统代理。
+    if strict_transport or _is_local_host(host):
+        # 本机地址/严格出站直连，绕过系统代理。
         options["trust_env"] = False
     return options
+
+
+def _resolve_host(host: str, port: int) -> tuple[str, ...]:
+    """解析主机的全部 IP（测试可替换该函数注入 hosts 映射）。"""
+    return outbound_policy.resolve_host(host, port)
+
+
+def _resolve_target(
+    url: str, *, previous_scheme: str | None = None
+) -> outbound_policy.Target:
+    """校验目标并固定一个已检查的 IP（每一跳都重新校验）。"""
+    return outbound_policy.validate_target(
+        url, previous_scheme=previous_scheme, resolver=_resolve_host
+    )
+
+
+def _make_transport() -> httpx.BaseTransport:
+    """生产传输层：直连，禁用环境代理与 netrc（测试可替换该函数）。"""
+    return outbound_policy.make_transport()
 
 
 def _collapse(text: str) -> str:
@@ -564,6 +594,9 @@ def fetch_url(params: dict) -> dict:
           "chars", "truncated", "max_chars", "content_type", "pages"?},
           "message"}；非 http/https、HTTP 非 2xx、二进制内容、PDF 缺 pypdf、
           网络失败时返回 {"ok": False, "data": {}, "message": <可读中文>}。
+          SSRF 拦截时 data 带 error_code（blocked_private_target /
+          redirect_blocked）与 side_effect_state="none"；重定向最多跟随
+          ``MAX_REDIRECTS`` 跳，逐跳校验目标并固定 IP。
     """
     checked, error = validate_params(params)
     if error or checked is None:
@@ -594,15 +627,66 @@ def fetch_url(params: dict) -> dict:
             return fail("max_chars 必须大于 0")
         max_chars = max(MIN_MAX_CHARS, min(raw_max, MAX_MAX_CHARS))
 
+    redirects = 0
+    current_url = url
+    previous_scheme: str | None = None
+    final_url = url
+    response: httpx.Response | None = None
     try:
-        with httpx.Client(**_client_options(url, FETCH_TIMEOUT)) as client:
-            response = client.get(url)
+        with httpx.Client(
+            transport=_make_transport(),
+            **_client_options(
+                url,
+                FETCH_TIMEOUT,
+                follow_redirects=False,
+                strict_transport=True,
+            ),
+        ) as client:
+            while True:
+                # 每一跳（含首跳）都先校验目标，拒绝本机/内网/保留地址。
+                target = _resolve_target(current_url, previous_scheme=previous_scheme)
+                final_url = current_url
+                response = client.get(
+                    outbound_policy.pinned_url(target),
+                    headers={"Host": outbound_policy.host_header(target)},
+                    extensions={"sni_hostname": target.host},
+                    follow_redirects=False,
+                )
+                if response.status_code in outbound_policy.REDIRECT_STATUSES:
+                    # 手动跟随：每一跳都回到循环顶部重新校验，绝不交给 httpx。
+                    location = (response.headers.get("location") or "").strip()
+                    next_url, redirects = outbound_policy.next_redirect_url(
+                        current_url,
+                        location,
+                        redirects=redirects,
+                        status_code=response.status_code,
+                    )
+                    previous_scheme = target.scheme
+                    current_url = next_url
+                    final_url = next_url
+                    response.close()
+                    continue
+                break
+    except outbound_policy.OutboundPolicyError as exc:
+        return fail(
+            exc.message,
+            {
+                "url": url,
+                "final_url": final_url,
+                "error_code": exc.error_code,
+                "side_effect_state": "none",
+                "truncated": False,
+                **exc.extra,
+            },
+        )
     except httpx.TimeoutException:
         return fail(f"抓取超时（>{FETCH_TIMEOUT:g} 秒）：{url}")
     except httpx.HTTPError as exc:
         return fail(f"抓取失败：网络请求异常 {exc.__class__.__name__}: {exc}")
     except Exception as exc:  # 兜底：任何意外都不向内核抛栈
         return fail(f"抓取失败：{exc.__class__.__name__}: {exc}")
+
+    assert response is not None
 
     if response.status_code >= 400:
         reason = (response.reason_phrase or "").strip()
@@ -618,7 +702,7 @@ def fetch_url(params: dict) -> dict:
 
     data: dict[str, Any] = {
         "url": url,
-        "final_url": str(response.url),
+        "final_url": final_url,
         "content_type": media_type or "未知",
         "max_chars": max_chars,
         "truncated": False,

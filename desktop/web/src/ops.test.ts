@@ -146,15 +146,17 @@ describe("run mapping", () => {
           error: null,
           startedAt: 10,
           finishedAt: 12.5,
+          fingerprintKnown: false,
           budget: { limit: 12, used: 12, exhausted: true },
         },
         { id: "r2", status: "done", toolCalls: 6, tool_budget: 12, budgetExhausted: false },
+        { id: "r3", status: "done", legacy: true },
         { requestId: "missing-id" },
         null,
       ],
     });
 
-    expect(payload.runs.map((run) => run.id)).toEqual(["r1", "r2"]);
+    expect(payload.runs.map((run) => run.id)).toEqual(["r1", "r2", "r3"]);
     expect(payload.runs[0]).toMatchObject({
       requestId: "req1",
       sessionId: "s1",
@@ -164,11 +166,14 @@ describe("run mapping", () => {
       error: null,
       startedAt: 10,
       finishedAt: 12.5,
+      fingerprintKnown: false,
       budget: { limit: 12, used: 12, exhausted: true },
     });
     expect(payload.runs[1]).toMatchObject({
+      fingerprintKnown: true,
       budget: { limit: 12, used: 6, exhausted: false },
     });
+    expect(payload.runs[2].fingerprintKnown).toBe(false);
     expect(normalizeRuns(null)).toEqual({ runs: [] });
   });
 

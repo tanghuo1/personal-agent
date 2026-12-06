@@ -16,7 +16,9 @@ import importlib
 import importlib.util
 import json
 import os
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 
@@ -57,6 +59,39 @@ class WebToolCase(unittest.TestCase):
 
         self.requests: list = []
         self.client_kwargs: list[dict] = []
+        # 不访问真实 DNS：测试主机名固定映射到公网地址。
+        resolver_patch = patch.object(
+            self.web, "_resolve_host", new=self._resolve_host
+        )
+        resolver_patch.start()
+        self.addCleanup(resolver_patch.stop)
+
+    HOST_IPS = {
+        "example.com": "93.184.216.34",
+        "public.test": "8.8.8.8",
+        "cdn.test": "8.8.4.4",
+        "loop.test": "8.8.8.8",
+    }
+
+    def _resolve_host(self, host: str, port: int) -> tuple[str, ...]:
+        """测试 hosts：只允许显式映射的主机，禁止真实解析。"""
+        try:
+            return (self.HOST_IPS[host],)
+        except KeyError:
+            raise AssertionError(f"测试不允许真实 DNS 解析：{host}:{port}") from None
+
+    def start_counting_server(self) -> str:
+        """启动只统计命中次数的本机服务器，返回其基地址。"""
+        _CountingHandler.hits = 0
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _CountingHandler)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        host, port = server.server_address[:2]
+        return f"http://{host}:{port}"
 
     def assert_tool_result(self, result: object, expected_ok: bool) -> dict:
         """校验工具统一返回结构，返回可继续断言的字典。"""
@@ -107,6 +142,25 @@ HTML_PAGE = """<!DOCTYPE html>
   </body>
 </html>
 """
+
+
+class _CountingHandler(BaseHTTPRequestHandler):
+    """第二台服务器：用于证明被拦截的目标从未被访问。"""
+
+    protocol_version = "HTTP/1.1"
+    hits = 0
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        del format, args
+
+    def do_GET(self) -> None:  # noqa: N802 - http.server 约定
+        type(self).hits += 1
+        body = b"private-secret"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
 
 class WebSearchConfigTests(WebToolCase):
@@ -239,12 +293,164 @@ class FetchUrlRejectionTests(WebToolCase):
 
     def test_connection_failure_is_readable(self) -> None:
         """P0 #3：连接失败转可读提示，不抛栈。"""
-        result = self.assert_tool_result(
-            self.web.fetch_url({"url": "http://127.0.0.1:1/page"}), False
-        )
+
+        def handler(request):
+            raise self.httpx.ConnectError("connection refused", request=request)
+
+        with self.mock_client(handler):
+            result = self.assert_tool_result(
+                self.web.fetch_url({"url": "https://example.com/page"}), False
+            )
 
         self.assertIn("抓取失败", result["message"])
         self.assertNotIn("Traceback", result["message"])
+
+
+class FetchUrlSsrfTests(WebToolCase):
+    """SSRF：fetch_url 与下载器共用同一套逐跳校验。"""
+
+    def test_direct_loopback_is_blocked_before_request(self) -> None:
+        base = self.start_counting_server()
+
+        result = self.assert_tool_result(
+            self.web.fetch_url({"url": f"{base}/secret"}), False
+        )
+
+        self.assertEqual(result["data"]["error_code"], "blocked_private_target")
+        self.assertEqual(result["data"]["side_effect_state"], "none")
+        self.assertEqual(_CountingHandler.hits, 0)
+        self.assertEqual(self.requests, [])
+
+    def test_private_link_local_and_ipv6_targets_are_rejected(self) -> None:
+        targets = (
+            "http://10.0.0.5/x",
+            "http://172.16.3.4/x",
+            "http://192.168.0.9/x",
+            "http://169.254.169.254/latest/meta-data",
+            "http://100.64.0.1/x",
+            "http://198.18.0.1/x",
+            "http://0.0.0.0/x",
+            "http://224.0.0.1/x",
+            "http://240.0.0.1/x",
+            "http://[::1]/x",
+            "http://[fe80::1]/x",
+            "http://[fc00::1]/x",
+            "http://[::]/x",
+            "http://[::ffff:127.0.0.1]/x",
+            "http://localhost/x",
+            "http://metadata.localhost/x",
+            "http://LOCALHOST./x",
+        )
+        for target in targets:
+            with self.subTest(target=target):
+                result = self.assert_tool_result(
+                    self.web.fetch_url({"url": target}), False
+                )
+                self.assertEqual(
+                    result["data"]["error_code"], "blocked_private_target"
+                )
+                self.assertEqual(result["data"]["side_effect_state"], "none")
+        self.assertEqual(self.requests, [], "被拒绝的目标仍发起了网络请求")
+
+    def test_public_source_redirect_to_loopback_never_hits_target(self) -> None:
+        target_base = self.start_counting_server()
+
+        def handler(request):
+            return self.httpx.Response(
+                302, headers={"Location": f"{target_base}/secret"}
+            )
+
+        with self.mock_client(handler):
+            result = self.assert_tool_result(
+                self.web.fetch_url({"url": "http://public.test/start"}), False
+            )
+
+        self.assertEqual(result["data"]["error_code"], "blocked_private_target")
+        self.assertEqual(result["data"]["side_effect_state"], "none")
+        self.assertTrue(result["data"]["final_url"].startswith(target_base))
+        self.assertEqual(_CountingHandler.hits, 0)
+        self.assertEqual(len(self.requests), 1, "只应请求公网源站一次")
+
+    def test_safe_redirect_is_followed_with_pinned_ips(self) -> None:
+        def handler(request):
+            if request.url.path == "/start":
+                return self.httpx.Response(
+                    302, headers={"Location": "http://cdn.test/final"}
+                )
+            return self.httpx.Response(
+                200,
+                content=b"<html><head><title>OK</title></head><body><p>safe</p></body></html>",
+                headers={"content-type": "text/html; charset=utf-8"},
+            )
+
+        with self.mock_client(handler):
+            result = self.assert_tool_result(
+                self.web.fetch_url({"url": "http://public.test/start"}), True
+            )
+
+        self.assertEqual(result["data"]["final_url"], "http://cdn.test/final")
+        self.assertEqual(
+            [request.url.host for request in self.requests],
+            ["8.8.8.8", "8.8.4.4"],
+            "每一跳都必须连接已校验并固定的 IP",
+        )
+        self.assertEqual(
+            [request.headers["host"] for request in self.requests],
+            ["public.test", "cdn.test"],
+            "固定 IP 后必须保留原始 Host",
+        )
+
+    def test_https_to_http_redirect_is_blocked(self) -> None:
+        def handler(request):
+            return self.httpx.Response(
+                302, headers={"Location": "http://public.test/next"}
+            )
+
+        with self.mock_client(handler):
+            result = self.assert_tool_result(
+                self.web.fetch_url({"url": "https://public.test/start"}), False
+            )
+
+        self.assertEqual(result["data"]["error_code"], "redirect_blocked")
+        self.assertEqual(result["data"]["reason"], "https_downgrade")
+        self.assertEqual(len(self.requests), 1)
+
+    def test_redirect_with_credentials_is_blocked(self) -> None:
+        def handler(request):
+            return self.httpx.Response(
+                302, headers={"Location": "http://user@public.test/next"}
+            )
+
+        with self.mock_client(handler):
+            result = self.assert_tool_result(
+                self.web.fetch_url({"url": "http://public.test/start"}), False
+            )
+
+        self.assertEqual(result["data"]["error_code"], "redirect_blocked")
+        self.assertEqual(result["data"]["reason"], "embedded_credentials")
+
+    def test_embedded_credentials_are_rejected(self) -> None:
+        result = self.assert_tool_result(
+            self.web.fetch_url({"url": "https://user:hunter2@example.com/page"}), False
+        )
+
+        self.assertEqual(result["data"]["error_code"], "invalid_url")
+        self.assertEqual(self.requests, [])
+
+    def test_redirect_chain_is_bounded(self) -> None:
+        def handler(request):
+            return self.httpx.Response(
+                302, headers={"Location": "http://loop.test/again"}
+            )
+
+        with self.mock_client(handler):
+            result = self.assert_tool_result(
+                self.web.fetch_url({"url": "http://loop.test/start"}), False
+            )
+
+        self.assertEqual(result["data"]["error_code"], "redirect_blocked")
+        self.assertEqual(result["data"]["reason"], "too_many_redirects")
+        self.assertEqual(len(self.requests), self.web.MAX_REDIRECTS + 1)
 
 
 class FetchUrlContentTests(WebToolCase):
@@ -306,16 +512,20 @@ class FetchUrlContentTests(WebToolCase):
         self.assertEqual(result["data"]["content"], "纯文本 第一行 第二行")
         self.assertEqual(result["data"]["title"], "")
 
-    def test_local_hosts_bypass_proxy(self) -> None:
-        """P0 #3：本机地址不走系统代理（与 provider 的语义一致）。"""
+    def test_fetch_disables_auto_redirect_and_env_proxy(self) -> None:
+        """P0 #3：抓取由工具逐跳校验，禁用自动重定向与环境代理。"""
         response = self.httpx.Response(
-            200, content=b"<title>local</title><p>ok</p>", headers={"content-type": "text/html"}
+            200,
+            content=b"<title>ok</title><p>ok</p>",
+            headers={"content-type": "text/html"},
         )
         with self.mock_client(response):
-            self.assert_tool_result(self.fetch("http://127.0.0.1:8080/page"), True)
+            self.assert_tool_result(self.fetch("https://example.com/page"), True)
 
         self.assertTrue(self.client_kwargs, "未观察到 httpx.Client 构造参数")
-        self.assertIs(self.client_kwargs[0].get("trust_env"), False)
+        options = self.client_kwargs[0]
+        self.assertIs(options.get("follow_redirects"), False)
+        self.assertIs(options.get("trust_env"), False)
 
 
 if __name__ == "__main__":

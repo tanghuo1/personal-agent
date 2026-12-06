@@ -2,10 +2,10 @@
 
 import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
-  hasSuccessfulSideEffect,
   initialState,
   isArchived,
   reducer,
+  retrySideEffectRisk,
   sessionTitle,
   toolLabel,
   type AppState,
@@ -622,15 +622,23 @@ export default function App() {
       .find((block) => block.kind === "user" && block.text.trim().length > 0);
     if (!lastUser || lastUser.kind !== "user") return;
     // B07：如果最后一个助手块里已经有成功的副作用工具，重发原 prompt
-    // 会让模型把 run_shell / write_file / MCP 等再执行一遍。这里只提示，
-    // 不发送任何帧；用户确认后可以手动发新的请求。
+    // 会让模型把 run_shell / write_file / add_todo / MCP 等再执行一遍。
+    // 超时/中断导致 side_effect_state="unknown" 时同样不能重放：工具可能
+    // 已经执行了一部分。两种情况都只提示，不发送任何帧。
     const lastAssistant = active.blocks
       .slice()
       .reverse()
       .find((block) => block.kind === "assistant");
-    if (lastAssistant && hasSuccessfulSideEffect(lastAssistant)) {
+    const risk = lastAssistant ? retrySideEffectRisk(lastAssistant) : undefined;
+    if (risk === "success") {
       setRetryNotice(
         "上一轮已成功执行会改变系统的工具，重试会重复副作用。已阻止重发；请确认结果后手动发送新请求。",
+      );
+      return;
+    }
+    if (risk === "unknown") {
+      setRetryNotice(
+        "上一轮有工具超时或中断，副作用状态未知（可能已写入或已执行）。已阻止重试；请先核对实际状态，再手动发送新请求。",
       );
       return;
     }

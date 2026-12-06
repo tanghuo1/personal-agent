@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -189,6 +190,83 @@ class CheckpointStoreTest(unittest.TestCase):
         # history: the caller must report a failed restore.
         self.assertEqual(self.store.last_seq("s1"), 2)
         self.assertIsNotNone(self.store.get_turn(later_turn["id"]))
+        self.assertEqual(json.loads(self._history_path().read_bytes()), after)
+
+    def test_history_read_failure_aborts_before_any_mutation(self) -> None:
+        self.store.upsert_session("s1", model="m1")
+        self.store.append_event("s1", self._event(1, protocol.EVENT_ASSISTANT_DELTA))
+        self._write_history([{"role": "user", "content": "first"}])
+        checkpoint = self.store.create_checkpoint("s1")
+        assert checkpoint is not None
+
+        self.store.update_session_config(
+            "s1", model="m2", model_set=True
+        )
+        self.store.append_event("s1", self._event(2, protocol.EVENT_ASSISTANT_DELTA))
+        later_turn = self.store.create_turn("s1", "r2", "later")
+        after = [
+            {"role": "user", "content": "first"},
+            {"role": "user", "content": "second"},
+        ]
+        self._write_history(after)
+
+        with mock.patch.object(
+            Path, "read_bytes", side_effect=OSError("permission denied")
+        ):
+            with self.assertRaises(HistoryRestoreError) as caught:
+                self.store.restore_checkpoint("s1", checkpoint["id"])
+
+        # The store must refuse instead of overwriting a file it cannot back
+        # up: reporting success here would make a later commit failure
+        # unrecoverable.
+        self.assertIn("cannot back up", str(caught.exception))
+        self.assertEqual(self.store.last_seq("s1"), 2)
+        self.assertIsNotNone(self.store.get_turn(later_turn["id"]))
+        self.assertEqual(self.store.get_session("s1")["model"], "m2")
+        self.assertEqual(json.loads(self._history_path().read_bytes()), after)
+
+    def test_commit_failure_rolls_back_database_and_history_file(self) -> None:
+        self.store.upsert_session("s1", model="m1")
+        self.store.append_event("s1", self._event(1, protocol.EVENT_ASSISTANT_DELTA))
+        self._write_history([{"role": "user", "content": "first"}])
+        checkpoint = self.store.create_checkpoint("s1")
+        assert checkpoint is not None
+
+        self.store.update_session_config("s1", model="m2", model_set=True)
+        self.store.append_event("s1", self._event(2, protocol.EVENT_ASSISTANT_DELTA))
+        later_turn = self.store.create_turn("s1", "r2", "later")
+        after = [
+            {"role": "user", "content": "first"},
+            {"role": "user", "content": "second"},
+        ]
+        self._write_history(after)
+
+        @contextmanager
+        def failing_commit():
+            connection = self.store._connect()
+            try:
+                yield connection
+            except BaseException:
+                connection.rollback()
+                raise
+            else:
+                # Real commit failed: the database changes are discarded.
+                connection.rollback()
+                raise sqlite3.OperationalError("disk I/O error")
+            finally:
+                connection.close()
+
+        with mock.patch.object(
+            Store, "_connection", lambda _self: failing_commit()
+        ):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.store.restore_checkpoint("s1", checkpoint["id"])
+
+        # The SQLite rewind was rolled back and the already-replaced history
+        # file was put back from the bytes read before the write.
+        self.assertEqual(self.store.last_seq("s1"), 2)
+        self.assertIsNotNone(self.store.get_turn(later_turn["id"]))
+        self.assertEqual(self.store.get_session("s1")["model"], "m2")
         self.assertEqual(json.loads(self._history_path().read_bytes()), after)
 
     def test_migration_adds_history_column_and_legacy_rows_stay_null(self) -> None:
@@ -478,6 +556,44 @@ class CheckpointEndpointTest(unittest.TestCase):
             [event["seq"] for event in self.store.list_events("s1")], [1, 2]
         )
         self.assertIsNotNone(self.store.get_turn(later_turn["id"]))
+        self.assertEqual(
+            json.loads(history_path.read_bytes()),
+            [{"role": "user", "content": "post-checkpoint"}],
+        )
+
+    def test_restore_history_read_failure_returns_500_and_keeps_state(self) -> None:
+        self.store.upsert_session("s1", model="m1")
+        self.store.append_event("s1", self._event(1, protocol.EVENT_ASSISTANT_DELTA))
+        checkpoint = self._create()
+        self.store.update_session_config("s1", model="m2", model_set=True)
+        self.store.append_event("s1", self._event(2, protocol.EVENT_ASSISTANT_DELTA))
+        later_turn = self.store.create_turn("s1", "r2", "later")
+
+        history_path = self.data_dir / "sessions" / "s1" / "history.json"
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        history_path.write_text(
+            json.dumps([{"role": "user", "content": "post-checkpoint"}]),
+            encoding="utf-8",
+        )
+
+        with mock.patch.object(
+            Path, "read_bytes", side_effect=OSError("permission denied")
+        ):
+            response = self.client.post(
+                f"/api/sessions/s1/checkpoints/{checkpoint['id']}/restore",
+                headers=self.headers,
+            )
+
+        self.assertEqual(response.status_code, 500, response.text)
+        body = response.json()
+        self.assertNotIn("restored", body)
+        self.assertIn("could not restore session history", body["error"])
+        # No mutation was committed: same event log, turn, config and file.
+        self.assertEqual(
+            [event["seq"] for event in self.store.list_events("s1")], [1, 2]
+        )
+        self.assertIsNotNone(self.store.get_turn(later_turn["id"]))
+        self.assertEqual(self.store.get_session("s1")["model"], "m2")
         self.assertEqual(
             json.loads(history_path.read_bytes()),
             [{"role": "user", "content": "post-checkpoint"}],

@@ -262,6 +262,10 @@ def _run_payload(run: dict[str, Any]) -> dict[str, Any]:
     other transport secret never enters a run record.
     """
     budget_limit = run.get("toolBudget")
+    # ``fingerprintKnown=False`` marks a turn persisted before request
+    # fingerprints existed: its prompt cannot be compared with a resend, so
+    # the UI must present it as a legacy record instead of a verified run.
+    fingerprint_known = run.get("requestFingerprint") is not None
     return {
         "id": str(run.get("id", "")),
         "requestId": str(run.get("requestId", "")),
@@ -276,6 +280,7 @@ def _run_payload(run: dict[str, Any]) -> dict[str, Any]:
             if run.get("finished_at") is not None
             else None
         ),
+        "fingerprintKnown": fingerprint_known,
         "budget": {
             "limit": int(budget_limit) if budget_limit is not None else None,
             "used": int(run.get("toolCalls") or 0),

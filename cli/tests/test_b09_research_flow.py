@@ -26,6 +26,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import httpx
+
 # 先按生产入口顺序初始化 graph：tools.registry 的 skill_tool 在导入期会反向
 # 导入 agent.skills → agent.graph；若 registry 先于 graph 加载，graph 会把
 # “注册表不可用”缓存下来，污染同进程的后续测试（既有初始化顺序约束）。
@@ -36,7 +38,7 @@ from daemon import protocol  # noqa: E402
 from daemon.server import create_app  # noqa: E402
 from daemon.store import STATUS_PAUSED_BUDGET  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
-from tools import registry  # noqa: E402
+from tools import registry, web_tools  # noqa: E402
 
 ALPHA_FACT = "示例流程包含三步"
 BETA_FACT = "复核确认三步流程可在单轮内完成"
@@ -110,6 +112,34 @@ class _QuietServer(ThreadingHTTPServer):
         del request, client_address
 
 
+class _LoopbackTransport(httpx.BaseTransport):
+    """把已固定的“公网”地址改写到本机测试服务器。
+
+    生产传输直连已校验 IP；测试只替换连接目标，不改变 fetch_url 的
+    校验、固定 IP、Host/SNI 逻辑。
+    """
+
+    def __init__(self, destination: tuple[str, int]) -> None:
+        self._destination = destination
+        self._inner = httpx.HTTPTransport(trust_env=False)
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        host, port = self._destination
+        headers = request.headers.copy()
+        headers["Host"] = f"{host}:{port}"
+        rewritten = httpx.Request(
+            method=request.method,
+            url=request.url.copy_with(host=host, port=port),
+            headers=headers,
+            content=request.read(),
+            extensions=request.extensions,
+        )
+        return self._inner.handle_request(rewritten)
+
+    def close(self) -> None:
+        self._inner.close()
+
+
 def make_tool_call(name: str, arguments: dict, call_id: str) -> dict:
     return {
         "id": call_id,
@@ -128,8 +158,9 @@ class ResearchFlowTests(unittest.TestCase):
         cls.server.daemon_threads = True
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
-        host, port = cls.server.server_address[:2]
-        cls.base = f"http://{host}:{port}"
+        _, port = cls.server.server_address[:2]
+        # 使用不可真实解析的“公网”主机名：setUp 注入 hosts 映射与传输层。
+        cls.base = f"http://research.test:{port}"
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -150,8 +181,27 @@ class ResearchFlowTests(unittest.TestCase):
         self.alpha_url = f"{self.base}/sources/alpha.html"
         self.beta_url = f"{self.base}/sources/beta.html"
         self.report = self._build_report()
+        resolver_patch = mock.patch.object(
+            web_tools, "_resolve_host", side_effect=self._resolve_host
+        )
+        resolver_patch.start()
+        self.addCleanup(resolver_patch.stop)
+        transport_patch = mock.patch.object(
+            web_tools, "_make_transport", side_effect=self._make_transport
+        )
+        transport_patch.start()
+        self.addCleanup(transport_patch.stop)
 
     # -- 夹具 ---------------------------------------------------------------
+    def _resolve_host(self, host: str, port: int) -> tuple[str, ...]:
+        """测试 hosts：``*.test`` 一律视为公网地址，禁止真实解析。"""
+        if host == "research.test" or host.endswith(".test"):
+            return ("8.8.8.8",)
+        raise AssertionError(f"测试不允许真实 DNS 解析：{host}:{port}")
+
+    def _make_transport(self) -> httpx.BaseTransport:
+        return _LoopbackTransport(self.server.server_address[:2])
+
     def _build_report(self) -> str:
         return (
             "# 本地检索流程研究报告\n\n"

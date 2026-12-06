@@ -168,13 +168,15 @@ export function toolLabel(name: string): string {
   return TOOL_NAME[name] ?? name;
 }
 
-/** 会改变系统状态的工具：重试前必须确认它们没有成功执行过。 */
+/** 会改变系统状态的工具：重试前必须确认它们没有执行过，或结果可判定。 */
 const SIDE_EFFECT_TOOL_NAMES: Record<string, true> = {
   run_shell: true,
   write_file: true,
   edit_file: true,
   run_in_background: true,
   download_url: true,
+  add_todo: true,
+  complete_todo: true,
 };
 
 /** MCP 工具名统一带 ``mcp__`` 前缀；它们可能写外部系统，按副作用处理。 */
@@ -182,14 +184,31 @@ export function isSideEffectingTool(name: string): boolean {
   return SIDE_EFFECT_TOOL_NAMES[name] === true || name.startsWith("mcp__");
 }
 
-/** 该助手块里是否有已经成功的副作用工具调用（重试会重复执行）。 */
+/** 重试时副作用的风险等级：已成功会重复执行，未知（超时/中断）可能已执行。 */
+export type SideEffectRisk = "success" | "unknown";
+
+/** 单张工具卡片的副作用风险；只读工具或明确无副作用时返回 undefined。 */
+export function sideEffectRisk(tool: ToolCard): SideEffectRisk | undefined {
+  if (!isSideEffectingTool(tool.name)) return undefined;
+  if (tool.status === "success") return "success";
+  return tool.errorData?.side_effect_state === "unknown" ? "unknown" : undefined;
+}
+
+/** 该助手块里最高的副作用风险；没有副作用调用或结果明确时为 undefined。 */
+export function retrySideEffectRisk(block: Block): SideEffectRisk | undefined {
+  if (block.kind !== "assistant") return undefined;
+  let unknown = false;
+  for (const tool of block.tools) {
+    const risk = sideEffectRisk(tool);
+    if (risk === "success") return "success";
+    if (risk === "unknown") unknown = true;
+  }
+  return unknown ? "unknown" : undefined;
+}
+
+/** 该助手块里是否有已成功或结果未知的副作用调用（重试会重放/无法判定）。 */
 export function hasSuccessfulSideEffect(block: Block): boolean {
-  return (
-    block.kind === "assistant" &&
-    block.tools.some(
-      (tool) => tool.status === "success" && isSideEffectingTool(tool.name),
-    )
-  );
+  return retrySideEffectRisk(block) !== undefined;
 }
 
 /** 侧栏标题：daemon/本地标题 → 首条用户消息摘要 → 会话 id。 */
@@ -276,7 +295,14 @@ function structuredErrorData(value: unknown): Record<string, unknown> | undefine
     if (entries.length > 0) return data as Record<string, unknown>;
   }
   // 兼容直接带证据字段的失败对象（没有外层 data 信封）。
-  const evidenceKeys = ["exit_code", "timed_out", "error_code", "retryable", "cwd"];
+  const evidenceKeys = [
+    "exit_code",
+    "timed_out",
+    "error_code",
+    "retryable",
+    "cwd",
+    "side_effect_state",
+  ];
   if (evidenceKeys.some((key) => record[key] !== undefined)) return record;
   return undefined;
 }

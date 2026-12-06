@@ -681,6 +681,14 @@ export default function OpsDrawer({
                           <span className="task-id" title={run.id}>
                             {run.id}
                           </span>
+                          {!run.fingerprintKnown && (
+                            <span
+                              className="task-exit"
+                              title="该回合没有请求指纹，无法核对请求内容；同一 requestId 的重发按幂等返回旧回合"
+                            >
+                              旧记录（无法核对请求内容）
+                            </span>
+                          )}
                           <span className="task-status">
                             {RUN_STATUS_LABELS[run.status] ?? run.status}
                           </span>

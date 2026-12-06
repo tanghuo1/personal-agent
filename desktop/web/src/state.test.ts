@@ -4,6 +4,7 @@ import {
   initialState,
   isSideEffectingTool,
   reducer,
+  retrySideEffectRisk,
   type AppState,
   type Block,
 } from "./state";
@@ -141,6 +142,7 @@ describe("tool call correlation", () => {
             error_code: "timeout",
             retryable: true,
             cwd: "C:\\tmp",
+            side_effect_state: "unknown",
           },
         },
       }),
@@ -156,6 +158,7 @@ describe("tool call correlation", () => {
         error_code: "timeout",
         retryable: true,
         cwd: "C:\\tmp",
+        side_effect_state: "unknown",
       },
     });
     expect(card?.result).toBeUndefined();
@@ -254,12 +257,13 @@ describe("retry side-effect guard", () => {
   const assistantWith = (
     name: string,
     status: "pending" | "running" | "success" | "error",
+    errorData?: Record<string, unknown>,
   ): Block => ({
     kind: "assistant",
     text: "done",
     reasoning: "",
     streaming: false,
-    tools: [{ key: "tool-1", name, status, params: {} }],
+    tools: [{ key: "tool-1", name, status, params: {}, errorData }],
   });
 
   it("treats mutating tools and MCP tools as side effects", () => {
@@ -269,12 +273,15 @@ describe("retry side-effect guard", () => {
       "edit_file",
       "run_in_background",
       "download_url",
+      "add_todo",
+      "complete_todo",
       "mcp__filesystem__write_file",
     ]) {
       expect(isSideEffectingTool(name)).toBe(true);
     }
     expect(isSideEffectingTool("read_file")).toBe(false);
     expect(isSideEffectingTool("web_search")).toBe(false);
+    expect(isSideEffectingTool("list_todos")).toBe(false);
   });
 
   it("blocks retry only after a side-effecting tool succeeded", () => {
@@ -286,6 +293,54 @@ describe("retry side-effect guard", () => {
     expect(hasSuccessfulSideEffect(assistantWith("write_file", "running"))).toBe(false);
     expect(hasSuccessfulSideEffect(assistantWith("read_file", "success"))).toBe(false);
     expect(hasSuccessfulSideEffect({ kind: "user", text: "hi" })).toBe(false);
+  });
+
+  it("blocks retry when a side-effecting timeout left the outcome unknown", () => {
+    const timedOut = assistantWith("run_shell", "error", {
+      exit_code: 124,
+      timed_out: true,
+      error_code: "timeout",
+      retryable: true,
+      side_effect_state: "unknown",
+    });
+    expect(hasSuccessfulSideEffect(timedOut)).toBe(true);
+    expect(retrySideEffectRisk(timedOut)).toBe("unknown");
+    expect(retrySideEffectRisk(assistantWith("run_shell", "error"))).toBeUndefined();
+  });
+
+  it("blocks retry after todo writes succeed", () => {
+    expect(hasSuccessfulSideEffect(assistantWith("add_todo", "success"))).toBe(true);
+    expect(hasSuccessfulSideEffect(assistantWith("complete_todo", "success"))).toBe(true);
+    expect(hasSuccessfulSideEffect(assistantWith("list_todos", "success"))).toBe(false);
+  });
+
+  it("does not treat unknown state on a read-only tool as a retry risk", () => {
+    const readOnly = assistantWith("read_file", "error", {
+      side_effect_state: "unknown",
+      error_code: "timeout",
+    });
+    expect(retrySideEffectRisk(readOnly)).toBeUndefined();
+    expect(hasSuccessfulSideEffect(readOnly)).toBe(false);
+  });
+
+  it("prefers success over unknown when a block has both", () => {
+    const block: Block = {
+      kind: "assistant",
+      text: "done",
+      reasoning: "",
+      streaming: false,
+      tools: [
+        {
+          key: "a",
+          name: "run_shell",
+          status: "error",
+          params: {},
+          errorData: { side_effect_state: "unknown" },
+        },
+        { key: "b", name: "write_file", status: "success", params: {} },
+      ],
+    };
+    expect(retrySideEffectRisk(block)).toBe("success");
   });
 });
 

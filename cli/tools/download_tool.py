@@ -22,18 +22,15 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import os
 import re
-import socket
 import tempfile
-from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx  # pyright: ignore[reportMissingImports]
 
-from . import fail, ok, validate_params
+from . import fail, ok, outbound_policy, validate_params
 
 # 下载大小上限：默认 50 MiB，模型最多可要求 200 MiB。
 DEFAULT_MAX_BYTES = 50 * 1024 * 1024
@@ -55,25 +52,13 @@ _HTML_PREFIXES = (b"<!doctype html", b"<html", b"<head", b"<body")
 # 最多累积多少个字节做开头嗅探。
 _HTML_SNIFF_BYTES = 256
 
-# 手动跟随重定向的上限：超过即拒绝，避免重定向环/长链。
-MAX_REDIRECTS = 5
-# 需要逐跳跟随的 3xx；其它 3xx 按 HTTP 错误处理。
-_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
-_DEFAULT_PORTS = {"http": 80, "https": 443}
-_USER_AGENT = (
-    "Mozilla/5.0 (compatible; personal-agent/1.0; "
-    "+https://github.com/tanghuo1/personal-agent)"
-)
+# 重定向上限、状态码、默认端口与 UA 全部来自共享出站策略。
+MAX_REDIRECTS = outbound_policy.MAX_REDIRECTS
+_REDIRECT_STATUSES = outbound_policy.REDIRECT_STATUSES
+_USER_AGENT = outbound_policy.USER_AGENT
 
-
-class _DownloadAbort(Exception):
-    """内部可读中止：携带错误码与额外结构化字段，由外层转成 fail()。"""
-
-    def __init__(self, message: str, error_code: str, **extra: object) -> None:
-        super().__init__(message)
-        self.message = message
-        self.error_code = error_code
-        self.extra = dict(extra)
+# 共享策略与下载器使用同一异常类型；保留私有别名避免大面积改名。
+_DownloadAbort = outbound_policy.OutboundPolicyError
 
 
 def _workspace_root() -> Path:
@@ -94,174 +79,31 @@ def _artifacts_dir() -> Path:
     return _workspace_root() / "artifacts"
 
 
-@dataclass(frozen=True)
-class _Target:
-    """一次请求经过校验的目标：保留原始 URL，连接固定到已校验的 ``ip``。"""
-
-    url: str
-    scheme: str
-    host: str
-    port: int
-    ip: str
-
-
-def _hostname_rejected(host: str) -> bool:
-    """拒绝 localhost 及其子域（大小写与末尾点号不敏感）。"""
-    lowered = (host or "").strip().lower().rstrip(".")
-    return lowered == "localhost" or lowered.endswith(".localhost")
-
-
-def _is_public_ip(raw_ip: str) -> bool:
-    """判断解析结果是否为可安全访问的公网地址。
-
-    显式排除回环、私网、链路本地、组播、未指定、保留与站点本地地址；
-    IPv4-mapped IPv6 按其内嵌的 IPv4 地址重新判定，避免
-    ``::ffff:127.0.0.1`` 之类绕过；其余地址一律要求 ``is_global``。
-    """
-    try:
-        addr = ipaddress.ip_address(raw_ip.split("%", 1)[0])
-    except ValueError:
-        return False
-    if (
-        addr.is_loopback
-        or addr.is_private
-        or addr.is_link_local
-        or addr.is_multicast
-        or addr.is_unspecified
-        or addr.is_reserved
-        or getattr(addr, "is_site_local", False)
-    ):
-        return False
-    mapped = getattr(addr, "ipv4_mapped", None)
-    if mapped is not None:
-        return _is_public_ip(str(mapped))
-    return bool(addr.is_global)
-
-
 def _resolve_host(host: str, port: int) -> tuple[str, ...]:
-    """解析主机的全部 IP（去掉 IPv6 scope id 并去重）。
-
-    测试通过替换该函数注入 hosts 映射；生产默认使用系统解析。
-    """
-    try:
-        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except (OSError, UnicodeError) as exc:
-        raise _DownloadAbort(
-            f"无法解析主机名 {host!r}：{exc}", "network_error", host=host
-        ) from None
-    ips: list[str] = []
-    for info in infos:
-        ip = str(info[4][0]).split("%", 1)[0]
-        if ip not in ips:
-            ips.append(ip)
-    return tuple(ips)
+    """解析主机的全部 IP（测试可替换该函数注入 hosts 映射）。"""
+    return outbound_policy.resolve_host(host, port)
 
 
-def _resolve_target(url: str, *, previous_scheme: str | None = None) -> _Target:
-    """在每次请求（含每一跳重定向）前校验目标并固定一个已检查的 IP。
-
-    任何非公网解析结果都会抛 ``blocked_private_target``；跳转相关的违规
-    （协议、降级、内嵌凭据、超长链）统一抛 ``redirect_blocked``。
-    """
-    redirecting = previous_scheme is not None
-    try:
-        parsed = urlsplit(url)
-        scheme = parsed.scheme.lower()
-        host = parsed.hostname or ""
-        port = parsed.port
-    except ValueError as exc:
-        raise _DownloadAbort(
-            f"URL 解析失败：{exc}",
-            "redirect_blocked" if redirecting else "invalid_url",
-        ) from None
-
-    if scheme not in ("http", "https"):
-        raise _DownloadAbort(
-            f"仅支持 http/https 链接，已拒绝 {scheme or '无协议'} 协议：{url}",
-            "redirect_blocked" if redirecting else "invalid_scheme",
-            target_url=url,
-        )
-    if previous_scheme == "https" and scheme == "http":
-        raise _DownloadAbort(
-            f"拒绝从 HTTPS 降级到 HTTP 的跳转：{url}",
-            "redirect_blocked",
-            reason="https_downgrade",
-            target_url=url,
-        )
-    if parsed.username is not None or parsed.password is not None:
-        raise _DownloadAbort(
-            "URL 不允许内嵌用户名/密码，拒绝下载",
-            "redirect_blocked" if redirecting else "invalid_url",
-            reason="embedded_credentials",
-            target_url=url,
-        )
-    if not host:
-        raise _DownloadAbort(
-            f"URL 缺少主机名：{url}",
-            "redirect_blocked" if redirecting else "invalid_url",
-            target_url=url,
-        )
-    if _hostname_rejected(host):
-        raise _DownloadAbort(
-            f"拒绝访问本机主机名 {host!r}（可能是回环/内网地址）",
-            "blocked_private_target",
-            host=host,
-            target_url=url,
-        )
-
-    port = port or _DEFAULT_PORTS[scheme]
-    try:
-        literal = ipaddress.ip_address(host.split("%", 1)[0])
-    except ValueError:
-        ips = _resolve_host(host, port)
-    else:
-        ips = (str(literal),)
-
-    if not ips:
-        raise _DownloadAbort(
-            f"主机名 {host!r} 未解析到任何地址，拒绝下载",
-            "network_error",
-            host=host,
-            target_url=url,
-        )
-    for ip in ips:
-        if not _is_public_ip(ip):
-            raise _DownloadAbort(
-                f"拒绝访问非公网地址：{host} 解析到 {ip}",
-                "blocked_private_target",
-                host=host,
-                resolved_ip=ip,
-                target_url=url,
-            )
-    return _Target(url=url, scheme=scheme, host=host, port=port, ip=ips[0])
+def _resolve_target(url: str, *, previous_scheme: str | None = None) -> outbound_policy.Target:
+    """在每次请求（含每一跳重定向）前校验目标并固定一个已检查的 IP。"""
+    return outbound_policy.validate_target(
+        url, previous_scheme=previous_scheme, resolver=_resolve_host
+    )
 
 
-def _pinned_url(target: _Target) -> str:
-    """把请求 URL 的主机替换为已校验 IP，避免连接时再次做 DNS 解析。
-
-    残余风险：已校验的公网 IP 仍可能是把内网资源对外暴露的开放代理/
-    反向代理，或网络层在连接后改变路由；本模块能保证的是不再做第二次
-    DNS 解析（消除校验与连接之间的重绑定窗口），并继续依赖 HTTPS 证书
-    校验来确认对端身份。
-    """
-    return str(httpx.URL(target.url).copy_with(host=target.ip))
+def _pinned_url(target: outbound_policy.Target) -> str:
+    """把请求 URL 的主机替换为已校验 IP，避免连接时再次做 DNS 解析。"""
+    return outbound_policy.pinned_url(target)
 
 
-def _host_header(target: _Target) -> str:
+def _host_header(target: outbound_policy.Target) -> str:
     """保留原始 Host（含非默认端口），维持虚拟主机与证书语义。"""
-    host = f"[{target.host}]" if ":" in target.host else target.host
-    if target.port == _DEFAULT_PORTS[target.scheme]:
-        return host
-    return f"{host}:{target.port}"
+    return outbound_policy.host_header(target)
 
 
 def _make_transport() -> httpx.BaseTransport:
-    """生产传输层：直连，禁用环境代理与 netrc（测试可替换该函数）。
-
-    固定 IP 依赖连接不再二次解析；若允许环境代理，代理可能按原始主机名
-    重新解析，因此这里始终信任自身配置而不是 ``HTTP(S)_PROXY``。
-    """
-    return httpx.HTTPTransport(trust_env=False)
+    """生产传输层：直连，禁用环境代理与 netrc（测试可替换该函数）。"""
+    return outbound_policy.make_transport()
 
 
 def _client_options() -> dict:
@@ -530,34 +372,12 @@ def _download(
                     if status in _REDIRECT_STATUSES:
                         # 手动跟随：每一跳都回到循环顶部重新校验，绝不交给 httpx。
                         location = (response.headers.get("location") or "").strip()
-                        if not location:
-                            raise _DownloadAbort(
-                                f"跳转响应缺少 Location 头（{current_url}）",
-                                "redirect_blocked",
-                                reason="missing_location",
-                                status_code=status,
-                                target_url=current_url,
-                            )
-                        redirects += 1
-                        if redirects > MAX_REDIRECTS:
-                            raise _DownloadAbort(
-                                f"重定向次数超过上限 {MAX_REDIRECTS}，已拒绝下载",
-                                "redirect_blocked",
-                                reason="too_many_redirects",
-                                redirects=MAX_REDIRECTS,
-                                status_code=status,
-                                target_url=current_url,
-                            )
-                        try:
-                            next_url = urljoin(current_url, location)
-                        except ValueError as exc:
-                            raise _DownloadAbort(
-                                f"跳转 Location 无法解析：{exc}",
-                                "redirect_blocked",
-                                reason="invalid_location",
-                                status_code=status,
-                                target_url=current_url,
-                            ) from None
+                        next_url, redirects = outbound_policy.next_redirect_url(
+                            current_url,
+                            location,
+                            redirects=redirects,
+                            status_code=status,
+                        )
                         previous_scheme = target.scheme
                         current_url = next_url
                         final_url = next_url

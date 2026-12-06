@@ -891,19 +891,20 @@ class Store:
         session list reorders.
 
         The history file is written inside the same SQLite transaction. If the
-        write fails, the transaction is rolled back and
-        ``HistoryRestoreError`` is raised, so no half-restored state is
-        reported. If the commit itself fails after the file was replaced, the
-        previous file bytes are put back (best effort). A legacy checkpoint
-        with no history snapshot restores only the database and reports
-        ``historyRestored=False`` plus a warning.
+        current file cannot be read (so it could not be put back after a
+        failed commit), the restore is refused before any database mutation
+        and ``HistoryRestoreError`` is raised. If the write fails, the
+        transaction is rolled back and ``HistoryRestoreError`` is raised, so
+        no half-restored state is reported. If the commit itself fails after
+        the file was replaced, the previous file bytes are put back (best
+        effort). A legacy checkpoint with no history snapshot restores only
+        the database and reports ``historyRestored=False`` plus a warning.
 
         Returns the checkpoint plus the restored session summary, or ``None``
         when either row is unknown.
         """
         history_path: Path | None = None
         previous_history: bytes | None = None
-        previous_history_known = True
         history_written = False
         try:
             with self._write_lock, self._connection() as connection:
@@ -938,6 +939,19 @@ class Store:
                         raise HistoryRestoreError(
                             "session history path escapes the sessions directory"
                         )
+                    # Read the current bytes before mutating SQLite: if they
+                    # are unavailable, a later commit failure could not put
+                    # the old history back, and overwriting the file would
+                    # destroy the only copy. Abort while nothing changed.
+                    try:
+                        previous_history = history_path.read_bytes()
+                    except FileNotFoundError:
+                        previous_history = None
+                    except OSError as exc:
+                        raise HistoryRestoreError(
+                            "cannot back up the current session history; "
+                            f"restore aborted: {exc}"
+                        ) from exc
                 connection.execute(
                     "DELETE FROM events WHERE session_id = ? AND seq > ?",
                     (session_id, int(checkpoint["last_seq"])),
@@ -975,12 +989,6 @@ class Store:
                     # rolls the database changes back.
                     assert history_path is not None
                     try:
-                        previous_history = history_path.read_bytes()
-                    except FileNotFoundError:
-                        previous_history = None
-                    except OSError:
-                        previous_history_known = False
-                    try:
                         _write_history_atomic(history_path, snapshot)
                     except OSError as exc:
                         raise HistoryRestoreError(str(exc)) from exc
@@ -990,7 +998,7 @@ class Store:
                     "SELECT * FROM sessions WHERE id = ?", (session_id,)
                 ).fetchone()
         except BaseException:
-            if history_written and previous_history_known and history_path is not None:
+            if history_written and history_path is not None:
                 _restore_history_file(history_path, previous_history)
             raise
         assert restored is not None

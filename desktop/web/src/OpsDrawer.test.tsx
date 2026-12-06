@@ -215,6 +215,7 @@ describe("ops drawer", () => {
               error: "daemon restarted before this turn finished",
               startedAt: 0.5,
               finishedAt: 0.7,
+              fingerprintKnown: false,
               budget: { limit: 12, used: 0, exhausted: false },
             },
           ],
@@ -233,6 +234,7 @@ describe("ops drawer", () => {
     expect(text).toContain("模型请求失败");
     expect(text).toContain("结果未知");
     expect(text).toContain("守护进程中断的任务");
+    expect(text).toContain("旧记录（无法核对请求内容）");
     expect(text).toContain("工具 12/12");
 
     const urls = mock.mock.calls.map(([url]) => String(url));

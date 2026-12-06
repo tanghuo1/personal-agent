@@ -396,6 +396,8 @@ class OutcomeUnknownRunsApiTest(unittest.TestCase):
         self.assertEqual(run["error"], RECOVERY_ERROR_MESSAGE)
         self.assertIsNone(run["reply"])
         self.assertIsNotNone(run["finishedAt"])
+        # The recovered row predates request fingerprints.
+        self.assertFalse(run["fingerprintKnown"])
 
         # Recovery closes the row without replaying it: no new events and no
         # extra turn rows were created by the restart.
@@ -413,6 +415,38 @@ class OutcomeUnknownRunsApiTest(unittest.TestCase):
         self.assertEqual(turn["status"], STATUS_OUTCOME_UNKNOWN)
         run_agent.assert_not_called()
         self.assertEqual(len(self.app.state.daemon.store.list_turns("s1")), 1)
+
+    def test_legacy_resend_returns_old_prompt_and_runs_mark_it(self) -> None:
+        """A legacy row cannot be compared, so the resend is idempotent; the
+        UI must be able to tell that the accepted run is an unverifiable
+        legacy record instead of the newly typed text."""
+        with mock.patch("daemon.runtime.run_agent") as run_agent:
+            turn = self.app.state.runtime.start_turn(
+                "s1", "req-1", "different text"
+            )
+
+        self.assertEqual(turn["id"], self.turn_id)
+        self.assertEqual(turn["prompt"], "hello")
+        run_agent.assert_not_called()
+        runs = self.client.get(
+            "/api/runs?sessionId=s1", headers=self.headers
+        ).json()["runs"]
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["prompt"], "hello")
+        self.assertFalse(runs[0]["fingerprintKnown"])
+
+    def test_fingerprinted_turn_is_marked_known(self) -> None:
+        store = self.app.state.daemon.store
+        store.create_turn(
+            "s1", "req-2", "new prompt", request_fingerprint="fingerprint"
+        )
+
+        runs = self.client.get(
+            "/api/runs?sessionId=s1", headers=self.headers
+        ).json()["runs"]
+        by_request = {run["requestId"]: run for run in runs}
+        self.assertFalse(by_request["req-1"]["fingerprintKnown"])
+        self.assertTrue(by_request["req-2"]["fingerprintKnown"])
 
 
 if __name__ == "__main__":  # pragma: no cover - manual run helper

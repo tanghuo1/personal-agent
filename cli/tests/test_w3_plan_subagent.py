@@ -24,7 +24,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from agent import graph as graph_module
 from agent import subagents
@@ -270,6 +270,51 @@ class PermissionGateTests(TempWorkspaceCase):
                 allowed_tools=["read_text_file"],
             )
         )
+
+    def test_allowed_tools_rejects_non_mutating_tools_too(self) -> None:
+        """白名单先于只读放行：子代理名单外的 spawn_subagent 也必须被拒。"""
+        allowed = subagents.subagent_allowed_tools()
+        self.assertNotIn("spawn_subagent", allowed, "子代理名单不能包含 spawn_subagent")
+        result = self.gate(
+            "spawn_subagent",
+            {"task": "伪造的嵌套子代理"},
+            permission_mode="normal",
+            allowed_tools=allowed,
+        )
+        self.assert_denied(result, text="只读工具子集", blocked="allowed_tools")
+
+    def test_forged_subagent_tool_call_never_reaches_handler(self) -> None:
+        """子代理被伪造调用名单外工具：分发前拒绝，handler 调用次数为 0。"""
+        handler = MagicMock(return_value={"ok": True, "data": {}, "message": "不应执行"})
+        with patch.object(graph_module, "_resolve_handler", return_value=handler):
+            result = graph_module._execute_tool(
+                "spawn_subagent",
+                {"task": "伪造的嵌套子代理"},
+                permission_mode="normal",
+                allowed_tools=subagents.subagent_allowed_tools(),
+            )
+        self.assertIs(result.get("ok"), False)
+        self.assertEqual(result.get("data", {}).get("permission_blocked"), "allowed_tools")
+        handler.assert_not_called()
+
+    def test_allowed_tools_do_not_bypass_readonly_or_plan(self) -> None:
+        """白名单只缩窄范围，不放宽 readonly / 计划模式的拦截。"""
+        allowed = ["write_file"]
+        readonly = self.gate(
+            "write_file",
+            {"path": "ro.txt", "content": "x"},
+            permission_mode="readonly",
+            allowed_tools=allowed,
+        )
+        self.assert_denied(readonly, text="只读模式", blocked="readonly")
+        plan = self.gate(
+            "write_file",
+            {"path": "plan.txt", "content": "x"},
+            permission_mode="auto",
+            plan_mode=True,
+            allowed_tools=allowed,
+        )
+        self.assert_denied(plan, text="计划模式", blocked="plan")
 
 
 class SchemaFilterTests(TempWorkspaceCase):

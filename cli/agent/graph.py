@@ -694,6 +694,9 @@ def _approve_tool_call(
 
     返回带 ``confirm=True`` 的参数字典表示放行；``None`` 表示维持拒绝
     （无 handler、用户拒绝、超时、handler 异常或重试仍被拦截）。
+
+    兼容旧回调的 ``allow_always`` 会降级为 ``allow_once``：一次放行、不持久化，
+    下一次调用必须重新审批。
     """
     if approval_handler is None:
         return None
@@ -709,7 +712,12 @@ def _approve_tool_call(
     except Exception as exc:  # noqa: BLE001 - 审批失败必须按拒绝处理
         logger.error("审批回调异常 name=%s：%s", name, exc, exc_info=True)
         return None
-    if decision not in ("allow_once", "allow_always"):
+    if decision == "allow_always":
+        # 核心不再支持持久授权：旧审批方返回 allow_always 时也只放行这一次，
+        # 绝不落成可复用的 grant（daemon 早已降级；CLI 走同一规则）。
+        logger.info("工具审批 allow_always 已降级为 allow_once name=%s", name)
+        decision = "allow_once"
+    if decision != "allow_once":
         logger.info("工具审批被拒绝 name=%s decision=%r", name, decision)
         return None
     approved = dict(params)
@@ -1234,8 +1242,9 @@ def run_agent(
         tool_observer 为本轮工具事件观察者；``None`` 时沿用
             :func:`set_tool_observer` 的全局观察者（CLI）。
         approval_handler 为阻塞式审批回调：``handler(name, params, denial)``
-            返回 ``allow_once`` / ``allow_always`` / ``deny``；仅在权限闸门
-            返回 ``needs_confirmation`` 时调用。``None`` 表示没有真实审批来源，
+            返回 ``allow_once`` / ``deny``；``allow_always`` 仅为协议兼容而接受，
+            会降级为一次授权（不产生持久 grant）。仅在权限闸门返回
+            ``needs_confirmation`` 时调用。``None`` 表示没有真实审批来源，
             ask 模式的 mutating 调用一律维持拒绝（绝不自动放行）。
         budget_observer 为本轮工具预算观察者（B06）：图运行结束后调用一次，
             参数为 ``{"limit": int, "used": int, "exhausted": bool}``；

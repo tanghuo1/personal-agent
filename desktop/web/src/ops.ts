@@ -54,6 +54,11 @@ export interface RunItem {
   error: string | null;
   startedAt: number | null;
   finishedAt: number | null;
+  /**
+   * false 表示该回合早于请求指纹（request_fingerprint）功能：请求内容无法
+   * 与重发比对，只能按“旧记录”展示，不能当成已核对的新请求。
+   */
+  fingerprintKnown: boolean;
   budget: RunBudget;
 }
 
@@ -291,6 +296,8 @@ export function normalizeRuns(raw: unknown): RunsPayload {
       error: typeof row.error === "string" ? row.error : null,
       startedAt: pickNumber(row, "startedAt", "started_at"),
       finishedAt: pickNumber(row, "finishedAt", "finished_at"),
+      // 旧 daemon 不返回该字段；只有显式 false/legacy 才降级为旧记录。
+      fingerprintKnown: row.fingerprintKnown !== false && row.legacy !== true,
       budget: normalizeRunBudget(row),
     });
   }

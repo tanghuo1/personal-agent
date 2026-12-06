@@ -1,4 +1,4 @@
-"""阻塞式审批钩子测试：allow_once / allow_always / deny / 无 handler / 异常。"""
+"""阻塞式审批钩子测试：allow_once / allow_always（降级）/ deny / 无 handler / 异常。"""
 
 from __future__ import annotations
 
@@ -44,10 +44,34 @@ class ApprovalHookTest(unittest.TestCase):
         self.assertEqual(executed.get("path"), "x.txt")
         self.assertIs(executed.get("confirm"), True)
 
-    def test_allow_always_executes_with_confirm(self) -> None:
-        result, executed = self._execute(decision="allow_always")
+    def test_allow_always_is_downgraded_to_one_shot(self) -> None:
+        """旧回调返回 allow_always：只放行当前一次，不产生持久授权。"""
+        calls: list[str] = []
+
+        def handler(name, params, denial):
+            calls.append(name)
+            return "allow_always"
+
+        result, executed = self._execute(handler=handler)
         self.assertTrue(result.get("ok"))
+        self.assertEqual(calls, ["write_file"], "审批回调应只调用一次")
         self.assertIs(executed.get("confirm"), True)
+
+    def test_allow_always_does_not_persist_across_calls(self) -> None:
+        """第二次同类调用仍需重新审批：核心不保存 allow_always grant。"""
+        calls: list[str] = []
+
+        def handler(name, params, denial):
+            calls.append(name)
+            return "allow_always"
+
+        first, first_executed = self._execute(handler=handler)
+        second, second_executed = self._execute(handler=handler)
+        self.assertTrue(first.get("ok"))
+        self.assertTrue(second.get("ok"))
+        self.assertEqual(calls, ["write_file", "write_file"])
+        self.assertIs(first_executed.get("confirm"), True)
+        self.assertIs(second_executed.get("confirm"), True)
 
     def test_deny_keeps_denial(self) -> None:
         result, executed = self._execute(decision="deny")

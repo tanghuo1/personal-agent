@@ -1,0 +1,275 @@
+"""共享的出站 HTTP 目标校验（SSRF 防护）。
+
+``download_url`` 与 ``fetch_url`` 共用本模块，保证两个入口对
+http/https 目标执行同一套严格策略：
+
+- 只接受 http/https；拒绝内嵌用户名/密码；
+- 拒绝 localhost / ``*.localhost``；
+- 解析主机的全部 IP，拒绝回环、私网、链路本地、组播、未指定、保留、
+  站点本地以及非公网的 IPv4-mapped IPv6 地址；其余地址必须 ``is_global``；
+- 每一跳重定向都重新校验目标，重定向次数上限 5，拒绝 HTTPS→HTTP 降级；
+- 请求连接固定到已校验的 IP，并保留原始 Host 与 SNI，避免校验后再次
+  DNS 解析造成重绑定。
+
+本模块不提供环境变量绕过开关；测试通过替换 ``resolver`` / transport
+注入本地夹具，生产策略始终保持严格。
+"""
+from __future__ import annotations
+
+import ipaddress
+import socket
+from dataclasses import dataclass
+from typing import Callable
+from urllib.parse import urljoin, urlsplit
+
+import httpx  # pyright: ignore[reportMissingImports]
+
+DEFAULT_PORTS = {"http": 80, "https": 443}
+# 手动跟随重定向的上限：超过即拒绝，避免重定向环/长链。
+MAX_REDIRECTS = 5
+# 需要逐跳跟随的 3xx；其它 3xx 按 HTTP 错误处理。
+REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+USER_AGENT = (
+    "Mozilla/5.0 (compatible; personal-agent/1.0; "
+    "+https://github.com/tanghuo1/personal-agent)"
+)
+
+Resolver = Callable[[str, int], tuple[str, ...]]
+
+
+class OutboundPolicyError(Exception):
+    """出站策略拒绝：携带机器可读错误码与结构化字段。"""
+
+    def __init__(self, message: str, error_code: str, **extra: object) -> None:
+        super().__init__(message)
+        self.message = message
+        self.error_code = error_code
+        self.extra = dict(extra)
+
+
+@dataclass(frozen=True)
+class Target:
+    """一次请求经过校验的目标：保留原始 URL，连接固定到已校验的 ``ip``。"""
+
+    url: str
+    scheme: str
+    host: str
+    port: int
+    ip: str
+
+
+def hostname_rejected(host: str) -> bool:
+    """拒绝 localhost 及其子域（大小写与末尾点号不敏感）。"""
+    lowered = (host or "").strip().lower().rstrip(".")
+    return lowered == "localhost" or lowered.endswith(".localhost")
+
+
+def is_public_ip(raw_ip: str) -> bool:
+    """判断解析结果是否为可安全访问的公网地址。
+
+    显式排除回环、私网、链路本地、组播、未指定、保留与站点本地地址；
+    IPv4-mapped IPv6 按其内嵌的 IPv4 地址重新判定，避免
+    ``::ffff:127.0.0.1`` 之类绕过；其余地址一律要求 ``is_global``。
+    """
+    try:
+        addr = ipaddress.ip_address(raw_ip.split("%", 1)[0])
+    except ValueError:
+        return False
+    if (
+        addr.is_loopback
+        or addr.is_private
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_unspecified
+        or addr.is_reserved
+        or getattr(addr, "is_site_local", False)
+    ):
+        return False
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        return is_public_ip(str(mapped))
+    return bool(addr.is_global)
+
+
+def resolve_host(host: str, port: int) -> tuple[str, ...]:
+    """解析主机的全部 IP（去掉 IPv6 scope id 并去重）。
+
+    测试通过替换该函数注入 hosts 映射；生产默认使用系统解析。
+    """
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise OutboundPolicyError(
+            f"无法解析主机名 {host!r}：{exc}", "network_error", host=host
+        ) from None
+    ips: list[str] = []
+    for info in infos:
+        ip = str(info[4][0]).split("%", 1)[0]
+        if ip not in ips:
+            ips.append(ip)
+    return tuple(ips)
+
+
+def validate_target(
+    url: str,
+    *,
+    previous_scheme: str | None = None,
+    resolver: Resolver | None = None,
+) -> Target:
+    """在每次请求（含每一跳重定向）前校验目标并固定一个已检查的 IP。
+
+    任何非公网解析结果都会抛 ``blocked_private_target``；跳转相关的违规
+    （协议、降级、内嵌凭据）统一抛 ``redirect_blocked``。
+    """
+    redirecting = previous_scheme is not None
+    try:
+        parsed = urlsplit(url)
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname or ""
+        port = parsed.port
+    except ValueError as exc:
+        raise OutboundPolicyError(
+            f"URL 解析失败：{exc}",
+            "redirect_blocked" if redirecting else "invalid_url",
+        ) from None
+
+    if scheme not in ("http", "https"):
+        raise OutboundPolicyError(
+            f"仅支持 http/https 链接，已拒绝 {scheme or '无协议'} 协议：{url}",
+            "redirect_blocked" if redirecting else "invalid_scheme",
+            target_url=url,
+        )
+    if previous_scheme == "https" and scheme == "http":
+        raise OutboundPolicyError(
+            f"拒绝从 HTTPS 降级到 HTTP 的跳转：{url}",
+            "redirect_blocked",
+            reason="https_downgrade",
+            target_url=url,
+        )
+    if parsed.username is not None or parsed.password is not None:
+        raise OutboundPolicyError(
+            "URL 不允许内嵌用户名/密码，拒绝访问",
+            "redirect_blocked" if redirecting else "invalid_url",
+            reason="embedded_credentials",
+            target_url=url,
+        )
+    if not host:
+        raise OutboundPolicyError(
+            f"URL 缺少主机名：{url}",
+            "redirect_blocked" if redirecting else "invalid_url",
+            target_url=url,
+        )
+    if hostname_rejected(host):
+        raise OutboundPolicyError(
+            f"拒绝访问本机主机名 {host!r}（可能是回环/内网地址）",
+            "blocked_private_target",
+            host=host,
+            target_url=url,
+        )
+
+    port = port or DEFAULT_PORTS[scheme]
+    literal = ""
+    try:
+        literal = str(ipaddress.ip_address(host.split("%", 1)[0]))
+    except ValueError:
+        resolve = resolver or resolve_host
+        ips = resolve(host, port)
+    else:
+        ips = (literal,)
+
+    if not ips:
+        raise OutboundPolicyError(
+            f"主机名 {host!r} 未解析到任何地址，拒绝访问",
+            "network_error",
+            host=host,
+            target_url=url,
+        )
+    for ip in ips:
+        if not is_public_ip(ip):
+            where = host if literal else f"{host} 解析到 {ip}"
+            raise OutboundPolicyError(
+                f"拒绝访问非公网地址：{where}",
+                "blocked_private_target",
+                host=host,
+                resolved_ip=ip,
+                target_url=url,
+            )
+    return Target(url=url, scheme=scheme, host=host, port=port, ip=ips[0])
+
+
+def next_redirect_url(
+    current_url: str,
+    location: str,
+    *,
+    redirects: int,
+    status_code: int | None = None,
+) -> tuple[str, int]:
+    """校验一跳重定向的 Location，返回 (下一跳 URL, 已跟随次数)。
+
+    只做结构性校验（Location 存在、次数上限、URL 可拼接）；下一跳的协议、
+    凭据、降级与 IP 校验由调用方回到 ``validate_target`` 完成。
+    """
+    if not location:
+        raise OutboundPolicyError(
+            f"跳转响应缺少 Location 头（{current_url}）",
+            "redirect_blocked",
+            reason="missing_location",
+            status_code=status_code,
+            target_url=current_url,
+        )
+    if redirects >= MAX_REDIRECTS:
+        raise OutboundPolicyError(
+            f"重定向次数超过上限 {MAX_REDIRECTS}，已拒绝访问",
+            "redirect_blocked",
+            reason="too_many_redirects",
+            redirects=MAX_REDIRECTS,
+            status_code=status_code,
+            target_url=current_url,
+        )
+    try:
+        next_url = urljoin(current_url, location)
+    except ValueError as exc:
+        raise OutboundPolicyError(
+            f"跳转 Location 无法解析：{exc}",
+            "redirect_blocked",
+            reason="invalid_location",
+            status_code=status_code,
+            target_url=current_url,
+        ) from None
+    return next_url, redirects + 1
+
+
+def pinned_url(target: Target) -> str:
+    """把请求 URL 的主机替换为已校验 IP，避免连接时再次做 DNS 解析。"""
+    return str(httpx.URL(target.url).copy_with(host=target.ip))
+
+
+def host_header(target: Target) -> str:
+    """保留原始 Host（含非默认端口），维持虚拟主机与证书语义。"""
+    host = f"[{target.host}]" if ":" in target.host else target.host
+    if target.port == DEFAULT_PORTS[target.scheme]:
+        return host
+    return f"{host}:{target.port}"
+
+
+def make_transport() -> httpx.BaseTransport:
+    """生产传输层：直连，禁用环境代理与 netrc。"""
+    return httpx.HTTPTransport(trust_env=False)
+
+
+__all__ = [
+    "DEFAULT_PORTS",
+    "MAX_REDIRECTS",
+    "REDIRECT_STATUSES",
+    "USER_AGENT",
+    "OutboundPolicyError",
+    "Target",
+    "hostname_rejected",
+    "is_public_ip",
+    "resolve_host",
+    "validate_target",
+    "next_redirect_url",
+    "pinned_url",
+    "host_header",
+    "make_transport",
+]

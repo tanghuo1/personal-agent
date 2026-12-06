@@ -204,6 +204,7 @@ class DaemonRunsTest(unittest.TestCase):
                 "error",
                 "startedAt",
                 "finishedAt",
+                "fingerprintKnown",
                 "budget",
             },
         )
@@ -212,6 +213,8 @@ class DaemonRunsTest(unittest.TestCase):
         self.assertEqual(run["sessionId"], "s1")
         self.assertEqual(run["status"], STATUS_PAUSED_BUDGET)
         self.assertEqual(run["prompt"], "整理仓库")
+        # create_turn() without a fingerprint is a legacy row.
+        self.assertFalse(run["fingerprintKnown"])
         self.assertEqual(run["reply"], "已达到单轮工具调用上限")
         self.assertIsNone(run["error"])
         self.assertIsInstance(run["startedAt"], float)
