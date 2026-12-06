@@ -102,6 +102,66 @@ class ApprovalHookTest(unittest.TestCase):
         self.assertEqual(approvals, ["run_shell"])
         self.assertEqual(executed, {})
 
+    def test_missing_permission_gate_denies_without_running_handler(self) -> None:
+        calls: list[str] = []
+        approvals: list[str] = []
+
+        def handler(params):
+            calls.append("handler")
+            return {"ok": True, "data": {}, "message": "done"}
+
+        def approval(name, params, denial):
+            approvals.append(name)
+            return "allow_once"
+
+        with (
+            mock.patch.object(graph, "_resolve_handler", return_value=handler),
+            mock.patch.object(graph, "_validate_tool_params", return_value=[]),
+            mock.patch.object(graph, "check_tool_permission", None),
+        ):
+            result = graph._execute_tool(
+                "write_file", {"path": "x.txt"}, approval_handler=approval
+            )
+
+        self.assertFalse(result.get("ok"))
+        self.assertEqual(
+            result.get("data", {}).get("permission_blocked"), "permission_unavailable"
+        )
+        # Fail-closed: neither the tool handler nor the approval UI runs.
+        self.assertEqual(calls, [])
+        self.assertEqual(approvals, [])
+
+    def test_raising_permission_gate_denies_without_running_handler(self) -> None:
+        calls: list[str] = []
+        approvals: list[str] = []
+
+        def gate(name, params, **kwargs):
+            raise RuntimeError("registry exploded")
+
+        def handler(params):
+            calls.append("handler")
+            return {"ok": True, "data": {}, "message": "done"}
+
+        def approval(name, params, denial):
+            approvals.append(name)
+            return "allow_once"
+
+        with (
+            mock.patch.object(graph, "_resolve_handler", return_value=handler),
+            mock.patch.object(graph, "_validate_tool_params", return_value=[]),
+            mock.patch.object(graph, "check_tool_permission", gate),
+        ):
+            result = graph._execute_tool(
+                "run_shell", {"command": "echo x"}, approval_handler=approval
+            )
+
+        self.assertFalse(result.get("ok"))
+        self.assertEqual(
+            result.get("data", {}).get("permission_blocked"), "permission_unavailable"
+        )
+        self.assertEqual(calls, [])
+        self.assertEqual(approvals, [])
+
     def test_non_confirmation_denial_skips_handler(self) -> None:
         called: list[str] = []
 

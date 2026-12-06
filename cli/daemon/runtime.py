@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import threading
@@ -33,10 +34,6 @@ _RESERVED_SESSION_IDS = {
     *(f"lpt{i}" for i in range(1, 10)),
 }
 
-# Tools whose ``allow_always`` must never be remembered: running shell
-# commands is never "always" safe, so the daemon asks again every time.
-_NEVER_PERSIST_ALWAYS: frozenset[str] = frozenset({"run_shell"})
-
 # Cheap risk classification shown to the client with the approval request.
 _TOOL_RISK: dict[str, str] = {
     "run_shell": "high",
@@ -56,6 +53,55 @@ def validate_session_id(session_id: str) -> str:
 
 class BusyError(RuntimeError):
     pass
+
+
+class RequestConflictError(RuntimeError):
+    """A requestId was reused with a different request payload.
+
+    Only an exact resend of the same prompt/mode/model/permission may be
+    answered with the existing turn. Anything else is a client bug: returning
+    the old run would silently discard the new prompt, so the transport
+    rejects the receipt and reports ``request_id_reused`` (HTTP-equivalent
+    409) instead.
+    """
+
+    code = protocol.ERROR_REQUEST_ID_REUSED
+    status_code = 409
+
+    def __init__(self, session_id: str, request_id: str) -> None:
+        super().__init__(
+            f"requestId {request_id!r} was already used with a different payload"
+        )
+        self.session_id = session_id
+        self.request_id = request_id
+
+
+def request_fingerprint(
+    text: str,
+    *,
+    mode: str = "normal",
+    model: str | None = None,
+    permission_mode: str | None = None,
+) -> str:
+    """Normalized JSON identifying the payload behind a requestId.
+
+    The *requested* fields are hashed (not resolved defaults), so prefixing a
+    request with a version keeps future fingerprint changes distinguishable.
+    Turns persisted before this column existed keep ``NULL`` and are matched
+    by requestId alone (see ``Runtime._existing_turn``).
+    """
+    return json.dumps(
+        {
+            "version": 1,
+            "prompt": text,
+            "mode": mode,
+            "model": model,
+            "permission": permission_mode,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
 
 
 class TurnCancelled(BaseException):
@@ -89,7 +135,6 @@ class Runtime:
         self._state_lock = threading.RLock()
         self._session_locks: dict[str, threading.Lock] = {}
         self._active: dict[str, ActiveTurn] = {}
-        self._always_allowed: dict[str, set[str]] = {}
         self._closed = False
 
     def _session_lock(self, session_id: str) -> threading.Lock:
@@ -104,6 +149,32 @@ class Runtime:
         turn is running.
         """
         return self._session_lock(session_id)
+
+    def _existing_turn(
+        self, session_id: str, request_id: str, fingerprint: str
+    ) -> dict[str, Any] | None:
+        """Idempotent match, explicit conflict, or ``None`` for a new turn.
+
+        A ``NULL`` fingerprint means the row predates fingerprints. Its payload
+        cannot be compared, so it keeps the legacy behaviour and is treated as
+        the idempotent match: a legitimate retry must not be rejected, and the
+        stored turn is returned (never replayed).
+        """
+        existing = self.store.get_turn_by_request(session_id, request_id)
+        if existing is None:
+            return None
+        stored = existing.get("request_fingerprint")
+        if stored is None:
+            logger.debug(
+                "Legacy turn %s for requestId %s has no fingerprint; "
+                "treating the resend as idempotent",
+                existing.get("id"),
+                request_id,
+            )
+            return existing
+        if stored != fingerprint:
+            raise RequestConflictError(session_id, request_id)
+        return existing
 
     def is_streaming(self, session_id: str) -> bool:
         with self._state_lock:
@@ -122,20 +193,25 @@ class Runtime:
         if not text.strip():
             raise ValueError("Prompt text must not be empty")
         session_id = validate_session_id(session_id)
+        fingerprint = request_fingerprint(
+            text, mode=mode, model=model, permission_mode=permission_mode
+        )
         with self._state_lock:
             if self._closed:
                 raise RuntimeError("Runtime is closed")
-        # B07：同一个 requestId 的重发是幂等请求，不是新回合。必须在拿
-        # 会话锁之前返回已存在的 turn，否则重复请求会撞上 BusyError（回合
-        # 仍在跑）或再跑一次模型/工具（回合已结束）。
-        existing_turn = self.store.get_turn_by_request(session_id, request_id)
+        # B07：同一个 requestId 的重发只有在负载完全一致时才是幂等请求。
+        # 必须在拿会话锁之前判断，否则重复请求会撞上 BusyError（回合仍在
+        # 跑）；负载不一致则显式冲突，不能静默返回旧回合。
+        existing_turn = self._existing_turn(session_id, request_id, fingerprint)
         if existing_turn is not None:
             return existing_turn
         lock = self._session_lock(session_id)
         if not lock.acquire(blocking=False):
             # 上面的查询与拿锁之间可能有并发重复请求已经创建了 turn；
-            # 再查一次，命中就返回同一个 turn，而不是报忙。
-            existing_turn = self.store.get_turn_by_request(session_id, request_id)
+            # 再查一次：同一负载返回同一个 turn，不同负载报冲突。
+            existing_turn = self._existing_turn(
+                session_id, request_id, fingerprint
+            )
             if existing_turn is not None:
                 return existing_turn
             raise BusyError(session_id)
@@ -155,17 +231,15 @@ class Runtime:
                 permission_mode=selected_permission,
                 mode=mode,
             )
-            # A different permission mode means a different trust level: the
-            # "always allow" grants of the old mode must not carry over.
-            previous_permission = (existing or {}).get("permission_mode")
-            if previous_permission and previous_permission != selected_permission:
-                with self._state_lock:
-                    self._always_allowed.pop(session_id, None)
-                self.store.clear_session_always_allowed(session_id)
+            # ``allow_always`` is no longer a supported decision: every call
+            # asks again. Drop legacy grants persisted by older versions so
+            # they can never be reused (they are not read any more either).
+            self.store.clear_session_always_allowed(session_id)
             turn = self.store.create_turn(
                 session_id,
                 request_id,
                 text,
+                request_fingerprint=fingerprint,
                 tool_budget=max(0, int(settings.tool_call_limit)),
             )
             active = ActiveTurn(turn["id"], request_id, session_id, threading.Event())
@@ -353,9 +427,7 @@ class Runtime:
                 lock.release()
 
     def clear_session_grants(self, session_id: str) -> None:
-        """Drop in-memory and persisted ``allow_always`` grants for one session."""
-        with self._state_lock:
-            self._always_allowed.pop(session_id, None)
+        """Drop persisted legacy ``allow_always`` grants for one session."""
         self.store.clear_session_always_allowed(session_id)
 
     def _publish_session_updated(
@@ -409,16 +481,8 @@ class Runtime:
         self, active: ActiveTurn, name: str, params: dict[str, Any], denial: dict[str, Any]
     ) -> str:
         self._check_cancel(active)
-        persistable = name not in _NEVER_PERSIST_ALWAYS
-        with self._state_lock:
-            if persistable and name in self._always_allowed.get(active.session_id, set()):
-                return protocol.APPROVAL_ALLOW_ALWAYS
-        # The in-memory cache is per process; the store keeps the decision so a
-        # restarted daemon (or a fresh Runtime) does not re-prompt the user.
-        if persistable and self.store.is_tool_always_allowed(active.session_id, name):
-            with self._state_lock:
-                self._always_allowed.setdefault(active.session_id, set()).add(name)
-            return protocol.APPROVAL_ALLOW_ALWAYS
+        # Every call needs a fresh decision. ``allow_always`` is not a
+        # supported grant any more, so there is nothing to reuse or read.
         approval_id = self.approvals.create(
             name,
             params,
@@ -441,17 +505,12 @@ class Runtime:
                 protocol.EVENT_APPROVAL_REQUEST,
                 {"id": approval_id, "tool": name, "params": params, "risk": risk},
             )
-            decision = self.approvals.wait(approval_id, self.approval_timeout)
-            # "Always" is downgraded to "once" for tools that must never be
-            # remembered (run_shell): the user still approved this call, but
-            # the next one asks again.
-            stored_decision = decision
-            if decision == protocol.APPROVAL_ALLOW_ALWAYS and not persistable:
-                stored_decision = protocol.APPROVAL_ALLOW_ONCE
-            self.store.resolve_approval(approval_id, stored_decision)
-            if stored_decision == protocol.APPROVAL_ALLOW_ALWAYS:
-                with self._state_lock:
-                    self._always_allowed.setdefault(active.session_id, set()).add(name)
+            decision = protocol.effective_approval_decision(
+                self.approvals.wait(approval_id, self.approval_timeout)
+            )
+            # The effective grant is a single call; the row is persisted as
+            # ``allow_once`` and can never be reused by a later call.
+            self.store.resolve_approval(approval_id, decision)
             self.events.publish(
                 active.session_id,
                 active.id,
@@ -459,10 +518,8 @@ class Runtime:
                 {
                     "id": approval_id,
                     "decision": decision,
-                    # False when the grant was downgraded (run_shell is never
-                    # remembered): the client can tell the user that the next
-                    # call will ask again.
-                    "remembered": stored_decision == protocol.APPROVAL_ALLOW_ALWAYS,
+                    # No approval is remembered: the next call asks again.
+                    "remembered": False,
                 },
             )
             if active.cancel.is_set():

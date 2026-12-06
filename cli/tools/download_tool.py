@@ -3,6 +3,9 @@
 安全约束（全部由本模块强制，模型参数无法绕过）：
 
 - 只接受 http/https；拒绝缺少主机名或带内嵌凭据的链接；
+- 每次请求前都校验目标：拒绝本机/内网/链路本地/组播/保留/未指定地址；
+  重定向由本模块逐跳手动校验（上限 5 次），拒绝 HTTPS→HTTP 降级、
+  内嵌凭据与超长链；连接固定到已校验的解析 IP，避免 DNS 重绑定；
 - 目标固定落在 ``workspace_root()/artifacts`` 内，显式文件名拒绝路径穿越，
   从 URL 推导的文件名只取最后一段并清洗非法字符；
 - 响应先写入同目录临时文件，边下边校验大小与内容类型；HTML 错误页、
@@ -19,11 +22,14 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import os
 import re
+import socket
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx  # pyright: ignore[reportMissingImports]
 
@@ -49,7 +55,11 @@ _HTML_PREFIXES = (b"<!doctype html", b"<html", b"<head", b"<body")
 # 最多累积多少个字节做开头嗅探。
 _HTML_SNIFF_BYTES = 256
 
-_LOCAL_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
+# 手动跟随重定向的上限：超过即拒绝，避免重定向环/长链。
+MAX_REDIRECTS = 5
+# 需要逐跳跟随的 3xx；其它 3xx 按 HTTP 错误处理。
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 _USER_AGENT = (
     "Mozilla/5.0 (compatible; personal-agent/1.0; "
     "+https://github.com/tanghuo1/personal-agent)"
@@ -84,23 +94,184 @@ def _artifacts_dir() -> Path:
     return _workspace_root() / "artifacts"
 
 
-def _is_local_host(host: str) -> bool:
-    """本机地址直连，绕过系统代理（与 web_tools 同口径）。"""
-    lowered = (host or "").lower()
-    return lowered in _LOCAL_HOSTNAMES or lowered.endswith(".localhost")
+@dataclass(frozen=True)
+class _Target:
+    """一次请求经过校验的目标：保留原始 URL，连接固定到已校验的 ``ip``。"""
+
+    url: str
+    scheme: str
+    host: str
+    port: int
+    ip: str
 
 
-def _client_options(url: str) -> dict:
-    """构造 httpx 客户端参数。"""
-    host = urlsplit(url).hostname or ""
-    options: dict = {
+def _hostname_rejected(host: str) -> bool:
+    """拒绝 localhost 及其子域（大小写与末尾点号不敏感）。"""
+    lowered = (host or "").strip().lower().rstrip(".")
+    return lowered == "localhost" or lowered.endswith(".localhost")
+
+
+def _is_public_ip(raw_ip: str) -> bool:
+    """判断解析结果是否为可安全访问的公网地址。
+
+    显式排除回环、私网、链路本地、组播、未指定、保留与站点本地地址；
+    IPv4-mapped IPv6 按其内嵌的 IPv4 地址重新判定，避免
+    ``::ffff:127.0.0.1`` 之类绕过；其余地址一律要求 ``is_global``。
+    """
+    try:
+        addr = ipaddress.ip_address(raw_ip.split("%", 1)[0])
+    except ValueError:
+        return False
+    if (
+        addr.is_loopback
+        or addr.is_private
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_unspecified
+        or addr.is_reserved
+        or getattr(addr, "is_site_local", False)
+    ):
+        return False
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        return _is_public_ip(str(mapped))
+    return bool(addr.is_global)
+
+
+def _resolve_host(host: str, port: int) -> tuple[str, ...]:
+    """解析主机的全部 IP（去掉 IPv6 scope id 并去重）。
+
+    测试通过替换该函数注入 hosts 映射；生产默认使用系统解析。
+    """
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise _DownloadAbort(
+            f"无法解析主机名 {host!r}：{exc}", "network_error", host=host
+        ) from None
+    ips: list[str] = []
+    for info in infos:
+        ip = str(info[4][0]).split("%", 1)[0]
+        if ip not in ips:
+            ips.append(ip)
+    return tuple(ips)
+
+
+def _resolve_target(url: str, *, previous_scheme: str | None = None) -> _Target:
+    """在每次请求（含每一跳重定向）前校验目标并固定一个已检查的 IP。
+
+    任何非公网解析结果都会抛 ``blocked_private_target``；跳转相关的违规
+    （协议、降级、内嵌凭据、超长链）统一抛 ``redirect_blocked``。
+    """
+    redirecting = previous_scheme is not None
+    try:
+        parsed = urlsplit(url)
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname or ""
+        port = parsed.port
+    except ValueError as exc:
+        raise _DownloadAbort(
+            f"URL 解析失败：{exc}",
+            "redirect_blocked" if redirecting else "invalid_url",
+        ) from None
+
+    if scheme not in ("http", "https"):
+        raise _DownloadAbort(
+            f"仅支持 http/https 链接，已拒绝 {scheme or '无协议'} 协议：{url}",
+            "redirect_blocked" if redirecting else "invalid_scheme",
+            target_url=url,
+        )
+    if previous_scheme == "https" and scheme == "http":
+        raise _DownloadAbort(
+            f"拒绝从 HTTPS 降级到 HTTP 的跳转：{url}",
+            "redirect_blocked",
+            reason="https_downgrade",
+            target_url=url,
+        )
+    if parsed.username is not None or parsed.password is not None:
+        raise _DownloadAbort(
+            "URL 不允许内嵌用户名/密码，拒绝下载",
+            "redirect_blocked" if redirecting else "invalid_url",
+            reason="embedded_credentials",
+            target_url=url,
+        )
+    if not host:
+        raise _DownloadAbort(
+            f"URL 缺少主机名：{url}",
+            "redirect_blocked" if redirecting else "invalid_url",
+            target_url=url,
+        )
+    if _hostname_rejected(host):
+        raise _DownloadAbort(
+            f"拒绝访问本机主机名 {host!r}（可能是回环/内网地址）",
+            "blocked_private_target",
+            host=host,
+            target_url=url,
+        )
+
+    port = port or _DEFAULT_PORTS[scheme]
+    try:
+        literal = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        ips = _resolve_host(host, port)
+    else:
+        ips = (str(literal),)
+
+    if not ips:
+        raise _DownloadAbort(
+            f"主机名 {host!r} 未解析到任何地址，拒绝下载",
+            "network_error",
+            host=host,
+            target_url=url,
+        )
+    for ip in ips:
+        if not _is_public_ip(ip):
+            raise _DownloadAbort(
+                f"拒绝访问非公网地址：{host} 解析到 {ip}",
+                "blocked_private_target",
+                host=host,
+                resolved_ip=ip,
+                target_url=url,
+            )
+    return _Target(url=url, scheme=scheme, host=host, port=port, ip=ips[0])
+
+
+def _pinned_url(target: _Target) -> str:
+    """把请求 URL 的主机替换为已校验 IP，避免连接时再次做 DNS 解析。
+
+    残余风险：已校验的公网 IP 仍可能是把内网资源对外暴露的开放代理/
+    反向代理，或网络层在连接后改变路由；本模块能保证的是不再做第二次
+    DNS 解析（消除校验与连接之间的重绑定窗口），并继续依赖 HTTPS 证书
+    校验来确认对端身份。
+    """
+    return str(httpx.URL(target.url).copy_with(host=target.ip))
+
+
+def _host_header(target: _Target) -> str:
+    """保留原始 Host（含非默认端口），维持虚拟主机与证书语义。"""
+    host = f"[{target.host}]" if ":" in target.host else target.host
+    if target.port == _DEFAULT_PORTS[target.scheme]:
+        return host
+    return f"{host}:{target.port}"
+
+
+def _make_transport() -> httpx.BaseTransport:
+    """生产传输层：直连，禁用环境代理与 netrc（测试可替换该函数）。
+
+    固定 IP 依赖连接不再二次解析；若允许环境代理，代理可能按原始主机名
+    重新解析，因此这里始终信任自身配置而不是 ``HTTP(S)_PROXY``。
+    """
+    return httpx.HTTPTransport(trust_env=False)
+
+
+def _client_options() -> dict:
+    """构造 httpx 客户端参数：禁止自动重定向，由本模块逐跳手动校验。"""
+    return {
         "timeout": httpx.Timeout(DOWNLOAD_TIMEOUT, connect=CONNECT_TIMEOUT),
         "headers": {"User-Agent": _USER_AGENT},
-        "follow_redirects": True,
+        "follow_redirects": False,
+        "trust_env": False,
     }
-    if _is_local_host(host):
-        options["trust_env"] = False
-    return options
 
 
 def _approved() -> bool:
@@ -332,87 +503,146 @@ def _download(
     temp_path: str | None = None
     digest = hashlib.sha256()
     total = 0
+    current_url = url
     final_url = url
     media_type = ""
+    previous_scheme: str | None = None
+    redirects = 0
+    name = ""
+    target_path: Path | None = None
+    existed_before = False
 
     try:
-        with httpx.Client(**_client_options(url)) as client:
-            with client.stream("GET", url) as response:
-                final_url = str(response.url)
-                media_type = _media_type(response.headers.get("content-type", ""))
+        with httpx.Client(transport=_make_transport(), **_client_options()) as client:
+            while True:
+                # 每一跳（含首跳）都先校验目标，拒绝本机/内网/保留地址。
+                target = _resolve_target(current_url, previous_scheme=previous_scheme)
+                final_url = current_url
+                with client.stream(
+                    "GET",
+                    _pinned_url(target),
+                    headers={"Host": _host_header(target)},
+                    extensions={"sni_hostname": target.host},
+                ) as response:
+                    media_type = _media_type(response.headers.get("content-type", ""))
+                    status = response.status_code
 
-                if response.status_code < 200 or response.status_code >= 300:
-                    reason = (response.reason_phrase or "").strip()
-                    status = f"HTTP {response.status_code}" + (f" {reason}" if reason else "")
-                    raise _DownloadAbort(
-                        f"下载失败：{status}（{url}）",
-                        "http_error",
-                        status_code=response.status_code,
-                    )
-
-                header_type = response.headers.get("content-type", "")
-                if _looks_html(header_type, b""):
-                    raise _DownloadAbort(
-                        "响应是 HTML 页面（可能是错误页/登录页），已拒绝保存为下载文件",
-                        "html_error",
-                        bytes_downloaded=0,
-                    )
-
-                declared = response.headers.get("content-length")
-                if declared and declared.isdigit() and int(declared) > max_bytes:
-                    raise _DownloadAbort(
-                        f"响应过大：Content-Length {declared} 超过上限 {max_bytes} 字节",
-                        "too_large",
-                        max_bytes=max_bytes,
-                        bytes_downloaded=0,
-                        truncated=True,
-                    )
-
-                name = _explicit_filename(filename) if filename is not None else _derive_filename(final_url)
-                target, existed_before = _target_for(name, overwrite=overwrite)
-
-                fd, temp_path = tempfile.mkstemp(
-                    prefix=_TEMP_PREFIX,
-                    suffix=_TEMP_SUFFIX,
-                    dir=str(target.parent),
-                )
-                head = b""
-                with os.fdopen(fd, "wb") as handle:
-                    for chunk in response.iter_bytes(_CHUNK_SIZE):
-                        if not chunk:
-                            continue
-                        if len(head) < _HTML_SNIFF_BYTES:
-                            head = (head + chunk[: _HTML_SNIFF_BYTES])[:_HTML_SNIFF_BYTES]
-                            if _looks_html(header_type, head):
-                                raise _DownloadAbort(
-                                    "响应是 HTML 页面（可能是错误页/登录页），已拒绝保存为下载文件",
-                                    "html_error",
-                                    bytes_downloaded=total,
-                                )
-                        total += len(chunk)
-                        if total > max_bytes:
+                    if status in _REDIRECT_STATUSES:
+                        # 手动跟随：每一跳都回到循环顶部重新校验，绝不交给 httpx。
+                        location = (response.headers.get("location") or "").strip()
+                        if not location:
                             raise _DownloadAbort(
-                                f"响应超过大小上限 {max_bytes} 字节，已中止且未保存任何文件",
-                                "too_large",
-                                max_bytes=max_bytes,
-                                bytes_downloaded=total,
-                                truncated=True,
+                                f"跳转响应缺少 Location 头（{current_url}）",
+                                "redirect_blocked",
+                                reason="missing_location",
+                                status_code=status,
+                                target_url=current_url,
                             )
-                        digest.update(chunk)
-                        handle.write(chunk)
-                    handle.flush()
-                    os.fsync(handle.fileno())
+                        redirects += 1
+                        if redirects > MAX_REDIRECTS:
+                            raise _DownloadAbort(
+                                f"重定向次数超过上限 {MAX_REDIRECTS}，已拒绝下载",
+                                "redirect_blocked",
+                                reason="too_many_redirects",
+                                redirects=MAX_REDIRECTS,
+                                status_code=status,
+                                target_url=current_url,
+                            )
+                        try:
+                            next_url = urljoin(current_url, location)
+                        except ValueError as exc:
+                            raise _DownloadAbort(
+                                f"跳转 Location 无法解析：{exc}",
+                                "redirect_blocked",
+                                reason="invalid_location",
+                                status_code=status,
+                                target_url=current_url,
+                            ) from None
+                        previous_scheme = target.scheme
+                        current_url = next_url
+                        final_url = next_url
+                        continue
+
+                    if status < 200 or status >= 300:
+                        reason = (response.reason_phrase or "").strip()
+                        shown = f"HTTP {status}" + (f" {reason}" if reason else "")
+                        raise _DownloadAbort(
+                            f"下载失败：{shown}（{current_url}）",
+                            "http_error",
+                            status_code=status,
+                        )
+
+                    header_type = response.headers.get("content-type", "")
+                    if _looks_html(header_type, b""):
+                        raise _DownloadAbort(
+                            "响应是 HTML 页面（可能是错误页/登录页），已拒绝保存为下载文件",
+                            "html_error",
+                            bytes_downloaded=0,
+                        )
+
+                    declared = response.headers.get("content-length")
+                    if declared and declared.isdigit() and int(declared) > max_bytes:
+                        raise _DownloadAbort(
+                            f"响应过大：Content-Length {declared} 超过上限 {max_bytes} 字节",
+                            "too_large",
+                            max_bytes=max_bytes,
+                            bytes_downloaded=0,
+                            truncated=True,
+                        )
+
+                    name = (
+                        _explicit_filename(filename)
+                        if filename is not None
+                        else _derive_filename(final_url)
+                    )
+                    target_path, existed_before = _target_for(name, overwrite=overwrite)
+
+                    fd, temp_path = tempfile.mkstemp(
+                        prefix=_TEMP_PREFIX,
+                        suffix=_TEMP_SUFFIX,
+                        dir=str(target_path.parent),
+                    )
+                    head = b""
+                    with os.fdopen(fd, "wb") as handle:
+                        for chunk in response.iter_bytes(_CHUNK_SIZE):
+                            if not chunk:
+                                continue
+                            if len(head) < _HTML_SNIFF_BYTES:
+                                head = (head + chunk[: _HTML_SNIFF_BYTES])[
+                                    :_HTML_SNIFF_BYTES
+                                ]
+                                if _looks_html(header_type, head):
+                                    raise _DownloadAbort(
+                                        "响应是 HTML 页面（可能是错误页/登录页），已拒绝保存为下载文件",
+                                        "html_error",
+                                        bytes_downloaded=total,
+                                    )
+                            total += len(chunk)
+                            if total > max_bytes:
+                                raise _DownloadAbort(
+                                    f"响应超过大小上限 {max_bytes} 字节，已中止且未保存任何文件",
+                                    "too_large",
+                                    max_bytes=max_bytes,
+                                    bytes_downloaded=total,
+                                    truncated=True,
+                                )
+                            digest.update(chunk)
+                            handle.write(chunk)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    break
 
         # 连接关闭后再落盘：避免响应收尾异常时把已完成的文件误报为失败。
         # 原子替换前再检查一次：下载期间若目标被并发创建，默认禁止覆盖的语义仍然成立。
-        if not overwrite and target.exists():
+        assert target_path is not None  # 成功分支一定已确定保存路径
+        if not overwrite and target_path.exists():
             raise _DownloadAbort(
-                f"文件已存在：{target.name}；如需覆盖请把 overwrite 设为 true",
+                f"文件已存在：{target_path.name}；如需覆盖请把 overwrite 设为 true",
                 "exists",
-                path=_relative(target),
+                path=_relative(target_path),
                 filename=name,
             )
-        os.replace(temp_path, target)
+        os.replace(temp_path, target_path)
         temp_path = None
     except _DownloadAbort as exc:
         _remove_quietly(temp_path)
@@ -465,24 +695,30 @@ def _download(
             bytes_downloaded=total,
         )
 
-    # os.replace 之后 temp_path 已置空；此时 target 一定存在。
+    # os.replace 之后 temp_path 已置空；此时 target_path 一定存在。
     if temp_path is not None:  # pragma: no cover - 防御性分支
         _remove_quietly(temp_path)
-        return _failure("下载失败：临时文件未完成改名", "io_error", url=url, final_url=final_url)
+        return _failure(
+            "下载失败：临时文件未完成改名", "io_error", url=url, final_url=final_url
+        )
 
+    assert target_path is not None
     data = {
-        "path": _relative(target),
+        "path": _relative(target_path),
         "url": url,
         "final_url": final_url,
         "bytes": total,
         "sha256": digest.hexdigest(),
         "content_type": media_type or "application/octet-stream",
-        "filename": target.name,
+        "filename": target_path.name,
         "truncated": False,
         "error_code": "",
         "side_effect_state": "overwritten" if existed_before else "created",
     }
-    return ok(data, f"已下载 {target.name}（{total} 字节）到 artifacts/{target.name}")
+    return ok(
+        data,
+        f"已下载 {target_path.name}（{total} 字节）到 artifacts/{target_path.name}",
+    )
 
 
 def download_url(params: dict) -> dict:
@@ -498,8 +734,9 @@ def download_url(params: dict) -> dict:
           "content_type", "filename", "truncated", "error_code",
           "side_effect_state"}；失败时 data 带 error_code（invalid_scheme /
           invalid_path / exists / http_error / html_error / too_large /
-          timeout / network_error / io_error 等）与 side_effect_state="none"，
-          且不会留下半截文件。
+          blocked_private_target / redirect_blocked / timeout /
+          network_error / io_error 等）与 side_effect_state="none"，
+          且不会留下半截文件。重定向最多跟随 ``MAX_REDIRECTS`` 跳，逐跳校验。
     """
     checked, error = validate_params(params)
     if error or checked is None:

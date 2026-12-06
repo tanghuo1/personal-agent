@@ -106,11 +106,23 @@ APPROVAL_DECISIONS: Final = frozenset(
     {APPROVAL_ALLOW_ONCE, APPROVAL_ALLOW_ALWAYS, APPROVAL_DENY}
 )
 
+
+def effective_approval_decision(decision: str) -> str:
+    """Map a wire decision to the only grant the daemon honours.
+
+    ``allow_always`` stays accepted on the wire for compatibility, but it has
+    no persistent meaning: it is downgraded to ``allow_once``.
+    """
+    if decision == APPROVAL_ALLOW_ALWAYS:
+        return APPROVAL_ALLOW_ONCE
+    return decision
+
 ERROR_BAD_MESSAGE: Final = "bad_message"
 ERROR_BAD_TOKEN: Final = "bad_token"
 ERROR_UNSUPPORTED_PROTOCOL: Final = "unsupported_protocol"
 ERROR_SESSION_NOT_FOUND: Final = "session_not_found"
 ERROR_BUSY: Final = "busy"
+ERROR_REQUEST_ID_REUSED: Final = "request_id_reused"
 ERROR_INTERNAL: Final = "internal"
 
 CAPABILITIES: Final = (

@@ -40,8 +40,15 @@ export interface AbortMessage {
 export interface ApprovalRespondMessage {
   type: "approval.respond";
   id: string;
+  /** `allow_always` 仍被协议接受，但 daemon 会降级为一次授权。 */
   decision: "allow_once" | "allow_always" | "deny";
 }
+
+/** 审批卡片只提供一次性授权或拒绝；不向用户提供“始终允许”。 */
+export const APPROVAL_UI_DECISIONS: readonly ApprovalRespondMessage["decision"][] = [
+  "allow_once",
+  "deny",
+];
 
 export interface SubscribeMessage {
   type: "subscribe";

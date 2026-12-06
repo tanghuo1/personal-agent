@@ -150,6 +150,7 @@ class Store:
                     id TEXT PRIMARY KEY,
                     session_id TEXT NOT NULL,
                     request_id TEXT NOT NULL,
+                    request_fingerprint TEXT,
                     status TEXT NOT NULL DEFAULT 'running',
                     prompt TEXT NOT NULL,
                     reply TEXT,
@@ -241,6 +242,12 @@ class Store:
         if "budget_exhausted" not in turn_columns:
             connection.execute(
                 "ALTER TABLE turns ADD COLUMN budget_exhausted INTEGER NOT NULL DEFAULT 0"
+            )
+        # B07：requestId 请求指纹。旧库/旧回合没有指纹（NULL），只能按
+        # requestId 幂等匹配，不能判断负载是否变化；见 runtime 的冲突检查。
+        if "request_fingerprint" not in turn_columns:
+            connection.execute(
+                "ALTER TABLE turns ADD COLUMN request_fingerprint TEXT"
             )
         # B08：checkpoint 同时快照每会话的模型历史（history.json）。
         # 旧库的 checkpoint 没有快照，迁移后为 NULL（无法回滚历史），
@@ -511,6 +518,7 @@ class Store:
         text: str = "",
         turn_id: str | None = None,
         *,
+        request_fingerprint: str | None = None,
         tool_budget: int | None = None,
     ) -> dict[str, Any]:
         identifier = turn_id or uuid.uuid4().hex
@@ -522,14 +530,24 @@ class Store:
             connection.execute(
                 """
                 INSERT INTO turns(
-                    id, session_id, request_id, prompt, started_at, tool_budget
+                    id, session_id, request_id, request_fingerprint, prompt,
+                    started_at, tool_budget
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (identifier, session_id, request_id, text, self._now(), tool_budget),
+                (
+                    identifier,
+                    session_id,
+                    request_id,
+                    request_fingerprint,
+                    text,
+                    self._now(),
+                    tool_budget,
+                ),
             )
         return {"id": identifier, "turnId": identifier, "sessionId": session_id,
                 "requestId": request_id, "status": "running", "prompt": text,
+                "requestFingerprint": request_fingerprint,
                 "toolBudget": tool_budget}
 
     def finish_turn(
@@ -705,7 +723,12 @@ class Store:
         return _approval_dict(row) if row is not None else None
 
     def is_tool_always_allowed(self, session_id: str, tool: str) -> bool:
-        """True when the session previously answered ``allow_always`` for the tool."""
+        """True when a *legacy* ``allow_always`` row exists for the tool.
+
+        Current daemons never write such rows (the decision is downgraded to
+        ``allow_once``); this only inspects rows persisted by older versions so
+        cleanup/migration can be verified. Such rows are never honoured.
+        """
         with self._connection() as connection:
             row = connection.execute(
                 """
@@ -718,10 +741,10 @@ class Store:
         return row is not None
 
     def clear_session_always_allowed(self, session_id: str) -> int:
-        """Forget every ``allow_always`` decision of a session.
+        """Delete legacy ``allow_always`` decisions of a session.
 
-        Used when the session's permission mode changes: the old grants were
-        given under a different trust level and must not carry over.
+        Older versions persisted these grants; current daemons downgrade every
+        approval to ``allow_once`` and clear leftovers when a session starts.
         Returns the number of rows removed.
         """
         with self._write_lock, self._connection() as connection:
@@ -1003,7 +1026,8 @@ def _session_summary(row: sqlite3.Row) -> dict[str, Any]:
 def _turn_dict(row: sqlite3.Row) -> dict[str, Any]:
     result = dict(row)
     result.update(id=result["id"], turnId=result["id"], sessionId=result["session_id"],
-                  requestId=result["request_id"])
+                  requestId=result["request_id"],
+                  requestFingerprint=result.get("request_fingerprint"))
     # B06：turns 同时是 run 记录，补齐 JSON 友好的预算字段。
     result["toolCalls"] = int(result.get("tool_calls") or 0)
     budget = result.get("tool_budget")

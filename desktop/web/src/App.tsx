@@ -14,7 +14,7 @@ import {
   type ToolCard,
   type UsageInfo,
 } from "./state";
-import { newRequestId, type PermissionMode, type SessionConfigPatch } from "./protocol";
+import { APPROVAL_UI_DECISIONS, newRequestId, type PermissionMode, type SessionConfigPatch } from "./protocol";
 import { redactSecrets, renderMarkdown, setRedactionSecrets } from "./markdown";
 import { catalogFromFetch, initialCatalog, modelLabel, withSelectedModel, type ModelCatalog } from "./models";
 import { configFromSummary, isPermissionMode } from "./sessionConfig";
@@ -849,10 +849,9 @@ export default function App() {
                 <span className="params">{redactSecrets(JSON.stringify(a.params))}</span>
                 {diff && diff.length > 0 && <DiffPreview rows={diff} />}
                 <span className="actions">
-                  {(["allow_once", "allow_always", "deny"] as const).map((decision) => {
-                    const label =
-                      decision === "allow_once" ? "允许一次" : decision === "allow_always" ? "始终允许" : "拒绝";
-                    const cls = decision === "allow_once" ? "allow" : decision === "allow_always" ? "always" : "deny";
+                  {APPROVAL_UI_DECISIONS.map((decision) => {
+                    const label = DECISION_LABELS[decision] ?? decision;
+                    const cls = decision === "allow_once" ? "allow" : "deny";
                     return (
                       <button
                         key={decision}

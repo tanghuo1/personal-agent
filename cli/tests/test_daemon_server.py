@@ -177,6 +177,7 @@ class DaemonServerTest(unittest.TestCase):
             return kwargs["approval_handler"]("run_shell", {"command": text}, {"message": "confirm"})
 
         for decision in (protocol.APPROVAL_ALLOW_ONCE, protocol.APPROVAL_ALLOW_ALWAYS, protocol.APPROVAL_DENY):
+            effective = protocol.effective_approval_decision(decision)
             with self.subTest(decision=decision), mock.patch("daemon.runtime.run_agent", side_effect=fake_agent):
                 with self.open_socket(f"s-{decision}") as socket:
                     socket.send_json(protocol.prompt("r1", f"s-{decision}", "echo"))
@@ -184,9 +185,15 @@ class DaemonServerTest(unittest.TestCase):
                     self.assertEqual(request["tool"], "run_shell")
                     socket.send_json(protocol.approval_response(request["id"], decision))
                     resolved = self.until(socket, protocol.SERVER_EVENT, protocol.EVENT_APPROVAL_RESOLVED)
-                    self.assertEqual(resolved["data"]["decision"], decision)
+                    # allow_always is accepted on the wire but downgraded.
+                    self.assertEqual(resolved["data"]["decision"], effective)
+                    self.assertFalse(resolved["data"]["remembered"])
                     end = self.until(socket, protocol.SERVER_EVENT, protocol.EVENT_TURN_END)
-                    self.assertEqual(end["data"]["reply"], decision)
+                    self.assertEqual(end["data"]["reply"], effective)
+                    self.assertEqual(
+                        self.app.state.store.get_approval(request["id"])["decision"],
+                        effective,
+                    )
         with mock.patch("daemon.runtime.run_agent", side_effect=fake_agent):
             with self.open_socket("timeout") as socket:
                 socket.send_json(protocol.prompt("r1", "timeout", "echo"))

@@ -665,7 +665,6 @@ button {
 }
 
 .approval-bar button.allow { border-color: var(--success); color: var(--success); }
-.approval-bar button.always { border-color: var(--accent); color: var(--accent); }
 .approval-bar button.deny { border-color: var(--error); color: var(--error); }
 .approval-bar button:disabled { opacity: 0.5; cursor: default; }
 

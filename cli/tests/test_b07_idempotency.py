@@ -18,7 +18,12 @@ from starlette.testclient import TestClient
 from daemon import protocol
 from daemon.approvals import ApprovalRegistry
 from daemon.events import EventHub
-from daemon.runtime import BusyError, Runtime
+from daemon.runtime import (
+    BusyError,
+    RequestConflictError,
+    Runtime,
+    request_fingerprint,
+)
 from daemon.server import create_app
 from daemon.store import RECOVERY_ERROR_MESSAGE, STATUS_OUTCOME_UNKNOWN, Store
 
@@ -66,6 +71,43 @@ class StoreRequestLookupTest(unittest.TestCase):
         self.assertEqual(found["requestId"], "req-1")
         self.assertIsNone(self.store.get_turn_by_request("s1", "req-2"))
         self.assertIsNone(self.store.get_turn_by_request("s2", "req-1"))
+
+    def test_migration_adds_fingerprint_and_legacy_rows_stay_null(self) -> None:
+        turn = self.store.create_turn("s1", "req-1", "hello")
+        self.assertIsNone(turn["requestFingerprint"])
+        connection = sqlite3.connect(self.store.db_path)
+        try:
+            connection.execute(
+                "ALTER TABLE turns DROP COLUMN request_fingerprint"
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        # Reopening runs the idempotent migration twice over the same DB.
+        migrated = Store(self.store.data_dir)
+        Store(self.store.data_dir)
+        with migrated._connection() as connection:
+            columns = {
+                row["name"]
+                for row in connection.execute("PRAGMA table_info(turns)").fetchall()
+            }
+        self.assertIn("request_fingerprint", columns)
+        legacy = migrated.get_turn(turn["id"])
+        assert legacy is not None
+        self.assertIsNone(legacy["request_fingerprint"])
+
+    def test_fingerprint_is_persisted_with_the_turn(self) -> None:
+        fingerprint = request_fingerprint(
+            "hello", mode="plan", model="m1", permission_mode="ask"
+        )
+        turn = self.store.create_turn(
+            "s1", "req-1", "hello", request_fingerprint=fingerprint
+        )
+        self.assertEqual(turn["requestFingerprint"], fingerprint)
+        stored = self.store.get_turn_by_request("s1", "req-1")
+        assert stored is not None
+        self.assertEqual(stored["request_fingerprint"], fingerprint)
 
     def test_unique_constraint_still_rejects_a_second_row(self) -> None:
         self.store.create_turn("s1", "req-1", "hello")
@@ -155,6 +197,62 @@ class RuntimeRequestDedupeTest(unittest.TestCase):
         ]
         self.assertEqual(len(starts), 1)
 
+    def test_duplicate_explicit_payload_is_idempotent(self) -> None:
+        payload = {"mode": "plan", "model": "m1", "permission_mode": "ask"}
+        with mock.patch(
+            "daemon.runtime.run_agent", return_value="ok"
+        ) as run_agent:
+            first = self.runtime.start_turn("s1", "req-1", "hello", **payload)
+            self._wait_for_idle()
+            again = self.runtime.start_turn("s1", "req-1", "hello", **payload)
+        self.assertEqual(again["id"], first["id"])
+        run_agent.assert_called_once()
+        self.assertEqual(len(self.store.list_turns("s1")), 1)
+
+    def test_changed_payload_for_the_same_request_id_conflicts(self) -> None:
+        payload = {"mode": "normal", "model": "m1", "permission_mode": "ask"}
+        with mock.patch(
+            "daemon.runtime.run_agent", return_value="ok"
+        ) as run_agent:
+            first = self.runtime.start_turn("s1", "req-1", "hello", **payload)
+            self._wait_for_idle()
+            variants = [
+                # same requestId, one payload field changed each time.
+                ("hello again", "normal", "m1", "ask"),
+                ("hello", "plan", "m1", "ask"),
+                ("hello", "normal", "m2", "ask"),
+                ("hello", "normal", "m1", "auto"),
+            ]
+            for text, mode, model, permission in variants:
+                with self.subTest(
+                    text=text, mode=mode, model=model, permission=permission
+                ):
+                    with self.assertRaises(RequestConflictError):
+                        self.runtime.start_turn(
+                            "s1",
+                            "req-1",
+                            text,
+                            mode=mode,
+                            model=model,
+                            permission_mode=permission,
+                        )
+        # The rejected variants never ran and never created a second turn.
+        self.assertEqual(len(self.store.list_turns("s1")), 1)
+        run_agent.assert_called_once()
+        stored = self.store.get_turn_by_request("s1", "req-1")
+        assert stored is not None
+        self.assertEqual(stored["id"], first["id"])
+
+    def test_legacy_turn_without_fingerprint_is_not_a_conflict(self) -> None:
+        self.store.upsert_session("s1")
+        legacy = self.store.create_turn("s1", "req-1", "old prompt")
+        self.assertIsNone(legacy["requestFingerprint"])
+        with mock.patch("daemon.runtime.run_agent") as run_agent:
+            turn = self.runtime.start_turn("s1", "req-1", "new prompt")
+        self.assertEqual(turn["id"], legacy["id"])
+        run_agent.assert_not_called()
+        self.assertEqual(len(self.store.list_turns("s1")), 1)
+
     def test_different_request_id_still_rejects_a_busy_session(self) -> None:
         entered = threading.Event()
         release = threading.Event()
@@ -175,6 +273,93 @@ class RuntimeRequestDedupeTest(unittest.TestCase):
                 self._wait_for_idle()
 
         self.assertEqual(len(self.store.list_turns("s1")), 1)
+
+
+class PromptRequestConflictApiTest(unittest.TestCase):
+    """The transport rejects a reused requestId with another payload."""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(prefix="personal-agent-b07-conflict-")
+        self.addCleanup(self.temp.cleanup)
+        self.data_dir = Path(self.temp.name)
+        self.app = create_app(
+            {
+                "data_dir": self.data_dir,
+                "approval_timeout": 0.2,
+                "web_dir": self.data_dir / "missing-web",
+            }
+        )
+        self.client = TestClient(self.app)
+        self.addCleanup(self.app.state.daemon.close)
+        self.client.__enter__()
+        self.addCleanup(self.client.__exit__, None, None, None)
+        self.token = self.app.state.daemon.token
+        self.store = self.app.state.store
+        self.store.upsert_session("s1", model="m1", permission_mode="ask")
+
+    def _seed_turn(self, text: str) -> dict:
+        fingerprint = request_fingerprint(
+            text, mode="normal", model="m1", permission_mode="ask"
+        )
+        return self.store.create_turn(
+            "s1", "req-1", text, request_fingerprint=fingerprint
+        )
+
+    def _handshake(self, socket) -> None:
+        hello = protocol.hello(self.token)
+        hello.update(sessionId="s1", lastSeq=0)
+        socket.send_json(hello)
+        self.assertEqual(
+            socket.receive_json()["type"], protocol.SERVER_WELCOME
+        )
+        snapshot = socket.receive_json()
+        self.assertEqual(snapshot["type"], protocol.SERVER_SNAPSHOT)
+        self.assertEqual(snapshot["sessionId"], "s1")
+
+    def test_same_payload_resend_is_accepted_without_a_second_run(self) -> None:
+        seeded = self._seed_turn("hello")
+        frame = protocol.prompt(
+            "req-1", "s1", "hello", mode="normal", permission="ask"
+        )
+        frame["model"] = "m1"
+        with mock.patch("daemon.runtime.run_agent") as run_agent:
+            with self.client.websocket_connect("/ws") as socket:
+                self._handshake(socket)
+                socket.send_json(frame)
+                receipt = socket.receive_json()
+                self.assertEqual(receipt["type"], protocol.SERVER_RECEIPT)
+                self.assertEqual(receipt["status"], protocol.RECEIPT_ACCEPTED)
+        run_agent.assert_not_called()
+        self.assertEqual(
+            [turn["id"] for turn in self.store.list_turns("s1")],
+            [seeded["id"]],
+        )
+
+    def test_different_payload_is_rejected_with_request_id_reused(self) -> None:
+        seeded = self._seed_turn("hello")
+        frame = protocol.prompt(
+            "req-1", "s1", "different text", mode="normal", permission="ask"
+        )
+        frame["model"] = "m1"
+        with mock.patch("daemon.runtime.run_agent") as run_agent:
+            with self.client.websocket_connect("/ws") as socket:
+                self._handshake(socket)
+                socket.send_json(frame)
+                receipt = socket.receive_json()
+                self.assertEqual(receipt["type"], protocol.SERVER_RECEIPT)
+                self.assertEqual(receipt["requestId"], "req-1")
+                self.assertEqual(receipt["status"], protocol.RECEIPT_REJECTED)
+                self.assertIn("requestId", receipt["message"])
+                error = socket.receive_json()
+                self.assertEqual(error["type"], protocol.SERVER_ERROR)
+                self.assertEqual(error["code"], protocol.ERROR_REQUEST_ID_REUSED)
+                self.assertEqual(error["requestId"], "req-1")
+        # The old run is not returned and nothing new is persisted or run.
+        run_agent.assert_not_called()
+        self.assertEqual(
+            [turn["id"] for turn in self.store.list_turns("s1")],
+            [seeded["id"]],
+        )
 
 
 class OutcomeUnknownRunsApiTest(unittest.TestCase):

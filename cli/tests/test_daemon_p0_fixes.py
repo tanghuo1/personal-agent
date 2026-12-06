@@ -172,7 +172,7 @@ class StoreSessionFreshnessTest(unittest.TestCase):
 
 
 class AlwaysAllowedPolicyTest(unittest.TestCase):
-    """``allow_always`` must never be remembered for ``run_shell``."""
+    """``allow_always`` is downgraded for every tool; nothing is remembered."""
 
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -252,11 +252,16 @@ class AlwaysAllowedPolicyTest(unittest.TestCase):
             self._wait_for_idle(self.runtime, "s1")
         self.assertEqual(prompts, ["echo two"])
 
-    def test_write_file_allow_always_is_persisted(self) -> None:
+    def test_write_file_allow_always_is_downgraded(self) -> None:
         self._ask("write_file", "notes.txt")
-        self.assertTrue(self.store.is_tool_always_allowed("s1", "write_file"))
+        self.assertFalse(self.store.is_tool_always_allowed("s1", "write_file"))
+        with self.store._connection() as connection:
+            rows = connection.execute(
+                "SELECT decision FROM approvals WHERE session_id = 's1'"
+            ).fetchall()
+        self.assertEqual([row["decision"] for row in rows], [protocol.APPROVAL_ALLOW_ONCE])
 
-    def test_approval_resolved_reports_whether_the_grant_is_remembered(self) -> None:
+    def test_approval_resolved_reports_an_effective_single_call(self) -> None:
         self._ask("run_shell", "echo one")
         events = self.events.replay("s1", 0)
         resolved = [
@@ -264,8 +269,8 @@ class AlwaysAllowedPolicyTest(unittest.TestCase):
             if event["name"] == protocol.EVENT_APPROVAL_RESOLVED
         ]
         self.assertEqual(len(resolved), 1)
-        self.assertEqual(resolved[0]["data"]["decision"], protocol.APPROVAL_ALLOW_ALWAYS)
-        # run_shell is never remembered: the client must be able to say so.
+        # The client asked for "always"; the daemon reports what it granted.
+        self.assertEqual(resolved[0]["data"]["decision"], protocol.APPROVAL_ALLOW_ONCE)
         self.assertFalse(resolved[0]["data"]["remembered"])
 
     def test_approval_request_carries_a_risk_level(self) -> None:
@@ -279,8 +284,10 @@ class AlwaysAllowedPolicyTest(unittest.TestCase):
         self.assertEqual(requests[0]["data"]["risk"], "high")
         self.assertEqual(requests[0]["data"]["tool"], "run_shell")
 
-    def test_permission_mode_change_clears_the_grants(self) -> None:
+    def test_permission_mode_change_clears_legacy_grants(self) -> None:
         self._ask("write_file", "notes.txt")
+        legacy = self.store.create_approval("s1", "write_file", {"path": "old.txt"})
+        self.store.resolve_approval(legacy["id"], protocol.APPROVAL_ALLOW_ALWAYS)
         self.assertTrue(self.store.is_tool_always_allowed("s1", "write_file"))
 
         def fake_agent(text, **kwargs):
@@ -295,7 +302,6 @@ class AlwaysAllowedPolicyTest(unittest.TestCase):
             self.runtime.approvals.resolve(approval["id"], protocol.APPROVAL_ALLOW_ONCE)
             self._wait_for_idle(self.runtime, "s1")
         self.assertFalse(self.store.is_tool_always_allowed("s1", "write_file"))
-        self.assertNotIn("s1", self.runtime._always_allowed)
 
 
 class SessionUpdatedEventTest(unittest.TestCase):

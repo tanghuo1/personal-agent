@@ -43,7 +43,12 @@ MAX_PROJECT_RULE_BYTES = project_rules.MAX_PROJECT_RULE_BYTES
 from . import protocol
 from .approvals import ApprovalRegistry
 from .events import EventHub
-from .runtime import BusyError, Runtime, validate_session_id
+from .runtime import (
+    BusyError,
+    RequestConflictError,
+    Runtime,
+    validate_session_id,
+)
 from .store import HistoryRestoreError, Store
 
 logger = logging.getLogger(__name__)
@@ -678,6 +683,24 @@ class Connection:
                     permission_mode=message.get("permission"),
                     mode=message.get("mode", "normal"),
                 )
+            except RequestConflictError as exc:
+                # The requestId was already used with another payload: the old
+                # run is NOT returned, and the receipt is rejected so the
+                # client stops waiting instead of showing an unrelated turn.
+                self.send(
+                    protocol.receipt(
+                        request_id,
+                        protocol.RECEIPT_REJECTED,
+                        message=(
+                            "requestId was already used with a different "
+                            "request; send a new requestId"
+                        ),
+                    )
+                )
+                self.send(
+                    protocol.error(exc.code, str(exc), request_id=request_id)
+                )
+                return
             except BusyError:
                 self.send(
                     protocol.receipt(
@@ -704,7 +727,10 @@ class Connection:
             )
         elif kind == protocol.CLIENT_APPROVAL_RESPOND:
             approval_id = message["id"]
-            decision = message["decision"]
+            # ``allow_always`` is accepted for protocol compatibility only:
+            # it is downgraded to a single-call grant and never persisted as
+            # an always grant.
+            decision = protocol.effective_approval_decision(message["decision"])
             if not self.daemon.approvals.resolve(approval_id, decision):
                 self.send(protocol.error(protocol.ERROR_BAD_MESSAGE, "Unknown or resolved approval"))
                 return
@@ -1209,9 +1235,27 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
                 },
                 status_code=400,
             )
-        checkpoint = await asyncio.to_thread(
-            daemon.store.create_checkpoint, session_id, label
-        )
+        # A checkpoint snapshots the event log, session config and model
+        # history together. Creating one mid-turn would persist a torn state
+        # (the worker keeps appending events/history while the snapshot is
+        # written), so the same per-session lock restore uses applies here.
+        # The lock also closes the window between "a prompt was accepted" and
+        # "the worker registered itself as active".
+        lock = daemon.runtime.session_lock(session_id)
+        if not lock.acquire(blocking=False):
+            return JSONResponse(
+                {"error": "session has an active turn"}, status_code=409
+            )
+        try:
+            if daemon.runtime.is_streaming(session_id):
+                return JSONResponse(
+                    {"error": "session has an active turn"}, status_code=409
+                )
+            checkpoint = await asyncio.to_thread(
+                daemon.store.create_checkpoint, session_id, label
+            )
+        finally:
+            lock.release()
         if checkpoint is None:
             return JSONResponse({"error": "session not found"}, status_code=404)
         return JSONResponse({"checkpoint": checkpoint}, status_code=201)

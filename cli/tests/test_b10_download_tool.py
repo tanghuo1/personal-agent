@@ -10,7 +10,13 @@
 - 超时：删除临时文件，返回 error_code="timeout"，不留产物；
 - 权限：ask 模式未审批（含模型自带 confirm）拒绝，B01 审批作用域放行；
   readonly 拒绝；
+- SSRF：直连回环/私网/链路本地/组播/保留/IPv6 回环均拒绝；公网 mock
+  主机跳到回环地址时在第二台服务器收到请求前即拦截；连接固定到已校验 IP；
+  HTTPS→HTTP 降级、内嵌凭据与超长重定向链拒绝；同源安全跳转正常放行；
 - 注册表：mutating/confirm_required 标注与 schema 正确。
+
+网络隔离：测试通过替换 ``_resolve_host`` / ``_make_transport`` 把“公网”
+主机映射到本机 ``http.server``，不访问真实网络；生产默认策略保持严格。
 """
 
 from __future__ import annotations
@@ -25,6 +31,9 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, quote
+
+import httpx
 
 # 先按生产入口顺序初始化 graph：tools.registry 的 skill_tool 在导入期会反向
 # 导入 agent.skills → agent.graph；若 registry 先于 graph 加载，graph 会把
@@ -57,11 +66,12 @@ class _ArtifactHandler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self) -> None:  # noqa: N802 - http.server 约定
-        if self.path == "/files/sample.bin":
+        path, _, query = self.path.partition("?")
+        if path == "/files/sample.bin":
             self._send(200, SAMPLE, "application/octet-stream")
-        elif self.path == "/large":
+        elif path == "/large":
             self._send(200, b"x" * (UNBOUNDED_TOTAL * 8), "application/octet-stream")
-        elif self.path == "/unbounded":
+        elif path == "/unbounded":
             # 故意不发送 Content-Length：模拟边下边超限的流式响应。
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
@@ -74,18 +84,28 @@ class _ArtifactHandler(BaseHTTPRequestHandler):
                     self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError):
                 pass
-        elif self.path == "/html":
+        elif path == "/html":
             self._send(200, b"<!doctype html><title>error</title>", "text/html; charset=utf-8")
-        elif self.path == "/html-sniff":
-            self._send(200, b"<HTML><body>login required</body></HTML>", "application/octet-stream")
-        elif self.path == "/error":
+        elif path == "/html-sniff":
+            self._send(
+                200,
+                b"<HTML><body>login required</body></HTML>",
+                "application/octet-stream",
+            )
+        elif path == "/error":
             self._send(500, b"boom", "text/plain")
-        elif self.path == "/redirect":
+        elif path == "/redirect":
             self.send_response(302)
             self.send_header("Location", "/files/sample.bin")
             self.send_header("Content-Length", "0")
             self.end_headers()
-        elif self.path == "/slow":
+        elif path == "/redirect-absolute":
+            target = parse_qs(query).get("to", [""])[0]
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif path == "/slow":
             time.sleep(1.2)
             self._send(200, b"late", "application/octet-stream")
         else:
@@ -99,6 +119,57 @@ class _QuietServer(ThreadingHTTPServer):
         del request, client_address
 
 
+class _LoopbackTransport(httpx.BaseTransport):
+    """测试传输：把已固定的“公网”地址改写到本机测试服务器。
+
+    生产传输是 ``httpx.HTTPTransport(trust_env=False)``，会真正连接已校验
+    IP；这里只替换连接目标，不改变下载器的校验/固定逻辑。
+    """
+
+    def __init__(
+        self, destination: tuple[str, int], log: list[httpx.Request]
+    ) -> None:
+        self._destination = destination
+        self._log = log
+        self._inner = httpx.HTTPTransport(trust_env=False)
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        self._log.append(request)
+        host, port = self._destination
+        headers = request.headers.copy()
+        headers["Host"] = f"{host}:{port}"
+        rewritten = httpx.Request(
+            method=request.method,
+            url=request.url.copy_with(host=host, port=port),
+            headers=headers,
+            content=request.read(),
+            extensions=request.extensions,
+        )
+        return self._inner.handle_request(rewritten)
+
+    def close(self) -> None:
+        self._inner.close()
+
+
+class _CountingHandler(BaseHTTPRequestHandler):
+    """第二台服务器：用于证明被拦截的重定向目标从未被访问。"""
+
+    protocol_version = "HTTP/1.1"
+    hits = 0
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        del format, args
+
+    def do_GET(self) -> None:  # noqa: N802 - http.server 约定
+        type(self).hits += 1
+        body = b"private-secret"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
 class DownloadToolTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -106,8 +177,9 @@ class DownloadToolTest(unittest.TestCase):
         cls.server.daemon_threads = True
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
-        host, port = cls.server.server_address[:2]
-        cls.base = f"http://{host}:{port}"
+        _, port = cls.server.server_address[:2]
+        # 使用不可真实解析的“公网”主机名：由 setUp 注入 hosts 映射与传输层。
+        cls.base = f"http://download.test:{port}"
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -123,6 +195,26 @@ class DownloadToolTest(unittest.TestCase):
         self.addCleanup(workspace_patch.stop)
         token = config.set_permission_override(config.PERMISSION_MODE_AUTO)
         self.addCleanup(config.reset_permission_override, token)
+        self._requests: list[httpx.Request] = []
+        resolver_patch = patch.object(
+            download_tool, "_resolve_host", side_effect=self._resolve_host
+        )
+        resolver_patch.start()
+        self.addCleanup(resolver_patch.stop)
+        transport_patch = patch.object(
+            download_tool, "_make_transport", side_effect=self._make_transport
+        )
+        transport_patch.start()
+        self.addCleanup(transport_patch.stop)
+
+    def _resolve_host(self, host: str, port: int) -> tuple[str, ...]:
+        """测试 hosts：``*.test`` 一律视为公网地址，其它主机禁止真实解析。"""
+        if host == "download.test" or host.endswith(".test"):
+            return ("8.8.8.8",)
+        raise AssertionError(f"测试不允许真实 DNS 解析：{host}:{port}")
+
+    def _make_transport(self) -> httpx.BaseTransport:
+        return _LoopbackTransport(self.server.server_address[:2], self._requests)
 
     def _download(self, params: dict) -> dict:
         return download_tool.download_url(params)
@@ -135,6 +227,19 @@ class DownloadToolTest(unittest.TestCase):
         if artifacts.exists():
             leftovers = list(artifacts.glob(".download-*.part"))
             self.assertEqual(leftovers, [], f"留下临时文件：{leftovers}")
+
+    def _start_counting_server(self) -> str:
+        """启动一台只统计命中次数的本机服务器，返回其基地址。"""
+        _CountingHandler.hits = 0
+        server = _QuietServer(("127.0.0.1", 0), _CountingHandler)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        host, port = server.server_address[:2]
+        return f"http://{host}:{port}"
 
     def test_success_writes_artifact_with_metadata(self) -> None:
         result = self._download({"url": f"{self.base}/files/sample.bin"})
@@ -165,6 +270,134 @@ class DownloadToolTest(unittest.TestCase):
         self.assertTrue(data["final_url"].endswith("/files/sample.bin"))
         self.assertEqual(data["filename"], "sample.bin")
         self.assertEqual(data["path"], "artifacts/sample.bin")
+        # 同源安全跳转被允许：两跳都先校验并固定到 8.8.8.8。
+        self.assertEqual(len(self._requests), 2)
+        self.assertEqual([req.url.host for req in self._requests], ["8.8.8.8", "8.8.8.8"])
+
+    def test_direct_loopback_target_is_rejected(self) -> None:
+        port = self.server.server_address[1]
+        result = self._download({"url": f"http://127.0.0.1:{port}/files/sample.bin"})
+
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["data"]["error_code"], "blocked_private_target")
+        self.assertEqual(result["data"]["side_effect_state"], "none")
+        self.assertFalse(self._artifacts().exists())
+        self.assertEqual(self._requests, [])
+
+    def test_private_link_local_and_ipv6_loopback_targets_are_rejected(self) -> None:
+        targets = (
+            "http://10.0.0.5/x.bin",
+            "http://172.16.3.4/x.bin",
+            "http://192.168.0.9/x.bin",
+            "http://169.254.169.254/latest/meta-data",
+            "http://100.64.0.1/x.bin",
+            "http://0.0.0.0/x.bin",
+            "http://224.0.0.1/x.bin",
+            "http://240.0.0.1/x.bin",
+            "http://[::1]/x.bin",
+            "http://[fe80::1]/x.bin",
+            "http://[fc00::1]/x.bin",
+            "http://[::ffff:127.0.0.1]/x.bin",
+            "http://localhost/x.bin",
+            "http://metadata.localhost/x.bin",
+            "http://LOCALHOST./x.bin",
+        )
+        for target in targets:
+            with self.subTest(target=target):
+                result = self._download({"url": target})
+                self.assertIs(result["ok"], False)
+                self.assertEqual(result["data"]["error_code"], "blocked_private_target")
+                self.assertEqual(result["data"]["side_effect_state"], "none")
+        self.assertFalse(self._artifacts().exists())
+        self.assertEqual(self._requests, [])
+
+    def test_redirect_to_loopback_is_blocked_before_target_is_contacted(self) -> None:
+        target_base = self._start_counting_server()
+        target_url = f"{target_base}/secret.bin"
+        source = f"{self.base}/redirect-absolute?to={quote(target_url, safe='')}"
+
+        result = self._download({"url": source})
+
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["data"]["error_code"], "blocked_private_target")
+        self.assertEqual(result["data"]["side_effect_state"], "none")
+        self.assertTrue(result["data"]["final_url"].startswith(target_base))
+        # 第二台服务器一次都没有被访问，第一台只收到一次源请求。
+        self.assertEqual(_CountingHandler.hits, 0)
+        self.assertEqual(len(self._requests), 1)
+        self._assert_no_partial()
+
+    def test_connection_is_pinned_to_validated_ip(self) -> None:
+        lookups: list[tuple[str, int]] = []
+
+        def resolver(host: str, port: int) -> tuple[str, ...]:
+            lookups.append((host, port))
+            # 第二次解析若被调用会返回回环地址；实现必须固定首次校验结果。
+            return ("8.8.8.8",) if len(lookups) == 1 else ("127.0.0.1",)
+
+        with patch.object(download_tool, "_resolve_host", side_effect=resolver):
+            result = self._download({"url": "http://rebind.test/files/sample.bin"})
+
+        self.assertIs(result["ok"], True, result["message"])
+        self.assertEqual(len(lookups), 1)
+        self.assertEqual([req.url.host for req in self._requests], ["8.8.8.8"])
+        self.assertEqual(self._requests[0].headers["host"], "rebind.test")
+
+    def test_redirect_https_downgrade_is_blocked(self) -> None:
+        calls: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            return httpx.Response(
+                302, headers={"Location": "http://public.test/next.bin"}
+            )
+
+        with patch.object(
+            download_tool, "_make_transport", return_value=httpx.MockTransport(handler)
+        ):
+            result = self._download({"url": "https://public.test/start.bin"})
+
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["data"]["error_code"], "redirect_blocked")
+        self.assertEqual(result["data"]["reason"], "https_downgrade")
+        self.assertEqual(len(calls), 1)
+
+    def test_redirect_with_credentials_is_blocked(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                302,
+                headers={
+                    "Location": "http://user@public.test/next.bin"
+                },
+            )
+
+        with patch.object(
+            download_tool, "_make_transport", return_value=httpx.MockTransport(handler)
+        ):
+            result = self._download({"url": "http://public.test/start.bin"})
+
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["data"]["error_code"], "redirect_blocked")
+        self.assertEqual(result["data"]["reason"], "embedded_credentials")
+
+    def test_redirect_chain_is_bounded(self) -> None:
+        calls: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            return httpx.Response(
+                302, headers={"Location": "http://loop.test/again.bin"}
+            )
+
+        with patch.object(
+            download_tool, "_make_transport", return_value=httpx.MockTransport(handler)
+        ):
+            result = self._download({"url": "http://loop.test/start.bin"})
+
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["data"]["error_code"], "redirect_blocked")
+        self.assertEqual(result["data"]["reason"], "too_many_redirects")
+        self.assertEqual(len(calls), download_tool.MAX_REDIRECTS + 1)
 
     def test_content_length_over_limit_leaves_no_artifact(self) -> None:
         result = self._download(

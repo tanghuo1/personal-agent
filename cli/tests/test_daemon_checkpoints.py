@@ -342,6 +342,58 @@ class CheckpointEndpointTest(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 404)
 
+    def test_create_conflicts_with_an_active_turn_and_creates_nothing(self) -> None:
+        self.store.upsert_session("s1")
+        self._create(label="before")
+        runtime = self.app.state.runtime
+        entered = threading.Event()
+        release = threading.Event()
+
+        def fake_agent(text, **kwargs):
+            entered.set()
+            release.wait(2.0)
+            return "done"
+
+        with mock.patch("daemon.runtime.run_agent", side_effect=fake_agent):
+            runtime.start_turn("s1", "r1", "hello")
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertTrue(runtime.is_streaming("s1"))
+                response = self.client.post(
+                    "/api/sessions/s1/checkpoints",
+                    json={"label": "mid-turn"},
+                    headers=self.headers,
+                )
+                self.assertEqual(response.status_code, 409, response.text)
+                # The rejected request must not have written a checkpoint.
+                self.assertEqual(
+                    [
+                        item["label"]
+                        for item in self.store.list_checkpoints("s1")
+                    ],
+                    ["before"],
+                )
+            finally:
+                release.set()
+                deadline = time.monotonic() + 3
+                while runtime.is_streaming("s1") and time.monotonic() < deadline:
+                    time.sleep(0.01)
+        self.assertFalse(runtime.is_streaming("s1"))
+
+    def test_create_conflicts_while_the_turn_lock_is_held(self) -> None:
+        """Covers the window before the worker registers itself as streaming."""
+        self.store.upsert_session("s1")
+        lock = self.app.state.runtime.session_lock("s1")
+        self.assertTrue(lock.acquire(blocking=False))
+        try:
+            response = self.client.post(
+                "/api/sessions/s1/checkpoints", json={}, headers=self.headers
+            )
+            self.assertEqual(response.status_code, 409, response.text)
+        finally:
+            lock.release()
+        self.assertEqual(self.store.list_checkpoints("s1"), [])
+
     def test_restore_rewinds_and_publishes_session_updated(self) -> None:
         self.store.upsert_session(
             "s1", model="m1", permission_mode="ask", mode="plan", title="Old"

@@ -1,0 +1,133 @@
+工具被权限闸门拦截 name=write_file：需要确认
+审批回调异常 name=write_file：approval backend down
+Traceback (most recent call last):
+  File "D:\私人agent\cli\agent\graph.py", line 708, in _approve_tool_call
+    decision = approval_handler(name, dict(params), dict(denial))
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\私人agent\cli\tests\test_approval_hook.py", line 64, in boom
+    raise RuntimeError("approval backend down")
+RuntimeError: approval backend down
+工具被权限闸门拦截 name=write_file：需要确认
+工具被权限闸门拦截 name=write_file：无法校验工具权限，已拒绝执行 write_file（权限注册表不可用）。
+工具被权限闸门拦截 name=run_shell：需要确认
+工具被权限闸门拦截 name=write_file：需要确认
+工具被权限闸门拦截 name=write_file：只读模式拒绝
+权限闸门异常，已拒绝执行 name=run_shell：registry exploded
+Traceback (most recent call last):
+  File "D:\私人agent\cli\agent\graph.py", line 754, in _check_permission
+    return check_tool_permission(
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\私人agent\cli\tests\test_approval_hook.py", line 139, in gate
+    raise RuntimeError("registry exploded")
+RuntimeError: registry exploded
+工具被权限闸门拦截 name=run_shell：无法校验工具权限，已拒绝执行 run_shell（registry exploded）。
+无交互终端，工具审批按拒绝处理：write_file
+工具审批超时，按拒绝处理：write_file
+审批回调异常 name=write_file：approval timed out
+Traceback (most recent call last):
+  File "D:\私人agent\cli\agent\graph.py", line 708, in _approve_tool_call
+    decision = approval_handler(name, dict(params), dict(denial))
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\私人agent\cli\tests\test_b01_mcp_approval.py", line 187, in boom
+    raise TimeoutError("approval timed out")
+TimeoutError: approval timed out
+工具被权限闸门拦截 name=write_file：write_file 需要用户确认后才能执行（当前 PERMISSION_MODE=ask）：请先把将要做什么（动作、目标、影响）告知用户，并等待用户在当前终端/界面作出决定；不要自行补 confirm 或反复重试。用户拒绝或未作出决定时放弃该操作。
+工具被权限闸门拦截 name=write_file：write_file 需要用户确认后才能执行（当前 PERMISSION_MODE=ask）：请先把将要做什么（动作、目标、影响）告知用户，并等待用户在当前终端/界面作出决定；不要自行补 confirm 或反复重试。用户拒绝或未作出决定时放弃该操作。
+单轮工具调用达到上限 2，忽略后续工具调用
+单轮工具调用达到上限 12，忽略后续工具调用
+单轮工具调用达到上限 2，忽略后续工具调用
+Recovered 1 turn(s) left running by a previous daemon
+Recovered 1 turn(s) left running by a previous daemon
+2026-12-06 13:27:22 | ERROR | cli | 单轮处理异常：注入的 CLI 失败
+2026-12-06 13:27:22 | WARNING | agent.config | 持久化配置不是合法 JSON（C:\Users\aaa\AppData\Local\Temp\agent-magpie-config-thyfez79\config.json）：Expecting property name enclosed in double quotes: line 1 column 2 (char 1)
+2026-12-06 13:27:22 | WARNING | agent.config | 持久化配置结构异常（应为 JSON 对象）：C:\Users\aaa\AppData\Local\Temp\agent-magpie-config-thyfez79\config.json
+2026-12-06 13:27:22 | WARNING | agent.graph | 未知或未注册的工具：unknown_tool duration=0.000s
+2026-12-06 13:27:22 | WARNING | agent.graph | 未知或未注册的工具：unknown_tool duration=0.000s
+2026-12-06 13:27:48 | WARNING | daemon.server | Recovered 1 turn(s) left running by a previous daemon
+2026-12-06 13:27:48 | WARNING | daemon.server | Recovered 1 turn(s) left running by a previous daemon
+2026-12-06 13:27:48 | WARNING | daemon.server | Recovered 1 turn(s) left running by a previous daemon
+2026-12-06 13:27:48 | WARNING | daemon.server | Recovered 2 turn(s) left running by a previous daemon
+2026-12-06 13:27:49 | WARNING | daemon.server | 保存用户偏好失败：偏好文件写入未生效
+2026-12-06 13:27:52 | INFO | agent.config | 使用持久化默认模型（来自 C:\Users\aaa\AppData\Roaming\personal-agent\config.json，来源 config-appdata）：opencode-zen/deepseek-v4.1-flash-free
+2026-12-06 13:27:52 | DEBUG | agent.config | 持久化默认模型候选顺序：C:\Users\aaa\AppData\Local\Temp\agent-f1-log-yp8noled\config.json → C:\Users\aaa\AppData\Roaming\personal-agent\config.json
+2026-12-06 13:27:52 | WARNING | agent.graph | 工具参数无效 name=summarize_items：工具参数 JSON 解析失败：Expecting value: line 1 column 12 (char 11)
+2026-12-06 13:27:53 | WARNING | agent.graph | 单轮工具调用达到上限 2，忽略后续工具调用
+2026-12-06 13:27:53 | WARNING | agent.graph | 未知或未注册的工具：unknown_tool_for_test duration=0.000s
+2026-12-06 13:27:53 | WARNING | agent.graph | 工具参数校验失败 name=summarize_items：参数 items 类型错误：应为数组
+2026-12-06 13:28:09 | WARNING | agent.memory.paths | 记忆文件 JSON 损坏，按默认值处理：C:\Users\aaa\AppData\Local\Temp\agent-i-d-memory-369ub7jn\sessions\broken.json
+2026-12-06 13:28:10 | WARNING | agent.memory.paths | 记忆文件 JSON 损坏，按默认值处理：C:\Users\aaa\AppData\Local\Temp\agent-i-d-memory-3iq8smba\memory.json
+2026-12-06 13:28:10 | WARNING | agent.memory.paths | 记忆文件 JSON 损坏，按默认值处理：C:\Users\aaa\AppData\Local\Temp\agent-i-d-memory-3iq8smba\memory.json
+2026-12-06 13:28:10 | WARNING | agent.memory.facts | 事实记忆文件结构异常，按空列表处理
+2026-12-06 13:28:10 | WARNING | agent.memory.paths | 记忆文件 JSON 损坏，按默认值处理：C:\Users\aaa\AppData\Local\Temp\agent-i-d-memory-ql1jakvx\sessions\broken.json
+2026-12-06 13:28:10 | WARNING | agent.memory.paths | 记忆文件 JSON 损坏，按默认值处理：C:\Users\aaa\AppData\Local\Temp\agent-i-d-memory-8m8leo0l\sessions\broken.json
+2026-12-06 13:28:11 | ERROR | agent.graph | 工具执行异常 name=bash duration=0.000s：工具炸了
+2026-12-06 13:28:11 | WARNING | agent.graph | 工具参数校验失败 name=summarize_items：参数 items 条目数不足：至少 1 项
+2026-12-06 13:28:11 | WARNING | agent.llm | 网关未返回流式数据，已整段兜底
+2026-12-06 13:28:11 | WARNING | agent.llm | 网关拒绝流式参数，降级重试：stream not supported
+2026-12-06 13:28:11 | WARNING | agent.llm | 网关拒绝流式参数，降级重试：stream not supported
+2026-12-06 13:28:11 | WARNING | agent.llm | 网关不支持流式请求，已整段兜底：stream not supported
+2026-12-06 13:28:11 | WARNING | agent.llm | 网关拒绝流式参数，降级重试：stream_options unsupported
+2026-12-06 13:28:11 | ERROR | agent.llm | 模型调用未知异常 duration=0.000s：网关炸了
+2026-12-06 13:28:12 | ERROR | cli | 单轮处理异常：boom
+2026-12-06 13:28:12 | ERROR | cli | 单轮处理异常：boom
+2026-12-06 13:28:12 | ERROR | cli | 单轮处理异常：boom
+2026-12-06 13:28:13 | WARNING | agent.mcp_bridge | MCP 初始化失败（已忽略）：MCP 初始化炸了
+2026-12-06 13:28:13 | WARNING | agent.mcp_bridge | MCP server 离线：broken（FileNotFoundError: [WinError 2] 系统找不到指定的文件。）
+2026-12-06 13:28:13 | WARNING | tools.registry | 工具已存在，跳过运行时注册：mcp__test__ping
+2026-12-06 13:28:13 | WARNING | agent.memory.paths | 记忆文件 JSON 损坏，按默认值处理：C:\Users\aaa\AppData\Local\Temp\personal-agent-test-7ana8r7r\preferences.json
+2026-12-06 13:28:13 | WARNING | agent.memory.paths | 记忆文件 JSON 损坏，按默认值处理：C:\Users\aaa\AppData\Local\Temp\personal-agent-test-7ana8r7r\todos.json
+2026-12-06 13:28:13 | WARNING | agent.memory.paths | 记忆文件 JSON 损坏，按默认值处理：C:\Users\aaa\AppData\Local\Temp\personal-agent-test-7ana8r7r\history.json
+2026-12-06 13:28:14 | ERROR | agent.graph | 工具执行异常 name=echo_params duration=0.000s：阶段 3 模拟工具异常
+2026-12-06 13:28:14 | WARNING | agent.graph | 单轮工具调用达到上限 2，截断待执行列表：5 个 -> 1 个
+2026-12-06 13:28:14 | WARNING | agent.graph | 工具参数校验失败 name=add_todo：参数 text 类型错误：应为字符串
+2026-12-06 13:28:14 | WARNING | agent.skills | 模板文件名不可用作命令，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-skills-jlrnye80\prompts\bad name.md（name='bad name'，只允许字母数字与 . - _）
+2026-12-06 13:28:14 | WARNING | agent.skills | 模板正文为空，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-skills-jlrnye80\prompts\empty.md
+2026-12-06 13:28:14 | WARNING | agent.skills | 提示词模板 writing 在项目目录与用户目录均存在；按项目优先使用 C:\Users\aaa\AppData\Local\Temp\agent-skills-f3m4bwty\prompts\writing.md，已忽略 C:\Users\aaa\AppData\Local\Temp\agent-skills-f3m4bwty\appdata\personal-agent\prompts\writing.md
+2026-12-06 13:28:14 | WARNING | agent.skills | 技能名不合法，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-skills-9c0bhbyj\skills\bad name\SKILL.md（name='Bad Name!'，只允许字母数字与 . - _）
+2026-12-06 13:28:14 | WARNING | agent.skills | 技能 frontmatter 解析失败，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-skills-9c0bhbyj\skills\broken\SKILL.md（frontmatter 缺少结束分隔符 ---）
+2026-12-06 13:28:14 | WARNING | agent.skills | 技能正文为空，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-skills-9c0bhbyj\skills\empty-body\SKILL.md
+2026-12-06 13:28:14 | WARNING | agent.skills | 技能 demo 在项目目录与用户目录均存在；按项目优先使用 C:\Users\aaa\AppData\Local\Temp\agent-skills-34d3usui\skills\demo\SKILL.md，已忽略 C:\Users\aaa\AppData\Local\Temp\agent-skills-34d3usui\appdata\personal-agent\skills\demo\SKILL.md
+2026-12-06 13:28:14 | WARNING | agent.skills | 技能 demo 在项目目录与用户目录均存在；按项目优先使用 C:\Users\aaa\AppData\Local\Temp\agent-skills-b4zi8ls8\skills\demo\SKILL.md，已忽略 C:\Users\aaa\AppData\Local\Temp\agent-skills-b4zi8ls8\appdata\personal-agent\skills\demo\SKILL.md
+2026-12-06 13:28:14 | WARNING | agent.skills | 技能 demo 在项目目录与用户目录均存在；按项目优先使用 C:\Users\aaa\AppData\Local\Temp\agent-skills-b4zi8ls8\skills\demo\SKILL.md，已忽略 C:\Users\aaa\AppData\Local\Temp\agent-skills-b4zi8ls8\appdata\personal-agent\skills\demo\SKILL.md
+2026-12-06 13:28:17 | WARNING | agent.provider | 模型元数据拉取失败，本次不使用元数据：模型网关暂不可用，无法连接 http://127.0.0.1:1/v1/models：[WinError 10061] 由于目标计算机积极拒绝，无法连接。
+2026-12-06 13:28:19 | WARNING | agent.provider | 模型元数据拉取失败，本次不使用元数据：模型网关暂不可用，无法连接 http://127.0.0.1:1/v1/models：[WinError 10061] 由于目标计算机积极拒绝，无法连接。
+2026-12-06 13:28:22 | WARNING | agent.provider | 模型元数据拉取失败，本次不使用元数据：模型网关暂不可用，无法连接 http://127.0.0.1:1/v1/models：[WinError 10061] 由于目标计算机积极拒绝，无法连接。
+2026-12-06 13:28:24 | WARNING | agent.provider | 模型元数据拉取失败，本次不使用元数据：模型网关暂不可用，无法连接 http://127.0.0.1:1/v1/models：[WinError 10061] 由于目标计算机积极拒绝，无法连接。
+2026-12-06 13:28:27 | WARNING | agent.provider | 模型元数据拉取失败，本次不使用元数据：模型网关暂不可用，无法连接 http://127.0.0.1:1/v1/models：[WinError 10061] 由于目标计算机积极拒绝，无法连接。
+2026-12-06 13:28:32 | WARNING | agent.provider | 模型元数据拉取失败，本次不使用元数据：模型网关暂不可用，无法连接 http://127.0.0.1:1/v1/models：[WinError 10061] 由于目标计算机积极拒绝，无法连接。
+2026-12-06 13:28:35 | WARNING | agent.provider | 模型元数据拉取失败，本次不使用元数据：模型网关暂不可用，无法连接 http://127.0.0.1:1/v1/models：[WinError 10061] 由于目标计算机积极拒绝，无法连接。
+2026-12-06 13:28:39 | WARNING | agent.provider | 模型元数据拉取失败，本次不使用元数据：模型网关暂不可用，无法连接 http://127.0.0.1:1/v1/models：[WinError 10061] 由于目标计算机积极拒绝，无法连接。
+2026-12-06 13:28:42 | WARNING | agent.provider | 模型元数据拉取失败，本次不使用元数据：模型网关暂不可用，无法连接 http://127.0.0.1:1/v1/models：[WinError 10061] 由于目标计算机积极拒绝，无法连接。
+2026-12-06 13:28:44 | WARNING | agent.provider | 模型元数据拉取失败，本次不使用元数据：模型网关暂不可用，无法连接 http://127.0.0.1:1/v1/models：[WinError 10061] 由于目标计算机积极拒绝，无法连接。
+2026-12-06 13:28:47 | WARNING | agent.provider | 模型元数据拉取失败，本次不使用元数据：模型网关暂不可用，无法连接 http://127.0.0.1:1/v1/models：[WinError 10061] 由于目标计算机积极拒绝，无法连接。
+2026-12-06 13:28:57 | WARNING | agent.mcp_bridge | MCP prompt 调用失败：srv-a/missing（远端没有 prompt missing）
+2026-12-06 13:28:57 | WARNING | agent.mcp_bridge | MCP prompt 调用失败：fs/greet（远端炸了）
+2026-12-06 13:28:57 | WARNING | agent.skills | 技能 frontmatter 解析失败，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-skill-tool-2clkaijf\skills\demo\SKILL.md（frontmatter 缺少结束分隔符 ---）
+2026-12-06 13:28:57 | WARNING | agent.skills | 技能 frontmatter 解析失败，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-skill-tool-2clkaijf\skills\demo\SKILL.md（frontmatter 缺少结束分隔符 ---）
+2026-12-06 13:28:57 | WARNING | agent.skills | 技能 frontmatter 解析失败，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-skill-tool-rm8ygs4y\skills\demo\SKILL.md（frontmatter 缺少结束分隔符 ---）
+2026-12-06 13:28:57 | WARNING | agent.skills | 技能 demo 在项目目录与用户目录均存在；按项目优先使用 C:\Users\aaa\AppData\Local\Temp\agent-skill-tool-fzt2wg0l\skills\demo\SKILL.md，已忽略 C:\Users\aaa\AppData\Local\Temp\agent-skill-tool-fzt2wg0l\appdata\personal-agent\skills\demo\SKILL.md
+2026-12-06 13:28:57 | WARNING | agent.skills | 技能 demo 在项目目录与用户目录均存在；按项目优先使用 C:\Users\aaa\AppData\Local\Temp\agent-skill-tool-fzt2wg0l\skills\demo\SKILL.md，已忽略 C:\Users\aaa\AppData\Local\Temp\agent-skill-tool-fzt2wg0l\appdata\personal-agent\skills\demo\SKILL.md
+2026-12-06 13:28:57 | WARNING | agent.skills | 技能正文为空，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-skill-tool-5r_6wel7\skills\empty\SKILL.md
+2026-12-06 13:28:57 | WARNING | agent.skills | 技能 frontmatter 解析失败，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-skill-tool-ytehylbi\skills\demo\SKILL.md（frontmatter 缺少结束分隔符 ---）
+2026-12-06 13:28:57 | WARNING | agent.skills | 技能 frontmatter 解析失败，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-skill-tool-ytehylbi\skills\demo\SKILL.md（frontmatter 缺少结束分隔符 ---）
+2026-12-06 13:28:57 | WARNING | agent.skills | 技能正文为空，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-w1-skill-d88xmcms\skills\empty\SKILL.md
+2026-12-06 13:28:57 | WARNING | agent.skills | 技能正文为空，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-w1-skill-d88xmcms\skills\empty\SKILL.md
+2026-12-06 13:28:57 | WARNING | agent.skills | 技能 frontmatter 解析失败，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-w1-skill-xs1_wb1n\skills\broken\SKILL.md（frontmatter 缺少结束分隔符 ---）
+2026-12-06 13:28:57 | WARNING | agent.skills | 技能 frontmatter 解析失败，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-w1-skill-xs1_wb1n\skills\broken\SKILL.md（frontmatter 缺少结束分隔符 ---）
+2026-12-06 13:28:57 | WARNING | agent.skills | 技能 frontmatter 解析失败，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-w1-skill-ez1ax6t6\skills\badline\SKILL.md（无法解析的 frontmatter 行：name badline）
+2026-12-06 13:28:57 | WARNING | agent.skills | 技能 frontmatter 解析失败，已跳过：C:\Users\aaa\AppData\Local\Temp\agent-w1-skill-ez1ax6t6\skills\badline\SKILL.md（无法解析的 frontmatter 行：name badline）
+2026-12-06 13:28:58 | WARNING | cli | 读取 thinking_level 失败，按未知处理：config down
+2026-12-06 13:28:58 | WARNING | agent.config | THINKING_LEVEL 取值非法（ultra），回退为未知（空串）
+2026-12-06 13:28:59 | WARNING | agent.graph | 工具被权限闸门拦截 name=write_file：write_file 需要用户确认后才能执行（当前 PERMISSION_MODE=ask）：请先把将要做什么（动作、目标、影响）告知用户，并等待用户在当前终端/界面作出决定；不要自行补 confirm 或反复重试。用户拒绝或未作出决定时放弃该操作。
+2026-12-06 13:28:59 | WARNING | agent.graph | 工具被权限闸门拦截 name=write_file：计划模式下禁止调用 write_file：写文件与执行命令已被禁用，只有只读工具可用。请先给出计划与步骤，等用户用 /apply 退出计划模式后再执行改动。
+2026-12-06 13:28:59 | WARNING | agent.graph | 工具被权限闸门拦截 name=write_file：当前为只读模式（PERMISSION_MODE=readonly），write_file 被拒绝：写文件与执行命令类工具一律不可用；如需执行请让用户切换权限模式（ask 或 auto）。
+2026-12-06 13:28:59 | WARNING | agent.subagents | 子代理派生被拒：深度 1 已达上限 1
+2026-12-06 13:28:59 | ERROR | agent.subagents | 子代理执行失败：注入的子代理故障
+2026-12-06 13:28:59 | WARNING | agent.subagents | 子代理执行超时（0 秒），已放弃等待
+2026-12-06 13:29:03 | WARNING | agent.provider | 模型元数据拉取失败，本次不使用元数据：模型网关返回异常状态码 500：http://127.0.0.1:1/v1/models
+2026-12-06 13:29:06 | WARNING | agent.provider | 模型元数据拉取失败，本次不使用元数据：模型网关暂不可用，无法连接 http://127.0.0.1:1/v1/models：[WinError 10061] 由于目标计算机积极拒绝，无法连接。
+2026-12-06 13:29:06 | WARNING | agent.provider | 模型元数据拉取失败，本次不使用元数据：模型网关返回内容不是合法 JSON：http://127.0.0.1:1/v1/models
+----------------------------------------------------------------------
+Ran 1203 tests in 126.869s
+
+OK

@@ -74,8 +74,8 @@ class StoreSessionListingTest(unittest.TestCase):
         self.assertFalse(self.store.is_tool_always_allowed("s2", "run_shell"))
 
 
-class AlwaysAllowedPersistenceTest(unittest.TestCase):
-    """``allow_always`` must survive a Runtime restart against the same DB."""
+class ApprovalNeverPersistedTest(unittest.TestCase):
+    """``allow_always`` is downgraded: one call only, the next call asks again."""
 
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -100,93 +100,96 @@ class AlwaysAllowedPersistenceTest(unittest.TestCase):
             approval_timeout=5.0,
         )
 
-    def test_fresh_runtime_does_not_reprompt(self) -> None:
+    def test_allow_always_grants_one_call_and_next_call_asks_again(self) -> None:
         store = Store(self.data_dir)
         events = EventHub(store)
         runtime = self._runtime(store, events)
         self.addCleanup(runtime.close)
 
+        decisions: list[str] = []
+
         def fake_agent(text, **kwargs):
-            return kwargs["approval_handler"](
-                "write_file", {"path": text}, {"message": "confirm"}
+            decisions.append(
+                kwargs["approval_handler"](
+                    "write_file", {"path": text}, {"message": "confirm"}
+                )
             )
+            return "done"
 
         with mock.patch("daemon.runtime.run_agent", side_effect=fake_agent):
             turn = runtime.start_turn("s1", "r1", "notes.txt")
             approval = self._wait_for_approval(runtime)
+            # The client says "always", but the daemon grants this call only.
             runtime.approvals.resolve(approval["id"], protocol.APPROVAL_ALLOW_ALWAYS)
             self._wait_for_turn(store, turn["id"])
-        self.assertTrue(store.is_tool_always_allowed("s1", "write_file"))
+            self._wait_for_idle(runtime, "s1")
 
-        # A brand new Runtime (fresh in-memory cache) on the same DB.
+        self.assertEqual(decisions, [protocol.APPROVAL_ALLOW_ONCE])
+        self.assertFalse(store.is_tool_always_allowed("s1", "write_file"))
+
+        # A brand new Runtime (fresh process) on the same DB must ask again.
         store2 = Store(self.data_dir)
         events2 = EventHub(store2)
         runtime2 = self._runtime(store2, events2)
         self.addCleanup(runtime2.close)
 
-        prompts: list[str] = []
+        decisions2: list[str] = []
 
         def fake_agent2(text, **kwargs):
-            prompts.append(text)
-            return kwargs["approval_handler"](
-                "write_file", {"path": text}, {"message": "confirm"}
+            decisions2.append(
+                kwargs["approval_handler"](
+                    "write_file", {"path": text}, {"message": "confirm"}
+                )
             )
+            return "done"
 
         with mock.patch("daemon.runtime.run_agent", side_effect=fake_agent2):
             turn2 = runtime2.start_turn("s1", "r2", "again.txt")
+            approval2 = self._wait_for_approval(runtime2)
+            self.assertNotEqual(approval2["id"], approval["id"])
+            runtime2.approvals.resolve(approval2["id"], protocol.APPROVAL_ALLOW_ONCE)
             self._wait_for_turn(store2, turn2["id"])
 
-        # No second approval was requested; the decision was reused.
-        self.assertEqual(prompts, ["again.txt"])
-        self.assertEqual(store2.pending_approvals("s1"), [])
+        self.assertEqual(decisions2, [protocol.APPROVAL_ALLOW_ONCE])
         with store2._connection() as connection:
             rows = connection.execute(
-                "SELECT * FROM approvals WHERE session_id = 's1' ORDER BY created_at"
+                "SELECT decision FROM approvals WHERE session_id = 's1' ORDER BY created_at"
             ).fetchall()
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["decision"], protocol.APPROVAL_ALLOW_ALWAYS)
+        self.assertEqual(
+            [row["decision"] for row in rows], [protocol.APPROVAL_ALLOW_ONCE] * 2
+        )
+        self.assertFalse(store2.is_tool_always_allowed("s1", "write_file"))
 
-    def test_fresh_runtime_reprompts_for_run_shell(self) -> None:
-        """``run_shell`` is never remembered: every call asks again."""
+    def test_legacy_persisted_grant_is_ignored(self) -> None:
         store = Store(self.data_dir)
+        store.upsert_session("s1", permission_mode="ask")
+        legacy = store.create_approval("s1", "write_file", {"path": "old.txt"})
+        store.resolve_approval(legacy["id"], protocol.APPROVAL_ALLOW_ALWAYS)
+        self.assertTrue(store.is_tool_always_allowed("s1", "write_file"))
+
         events = EventHub(store)
         runtime = self._runtime(store, events)
         self.addCleanup(runtime.close)
 
+        decisions: list[str] = []
+
         def fake_agent(text, **kwargs):
-            return kwargs["approval_handler"](
-                "run_shell", {"command": text}, {"message": "confirm"}
+            decisions.append(
+                kwargs["approval_handler"](
+                    "write_file", {"path": text}, {"message": "confirm"}
+                )
             )
+            return "done"
 
         with mock.patch("daemon.runtime.run_agent", side_effect=fake_agent):
-            turn = runtime.start_turn("s1", "r1", "echo")
+            turn = runtime.start_turn("s1", "r1", "new.txt")
             approval = self._wait_for_approval(runtime)
-            runtime.approvals.resolve(approval["id"], protocol.APPROVAL_ALLOW_ALWAYS)
+            runtime.approvals.resolve(approval["id"], protocol.APPROVAL_ALLOW_ONCE)
             self._wait_for_turn(store, turn["id"])
-        self.assertFalse(store.is_tool_always_allowed("s1", "run_shell"))
 
-        # A brand new Runtime (fresh in-memory cache) on the same DB.
-        store2 = Store(self.data_dir)
-        events2 = EventHub(store2)
-        runtime2 = self._runtime(store2, events2)
-        self.addCleanup(runtime2.close)
-
-        prompts: list[str] = []
-
-        def fake_agent2(text, **kwargs):
-            prompts.append(text)
-            return kwargs["approval_handler"](
-                "run_shell", {"command": text}, {"message": "confirm"}
-            )
-
-        with mock.patch("daemon.runtime.run_agent", side_effect=fake_agent2):
-            turn2 = runtime2.start_turn("s1", "r2", "echo again")
-            approval = self._wait_for_approval(runtime2)
-            runtime2.approvals.resolve(approval["id"], protocol.APPROVAL_ALLOW_ONCE)
-            self._wait_for_turn(store2, turn2["id"])
-
-        # The grant was not reused: the second call asked again.
-        self.assertEqual(prompts, ["echo again"])
+        # The old grant neither answered the call nor survived the session.
+        self.assertEqual(decisions, [protocol.APPROVAL_ALLOW_ONCE])
+        self.assertFalse(store.is_tool_always_allowed("s1", "write_file"))
 
     @staticmethod
     def _wait_for_approval(runtime: Runtime) -> dict:
@@ -197,6 +200,18 @@ class AlwaysAllowedPersistenceTest(unittest.TestCase):
                 return pending[0]
             time.sleep(0.005)
         raise AssertionError("no approval was requested")
+
+    @staticmethod
+    def _wait_for_idle(runtime: Runtime, session_id: str) -> None:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if not runtime.is_streaming(session_id):
+                lock = runtime._session_lock(session_id)
+                if lock.acquire(blocking=False):
+                    lock.release()
+                    return
+            time.sleep(0.005)
+        raise AssertionError(f"session {session_id} did not become idle")
 
     @staticmethod
     def _wait_for_turn(store: Store, turn_id: str) -> dict:

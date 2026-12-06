@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveConnection } from "./protocol";
+import { APPROVAL_UI_DECISIONS, makeApprovalRespond, resolveConnection } from "./protocol";
 
 const STORED = JSON.stringify({ wsUrl: "ws://127.0.0.1:9999/ws", token: "stored-token" });
 
@@ -110,5 +110,20 @@ describe("resolveConnection", () => {
     expect(conn.configured).toBe(false);
     expect(conn.wsUrl).toBe("");
     expect(conn.token).toBe("");
+  });
+});
+
+describe("approval UI decisions", () => {
+  it("offers only one-shot allow and deny, never allow_always", () => {
+    expect(APPROVAL_UI_DECISIONS).toEqual(["allow_once", "deny"]);
+    expect(APPROVAL_UI_DECISIONS).not.toContain("allow_always");
+  });
+
+  it("still serializes allow_always for wire compatibility", () => {
+    expect(makeApprovalRespond("a1", "allow_always")).toEqual({
+      type: "approval.respond",
+      id: "a1",
+      decision: "allow_always",
+    });
   });
 });

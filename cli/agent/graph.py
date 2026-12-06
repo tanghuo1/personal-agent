@@ -700,6 +700,10 @@ def _approve_tool_call(
     data = denial.get("data")
     if not isinstance(data, dict) or not data.get("needs_confirmation"):
         return None
+    # Permission infrastructure being unavailable is never an approval case:
+    # a denial must stay a denial so the handler cannot run.
+    if data.get("permission_blocked") == "permission_unavailable":
+        return None
     try:
         decision = approval_handler(name, dict(params), dict(denial))
     except Exception as exc:  # noqa: BLE001 - 审批失败必须按拒绝处理
@@ -734,15 +738,18 @@ def _check_permission(
     permission_mode: str | None = None,
     approved: bool = False,
 ) -> dict[str, Any] | None:
-    """调用注册表权限闸门；注册表不可用或闸门异常时放行（不阻断主流程）。
+    """调用注册表权限闸门，采用 fail-closed 语义。
+
+    注册表不可用（``check_tool_permission is None``）或闸门抛异常时返回
+    拒绝结果而不是 None：无法校验权限的调用一律不得执行。
 
     参数：name 为工具名，params 为参数，mode 为会话模式，allowed_tools 为子集，
     permission_mode 为本轮显式权限（daemon 并发隔离；None 读全局配置），
     approved 表示本轮调用已获真实用户/UI 批准（只有审批回调 allow 后才为 True）。
-    返回：拦截结果或 None；异常只记日志并返回 None。
+    返回：拦截结果或 None（放行）。
     """
     if check_tool_permission is None:
-        return None
+        return _permission_unavailable(name, "权限注册表不可用")
     try:
         return check_tool_permission(
             name,
@@ -752,9 +759,18 @@ def _check_permission(
             allowed_tools=allowed_tools,
             approved=approved,
         )
-    except Exception as exc:  # noqa: BLE001 - 闸门异常不得阻断工具主流程
-        logger.error("权限闸门异常 name=%s：%s", name, exc, exc_info=True)
-        return None
+    except Exception as exc:  # noqa: BLE001 - 闸门异常必须按拒绝处理
+        logger.error("权限闸门异常，已拒绝执行 name=%s：%s", name, exc, exc_info=True)
+        return _permission_unavailable(name, str(exc))
+
+
+def _permission_unavailable(name: str, detail: str) -> dict[str, Any]:
+    """权限基础设施不可用时的拒绝结果（fail-closed）。"""
+    return {
+        "ok": False,
+        "data": {"permission_blocked": "permission_unavailable", "tool": name},
+        "message": f"无法校验工具权限，已拒绝执行 {name}（{detail}）。",
+    }
 
 
 def _notify_tool(
