@@ -400,6 +400,30 @@ def _tool_is_mutating(name: str) -> bool:
     return bool(getattr(spec, "mutating", True))
 
 
+def _harden_handler_failure(name: str, result: dict[str, Any]) -> dict[str, Any]:
+    """给 mutating 工具的普通失败补上重试保护证据。
+
+    handler 正常返回 ``ok=False`` 不代表没有副作用：它可能已写入一部分再
+    自行捕获错误。只要结果是失败、工具按 mutating 注册、且没有显式声明
+    ``side_effect_state``，就保守补 ``unknown`` 并禁止整轮重试。显式状态
+    （例如 ``none``）由 handler 负责，原样保留。
+    """
+    if result.get("ok"):
+        return result
+    if not _tool_is_mutating(name):
+        return result
+    data = result.get("data")
+    data = dict(data) if isinstance(data, dict) else {}
+    state = data.get("side_effect_state")
+    if state in {"none", "unknown"}:
+        return result
+    data["side_effect_state"] = "unknown"
+    data["retryable"] = False
+    if not data.get("error_code"):
+        data["error_code"] = "tool_error"
+    return {**result, "data": data}
+
+
 def _state_callbacks(state: AgentState) -> llm.StreamCallbacks | None:
     """从 state 取出回调注册表；未注入时返回 None（保持非流式兼容路径）。
 
@@ -722,6 +746,10 @@ def _execute_tool(
             },
             "message": "工具返回结构异常",
         }
+    else:
+        # 普通 ok=False 返回值同样可能已产生副作用（handler 自行捕获错误）；
+        # mutating 工具必须补 unknown + retryable=False 才能挡住整轮重试。
+        result = _harden_handler_failure(name, result)
 
     logger.info("工具执行完成 name=%s ok=%s duration=%.3fs", name, result.get("ok"), elapsed)
     _notify_tool("tool_end", name, {"result": result}, observer=observer, call_id=call_id)

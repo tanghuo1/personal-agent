@@ -297,6 +297,87 @@ class HandlerFailureSideEffectTests(unittest.TestCase):
         self.assertEqual(result["data"]["side_effect_state"], "unknown")
         self.assertEqual(events[-1][1]["result"]["data"], result["data"])
 
+    def test_mutating_ordinary_failure_marks_side_effect_unknown(self) -> None:
+        """handler 正常返回 ok=False 的 mutating 工具也可能已产生副作用。"""
+
+        def fail(params: dict) -> dict:
+            return {
+                "ok": False,
+                "data": {"detail": "磁盘已满"},
+                "message": "写入失败",
+            }
+
+        result, events = self._execute("write_file", fail)
+
+        self.assertIs(result["ok"], False)
+        # 原有 data 必须保留，只追加重试保护所需的证据字段。
+        self.assertEqual(result["data"]["detail"], "磁盘已满")
+        self.assertEqual(result["data"]["error_code"], "tool_error")
+        self.assertIs(result["data"]["retryable"], False)
+        self.assertEqual(result["data"]["side_effect_state"], "unknown")
+        self.assertEqual(events[-1][0], "tool_end")
+        self.assertEqual(events[-1][1]["result"]["data"], result["data"])
+
+    def test_mutating_failure_preserves_existing_error_code(self) -> None:
+        def fail(params: dict) -> dict:
+            return {
+                "ok": False,
+                "data": {"error_code": "nonzero_exit", "exit_code": 2},
+                "message": "命令返回非 0",
+            }
+
+        result, _ = self._execute("run_shell", fail)
+
+        self.assertEqual(result["data"]["error_code"], "nonzero_exit")
+        self.assertEqual(result["data"]["exit_code"], 2)
+        self.assertIs(result["data"]["retryable"], False)
+        self.assertEqual(result["data"]["side_effect_state"], "unknown")
+
+    def test_mutating_explicit_no_side_effect_is_trusted(self) -> None:
+        """handler 明确声明副作用为 none 时不得覆盖。"""
+        data = {
+            "error_code": "nonzero_exit",
+            "exit_code": 2,
+            "side_effect_state": "none",
+        }
+
+        def fail(params: dict) -> dict:
+            return {"ok": False, "data": dict(data), "message": "命令返回非 0"}
+
+        result, _ = self._execute("run_shell", fail)
+
+        self.assertEqual(result["data"], data)
+
+    def test_mutating_unknown_side_effect_state_strings_default_unknown(self) -> None:
+        """非 none/unknown 的自述状态不可信，仍按未知副作用处理。"""
+
+        def fail(params: dict) -> dict:
+            return {
+                "ok": False,
+                "data": {"side_effect_state": "success", "detail": "自述不可信"},
+                "message": "写入失败",
+            }
+
+        result, _ = self._execute("write_file", fail)
+
+        self.assertEqual(result["data"]["side_effect_state"], "unknown")
+        self.assertIs(result["data"]["retryable"], False)
+        self.assertEqual(result["data"]["detail"], "自述不可信")
+
+    def test_read_only_ordinary_failure_stays_retryable(self) -> None:
+        def fail(params: dict) -> dict:
+            return {
+                "ok": False,
+                "data": {"error_code": "io_error"},
+                "message": "读取失败",
+            }
+
+        result, _ = self._execute("echo_params", fail)
+
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["data"], {"error_code": "io_error"})
+        self.assertNotIn("side_effect_state", result["data"])
+
     def test_permission_denial_marks_no_side_effect(self) -> None:
         calls: list[str] = []
 

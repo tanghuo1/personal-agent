@@ -287,6 +287,61 @@ describe("retryLastTurn side effects", () => {
     expect(document.body.textContent).toContain("已阻止重试");
   });
 
+  it("blocks retry when a mutating ordinary failure reports unknown state", async () => {
+    await flushBackend();
+    await runFailedToolTurn("write_file", {
+      error_code: "tool_error",
+      retryable: false,
+      side_effect_state: "unknown",
+    });
+    await receive({ type: "error", message: "write_file failed after a partial write" });
+    await settle();
+
+    await clickRetry();
+
+    const prompts = socket.frames().filter((f) => f.type === "prompt");
+    expect(prompts).toHaveLength(0);
+    expect(document.body.textContent).toContain("副作用状态未知");
+    expect(document.body.textContent).toContain("已阻止重试");
+  });
+
+  it("blocks retry when an MCP isError result reports unknown state", async () => {
+    await flushBackend();
+    await runFailedToolTurn("mcp__remote__write_file", {
+      error_code: "mcp_error",
+      retryable: false,
+      side_effect_state: "unknown",
+      content: [{ type: "text", text: "远端报错" }],
+    });
+    await receive({ type: "error", message: "MCP tool returned isError" });
+    await settle();
+
+    await clickRetry();
+
+    const prompts = socket.frames().filter((f) => f.type === "prompt");
+    expect(prompts).toHaveLength(0);
+    expect(document.body.textContent).toContain("副作用状态未知");
+    expect(document.body.textContent).toContain("已阻止重试");
+  });
+
+  it("still retries after a read-only ordinary failure", async () => {
+    await flushBackend();
+    await runFailedToolTurn("read_file", { error_code: "io_error" });
+    await receive({ type: "error", message: "stream closed after the read" });
+    await settle();
+
+    await clickRetry();
+
+    const prompts = socket.frames().filter((f) => f.type === "prompt");
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toMatchObject({
+      type: "prompt",
+      sessionId: "s1",
+      text: PROMPT,
+    });
+    expect(document.body.textContent).not.toContain("已阻止重试");
+  });
+
   it("SECURE EXPECTATION: retry must not replay an already-successful tool turn", async () => {
     await flushBackend();
     await runSuccessfulToolTurn();

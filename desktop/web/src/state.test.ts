@@ -363,6 +363,22 @@ describe("retry side-effect guard", () => {
     expect(hasSuccessfulSideEffect(failed)).toBe(true);
   });
 
+  it("blocks retry when a mutating ordinary failure reports unknown state", () => {
+    const failed = assistantWith("write_file", "error", {
+      error_code: "tool_error",
+      retryable: false,
+      side_effect_state: "unknown",
+    });
+    expect(retrySideEffectRisk(failed)).toBe("unknown");
+    expect(hasSuccessfulSideEffect(failed)).toBe(true);
+  });
+
+  it("allows retry after a read-only ordinary failure without unknown state", () => {
+    const failed = assistantWith("read_file", "error", { error_code: "io_error" });
+    expect(retrySideEffectRisk(failed)).toBeUndefined();
+    expect(hasSuccessfulSideEffect(failed)).toBe(false);
+  });
+
   it("allows retry after a read-only handler exception", () => {
     const failed = assistantWith("read_file", "error", {
       error_code: "handler_exception",

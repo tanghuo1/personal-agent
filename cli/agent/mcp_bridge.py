@@ -463,6 +463,11 @@ def normalize_tool_result(result: Any, display_name: str) -> dict[str, Any]:
         if item.get("type") == "text" and item.get("text")
     )
     if is_error:
+        # 远端已处理调用并返回 isError：它可能执行了一部分副作用。MCP 工具
+        # 一律按 mutating 注册，因此必须标 unknown 且禁止整轮重试重放。
+        data["error_code"] = "mcp_error"
+        data["retryable"] = False
+        data["side_effect_state"] = "unknown"
         message = f"{display_name} 返回错误"
         if text:
             message = f"{message}：{text[:500]}"

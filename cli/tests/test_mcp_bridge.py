@@ -294,6 +294,10 @@ class McpOfflineTests(McpCase):
 
         self.assertIs(result["ok"], False)
         self.assertIn("远端报错", result["message"])
+        # MCP 工具一律按 mutating 注册：远端 isError 可能已执行一半，不能重试。
+        self.assertEqual(result["data"]["error_code"], "mcp_error")
+        self.assertIs(result["data"]["retryable"], False)
+        self.assertEqual(result["data"]["side_effect_state"], "unknown")
 
     def test_missing_config_does_not_register_anything(self) -> None:
         """P0 #8：没有配置文件时初始化是空操作，注册表不变。"""
@@ -462,6 +466,23 @@ class McpResultNormalizationTests(McpCase):
 
         self.assertIs(result["ok"], False)
         self.assertIn("参数不合法", result["message"])
+
+    def test_error_flag_marks_side_effect_unknown_and_not_retryable(self) -> None:
+        """远端已处理 ``isError`` 响应，可能已执行：副作用未知，禁止整轮重试。"""
+        result = self.bridge.normalize_tool_result(
+            _fake_call_result("参数不合法", is_error=True), "mcp__s__t"
+        )
+
+        self.assertEqual(result["data"]["error_code"], "mcp_error")
+        self.assertIs(result["data"]["retryable"], False)
+        self.assertEqual(result["data"]["side_effect_state"], "unknown")
+        # 内容块与结构化内容必须原样保留，供模型和 UI 展示远端错误正文。
+        self.assertEqual(
+            result["data"]["content"], [{"type": "text", "text": "参数不合法"}]
+        )
+        self.assertEqual(
+            result["data"]["structured"], {"echoed": "参数不合法"}
+        )
 
     def test_binary_block_is_truncated(self) -> None:
         """P0 #8：图片/音频块内联长度受限，避免撑爆上下文。"""
