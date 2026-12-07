@@ -543,6 +543,7 @@ CLI 注册表包含：`summarize_items`、`add_todo`、`list_todos`、`complete_
 | `run_shell` | 受控执行一条命令（不经 shell 解释器，不支持管道/重定向） | `command`、`timeout?`（1–600 秒） | `exit_code`、`stdout`、`stderr`、`truncated`、`timed_out`、`duration_ms` |
 | `web_search` | 联网搜索（Tavily / Brave，按 `SEARCH_PROVIDER`） | `query`、`time_range?`（day/week/month/year） | 标题、链接、摘要、时间 |
 | `fetch_url` | 抓取 URL 正文（HTML 去导航/广告；PDF 走可选 pypdf） | `url`、`max_chars?` | `title`、`content`、`chars`、`truncated` |
+| `read_attachment` | **只读**读取工作区内的合成附件（CSV/TSV/文本 PDF/图像头）；无 OCR、无视觉、无模型上传 | `path`、`max_chars?` | `format`、`bytes`、`columns`/`rows`/`row_count` 或 `text`/`width`/`height`、`truncated`、`side_effect_state=none` |
 | `download_url` | 下载 http/https 文件到工作区 `artifacts/`（HTML 错误页/超限/路径穿越直接拒绝） | `url`、`filename?`、`max_bytes?`、`overwrite?` | `path`、`bytes`、`sha256`、`content_type`、`final_url`、`side_effect_state` |
 | `propose_patch` | **只读**解析工作区内受限 unified diff：仅限已存在 UTF-8 文本文件，拒绝越界/链接/二进制，返回规范预览与前后 sha256，不写文件 | `patch: str` | `files`、`additions`、`deletions`、`hunks`、`preview`、`applied=false` |
 | `apply_patch` | 原子应用工作区内受限 unified diff：任一 hunk/校验/写入失败回滚全部文件；readonly 拒绝、ask 必须真实审批 | `patch: str` | `files`（前后 sha256）、`additions`、`deletions`、`side_effect_state`、`rolled_back` |
@@ -578,6 +579,33 @@ fetch_url https://example.com       → 已抓取 example.com：Example Domain�
 ```
 
 `echo_params` 是插拔验证用的示例工具，已在注册表里标为 `hidden=True`：仍可登记与直接调用（测试用），但**不随 `get_tool_schemas()` 下发给模型**；模型实际可用的工具以上面非 hidden 条目为准，数量随阶段扩充。
+
+### 附件读取（`read_attachment`，B13 安全子集）
+
+`read_attachment` 只读取工作区内已存在的附件，全部处理在本地完成：
+
+| 类型 | 读取方式与上限 | 返回重点 |
+| --- | --- | --- |
+| CSV / TSV | 标准库 `csv` **严格解析**（坏引号即 `invalid_csv`）；最多 1000 个数据行；单元格一律按文本返回，`=SUM(...)`、`@cmd` 等公式样内容保留字面量，**绝不求值/执行** | `columns`、`rows`、`row_count`、`truncated` |
+| 文本 PDF | 只抽取未压缩或 `FlateDecode` 内容流中的简单 `Tj` / `TJ` 文本操作数；不依赖 `pypdf`，不安装额外依赖 | `text`、`total_chars`、`max_chars`、`truncated` |
+| PNG / JPEG / GIF / BMP / WebP | 只读文件头，返回格式与宽高；文件头无效或扩展名不符即 `invalid_image` | `width`、`height`、`vision_supported=false`、`ocr=false` |
+| 其它/二进制/可执行文件 | 拒绝，不转储任何内容 | `unsupported_type` |
+
+限制与边界：
+
+- 单文件最大 **5 MiB**，超限返回 `file_too_large`，不会先读入内存再判断。
+- 路径必须位于 `config.workspace_root()` 内；拒绝 `..` 穿越、根外绝对路径、符号链接与 Windows 联接点（junction）。
+- `max_chars` 默认 8000，必须是正整数，超过 20000 按上限收敛；PDF 文本与 CSV/TSV 单元格总量超出时截断并置 `truncated=true`。
+- 加密、损坏、扫描件、非 PDF 文件头或使用不支持编码的 PDF 抽不出文本时统一如实返回 `pdf_text_unsupported`（`detail` 区分原因），**不编造内容**。
+- **仅文本抽取 / 视觉不支持**：图像只返回文件头元数据（`vision_supported=false`），不做 OCR；不上传云端、不调用 OCR 服务或模型、不发起网络请求。
+- 工具只读：所有结果都带 `side_effect_state="none"`，不写文件、不修改附件。
+
+验收测试全部使用临时合成的 CSV/TSV/PDF/图像夹具：
+
+```powershell
+cd cli
+..\.venv\Scripts\python.exe -m unittest tests.test_attachment_tool -v
+```
 
 ### 技能与提示词模板（阶段 II）
 

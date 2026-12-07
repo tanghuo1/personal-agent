@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from . import fail, ok
+from .attachment_tool import read_attachment
 from .browser_tool import (
     DEFAULT_MAX_CHARS as BROWSER_DEFAULT_MAX_CHARS,
     MAX_TEXT_CHARS as BROWSER_MAX_TEXT_CHARS,
@@ -331,6 +332,35 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         ),
         handler=read_text_file,
         mutating=False,
+    ),
+    "read_attachment": ToolSpec(
+        name="read_attachment",
+        description=(
+            "读取工作区内的小型本地附件（B13 安全子集，只读）："
+            "CSV/TSV 按文本表格解析（最多 1000 行，公式不求值）；"
+            "文本型 PDF 仅抽取简单 Tj/TJ 文本，加密/扫描件等抽不出文本时明确失败；"
+            "PNG/JPEG/GIF/BMP/WebP 仅返回格式与宽高，vision_supported=false，"
+            "不做 OCR。最大 5 MiB，路径不得越出工作区、不得是符号链接/目录联接点；"
+            "不支持的文件类型直接拒绝，不转储内容。不联网、不上传模型。"
+        ),
+        parameters=_object_schema(
+            {
+                "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "工作区内的附件路径（相对路径或根内绝对路径）",
+                },
+                "max_chars": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "可选：文本/PDF 返回的最大字符数，默认 8000，最大 20000",
+                },
+            },
+            ["path"],
+        ),
+        handler=read_attachment,
+        mutating=False,
+        confirm_required=False,
     ),
     "write_file": ToolSpec(
         name="write_file",
