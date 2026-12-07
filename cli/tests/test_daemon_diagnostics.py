@@ -27,12 +27,23 @@ CHECK_IDS = [
     "workspace",
     "model-gateway",
     "search",
+    "outbound",
     "tools",
     "daemon",
 ]
 
+PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
+
 GATEWAY_SECRET = "gateway-secret-value-do-not-return"
 SEARCH_SECRET = "search-secret-value-do-not-return"
+PROXY_SECRET = "proxy-secret-value-do-not-return"
+
+
+def _clear_proxy_env() -> None:
+    """Remove proxy variables in every casing so the test is deterministic."""
+    for name in PROXY_ENV_KEYS:
+        for candidate in (name, name.lower()):
+            os.environ.pop(candidate, None)
 
 
 def _closed_port() -> int:
@@ -73,6 +84,7 @@ class DiagnosticsEndpointTest(unittest.TestCase):
             "MAGPIE_API_KEY": GATEWAY_SECRET,
             "SEARCH_PROVIDER": "tavily",
             "SEARCH_API_KEY": SEARCH_SECRET,
+            "HTTP_PROXY": f"http://user:{PROXY_SECRET}@proxy.invalid:3128",
             "PERSONAL_AGENT_WORKSPACE": "",
             "AGENT_WORKSPACE": str(self.workspace),
         }
@@ -122,6 +134,18 @@ class DiagnosticsEndpointTest(unittest.TestCase):
         self.assertTrue(search["detail"]["keyConfigured"])
         self.assertTrue(search["detail"]["webSearch"])
         self.assertTrue(search["detail"]["fetchUrl"])
+
+        outbound = _check(payload, "outbound")
+        self.assertEqual(outbound["status"], "warn")
+        self.assertEqual(outbound["detail"]["mode"], "direct-only")
+        self.assertIn("HTTP_PROXY", outbound["detail"]["proxyEnvConfigured"])
+        self.assertEqual(
+            outbound["detail"]["guidance"],
+            "tool fetch/download do not use environment proxy; "
+            "configure direct access or accept direct-only",
+        )
+        self.assertNotIn(PROXY_SECRET, response.text)
+        self.assertNotIn("proxy.invalid", response.text)
 
         tools = _check(payload, "tools")["detail"]
         self.assertGreater(tools["count"], 0)
@@ -201,6 +225,51 @@ class CollectDiagnosticsTest(unittest.TestCase):
         self.assertEqual(_check(report, "data-dir")["status"], "error")
         self.assertFalse(_check(report, "data-dir")["detail"]["writable"])
         self.assertEqual(_check(report, "sessions-dir")["status"], "error")
+
+    def test_outbound_is_ok_without_proxy_environment(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=False):
+            _clear_proxy_env()
+            report = collect_diagnostics(data_dir=self.data_dir, gateway_timeout=0.5)
+        outbound = _check(report, "outbound")
+        self.assertEqual(outbound["status"], "ok")
+        self.assertEqual(outbound["detail"]["mode"], "direct-only")
+        self.assertEqual(outbound["detail"]["proxyEnvConfigured"], [])
+        self.assertFalse(any(outbound["detail"]["proxyEnv"].values()))
+        self.assertNotIn("guidance", outbound["detail"])
+
+    def test_outbound_warns_for_each_proxy_environment_variable(self) -> None:
+        cases = (
+            ("HTTP_PROXY", "http://user:pw@proxy.invalid:3128"),
+            ("HTTPS_PROXY", "https://user:pw@proxy.invalid:8443"),
+            ("ALL_PROXY", "socks5://user:pw@proxy.invalid:1080"),
+            ("NO_PROXY", "internal.invalid,10.0.0.0/8"),
+            ("http_proxy", "http://user:pw@proxy.invalid:3128"),
+        )
+        for name, value in cases:
+            with self.subTest(name=name):
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    _clear_proxy_env()
+                    os.environ[name] = value
+                    report = collect_diagnostics(
+                        data_dir=self.data_dir, gateway_timeout=0.5
+                    )
+                outbound = _check(report, "outbound")
+                detail = outbound["detail"]
+                self.assertEqual(outbound["status"], "warn")
+                self.assertEqual(detail["mode"], "direct-only")
+                canonical = name.upper()
+                self.assertTrue(detail["proxyEnv"][canonical])
+                self.assertIn(canonical, detail["proxyEnvConfigured"])
+                self.assertEqual(
+                    detail["guidance"],
+                    "tool fetch/download do not use environment proxy; "
+                    "configure direct access or accept direct-only",
+                )
+                rendered = json.dumps(detail)
+                self.assertNotIn("user:pw", rendered)
+                self.assertNotIn("proxy.invalid", rendered)
+                self.assertNotIn("http://", rendered)
+                self.assertNotIn("https://", rendered)
 
     def test_missing_search_key_warns_and_present_key_is_ok(self) -> None:
         clean_env = {

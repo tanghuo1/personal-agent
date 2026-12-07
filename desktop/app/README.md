@@ -121,6 +121,11 @@ CI 构建并创建 GitHub Release（含 `latest.yml`、`.blockmap`、安装包�
 
 ` /api/diagnostics ` 的 `workspace` 检查给出实际路径、`exists`、`writable` 与
 `source`（`PERSONAL_AGENT_WORKSPACE` / `packaged default` / `cwd`），不含密钥。
+`outbound` 检查说明 `fetch_url` / `download_url` 固定直连（direct-only）：
+不读取 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY`；需要代理的
+企业网络可能无法使用这两个工具，请配置直连或接受 direct-only。该检查只列
+变量名与布尔值，不显示代理 URL、用户名或密码；模型网关 / 公网搜索的代理是
+另一套配置。
 
 ## 文件位置
 

@@ -1,0 +1,11 @@
+test_ask_gate_requires_confirmation_for_mutating_mcp_tool (__main__.McpPermissionRedTest.test_ask_gate_requires_confirmation_for_mutating_mcp_tool)
+Secure: ask must return needs_confirmation; now it returns None. ... ok
+test_bridge_registers_every_mcp_tool_as_mutating (__main__.McpPermissionRedTest.test_bridge_registers_every_mcp_tool_as_mutating)
+Secure: bridge ignores annotations and marks every MCP tool mutating. ... ok
+test_readonly_gate_rejects_mutating_mcp_tool (__main__.McpPermissionRedTest.test_readonly_gate_rejects_mutating_mcp_tool)
+Secure: readonly must block the remote write; now it is dispatched. ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.001s
+
+OK

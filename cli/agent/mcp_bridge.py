@@ -484,10 +484,22 @@ def _make_handler(
                 timeout=timeout,
             )
         except Exception as exc:
-            logger.warning("MCP 工具调用失败：%s（%s）", display_name, exc)
+            # 远端调用可能已在 server 上执行（超时/传输中断）或状态未知：
+            # 一律标 unknown 且 retryable=False，避免整轮重试重放副作用。
+            # MCP 工具默认按 mutating 处理，不依据 server 自述的只读标注。
+            error_code = (
+                "mcp_timeout" if isinstance(exc, TimeoutError) else "mcp_transport_error"
+            )
+            logger.warning(
+                "MCP 工具调用失败：%s（%s，%s）", display_name, error_code, exc
+            )
             return {
                 "ok": False,
-                "data": {},
+                "data": {
+                    "error_code": error_code,
+                    "retryable": False,
+                    "side_effect_state": "unknown",
+                },
                 "message": f"MCP 工具 {display_name} 调用失败：{exc}",
             }
         return normalize_tool_result(result, display_name)

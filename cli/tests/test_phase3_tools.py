@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from agent import graph
 from agent.graph import run_agent
 
 
@@ -238,6 +239,108 @@ class Phase3ToolTests(unittest.TestCase):
         self.assertEqual(data["count"], 3)
         self.assertEqual(data["links"], ["https://example.com/guide"])
         self.assertEqual(len(data["actions"]), 1)
+
+
+class HandlerFailureSideEffectTests(unittest.TestCase):
+    """handler 异常必须留下可判定/未知的副作用证据（重试保护）。"""
+
+    def _execute(self, name: str, handler) -> tuple[dict, list[tuple[str, dict]]]:
+        events: list[tuple[str, dict]] = []
+        with (
+            patch.object(graph, "_resolve_handler", return_value=handler),
+            patch.object(graph, "_validate_tool_params", return_value=[]),
+            patch.object(graph, "check_tool_permission", return_value=None),
+        ):
+            result = graph._execute_tool(
+                name,
+                {},
+                observer=lambda event, payload: events.append((event, payload)),
+            )
+        return result, events
+
+    def test_mutating_handler_exception_marks_side_effect_unknown(self) -> None:
+        def boom(params: dict) -> dict:
+            raise RuntimeError("磁盘写入中断")
+
+        result, events = self._execute("write_file", boom)
+
+        self.assertIs(result["ok"], False)
+        self.assertEqual(
+            result["data"],
+            {
+                "error_code": "handler_exception",
+                "retryable": False,
+                "side_effect_state": "unknown",
+            },
+        )
+        # tool.end 事件必须携带同一份 data，供桌面端 errorData 判定重试风险。
+        self.assertEqual(events[-1][0], "tool_end")
+        self.assertEqual(events[-1][1]["result"]["data"], result["data"])
+
+    def test_read_only_handler_exception_marks_no_side_effect(self) -> None:
+        def boom(params: dict) -> dict:
+            raise RuntimeError("读取失败")
+
+        result, _ = self._execute("echo_params", boom)
+
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["data"]["error_code"], "handler_exception")
+        self.assertIs(result["data"]["retryable"], False)
+        self.assertEqual(result["data"]["side_effect_state"], "none")
+
+    def test_mutating_malformed_result_marks_side_effect_unknown(self) -> None:
+        result, events = self._execute("run_shell", lambda params: "不是结果字典")
+
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["data"]["error_code"], "invalid_result")
+        self.assertIs(result["data"]["retryable"], False)
+        self.assertEqual(result["data"]["side_effect_state"], "unknown")
+        self.assertEqual(events[-1][1]["result"]["data"], result["data"])
+
+    def test_permission_denial_marks_no_side_effect(self) -> None:
+        calls: list[str] = []
+
+        def handler(params: dict) -> dict:
+            calls.append("handler")
+            return {"ok": True, "data": {}, "message": "不应执行"}
+
+        def gate(name: str, params: dict, **kwargs: object) -> dict:
+            return {
+                "ok": False,
+                "data": {"permission_blocked": "readonly"},
+                "message": "只读模式拒绝",
+            }
+
+        with (
+            patch.object(graph, "_resolve_handler", return_value=handler),
+            patch.object(graph, "_validate_tool_params", return_value=[]),
+            patch.object(graph, "check_tool_permission", gate),
+        ):
+            result = graph._execute_tool("write_file", {"path": "x.txt"})
+
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["data"]["permission_blocked"], "readonly")
+        self.assertEqual(result["data"]["side_effect_state"], "none")
+        self.assertEqual(calls, [])
+
+    def test_schema_failure_marks_no_side_effect(self) -> None:
+        calls: list[str] = []
+
+        def handler(params: dict) -> dict:
+            calls.append("handler")
+            return {"ok": True, "data": {}, "message": "不应执行"}
+
+        with (
+            patch.object(graph, "_resolve_handler", return_value=handler),
+            patch.object(graph, "_validate_tool_params", return_value=["缺少 path"]),
+            patch.object(graph, "check_tool_permission", return_value=None),
+        ):
+            result = graph._execute_tool("write_file", {})
+
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["data"]["error_code"], "invalid_params")
+        self.assertEqual(result["data"]["side_effect_state"], "none")
+        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

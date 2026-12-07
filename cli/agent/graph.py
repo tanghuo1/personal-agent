@@ -54,6 +54,7 @@ def set_tool_observer(observer: Callable[[str, dict[str, Any]], None] | None) ->
 # 工具注册表由 tools/ 并行开发；尚未合入时降级为“工具不可用”，不影响纯对话。
 try:
     from tools.registry import (
+        TOOL_REGISTRY,
         approved_tool_call,
         check_tool_permission,
         get_handler,
@@ -66,6 +67,7 @@ except Exception:  # noqa: BLE001 - 注册表缺失属于并行开发期的预�
     validate_params = None  # type: ignore[assignment]
     check_tool_permission = None  # type: ignore[assignment]
     approved_tool_call = None  # type: ignore[assignment]
+    TOOL_REGISTRY = None  # type: ignore[assignment]
     _REGISTRY_AVAILABLE = False
 else:
     _REGISTRY_AVAILABLE = True
@@ -382,6 +384,22 @@ def _resolve_handler(name: str) -> Callable[[dict], dict] | None:
         return None
 
 
+def _tool_is_mutating(name: str) -> bool:
+    """工具是否被注册表标记为 mutating；无法判定时按会改动处理（保守）。"""
+    if TOOL_REGISTRY is None:
+        return True
+    try:
+        spec = TOOL_REGISTRY.get(name)
+    except Exception as exc:  # noqa: BLE001 - 注册表查询失败按保守值处理
+        logger.warning("读取工具权限标注失败 name=%s：%s", name, exc)
+        return True
+    if spec is None:
+        # 未登记 handler 的调用可能由旧注册表/外部钩子执行，仍按可能改动处理，
+        # 避免重试时重放未知副作用。
+        return True
+    return bool(getattr(spec, "mutating", True))
+
+
 def _state_callbacks(state: AgentState) -> llm.StreamCallbacks | None:
     """从 state 取出回调注册表；未注入时返回 None（保持非流式兼容路径）。
 
@@ -567,7 +585,11 @@ def _execute_tool(
     ``start`` → （``ok`` 或 ``error``）→ ``end``。
     """
     if not isinstance(params, dict):
-        result = {"ok": False, "data": {}, "message": "工具参数格式错误，应为对象"}
+        result = {
+            "ok": False,
+            "data": {"error_code": "invalid_params", "side_effect_state": "none"},
+            "message": "工具参数格式错误，应为对象",
+        }
         _notify_tool_state(callbacks, name, "error")
         _notify_tool_state(callbacks, name, "end")
         return result
@@ -582,7 +604,11 @@ def _execute_tool(
             name,
             time.perf_counter() - started,
         )
-        result: dict[str, Any] = {"ok": False, "data": {}, "message": f"未知工具：{name}"}
+        result: dict[str, Any] = {
+            "ok": False,
+            "data": {"error_code": "unknown_tool", "side_effect_state": "none"},
+            "message": f"未知工具：{name}",
+        }
         _notify_tool("tool_end", name, {"result": result}, observer=observer, call_id=call_id)
         _notify_tool_state(callbacks, name, "error")
         _notify_tool_state(callbacks, name, "end")
@@ -612,6 +638,12 @@ def _execute_tool(
             permission_mode=permission_mode,
         )
         if approved is None:
+            # 权限拒绝发生在 handler 之前：副作用明确为无，重试不会被本工具
+            # 的未知执行状态挡住（但拒绝原因仍保留在 data 里）。
+            denial_data = denial.get("data")
+            denial_data = dict(denial_data) if isinstance(denial_data, dict) else {}
+            denial_data["side_effect_state"] = "none"
+            denial = {**denial, "data": denial_data}
             logger.warning("工具被权限闸门拦截 name=%s：%s", name, denial.get("message"))
             _notify_tool("tool_end", name, {"result": denial}, observer=observer, call_id=call_id)
             _notify_tool_state(callbacks, name, "error")
@@ -629,7 +661,7 @@ def _execute_tool(
         logger.warning("工具参数校验失败 name=%s：%s", name, "；".join(errors))
         result = {
             "ok": False,
-            "data": {},
+            "data": {"error_code": "invalid_params", "side_effect_state": "none"},
             "message": "参数校验失败：" + "；".join(errors),
         }
         _notify_tool("tool_end", name, {"result": result}, observer=observer, call_id=call_id)
@@ -659,7 +691,17 @@ def _execute_tool(
             exc,
             exc_info=True,
         )
-        result = {"ok": False, "data": {}, "message": f"工具执行失败：{exc}"}
+        # handler 已进入执行阶段：mutating 工具的异常无法判定是否已产生部分
+        # 副作用，必须标 unknown 阻止整轮重试；只读工具明确标记 none。
+        result = {
+            "ok": False,
+            "data": {
+                "error_code": "handler_exception",
+                "retryable": False,
+                "side_effect_state": "unknown" if _tool_is_mutating(name) else "none",
+            },
+            "message": f"工具执行失败：{exc}",
+        }
         _notify_tool("tool_end", name, {"result": result}, observer=observer, call_id=call_id)
         _notify_tool_state(callbacks, name, "error")
         _notify_tool_state(callbacks, name, "end")
@@ -671,7 +713,15 @@ def _execute_tool(
     elapsed = time.perf_counter() - started
     if not isinstance(result, dict) or "ok" not in result:
         logger.error("工具返回结构异常 name=%s duration=%.3fs：%r", name, elapsed, result)
-        result = {"ok": False, "data": {}, "message": "工具返回结构异常"}
+        result = {
+            "ok": False,
+            "data": {
+                "error_code": "invalid_result",
+                "retryable": False,
+                "side_effect_state": "unknown" if _tool_is_mutating(name) else "none",
+            },
+            "message": "工具返回结构异常",
+        }
 
     logger.info("工具执行完成 name=%s ok=%s duration=%.3fs", name, result.get("ok"), elapsed)
     _notify_tool("tool_end", name, {"result": result}, observer=observer, call_id=call_id)

@@ -689,6 +689,19 @@ PowerShell 可设置当前会话环境变量：
 $env:NO_PROXY = "127.0.0.1,localhost"
 ```
 
+### 联网工具出站：固定直连（direct-only）
+
+`fetch_url` 与 `download_url` 在 SSRF 校验后把连接固定到已校验 IP，传输层使用
+`httpx.HTTPTransport(trust_env=False)`：**不读取** `HTTP_PROXY` / `HTTPS_PROXY` /
+`ALL_PROXY` / `NO_PROXY`（含小写形式）。需要代理才能访问外网的企业网络可能无法
+使用这两个工具；请为它们配置直连出口，或接受只能直连。诊断面板的 `outbound`
+检查在检测到上述变量时返回 `warn`，只列出变量名与是否设置，不显示代理 URL、
+用户名或密码。
+
+模型网关与 `web_search` 的代理是另一套配置：本机网关请求绕过系统代理，公网
+搜索仍由 httpx 的环境代理设置控制；上面的 `NO_PROXY` 说明只影响这些走 httpx
+默认代理的客户端。
+
 网关关闭或模型列表请求失败时，CLI 应显示可读提示，不输出未捕获异常堆栈。
 
 ### 在 Magpie 的 Agents 页选模型（插件）

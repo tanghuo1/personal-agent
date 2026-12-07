@@ -480,5 +480,44 @@ class McpResultNormalizationTests(McpCase):
         self.assertLessEqual(len(payload["data"]), self.bridge.MAX_BINARY_INLINE_CHARS)
 
 
+class McpHandlerFailureSideEffectTests(McpCase):
+    """远端调用异常时副作用可能已发生：必须标 unknown 阻止重试。"""
+
+    def _call_failing(self, exc: BaseException) -> dict:
+        def request(factory, timeout=None):
+            del factory, timeout
+            raise exc
+
+        connection = SimpleNamespace(name="good", status="online", request=request)
+        handler = self.bridge._make_handler(connection, "echo", "mcp__good__echo")
+        return handler({})
+
+    def test_timeout_marks_side_effect_unknown(self) -> None:
+        result = self._call_failing(TimeoutError("远端等待超时"))
+
+        self.assertIs(result["ok"], False)
+        self.assertEqual(
+            result["data"],
+            {
+                "error_code": "mcp_timeout",
+                "retryable": False,
+                "side_effect_state": "unknown",
+            },
+        )
+
+    def test_transport_loss_marks_side_effect_unknown(self) -> None:
+        result = self._call_failing(RuntimeError("MCP server 未连接：good"))
+
+        self.assertIs(result["ok"], False)
+        self.assertEqual(
+            result["data"],
+            {
+                "error_code": "mcp_transport_error",
+                "retryable": False,
+                "side_effect_state": "unknown",
+            },
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

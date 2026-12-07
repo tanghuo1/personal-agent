@@ -153,6 +153,33 @@ describe("retryLastTurn side effects", () => {
     await settle();
   };
 
+  const runFailedToolTurn = async (
+    toolName: string,
+    errorData: Record<string, unknown>,
+  ) => {
+    await receive(serverEvent(1, "turn.start", { text: PROMPT, requestId: "req-1", mode: "normal" }));
+    await receive(
+      serverEvent(2, "tool.start", { name: toolName, callId: "call-1", params: {} }),
+    );
+    await receive(
+      serverEvent(3, "tool.end", {
+        name: toolName,
+        callId: "call-1",
+        ok: false,
+        error: "工具执行失败：boom",
+        result: {
+          ok: false,
+          message: "工具执行失败：boom",
+          data: errorData,
+        },
+      }),
+    );
+    await receive(serverEvent(4, "assistant.delta", { text: "failed" }));
+    await receive(serverEvent(5, "assistant.done", { text: "failed" }));
+    await receive(serverEvent(6, "turn.end", { status: "error", reply: "failed" }));
+    await settle();
+  };
+
   const clickRetry = async () => {
     const button = Array.from(document.querySelectorAll("button")).find((b) =>
       (b.textContent ?? "").includes("重试上一条"),
@@ -204,6 +231,60 @@ describe("retryLastTurn side effects", () => {
       mode: "normal",
     });
     expect(document.body.textContent).not.toContain("已阻止重发");
+  });
+
+  it("blocks retry when a mutating handler exception left the outcome unknown", async () => {
+    await flushBackend();
+    await runFailedToolTurn("write_file", {
+      error_code: "handler_exception",
+      retryable: false,
+      side_effect_state: "unknown",
+    });
+    await receive({ type: "error", message: "handler threw after a partial write" });
+    await settle();
+
+    await clickRetry();
+
+    const prompts = socket.frames().filter((f) => f.type === "prompt");
+    expect(prompts).toHaveLength(0);
+    expect(document.body.textContent).toContain("副作用状态未知");
+    expect(document.body.textContent).toContain("已阻止重试");
+  });
+
+  it("allows retry when only a read-only handler exception occurred", async () => {
+    await flushBackend();
+    await runFailedToolTurn("read_file", {
+      error_code: "handler_exception",
+      retryable: false,
+      side_effect_state: "none",
+    });
+    await receive({ type: "error", message: "stream closed after the read" });
+    await settle();
+
+    await clickRetry();
+
+    const prompts = socket.frames().filter((f) => f.type === "prompt");
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toMatchObject({ type: "prompt", sessionId: "s1", text: PROMPT });
+    expect(document.body.textContent).not.toContain("已阻止重试");
+  });
+
+  it("blocks retry when an MCP call timed out with unknown state", async () => {
+    await flushBackend();
+    await runFailedToolTurn("mcp__remote__write_file", {
+      error_code: "mcp_timeout",
+      retryable: false,
+      side_effect_state: "unknown",
+    });
+    await receive({ type: "error", message: "MCP call timed out" });
+    await settle();
+
+    await clickRetry();
+
+    const prompts = socket.frames().filter((f) => f.type === "prompt");
+    expect(prompts).toHaveLength(0);
+    expect(document.body.textContent).toContain("副作用状态未知");
+    expect(document.body.textContent).toContain("已阻止重试");
   });
 
   it("SECURE EXPECTATION: retry must not replay an already-successful tool turn", async () => {

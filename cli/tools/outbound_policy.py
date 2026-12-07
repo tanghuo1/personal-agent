@@ -11,12 +11,16 @@ http/https 目标执行同一套严格策略：
 - 请求连接固定到已校验的 IP，并保留原始 Host 与 SNI，避免校验后再次
   DNS 解析造成重绑定。
 
-本模块不提供环境变量绕过开关；测试通过替换 ``resolver`` / transport
+出站传输固定为 **direct-only**：环境代理（``HTTP_PROXY`` /
+``HTTPS_PROXY`` / ``ALL_PROXY`` / ``NO_PROXY``，大小写均不生效）不会参与
+``fetch_url`` / ``download_url`` 的连接。本模块只负责把这一事实暴露给
+诊断，不提供环境变量绕过开关；测试通过替换 ``resolver`` / transport
 注入本地夹具，生产策略始终保持严格。
 """
 from __future__ import annotations
 
 import ipaddress
+import os
 import socket
 from dataclasses import dataclass
 from typing import Callable
@@ -32,6 +36,18 @@ REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 USER_AGENT = (
     "Mozilla/5.0 (compatible; personal-agent/1.0; "
     "+https://github.com/tanghuo1/personal-agent)"
+)
+
+#: 联网工具的固定出站模式：直连已校验 IP，不读取环境代理。
+OUTBOUND_MODE = "direct-only"
+
+#: 可能让 httpx 走代理的环境变量；检测时大小写不敏感。
+PROXY_ENV_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
+
+#: 检测到代理环境变量时的统一提示（诊断与文档共用）。
+PROXY_GUIDANCE = (
+    "tool fetch/download do not use environment proxy; "
+    "configure direct access or accept direct-only"
 )
 
 Resolver = Callable[[str, int], tuple[str, ...]]
@@ -252,8 +268,22 @@ def host_header(target: Target) -> str:
     return f"{host}:{target.port}"
 
 
+def proxy_environment() -> dict[str, bool]:
+    """检测代理相关环境变量是否设置（大小写不敏感）。
+
+    只返回变量名与是否非空，绝不返回变量值；代理 URL、用户名和密码不会
+    进入诊断报告。空字符串视为未配置。
+    """
+    configured = {name: False for name in PROXY_ENV_VARS}
+    for key, value in os.environ.items():
+        name = key.upper()
+        if name in configured and (value or "").strip():
+            configured[name] = True
+    return configured
+
+
 def make_transport() -> httpx.BaseTransport:
-    """生产传输层：直连，禁用环境代理与 netrc。"""
+    """生产传输层：直连，禁用环境代理与 netrc（策略为 direct-only）。"""
     return httpx.HTTPTransport(trust_env=False)
 
 
@@ -262,6 +292,9 @@ __all__ = [
     "MAX_REDIRECTS",
     "REDIRECT_STATUSES",
     "USER_AGENT",
+    "OUTBOUND_MODE",
+    "PROXY_ENV_VARS",
+    "PROXY_GUIDANCE",
     "OutboundPolicyError",
     "Target",
     "hostname_rejected",
@@ -271,5 +304,6 @@ __all__ = [
     "next_redirect_url",
     "pinned_url",
     "host_header",
+    "proxy_environment",
     "make_transport",
 ]

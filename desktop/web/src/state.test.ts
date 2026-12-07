@@ -163,6 +163,45 @@ describe("tool call correlation", () => {
     });
     expect(card?.result).toBeUndefined();
   });
+
+  it("preserves handler-exception evidence and exposes the retry risk", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(
+      state,
+      event(1, "tool.start", { name: "write_file", callId: "c2", params: { path: "x" } }),
+    );
+    state = reducer(
+      state,
+      event(2, "tool.end", {
+        name: "write_file",
+        callId: "c2",
+        ok: false,
+        error: "工具执行失败：磁盘写入中断",
+        result: {
+          ok: false,
+          message: "工具执行失败：磁盘写入中断",
+          data: {
+            error_code: "handler_exception",
+            retryable: false,
+            side_effect_state: "unknown",
+          },
+        },
+      }),
+    );
+
+    const card = assistantTools(state).find((t) => t.callId === "c2");
+    expect(card).toMatchObject({
+      status: "error",
+      errorData: {
+        error_code: "handler_exception",
+        retryable: false,
+        side_effect_state: "unknown",
+      },
+    });
+
+    const block = state.sessions[0].blocks.find((b) => b.kind === "assistant");
+    expect(block && retrySideEffectRisk(block)).toBe("unknown");
+  });
 });
 
 describe("session summary apply", () => {
@@ -312,6 +351,36 @@ describe("retry side-effect guard", () => {
     expect(hasSuccessfulSideEffect(assistantWith("add_todo", "success"))).toBe(true);
     expect(hasSuccessfulSideEffect(assistantWith("complete_todo", "success"))).toBe(true);
     expect(hasSuccessfulSideEffect(assistantWith("list_todos", "success"))).toBe(false);
+  });
+
+  it("blocks retry when a mutating handler exception left the outcome unknown", () => {
+    const failed = assistantWith("write_file", "error", {
+      error_code: "handler_exception",
+      retryable: false,
+      side_effect_state: "unknown",
+    });
+    expect(retrySideEffectRisk(failed)).toBe("unknown");
+    expect(hasSuccessfulSideEffect(failed)).toBe(true);
+  });
+
+  it("allows retry after a read-only handler exception", () => {
+    const failed = assistantWith("read_file", "error", {
+      error_code: "handler_exception",
+      retryable: false,
+      side_effect_state: "none",
+    });
+    expect(retrySideEffectRisk(failed)).toBeUndefined();
+    expect(hasSuccessfulSideEffect(failed)).toBe(false);
+  });
+
+  it("blocks retry when an MCP call timed out with unknown state", () => {
+    const failed = assistantWith("mcp__remote__write_file", "error", {
+      error_code: "mcp_timeout",
+      retryable: false,
+      side_effect_state: "unknown",
+    });
+    expect(retrySideEffectRisk(failed)).toBe("unknown");
+    expect(hasSuccessfulSideEffect(failed)).toBe(true);
   });
 
   it("does not treat unknown state on a read-only tool as a retry risk", () => {
