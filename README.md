@@ -528,7 +528,7 @@ python -c "from agent import provider; print(provider.get_usage_summary())"
 
 ### 工具
 
-CLI 注册了十六个工具：`summarize_items`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file`，加上阶段 I 的 `write_file`、`edit_file`、`list_dir`、`run_shell`、`web_search`、`fetch_url`，以及后续新增的 `download_url`（安全下载到 artifacts）、`load_skill`（技能自动加载）、`spawn_subagent`（只读子代理）、`run_in_background`（后台任务）；另有示例工具 `echo_params`。`echo_params` 标为 `hidden`，所以实际下发给模型的是 15 个（实测 `get_tool_schemas()` 为 15 条，注册表 16 条）。待办写入统一走 `add_todo`；工具通过 `tools/registry.py` schema 供模型选择，并统一返回 `{ok, data, message}`；写操作与 shell 受全局权限闸门约束（见《权限闸门与计划模式》）。
+CLI 注册表包含：`summarize_items`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file`，阶段 I 的 `write_file`、`edit_file`、`list_dir`、`run_shell`、`web_search`、`fetch_url`，以及后续新增的 `download_url`（安全下载到 artifacts）、`load_skill`（技能自动加载）、`spawn_subagent`（只读子代理）、`run_in_background`（后台任务）、`propose_patch`（只读预览补丁）与 `apply_patch`（原子应用补丁），以及 B11 的 `browser_open` / `browser_read` / `browser_click` / `browser_fill`（**仅限本地 fixture** 的无头 Chrome CDP 能力）；另有示例工具 `echo_params`。`echo_params` 标为 `hidden`，不下发给模型；实际可见条目以运行时 `get_tool_schemas()` 为准（还会按权限模式/工具子集过滤）。待办写入统一走 `add_todo`；工具通过 `tools/registry.py` schema 供模型选择，并统一返回 `{ok, data, message}`；写操作与 shell 受全局权限闸门约束（见《权限闸门与计划模式》）。
 
 | 工具 | 用途 | 参数 | 结果重点 |
 | --- | --- | --- | --- |
@@ -544,10 +544,16 @@ CLI 注册了十六个工具：`summarize_items`、`add_todo`、`list_todos`、`
 | `web_search` | 联网搜索（Tavily / Brave，按 `SEARCH_PROVIDER`） | `query`、`time_range?`（day/week/month/year） | 标题、链接、摘要、时间 |
 | `fetch_url` | 抓取 URL 正文（HTML 去导航/广告；PDF 走可选 pypdf） | `url`、`max_chars?` | `title`、`content`、`chars`、`truncated` |
 | `download_url` | 下载 http/https 文件到工作区 `artifacts/`（HTML 错误页/超限/路径穿越直接拒绝） | `url`、`filename?`、`max_bytes?`、`overwrite?` | `path`、`bytes`、`sha256`、`content_type`、`final_url`、`side_effect_state` |
+| `propose_patch` | **只读**解析工作区内受限 unified diff：仅限已存在 UTF-8 文本文件，拒绝越界/链接/二进制，返回规范预览与前后 sha256，不写文件 | `patch: str` | `files`、`additions`、`deletions`、`hunks`、`preview`、`applied=false` |
+| `apply_patch` | 原子应用工作区内受限 unified diff：任一 hunk/校验/写入失败回滚全部文件；readonly 拒绝、ask 必须真实审批 | `patch: str` | `files`（前后 sha256）、`additions`、`deletions`、`side_effect_state`、`rolled_back` |
 | `echo_params` | 注册表插拔示例，仅用于测试/演示（`hidden`，不下发给模型） | JSON object | 回显的 data |
 | `load_skill` | 按名载入一个技能的完整正文（模型自动加载） | `name: str` | `name`、`description`、`source`、`body` |
 | `spawn_subagent` | 派生一个**只读**子对话并返回其最终回复 | `task: str` | `reply`、`depth`、`duration_ms`、`allowed_tools` |
 | `run_in_background` | 提交一条后台命令（受 `PERMISSION_MODE` 约束） | `command: str` | `task_id`、`status`、`command`、`max_tasks` |
+| `browser_open` | 无头 Chrome 打开**仅本地 fixture** 页面（http 127.0.0.1/localhost/[::1]；拒绝外部域名、其它 IP、凭据、https、file）；CDP Fetch 拦截非回环请求与重定向 | `url`、`max_chars?` | `title`、`url`、`final_url`、`text`、`truncated`、`untrusted_content=true` |
+| `browser_read` | 读取当前本地 fixture 页面（只读、有界） | `max_chars?` | `title`、`url`、`text`、`truncated`、`untrusted_content=true` |
+| `browser_click` | 按 CSS 选择器点击（mutating + confirm_required；CAPTCHA/登录/支付标记 → `needs_human`） | `selector` | `selector`、`url`、`side_effect_state=clicked` |
+| `browser_fill` | 填写非密码文本输入框（mutating + confirm_required；密码框/登录标记 → `needs_human`） | `selector`、`text` | `selector`、`chars`、`url`、`side_effect_state=filled` |
 
 工具参数由 registry schema 在 handler 前校验，非法参数不会进入 handler。新增工具须新增 handler 并登记 `ToolSpec`，不需要改 graph 节点。`save_note` 与待办写入重叠，已移除，由 `add_todo` 统一处理。
 
@@ -557,7 +563,9 @@ CLI 注册了十六个工具：`summarize_items`、`add_todo`、`list_todos`、`
 - `run_shell` 受 `PERMISSION_MODE` 约束：`readonly` 拒绝全部命令；`ask`（默认）只放行 `dir/ls/cat/type/head/tail/where/which/echo`、`git status|log|diff`、`python --version`，且拒绝重定向、管道、命令串联、反引号与 `$` 等元字符；`auto` 放行任意命令。命令解析成 argv 直接启动进程，因此管道与重定向天然不生效。
 - 权限模式（`PERMISSION_MODE`）对**写类工具**同样生效（阶段 III）：`readonly` 全拒；`ask` 下 `write_file` / `edit_file` / `run_shell`（非只读白名单）/ `download_url` 必须由真实用户审批（内核建立 `approved_tool_call` 作用域），模型自行补 `confirm` 不构成授权；`auto` 放行。实现见 `tools/registry.py::check_tool_permission()` 与各 handler 的第二层权限检查，详见《权限闸门与计划模式》。
 - `download_url` 的产物固定保存在 `<workspace>/artifacts/`：先写同目录临时文件，校验大小/内容类型后再原子改名；HTML 错误页、超过上限、HTTP 错误或超时会删除临时文件，不留半截产物；默认不覆盖已有文件，下载的内容不会被执行。
+- `propose_patch` / `apply_patch` 只接受工作区内**已存在**的 UTF-8 文本文件：最多 256 KiB 补丁、8 个文件、32 个 hunk、单 hunk 400 行，单文件读写上限 1 MiB；拒绝 `..` 穿越、根外绝对路径、符号链接/目录联接点、`/dev/null` 新建/删除、重命名/复制/模式变更与二进制/NUL 内容。`apply_patch` 先内存计算全部 hunk，再写同目录临时文件并原子改名；上下文校验或写入失败会回滚已替换文件并返回 `side_effect_state=none`、`partial_changes=false`，不会留下半截改动。`propose_patch` 不运行测试；诊断/重测流程必须以真实重测结果为准，补丁应用后测试仍失败时不得报告为已修复。
 - `web_search` 未配置密钥时返回可读失败（「未配置搜索 API Key：请设置环境变量 `SEARCH_API_KEY`（当前提供商 tavily），或 `TAVILY_API_KEY`」）；对外 HTTP 失败、非 2xx、二进制内容、非法 scheme 都转成可读提示，不抛栈。
+- `browser_*` 仅服务**本地 fixture**：Chrome 以 `--headless` 启动、使用临时 `--user-data-dir`，并用 `--host-resolver-rules` 阻断非回环 DNS；CDP Fetch 对每个请求复核，非回环 URL（含 302/JS 重定向与 IP 字面量）直接 `failRequest`，不会加载。页面标题/正文始终标记 `untrusted_content=true`，是数据而不是指令，不能据此自我授权、审批或读取工作区文件。`browser_open` 属 mutating 但 `confirm_required=false`；`browser_click` / `browser_fill` 属 mutating + confirm_required，`ask` 下必须由真实用户/UI 审批（`tools.registry.approved_tool_call`），模型参数里的 `confirm`/`approved` 不构成授权，`readonly` 一律拒绝。动作前命中 CAPTCHA/登录/支付标记或目标为密码框时返回 `needs_human` 且不执行；缺失选择器返回安全错误。退出时终止 Chrome 并删除临时 profile。该能力需要本机已安装 Chrome 与 `websockets`，缺失时返回精确错误，不会自动下载或安装任何东西。
 
 实测样例（2026-12-01，工作目录与 `DATA_DIR` 均指向临时目录）：
 
@@ -569,7 +577,7 @@ run_shell "git log --oneline -1"    → exit_code 0，stdout 一行，duration_m
 fetch_url https://example.com       → 已抓取 example.com：Example Domain，正文 156 字符
 ```
 
-`echo_params` 是插拔验证用的示例工具，已在注册表里标为 `hidden=True`：仍可登记与直接调用（测试用），但**不随 `get_tool_schemas()` 下发给模型**，模型实际可用的是上面 14 个工具。
+`echo_params` 是插拔验证用的示例工具，已在注册表里标为 `hidden=True`：仍可登记与直接调用（测试用），但**不随 `get_tool_schemas()` 下发给模型**；模型实际可用的工具以上面非 hidden 条目为准，数量随阶段扩充。
 
 ### 技能与提示词模板（阶段 II）
 

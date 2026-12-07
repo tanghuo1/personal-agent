@@ -353,6 +353,15 @@ describe("retry side-effect guard", () => {
     expect(hasSuccessfulSideEffect(assistantWith("list_todos", "success"))).toBe(false);
   });
 
+  it("treats local browser actions and patch application as side effects", () => {
+    for (const name of ["browser_open", "browser_click", "browser_fill", "apply_patch"]) {
+      expect(isSideEffectingTool(name)).toBe(true);
+      expect(hasSuccessfulSideEffect(assistantWith(name, "success"))).toBe(true);
+    }
+    expect(isSideEffectingTool("browser_read")).toBe(false);
+    expect(isSideEffectingTool("propose_patch")).toBe(false);
+  });
+
   it("blocks retry when a mutating handler exception left the outcome unknown", () => {
     const failed = assistantWith("write_file", "error", {
       error_code: "handler_exception",

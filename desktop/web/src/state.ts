@@ -177,6 +177,10 @@ const SIDE_EFFECT_TOOL_NAMES: Record<string, true> = {
   download_url: true,
   add_todo: true,
   complete_todo: true,
+  browser_open: true,
+  browser_click: true,
+  browser_fill: true,
+  apply_patch: true,
 };
 
 /** MCP 工具名统一带 ``mcp__`` 前缀；它们可能写外部系统，按副作用处理。 */

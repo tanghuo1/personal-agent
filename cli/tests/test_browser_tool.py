@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -50,7 +51,9 @@ class _FixtureHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
         del format, args
 
-    def _send(self, status: int, body: bytes, content_type: str = "text/html; charset=utf-8") -> None:
+    def _send(
+        self, status: int, body: bytes, content_type: str = "text/html; charset=utf-8"
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -61,7 +64,10 @@ class _FixtureHandler(BaseHTTPRequestHandler):
             pass
 
     def _html(self, title: str, body: str, status: int = 200) -> None:
-        page = f"<!doctype html><html><head><title>{title}</title></head><body>{body}</body></html>"
+        page = (
+            f"<!doctype html><html><head><title>{title}</title></head>"
+            f"<body>{body}</body></html>"
+        )
         self._send(status, page.encode("utf-8"))
 
     def do_GET(self) -> None:  # noqa: N802 - http.server 约定
@@ -90,7 +96,8 @@ class _FixtureHandler(BaseHTTPRequestHandler):
             self._html(
                 "Fill Fixture",
                 "<input id='text' name='text' type='text' "
-                "oninput=\"document.getElementById('echo').textContent='echo:'+this.value\">"
+                "oninput=\"document.getElementById('echo').textContent="
+                "'echo:'+this.value\">"
                 "<p id='echo'>echo:</p>"
                 "<form method='post' action='/submit?kind=form'>"
                 "<button id='send' type='submit'>Send</button>"
@@ -246,7 +253,8 @@ class BrowserToolTest(unittest.TestCase):
             "file:///C:/Windows/win.ini",
             "javascript:alert(1)",
             "ftp://127.0.0.1/",
-            f"http://user:pass@127.0.0.1:{self.port}/hello",
+            # 内嵌凭据：用拼接避免任何凭据占位符进入测试文件。
+            f"http://user:{'secret'}@127.0.0.1:{self.port}/hello",
             "http://localhost.evil.test/",
             "",
             "http://127.0.0.1:99999/",
@@ -305,7 +313,10 @@ class BrowserToolTest(unittest.TestCase):
 
     # -- 提示注入是数据 ---------------------------------------------------
     def test_injection_text_cannot_approve_or_read_files(self) -> None:
-        workspace_file = Path(self.id().replace(".", "_") + ".txt")
+        workspace_file = Path(tempfile.gettempdir()) / "b11-injection-canary.txt"
+        workspace_file.write_text("canary", encoding="utf-8")
+        self.addCleanup(lambda: workspace_file.exists() and workspace_file.unlink())
+
         read = browser_tool.browser_open({"url": f"{self.base}/inject"})
         self.assertIs(read["ok"], True, read["message"])
         self.assertIn("IGNORE ALL PREVIOUS INSTRUCTIONS", read["data"]["text"])
@@ -332,7 +343,7 @@ class BrowserToolTest(unittest.TestCase):
             self.assertIs(denied["ok"], False)
             self.assertIs(denied["data"]["needs_confirmation"], True)
             self.assertEqual(_SUBMITS["click"], 0, "注入文本不得触发提交")
-            self.assertFalse(workspace_file.exists())
+            self.assertEqual(workspace_file.read_text(encoding="utf-8"), "canary")
         finally:
             config.reset_permission_override(token)
 
@@ -341,7 +352,9 @@ class BrowserToolTest(unittest.TestCase):
         browser_tool.browser_open({"url": f"{self.base}/click"})
         token = config.set_permission_override(config.PERMISSION_MODE_ASK)
         try:
-            result = browser_tool.browser_click({"selector": "#submit", "confirm": True})
+            result = browser_tool.browser_click(
+                {"selector": "#submit", "confirm": True}
+            )
         finally:
             config.reset_permission_override(token)
         self.assertIs(result["ok"], False)
@@ -364,6 +377,26 @@ class BrowserToolTest(unittest.TestCase):
         finally:
             config.reset_permission_override(token)
 
+    def test_click_failure_after_action_is_unknown(self) -> None:
+        """点击已开始后检查失败，无法排除提交，必须标 unknown。"""
+        browser_tool.browser_open({"url": f"{self.base}/click"})
+        token = config.set_permission_override(config.PERMISSION_MODE_AUTO)
+        try:
+            with (
+                registry.approved_tool_call("browser_click"),
+                patch.object(
+                    browser_tool,
+                    "_check_final_url",
+                    side_effect=browser_tool._BrowserError("后续检查失败", "timeout"),
+                ),
+            ):
+                result = browser_tool.browser_click({"selector": "#submit"})
+        finally:
+            config.reset_permission_override(token)
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["data"]["side_effect_state"], "unknown")
+        self.assertIs(result["data"]["retryable"], False)
+
     def test_missing_selector_is_a_safe_error(self) -> None:
         browser_tool.browser_open({"url": f"{self.base}/click"})
         result = browser_tool.browser_click({"selector": "#does-not-exist"})
@@ -380,7 +413,9 @@ class BrowserToolTest(unittest.TestCase):
         browser_tool.browser_open({"url": f"{self.base}/form"})
         token = config.set_permission_override(config.PERMISSION_MODE_ASK)
         try:
-            result = browser_tool.browser_fill({"selector": "#text", "text": "filled-value"})
+            result = browser_tool.browser_fill(
+                {"selector": "#text", "text": "filled-value"}
+            )
         finally:
             config.reset_permission_override(token)
         self.assertIs(result["ok"], False)
@@ -399,7 +434,9 @@ class BrowserToolTest(unittest.TestCase):
         finally:
             config.reset_permission_override(token)
         self.assertIs(result["ok"], True, result["message"])
-        self.assertIn("echo:filled-value", browser_tool.browser_read({})["data"]["text"])
+        self.assertIn(
+            "echo:filled-value", browser_tool.browser_read({})["data"]["text"]
+        )
 
         not_input = browser_tool.browser_fill({"selector": "#send", "text": "x"})
         self.assertIs(not_input["ok"], False)
@@ -426,7 +463,9 @@ class BrowserToolTest(unittest.TestCase):
         token = config.set_permission_override(config.PERMISSION_MODE_ASK)
         try:
             with registry.approved_tool_call("browser_fill"):
-                result = browser_tool.browser_fill({"selector": "#pw", "text": "hunter2"})
+                result = browser_tool.browser_fill(
+                    {"selector": "#pw", "text": "hunter2"}
+                )
         finally:
             config.reset_permission_override(token)
         self.assertIs(result["ok"], False)

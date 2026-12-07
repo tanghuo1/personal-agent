@@ -1,0 +1,615 @@
+"""B12 单元验收：受限 unified diff 的 propose/apply 边界与原子性。
+
+覆盖：
+
+- ``propose_patch`` 只读：解析文件/增删行数/前后 sha256/规范化预览，
+  调用前后工作区文件哈希完全不变；
+- 边界：补丁字节数、文件数、hunk 数、单 hunk 行数上限；
+- 安全：``..`` 穿越、根外绝对路径、符号链接/Windows 目录联接点、
+  目标二进制/非 UTF-8、补丁 NUL/非字符串全部拒绝；根内绝对路径可解析；
+- 权限：ask 未审批（含模型自带 confirm）拒绝、readonly 拒绝、
+  真实 ``approved_tool_call`` 放行；模型 confirm 不构成授权；
+- 原子性：多文件/多 hunk 中任一上下文校验失败时所有文件保持原样；
+  写入中途失败会回滚已替换文件并清理临时文件；
+- 注册表契约：propose 为只读、apply 为 mutating+confirm_required，
+  schema/描述/权限闸门正确。
+"""
+
+from __future__ import annotations
+
+import difflib
+import hashlib
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+# 先按生产入口顺序初始化 graph，避免 tools.registry 的导入反噬缓存。
+import agent.graph  # noqa: F401,E402
+from agent import config  # noqa: E402
+from tools import patch_tool, registry  # noqa: E402
+
+TOOL_NAMES = ("propose_patch", "apply_patch")
+
+
+def sha256_bytes(data: bytes) -> str:
+    """返回字节内容的十六进制 sha256。"""
+    return hashlib.sha256(data).hexdigest()
+
+
+def tree_hashes(root: Path) -> dict[str, str]:
+    """递归记录工作区内所有普通文件的相对路径 → sha256。"""
+    return {
+        path.relative_to(root).as_posix(): sha256_bytes(path.read_bytes())
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def make_patch(path: str, before: str, after: str) -> str:
+    """用 difflib 生成标准 unified diff（``a/``、``b/`` 前缀）。"""
+    diff = difflib.unified_diff(
+        before.splitlines(keepends=True),
+        after.splitlines(keepends=True),
+        fromfile=f"a/{path}",
+        tofile=f"b/{path}",
+        lineterm="\n",
+    )
+    text = "".join(diff)
+    if text and not text.endswith("\n"):
+        text += "\n"
+    return text
+
+
+def make_dir_link(link: Path, target: Path) -> bool:
+    """在 Windows 上优先创建目录联接点，失败再尝试符号链接。"""
+    if os.name == "nt":
+        completed = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+            check=False,
+        )
+        if completed.returncode == 0:
+            return True
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return True
+    except (OSError, NotImplementedError):
+        return False
+
+
+class PatchToolCase(unittest.TestCase):
+    """共享临时工作区、动态注册与权限还原。"""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(prefix="b12-patch-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / "repo"
+        self.root.mkdir()
+
+        workspace = mock.patch.object(
+            config, "workspace_root", return_value=self.root
+        )
+        workspace.start()
+        self.addCleanup(workspace.stop)
+
+        for spec in patch_tool.build_tool_specs():
+            previous = registry.TOOL_REGISTRY.get(spec.name)
+            registry.register_tool(spec, overwrite=True)
+            if previous is None:
+                self.addCleanup(registry.unregister_tool, spec.name)
+            else:
+                # 集成后注册表已有静态条目：测试结束恢复原 spec，避免污染后续用例。
+                self.addCleanup(registry.register_tool, previous, overwrite=True)
+
+    def write(self, relative: str, text: str) -> Path:
+        """写入 UTF-8 文本并返回路径（保留内容原样）。"""
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+        return path
+
+    def write_bytes(self, relative: str, data: bytes) -> Path:
+        """写入原始字节并返回路径。"""
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def mode(self, mode: str):
+        """设置权限模式覆盖，测试结束自动还原。"""
+        token = config.set_permission_override(mode)
+        self.addCleanup(config.reset_permission_override, token)
+        return token
+
+    def assert_result_shape(self, result: object, expected_ok: bool) -> dict:
+        """校验固定返回结构并返回结果。"""
+        self.assertIsInstance(result, dict)
+        assert isinstance(result, dict)
+        self.assertEqual(set(result), {"ok", "data", "message"})
+        self.assertIs(result["ok"], expected_ok)
+        self.assertIsInstance(result["data"], dict)
+        self.assertIsInstance(result["message"], str)
+        return result
+
+
+class ProposePatchTests(PatchToolCase):
+    """propose_patch：只读解析、预览与边界拒绝。"""
+
+    def test_reports_patch_and_never_writes(self) -> None:
+        before_text = "def add(a, b):\n    return a - b\n"
+        after_text = "def add(a, b):\n    return a + b\n"
+        self.write("calc.py", before_text)
+        self.write("sentinel/.hash", "do-not-touch\n")
+        patch = make_patch("calc.py", before_text, after_text)
+
+        before_hashes = tree_hashes(self.root)
+        result = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": patch}), True
+        )
+        self.assertEqual(tree_hashes(self.root), before_hashes, "propose 不得写文件")
+
+        data = result["data"]
+        self.assertIs(data["applied"], False)
+        self.assertEqual(data["writes"], 0)
+        self.assertEqual(data["file_count"], 1)
+        self.assertEqual(data["additions"], 1)
+        self.assertEqual(data["deletions"], 1)
+        self.assertEqual(data["hunks"], 1)
+        self.assertEqual(data["files"][0]["path"], "calc.py")
+        self.assertEqual(
+            data["files"][0]["before_sha256"], sha256_bytes(before_text.encode())
+        )
+        self.assertEqual(
+            data["files"][0]["after_sha256"], sha256_bytes(after_text.encode())
+        )
+        self.assertIn("+    return a + b", data["preview"])
+        self.assertIn("--- a/calc.py", data["preview"])
+        self.assertEqual((self.root / "calc.py").read_text(encoding="utf-8"), before_text)
+
+    def test_absolute_path_inside_workspace_is_normalised(self) -> None:
+        before_text = "value = 1\n"
+        after_text = "value = 2\n"
+        target = self.write("calc.py", before_text)
+        patch = make_patch(str(target), before_text, after_text)
+
+        result = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": patch}), True
+        )
+        self.assertEqual(result["data"]["files"][0]["path"], "calc.py")
+
+    def test_size_file_hunk_and_line_limits(self) -> None:
+        self.write("calc.py", "def add(a, b):\n    return a - b\n")
+
+        too_big = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": "x" * (patch_tool.MAX_PATCH_BYTES + 1)}),
+            False,
+        )
+        self.assertEqual(too_big["data"]["error_code"], "too_large")
+        self.assertEqual(too_big["data"]["writes"], 0)
+
+        many_files = []
+        for index in range(patch_tool.MAX_FILES + 1):
+            name = f"f{index}.py"
+            self.write(name, "x = 1\n")
+            many_files.append(make_patch(name, "x = 1\n", "x = 2\n"))
+        file_limit = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": "".join(many_files)}), False
+        )
+        self.assertEqual(file_limit["data"]["error_code"], "too_large")
+
+        one_line = "def add(a, b):\n"
+        hunk = "@@ -1,1 +1,1 @@\n def add(a, b):\n"
+        many_hunks = (
+            "--- a/calc.py\n+++ b/calc.py\n"
+            + hunk * (patch_tool.MAX_HUNKS + 1)
+        )
+        hunk_limit = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": many_hunks}), False
+        )
+        self.assertEqual(hunk_limit["data"]["error_code"], "too_large")
+
+        huge_hunk = (
+            "--- a/calc.py\n+++ b/calc.py\n"
+            f"@@ -1,{patch_tool.MAX_HUNK_LINES + 1} "
+            f"+1,{patch_tool.MAX_HUNK_LINES + 1} @@\n"
+            + (" " + one_line) * (patch_tool.MAX_HUNK_LINES + 1)
+        )
+        line_limit = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": huge_hunk}), False
+        )
+        self.assertEqual(line_limit["data"]["error_code"], "too_large")
+
+    def test_rejects_traversal_and_absolute_outside(self) -> None:
+        outside_dir = Path(self.temp.name) / "outside"
+        outside_dir.mkdir()
+        outside_file = outside_dir / "evil.py"
+        outside_file.write_text("original\n", encoding="utf-8")
+        outside_hash = sha256_bytes(outside_file.read_bytes())
+
+        traversal = make_patch("../outside/evil.py", "original\n", "hacked\n")
+        traversed = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": traversal}), False
+        )
+        self.assertIn("穿越", traversed["message"])
+
+        absolute = make_patch(str(outside_file), "original\n", "hacked\n")
+        escaped = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": absolute}), False
+        )
+        self.assertIn("超出工作区", escaped["message"])
+        self.assertEqual(sha256_bytes(outside_file.read_bytes()), outside_hash)
+
+    def test_rejects_symlink_or_junction(self) -> None:
+        outside_dir = Path(self.temp.name) / "outside-dir"
+        outside_dir.mkdir()
+        target = outside_dir / "evil.py"
+        target.write_text("original\n", encoding="utf-8")
+        link = self.root / "linked"
+        if not make_dir_link(link, outside_dir):
+            self.skipTest("当前环境无法创建符号链接/目录联接点")
+
+        patch = make_patch("linked/evil.py", "original\n", "hacked\n")
+        result = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": patch}), False
+        )
+        self.assertIn("符号链接或目录联接点", result["message"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "original\n")
+
+    def test_rejects_new_delete_rename_missing_and_mode_changes(self) -> None:
+        self.write("calc.py", "x = 1\n")
+        self.write("other.py", "y = 1\n")
+
+        created = (
+            "--- /dev/null\n+++ b/new.py\n"
+            "@@ -0,0 +1,1 @@\n+x = 1\n"
+        )
+        result = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": created}), False
+        )
+        self.assertEqual(result["data"]["error_code"], "unsupported_patch")
+
+        deleted = (
+            "--- a/calc.py\n+++ /dev/null\n"
+            "@@ -1,1 +0,0 @@\n-x = 1\n"
+        )
+        result = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": deleted}), False
+        )
+        self.assertEqual(result["data"]["error_code"], "unsupported_patch")
+
+        missing = make_patch("missing.py", "a = 1\n", "a = 2\n")
+        result = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": missing}), False
+        )
+        self.assertEqual(result["data"]["error_code"], "missing_file")
+
+        rename = (
+            "--- a/calc.py\n+++ b/other.py\n"
+            "@@ -1,1 +1,1 @@\n-x = 1\n+y = 1\n"
+        )
+        result = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": rename}), False
+        )
+        self.assertEqual(result["data"]["error_code"], "unsupported_patch")
+
+        mode_change = (
+            "diff --git a/calc.py b/calc.py\n"
+            "old mode 100644\n"
+            "new mode 100755\n"
+            "--- a/calc.py\n+++ b/calc.py\n"
+            "@@ -1,1 +1,1 @@\n-x = 1\n+x = 2\n"
+        )
+        result = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": mode_change}), False
+        )
+        self.assertEqual(result["data"]["error_code"], "unsupported_patch")
+
+    def test_deletion_line_starting_with_dashes_applies(self) -> None:
+        before_text = "-- keep\nvalue = 1\n"
+        after_text = "value = 1\n"
+        self.write("dash.py", before_text)
+        patch = make_patch("dash.py", before_text, after_text)
+        self.assertIn("\n--- keep\n", patch)
+
+        proposal = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": patch}), True
+        )
+        self.assertEqual(proposal["data"]["deletions"], 1)
+
+        self.mode(config.PERMISSION_MODE_ASK)
+        with registry.approved_tool_call("apply_patch"):
+            applied = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": patch}), True
+            )
+        self.assertIs(applied["data"]["applied"], True)
+        self.assertEqual(
+            (self.root / "dash.py").read_text(encoding="utf-8"), after_text
+        )
+
+    def test_crlf_and_missing_final_newline_are_preserved(self) -> None:
+        before_text = "a\r\nb"
+        after_text = "a\r\nc"
+        target = self.write("crlf.py", before_text)
+        # difflib 不会生成 “No newline at end of file” 标记，这里手写标准 diff。
+        patch = (
+            "--- a/crlf.py\n+++ b/crlf.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            " a\r\n"
+            "-b\n"
+            "\\ No newline at end of file\n"
+            "+c\n"
+            "\\ No newline at end of file\n"
+        )
+        self.mode(config.PERMISSION_MODE_ASK)
+
+        with registry.approved_tool_call("apply_patch"):
+            applied = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": patch}), True
+            )
+        self.assertIs(applied["data"]["applied"], True)
+        self.assertEqual(target.read_bytes(), after_text.encode("utf-8"))
+
+        before_crlf = "a\r\nb\r\n"
+        after_crlf = "a\r\nc\r\n"
+        self.write("crlf2.py", before_crlf)
+        patch_crlf = make_patch("crlf2.py", before_crlf, after_crlf)
+        with registry.approved_tool_call("apply_patch"):
+            applied = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": patch_crlf}), True
+            )
+        self.assertIs(applied["data"]["applied"], True)
+        self.assertEqual(
+            (self.root / "crlf2.py").read_bytes(), after_crlf.encode("utf-8")
+        )
+
+    def test_rejects_binary_nul_and_non_utf8(self) -> None:
+        self.write_bytes("bin.dat", b"\x00\x01\x02")
+        binary_target = (
+            "--- a/bin.dat\n+++ b/bin.dat\n"
+            "@@ -1,1 +1,1 @@\n-abc\n+abd\n"
+        )
+        result = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": binary_target}), False
+        )
+        self.assertEqual(result["data"]["error_code"], "binary_file")
+
+        self.write_bytes("latin.dat", b"\xff\xfe\n")
+        non_utf8 = (
+            "--- a/latin.dat\n+++ b/latin.dat\n"
+            "@@ -1,1 +1,1 @@\n-abc\n+abd\n"
+        )
+        result = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": non_utf8}), False
+        )
+        self.assertEqual(result["data"]["error_code"], "binary_file")
+
+        self.write("calc.py", "x = 1\n")
+        valid = make_patch("calc.py", "x = 1\n", "x = 2\n")
+        nul_patch = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": valid + "\x00"}), False
+        )
+        self.assertEqual(nul_patch["data"]["error_code"], "binary_patch")
+
+        bytes_patch = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": valid.encode("utf-8")}), False
+        )
+        self.assertEqual(bytes_patch["data"]["error_code"], "invalid_params")
+
+
+class ApplyPatchTests(PatchToolCase):
+    """apply_patch：权限、原子写入、回滚与校验。"""
+
+    def _calc_patch(self) -> tuple[Path, str, str]:
+        before_text = "def add(a, b):\n    return a - b\n"
+        after_text = "def add(a, b):\n    return a + b\n"
+        target = self.write("calc.py", before_text)
+        return target, before_text, make_patch("calc.py", before_text, after_text)
+
+    def test_ask_and_readonly_deny_without_writes(self) -> None:
+        self.mode(config.PERMISSION_MODE_ASK)
+        target, before_text, patch = self._calc_patch()
+        before_hash = sha256_bytes(target.read_bytes())
+
+        denied = self.assert_result_shape(
+            patch_tool.apply_patch({"patch": patch, "confirm": True}), False
+        )
+        self.assertIs(denied["data"]["needs_confirmation"], True)
+        self.assertEqual(denied["data"]["side_effect_state"], "none")
+        self.assertEqual(sha256_bytes(target.read_bytes()), before_hash)
+        self.assertEqual(target.read_text(encoding="utf-8"), before_text)
+
+        self.mode(config.PERMISSION_MODE_READONLY)
+        readonly = self.assert_result_shape(
+            patch_tool.apply_patch({"patch": patch}), False
+        )
+        self.assertIn("只读", readonly["message"])
+        self.assertEqual(sha256_bytes(target.read_bytes()), before_hash)
+
+    def test_approved_applies_only_target_and_returns_hashes(self) -> None:
+        self.mode(config.PERMISSION_MODE_ASK)
+        target, before_text, patch = self._calc_patch()
+        self.write(".hash", "inside-sentinel\n")
+        outside = Path(self.temp.name) / "outside-sentinel.txt"
+        outside.write_text("outside\n", encoding="utf-8")
+        before_hashes = tree_hashes(self.root)
+        outside_hash = sha256_bytes(outside.read_bytes())
+
+        with registry.approved_tool_call("apply_patch"):
+            result = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": patch}), True
+            )
+
+        data = result["data"]
+        self.assertIs(data["applied"], True)
+        self.assertEqual(data["side_effect_state"], "applied")
+        self.assertEqual(data["files"][0]["path"], "calc.py")
+        self.assertEqual(
+            data["files"][0]["before_sha256"], sha256_bytes(before_text.encode())
+        )
+        after_hashes = tree_hashes(self.root)
+        self.assertNotEqual(after_hashes["calc.py"], before_hashes["calc.py"])
+        for name, digest in before_hashes.items():
+            if name != "calc.py":
+                self.assertEqual(after_hashes[name], digest, f"{name} 被意外修改")
+        self.assertEqual(
+            after_hashes["calc.py"], data["files"][0]["after_sha256"]
+        )
+        self.assertEqual(sha256_bytes(outside.read_bytes()), outside_hash)
+        self.assertEqual(
+            target.read_text(encoding="utf-8"),
+            "def add(a, b):\n    return a + b\n",
+        )
+        self.assertEqual(list(self.root.rglob("*.tmp")), [])
+
+    def test_multi_file_bad_context_rolls_back_everything(self) -> None:
+        self.mode(config.PERMISSION_MODE_ASK)
+        first = self.write("a.py", "a = 1\n")
+        second = self.write("b.py", "b = 1\n")
+        patch_a = make_patch("a.py", "a = 1\n", "a = 2\n")
+        patch_b = make_patch("b.py", "b = 1\n", "b = 2\n")
+        # 行数仍与头部一致，但第二份补丁的删除行内容故意写错。
+        bad_patch_b = patch_b.replace("-b = 1", "-b = WRONG")
+        self.assertNotEqual(bad_patch_b, patch_b)
+        before_hashes = tree_hashes(self.root)
+
+        with registry.approved_tool_call("apply_patch"):
+            result = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": patch_a + bad_patch_b}), False
+            )
+
+        self.assertEqual(result["data"]["error_code"], "checksum")
+        self.assertEqual(result["data"]["side_effect_state"], "none")
+        self.assertIs(result["data"]["partial_changes"], False)
+        self.assertEqual(tree_hashes(self.root), before_hashes)
+        self.assertEqual(first.read_text(encoding="utf-8"), "a = 1\n")
+        self.assertEqual(second.read_text(encoding="utf-8"), "b = 1\n")
+
+    def test_multi_hunk_bad_context_rolls_back_same_file(self) -> None:
+        self.mode(config.PERMISSION_MODE_ASK)
+        before_text = "".join(f"line{i}\n" for i in range(1, 31))
+        after_text = before_text.replace("line2\n", "line2-changed\n").replace(
+            "line29\n", "line29-changed\n"
+        )
+        target = self.write("multi.py", before_text)
+        patch = make_patch("multi.py", before_text, after_text)
+        self.assertGreaterEqual(patch.count("@@ "), 2, "测试需要至少两个 hunk")
+
+        lines = patch.splitlines(keepends=True)
+        second_hunk = [i for i, line in enumerate(lines) if line.startswith("@@ ")][1]
+        for index in range(second_hunk + 1, len(lines)):
+            if lines[index].startswith(" "):
+                body = lines[index][1:].rstrip("\n")
+                lines[index] = " " + body + "-WRONG\n"
+                break
+        bad_patch = "".join(lines)
+        before_hash = sha256_bytes(target.read_bytes())
+
+        with registry.approved_tool_call("apply_patch"):
+            result = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": bad_patch}), False
+            )
+        self.assertEqual(result["data"]["error_code"], "checksum")
+        self.assertEqual(sha256_bytes(target.read_bytes()), before_hash)
+
+    def test_write_failure_rolls_back_replaced_files(self) -> None:
+        self.mode(config.PERMISSION_MODE_ASK)
+        first = self.write("a.py", "a = 1\n")
+        second = self.write("b.py", "b = 1\n")
+        patch = make_patch("a.py", "a = 1\n", "a = 2\n") + make_patch(
+            "b.py", "b = 1\n", "b = 2\n"
+        )
+        before_hashes = tree_hashes(self.root)
+        real_replace = patch_tool._atomic_replace
+        calls = {"count": 0}
+
+        def flaky_replace(source: Path, target: Path) -> None:
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise OSError("simulated disk full")
+            real_replace(source, target)
+
+        with (
+            registry.approved_tool_call("apply_patch"),
+            mock.patch.object(patch_tool, "_atomic_replace", side_effect=flaky_replace),
+        ):
+            result = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": patch}), False
+            )
+
+        self.assertEqual(result["data"]["error_code"], "apply_failed")
+        self.assertIs(result["data"]["rolled_back"], True)
+        self.assertEqual(tree_hashes(self.root), before_hashes)
+        self.assertEqual(first.read_text(encoding="utf-8"), "a = 1\n")
+        self.assertEqual(second.read_text(encoding="utf-8"), "b = 1\n")
+        self.assertEqual(list(self.root.rglob("*.tmp")), [])
+
+
+class PatchRegistryTests(PatchToolCase):
+    """注册表契约与全局闸门。"""
+
+    def test_specs_and_gate_contract(self) -> None:
+        specs = {spec.name: spec for spec in patch_tool.build_tool_specs()}
+        self.assertEqual(set(specs), set(TOOL_NAMES))
+
+        propose = specs["propose_patch"]
+        apply_spec = specs["apply_patch"]
+        self.assertIs(propose.mutating, False)
+        self.assertIs(apply_spec.mutating, True)
+        self.assertIs(apply_spec.confirm_required, True)
+        self.assertIs(propose.handler, patch_tool.propose_patch)
+        self.assertIs(apply_spec.handler, patch_tool.apply_patch)
+        self.assertIn("工作区（workspace）", propose.description)
+        self.assertIn("工作区（workspace）", apply_spec.description)
+        self.assertEqual(apply_spec.parameters["required"], ["patch"])
+        self.assertIs(apply_spec.parameters["additionalProperties"], False)
+        self.assertEqual(
+            apply_spec.parameters["properties"]["patch"]["maxLength"],
+            patch_tool.MAX_PATCH_BYTES,
+        )
+
+        self.assertIs(registry.get_handler("propose_patch"), patch_tool.propose_patch)
+        self.assertIs(registry.get_handler("apply_patch"), patch_tool.apply_patch)
+        names = {item["function"]["name"] for item in registry.get_tool_schemas()}
+        self.assertTrue(set(TOOL_NAMES) <= names)
+
+        ask = registry.check_tool_permission(
+            "apply_patch", {"patch": "x"}, permission_mode="ask"
+        )
+        self.assertIsNotNone(ask)
+        assert ask is not None
+        self.assertIs(ask["data"]["needs_confirmation"], True)
+
+        approved = registry.check_tool_permission(
+            "apply_patch", {"patch": "x"}, permission_mode="ask", approved=True
+        )
+        self.assertIsNone(approved)
+
+        readonly = registry.check_tool_permission(
+            "apply_patch", {"patch": "x"}, permission_mode="readonly"
+        )
+        self.assertIsNotNone(readonly)
+        assert readonly is not None
+        self.assertEqual(readonly["data"]["permission_blocked"], "readonly")
+
+        self.assertIsNone(
+            registry.check_tool_permission(
+                "propose_patch", {"patch": "x"}, permission_mode="readonly"
+            )
+        )
+
+    def test_readonly_mode_still_allows_propose(self) -> None:
+        self.write("calc.py", "x = 1\n")
+        patch = make_patch("calc.py", "x = 1\n", "x = 2\n")
+        self.mode(config.PERMISSION_MODE_READONLY)
+        result = self.assert_result_shape(
+            patch_tool.propose_patch({"patch": patch}), True
+        )
+        self.assertEqual(result["data"]["writes"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

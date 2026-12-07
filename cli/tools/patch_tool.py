@@ -1,0 +1,1026 @@
+"""B12：合成项目补丁诊断与原子应用工具。
+
+本模块只处理「已存在、UTF-8 文本、位于工作区内」的文件：
+
+- :func:`propose_patch` 只读：解析有大小/文件数/hunk 数上限的 unified diff，
+  校验所有路径都在 ``config.workspace_root()`` 内且不是符号链接/目录联接点，
+  返回文件清单、增删行数、规范化预览与前后 sha256，不写任何文件；
+- :func:`apply_patch` 会改文件（``mutating=True`` / ``confirm_required=True``）：
+  重新解析并校验，全部 hunk 先计算成功后才写同目录临时文件，再原子替换；
+  任一 hunk 上下文不匹配、写入或改名失败都会回滚已替换文件，不留半截结果。
+
+路径安全边界与 ``file_tools`` 一致：拒绝 ``..`` 穿越、根外绝对路径、
+符号链接与 Windows 目录联接点、二进制/NUL 与非法 UTF-8；绝对路径只有在
+解析后仍位于工作区内时才接受。宿主 shell 不是沙箱，因此边界在工具层执行。
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import secrets
+import stat
+from dataclasses import dataclass, replace
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from agent import config as _config
+
+from . import fail, ok, validate_params
+
+# 补丁文本（UTF-8 字节）上限；超过即拒绝，避免把上下文撑爆。
+MAX_PATCH_BYTES = 256 * 1024
+# 单次补丁最多涉及的文件数、hunk 总数与单个 hunk 的行数（新旧两侧分别计）。
+MAX_FILES = 8
+MAX_HUNKS = 32
+MAX_HUNK_LINES = 400
+# 单个目标文件读取/写入上限。
+MAX_FILE_BYTES = 1024 * 1024
+# 写操作动作名，供权限闸门生成 needs_confirmation。
+ACTION_APPLY_PATCH = "apply_patch"
+
+_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@.*$")
+_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+# 明确表示「新建/删除/重命名/复制/二进制」的 diff 元数据：超出本工具范围。
+_UNSUPPORTED_PREFIXES = (
+    "new file mode ",
+    "deleted file mode ",
+    "rename from ",
+    "rename to ",
+    "copy from ",
+    "copy to ",
+    "old mode ",
+    "new mode ",
+    "Binary files ",
+    "GIT binary patch",
+)
+
+
+class _PatchError(ValueError):
+    """补丁解析/校验/应用失败的内部异常，携带稳定 error_code。"""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "invalid_patch",
+        rolled_back: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.rolled_back = rolled_back
+
+
+@dataclass(frozen=True)
+class _DiffLine:
+    """unified diff 中的一行：tag 为 ' ' / '-' / '+'。"""
+
+    tag: str
+    content: str
+    no_newline: bool = False
+
+
+@dataclass(frozen=True)
+class _Hunk:
+    """一个 ``@@`` hunk，位置语义与原 unified diff 一致（old_start 为 1 起）。"""
+
+    old_start: int
+    old_count: int
+    new_start: int
+    new_count: int
+    lines: tuple[_DiffLine, ...]
+
+    @property
+    def old_index(self) -> int:
+        """返回 0 起的起始下标；``-0,0`` 的空旧侧表示在文件开头插入。"""
+        return self.old_start - 1 if self.old_count else self.old_start
+
+
+@dataclass(frozen=True)
+class _FilePatch:
+    """一个文件段的解析结果。"""
+
+    path: str
+    target: Path
+    hunks: tuple[_Hunk, ...]
+    additions: int
+    deletions: int
+
+
+@dataclass(frozen=True)
+class _ParsedPatch:
+    files: tuple[_FilePatch, ...]
+    additions: int
+    deletions: int
+    hunks: int
+    patch_bytes: int
+
+
+@dataclass(frozen=True)
+class _PreparedFile:
+    """全部 hunk 已在内存中计算成功的文件，尚未写盘。"""
+
+    path: str
+    target: Path
+    before: bytes
+    after: bytes
+    before_sha256: str
+    after_sha256: str
+    additions: int
+    deletions: int
+    hunks: int
+
+
+def _workspace_root() -> Path:
+    """返回补丁工具的工作区根；与 file_tools 一致，配置失败回退当前目录。"""
+    try:
+        root = _config.workspace_root()
+        if isinstance(root, Path) and root.is_absolute():
+            return root.resolve()
+    except (AttributeError, OSError, RuntimeError):
+        pass
+    return Path.cwd().resolve()
+
+
+def _is_link(path: Path) -> bool:
+    """判断路径本身是否为符号链接或 Windows 目录联接点（juncture）。"""
+    try:
+        if path.is_symlink():
+            return True
+        checker = getattr(path, "is_junction", None)
+        if checker is not None and checker():
+            return True
+    except OSError:
+        # 无法判定时按危险路径处理，宁拒绝不放过。
+        return True
+    return False
+
+
+def _link_error(path: Path, root: Path) -> str | None:
+    """沿根到目标的每一层检查符号链接/联接点，返回错误说明或 None。"""
+    try:
+        relative = path.relative_to(root)
+    except ValueError:
+        return f"目标路径超出工作区根目录，拒绝操作：{path}"
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if _is_link(current):
+            return f"目标路径包含符号链接或目录联接点，拒绝操作：{current}"
+    return None
+
+
+def _normalise_header_path(raw: str, root: Path) -> tuple[str, Path]:
+    """把 ``---``/``+++`` 头里的路径解析为工作区内的相对路径与绝对目标。
+
+    支持 git 的 ``a/`` / ``b/`` 前缀与制表符后的时间戳；拒绝 ``/dev/null``、
+    引号路径、控制字符、``..`` 穿越、根外绝对路径、符号链接/联接点以及
+    不存在的非普通文件。
+
+    参数：raw 为头行 ``---``/``+++`` 后的原始文本；root 为已解析的工作区根。
+    返回：(posix 相对路径, 已解析的绝对文件路径)。
+    异常：:class:`_PatchError`，消息为可读中文原因。
+    """
+    value = raw.strip()
+    if "\t" in value:
+        value = value.split("\t", 1)[0].strip()
+    if not value:
+        raise _PatchError("diff 文件头缺少路径")
+    if value == "/dev/null":
+        raise _PatchError(
+            "只支持修改已存在的文件，拒绝新建/删除文件补丁（/dev/null）",
+            code="unsupported_patch",
+        )
+    if value.startswith('"') or value.endswith('"'):
+        raise _PatchError("不支持带引号的 diff 路径", code="unsupported_patch")
+    if len(value) > 1024:
+        raise _PatchError("diff 路径过长", code="too_large")
+    if any(ord(char) < 32 for char in value):
+        raise _PatchError("diff 路径包含控制字符，拒绝操作")
+    # Windows 风格的路径分隔符按分隔符处理，防止 ..\ 逃逸绕过检查。
+    value = value.replace("\\", "/")
+    if value.startswith("a/") or value.startswith("b/"):
+        value = value[2:]
+    if not value:
+        raise _PatchError("diff 文件头缺少路径")
+
+    parts = PurePosixPath(value).parts
+    if any(part == ".." for part in parts):
+        raise _PatchError("检测到路径穿越（..），拒绝操作")
+    absolute = value.startswith("/") or _DRIVE_RE.match(value) is not None
+    if os.name == "nt":
+        # Windows 相对路径中的冒号会落到 NTFS 备用数据流；绝对路径只允许盘符冒号。
+        if (not absolute and ":" in value) or (absolute and value.count(":") > 1):
+            raise _PatchError("路径包含非法冒号（NTFS 数据流），拒绝操作")
+
+    if absolute:
+        candidate = Path(value)
+        # 绝对路径也要按用户写出的组件逐层查链接，不能只看 resolve 后的真实路径。
+        try:
+            lexical = candidate.relative_to(root)
+        except ValueError:
+            lexical = None
+        if lexical is not None:
+            current = root
+            for part in lexical.parts:
+                current = current / part
+                if _is_link(current):
+                    raise _PatchError(
+                        f"目标路径包含符号链接或目录联接点，拒绝操作：{current}"
+                    )
+        try:
+            target = candidate.resolve()
+        except (OSError, RuntimeError) as exc:
+            raise _PatchError(f"路径解析失败：{exc}") from exc
+        inside = False
+        try:
+            inside = target.is_relative_to(root)
+        except (OSError, RuntimeError, ValueError):
+            inside = False
+        if not inside:
+            raise _PatchError(f"目标路径超出工作区根目录，拒绝操作：{value}")
+        link_error = _link_error(target, root)
+    else:
+        # 未解析前逐层检查链接，避免 resolve() 把根内链接折叠成根内真实路径。
+        current = root
+        for part in parts:
+            current = current / part
+            if _is_link(current):
+                raise _PatchError(
+                    f"目标路径包含符号链接或目录联接点，拒绝操作：{current}"
+                )
+        try:
+            target = (root / value).resolve()
+        except (OSError, RuntimeError) as exc:
+            raise _PatchError(f"路径解析失败：{exc}") from exc
+        try:
+            inside = target.is_relative_to(root)
+        except (OSError, RuntimeError, ValueError):
+            inside = False
+        if not inside:
+            raise _PatchError(f"目标路径超出工作区根目录，拒绝操作：{value}")
+        link_error = _link_error(target, root)
+
+    if link_error:
+        raise _PatchError(link_error)
+    if not target.exists():
+        raise _PatchError(
+            f"只支持修改已存在的文件，目标不存在：{value}", code="missing_file"
+        )
+    if not target.is_file():
+        raise _PatchError(f"目标不是普通文件：{value}", code="not_a_file")
+    try:
+        relative = target.relative_to(root)
+    except ValueError as exc:
+        raise _PatchError(f"目标路径超出工作区根目录，拒绝操作：{value}") from exc
+    return relative.as_posix(), target
+
+
+def _parse_hunk(lines: list[str], index: int) -> tuple[_Hunk, int]:
+    """解析从 index 开始的单个 hunk，返回 (hunk, 下一个未消费行号)。"""
+    header = lines[index]
+    match = _HUNK_RE.match(header)
+    if match is None:
+        raise _PatchError(f"hunk 头格式错误：{header[:80]!r}", code="bad_hunk")
+    old_start = int(match.group(1))
+    old_count = int(match.group(2)) if match.group(2) is not None else 1
+    new_start = int(match.group(3))
+    new_count = int(match.group(4)) if match.group(4) is not None else 1
+    if old_count > MAX_HUNK_LINES or new_count > MAX_HUNK_LINES:
+        raise _PatchError(
+            f"单个 hunk 行数超限：最多 {MAX_HUNK_LINES} 行", code="too_large"
+        )
+    if old_count == 0 and new_count == 0:
+        raise _PatchError("空 hunk（新旧行数都为 0）没有意义，拒绝", code="bad_hunk")
+
+    entries: list[_DiffLine] = []
+    old_seen = 0
+    new_seen = 0
+    cursor = index + 1
+    while cursor < len(lines) and (old_seen < old_count or new_seen < new_count):
+        line = lines[cursor]
+        if line.startswith("\\ "):
+            if not entries:
+                raise _PatchError("换行标记前没有可标注的行", code="bad_hunk")
+            entries[-1] = replace(entries[-1], no_newline=True)
+            cursor += 1
+            continue
+        if not line:
+            raise _PatchError(
+                "hunk 内出现空行；上下文空行应写作单个空格", code="bad_hunk"
+            )
+        # 注意：删除内容以 "-- " 开头时，diff 行会是 "--- ..."，属于合法
+        # 删除行而不是文件头；这里只把真正的下一 hunk/元数据行当作截断。
+        if line.startswith(("@@ ", "diff --git ")):
+            raise _PatchError("hunk 行数不足（提前遇到下一段头）", code="bad_hunk")
+        tag = line[0]
+        if tag not in (" ", "+", "-"):
+            raise _PatchError(
+                f"非法 hunk 行前缀 {tag!r}：只允许空格/+/-/\\\\", code="bad_hunk"
+            )
+        entries.append(_DiffLine(tag, line[1:]))
+        if tag == " ":
+            old_seen += 1
+            new_seen += 1
+        elif tag == "-":
+            old_seen += 1
+        else:
+            new_seen += 1
+        if old_seen > old_count or new_seen > new_count:
+            raise _PatchError(
+                "hunk 行数与头部声明不一致（行数超出）", code="bad_hunk"
+            )
+        cursor += 1
+
+    if old_seen != old_count or new_seen != new_count:
+        raise _PatchError(
+            f"hunk 行数与头部声明不一致：声明 -{old_count}/+{new_count}，"
+            f"实际 -{old_seen}/+{new_seen}",
+            code="bad_hunk",
+        )
+    # 行数刚够时，末尾可能还有一条 “No newline at end of file” 标记。
+    if cursor < len(lines) and lines[cursor].startswith("\\ "):
+        entries[-1] = replace(entries[-1], no_newline=True)
+        cursor += 1
+
+    return (
+        _Hunk(
+            old_start=old_start,
+            old_count=old_count,
+            new_start=new_start,
+            new_count=new_count,
+            lines=tuple(entries),
+        ),
+        cursor,
+    )
+
+
+def _parse_patch(patch: str, root: Path) -> _ParsedPatch:
+    """解析并静态校验整份 unified diff；失败抛 :class:`_PatchError`。"""
+    if not isinstance(patch, str):
+        raise _PatchError("patch 必须是字符串", code="invalid_params")
+    if not patch.strip():
+        raise _PatchError("patch 不能为空")
+    try:
+        raw = patch.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise _PatchError("patch 不是合法 UTF-8 文本", code="binary_patch") from exc
+    if len(raw) > MAX_PATCH_BYTES:
+        raise _PatchError(
+            f"补丁大小超限：{len(raw)} 字节，最多 {MAX_PATCH_BYTES} 字节",
+            code="too_large",
+        )
+    if b"\x00" in raw:
+        raise _PatchError("补丁包含 NUL/二进制内容，拒绝解析", code="binary_patch")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _PatchError("补丁不是合法 UTF-8 文本", code="binary_patch") from exc
+
+    lines = text.splitlines()
+    files: list[_FilePatch] = []
+    seen_targets: set[str] = set()
+    total_hunks = 0
+    total_additions = 0
+    total_deletions = 0
+    index = 0
+
+    while index < len(lines):
+        line = lines[index]
+        if not line.strip():
+            index += 1
+            continue
+        if line.startswith("diff --git "):
+            # 路径以随后的 ---/+++ 头为准，避免解析带空格的 diff --git 行。
+            index += 1
+            continue
+        if line.startswith(_UNSUPPORTED_PREFIXES):
+            raise _PatchError(
+                "只支持修改已存在的普通文本文件；拒绝新建/删除/重命名/"
+                "复制/模式变更/二进制补丁",
+                code="unsupported_patch",
+            )
+        if line.startswith("index "):
+            index += 1
+            continue
+        if line.startswith("--- "):
+            if index + 1 >= len(lines) or not lines[index + 1].startswith("+++ "):
+                raise _PatchError("diff 文件头不完整：--- 之后缺少 +++ 行")
+            old_path, old_target = _normalise_header_path(line[4:], root)
+            new_path, new_target = _normalise_header_path(lines[index + 1][4:], root)
+            if old_path != new_path or old_target != new_target:
+                raise _PatchError(
+                    f"不支持重命名/路径不一致的补丁：{old_path!r} → {new_path!r}",
+                    code="unsupported_patch",
+                )
+            norm_key = os.path.normcase(str(new_target))
+            if norm_key in seen_targets:
+                raise _PatchError(f"同一文件在补丁中出现多次：{new_path}")
+            if len(files) >= MAX_FILES:
+                raise _PatchError(
+                    f"补丁涉及文件数超限：最多 {MAX_FILES} 个文件", code="too_large"
+                )
+            seen_targets.add(norm_key)
+            index += 2
+
+            hunks: list[_Hunk] = []
+            while index < len(lines) and lines[index].startswith("@@ "):
+                hunk, index = _parse_hunk(lines, index)
+                hunks.append(hunk)
+                if total_hunks + len(hunks) > MAX_HUNKS:
+                    raise _PatchError(
+                        f"补丁 hunk 数超限：最多 {MAX_HUNKS} 个", code="too_large"
+                    )
+            if not hunks:
+                raise _PatchError(f"文件 {new_path} 的 diff 段缺少 hunk", code="bad_hunk")
+            additions = sum(
+                1 for hunk in hunks for entry in hunk.lines if entry.tag == "+"
+            )
+            deletions = sum(
+                1 for hunk in hunks for entry in hunk.lines if entry.tag == "-"
+            )
+            files.append(
+                _FilePatch(
+                    path=new_path,
+                    target=new_target,
+                    hunks=tuple(hunks),
+                    additions=additions,
+                    deletions=deletions,
+                )
+            )
+            total_hunks += len(hunks)
+            total_additions += additions
+            total_deletions += deletions
+            continue
+        if line.startswith("+++ "):
+            raise _PatchError("diff 文件头不完整：+++ 之前缺少 --- 行")
+        if line.startswith("@@ "):
+            raise _PatchError("hunk 之前缺少 ---/+++ 文件头", code="bad_hunk")
+        raise _PatchError(
+            f"无法识别的 diff 行：{line[:80]!r}", code="unsupported_patch"
+        )
+
+    if not files:
+        raise _PatchError("未检测到可应用的文件段（需要 ---/+++ 与 @@ hunk）")
+    return _ParsedPatch(
+        files=tuple(files),
+        additions=total_additions,
+        deletions=total_deletions,
+        hunks=total_hunks,
+        patch_bytes=len(raw),
+    )
+
+
+def _read_existing_text(target: Path) -> tuple[bytes, str]:
+    """读取目标文件并校验大小/二进制/UTF-8；失败抛 :class:`_PatchError`。"""
+    try:
+        if target.stat().st_size > MAX_FILE_BYTES:
+            raise _PatchError(
+                f"目标文件超过 {MAX_FILE_BYTES} 字节上限：{target.name}",
+                code="too_large",
+            )
+        data = target.read_bytes()
+    except _PatchError:
+        raise
+    except OSError as exc:
+        raise _PatchError(f"读取目标文件失败：{exc}", code="missing_file") from exc
+    if b"\x00" in data:
+        raise _PatchError(f"目标是二进制文件（含 NUL），拒绝修改：{target.name}", code="binary_file")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _PatchError(
+            f"目标不是合法 UTF-8 文本，拒绝修改：{target.name}", code="binary_file"
+        ) from exc
+    return data, text
+
+
+def _split_keepends(text: str) -> list[str]:
+    """只按 ``\\n`` 切行并保留行尾，避免 ``str.splitlines`` 吞掉其他控制符。"""
+    if not text:
+        return []
+    lines: list[str] = []
+    start = 0
+    while True:
+        newline = text.find("\n", start)
+        if newline == -1:
+            if start < len(text):
+                lines.append(text[start:])
+            return lines
+        lines.append(text[start : newline + 1])
+        start = newline + 1
+
+
+def _line_body(line: str) -> str:
+    """去掉行尾 ``\\n`` 与可选 ``\\r``，得到 diff 中比较的正文。"""
+    if line.endswith("\n"):
+        line = line[:-1]
+        if line.endswith("\r"):
+            line = line[:-1]
+    return line
+
+
+def _detect_newline(text: str) -> str:
+    """按首个换行符推断新增行应使用的换行风格。"""
+    newline = text.find("\n")
+    if newline <= 0:
+        return "\n"
+    return "\r\n" if text[newline - 1] == "\r" else "\n"
+
+
+def _apply_hunks(file_patch: _FilePatch, text: str) -> str:
+    """在内存中把全部 hunk 应用到文本；任何上下文/位置不匹配都抛错。"""
+    old_lines = _split_keepends(text)
+    newline = _detect_newline(text)
+    output: list[str] = []
+    cursor = 0
+    previous_end = 0
+
+    for hunk in file_patch.hunks:
+        start = hunk.old_index
+        if start < 0:
+            raise _PatchError("hunk 起始行号非法", code="bad_hunk")
+        if start < previous_end:
+            raise _PatchError("hunk 重叠或顺序错误，拒绝应用", code="bad_hunk")
+        if start > len(old_lines):
+            raise _PatchError(
+                f"hunk 起始位置超出文件：第 {hunk.old_start} 行", code="checksum"
+            )
+        output.extend(old_lines[cursor:start])
+        position = start
+        for entry in hunk.lines:
+            if entry.tag in (" ", "-"):
+                if position >= len(old_lines):
+                    raise _PatchError(
+                        f"hunk 超出文件末尾（期望第 {position + 1} 行）",
+                        code="checksum",
+                    )
+                raw = old_lines[position]
+                if _line_body(raw) != entry.content:
+                    raise _PatchError(
+                        f"hunk 上下文校验失败（第 {position + 1} 行）：期望 "
+                        f"{entry.content!r}，实际 {_line_body(raw)!r}",
+                        code="checksum",
+                    )
+                if entry.tag == " ":
+                    if entry.no_newline and raw.endswith("\n"):
+                        raise _PatchError(
+                            f"hunk 换行标记与文件不一致（第 {position + 1} 行）",
+                            code="checksum",
+                        )
+                    output.append(raw)
+                position += 1
+            else:
+                output.append(entry.content + ("" if entry.no_newline else newline))
+        cursor = position
+        previous_end = position
+
+    output.extend(old_lines[cursor:])
+    return "".join(output)
+
+
+def _prepare(patch: str, root: Path) -> tuple[_ParsedPatch, tuple[_PreparedFile, ...]]:
+    """解析补丁并在内存中计算每个文件的新内容；不写盘。"""
+    parsed = _parse_patch(patch, root)
+    prepared: list[_PreparedFile] = []
+    for file_patch in parsed.files:
+        before, text = _read_existing_text(file_patch.target)
+        after_text = _apply_hunks(file_patch, text)
+        after = after_text.encode("utf-8")
+        if len(after) > MAX_FILE_BYTES:
+            raise _PatchError(
+                f"应用后文件超过 {MAX_FILE_BYTES} 字节上限：{file_patch.path}",
+                code="too_large",
+            )
+        prepared.append(
+            _PreparedFile(
+                path=file_patch.path,
+                target=file_patch.target,
+                before=before,
+                after=after,
+                before_sha256=hashlib.sha256(before).hexdigest(),
+                after_sha256=hashlib.sha256(after).hexdigest(),
+                additions=file_patch.additions,
+                deletions=file_patch.deletions,
+                hunks=len(file_patch.hunks),
+            )
+        )
+    return parsed, tuple(prepared)
+
+
+def _render_preview(files: tuple[_FilePatch, ...]) -> str:
+    """把解析结果渲染成规范化的 unified diff 预览（不含原始元数据噪音）。"""
+    parts: list[str] = []
+    for file_patch in files:
+        parts.append(f"--- a/{file_patch.path}\n+++ b/{file_patch.path}\n")
+        for hunk in file_patch.hunks:
+            parts.append(
+                f"@@ -{hunk.old_start},{hunk.old_count} "
+                f"+{hunk.new_start},{hunk.new_count} @@\n"
+            )
+            for entry in hunk.lines:
+                parts.append(entry.tag + entry.content + "\n")
+                if entry.no_newline:
+                    parts.append("\\ No newline at end of file\n")
+    return "".join(parts)
+
+
+def _files_payload(prepared: tuple[_PreparedFile, ...]) -> list[dict[str, Any]]:
+    """构造返回给上层的文件级摘要（含前后 sha256）。"""
+    return [
+        {
+            "path": item.path,
+            "hunks": item.hunks,
+            "additions": item.additions,
+            "deletions": item.deletions,
+            "bytes_before": len(item.before),
+            "bytes_after": len(item.after),
+            "before_sha256": item.before_sha256,
+            "after_sha256": item.after_sha256,
+        }
+        for item in prepared
+    ]
+
+
+def _call_approved(action: str) -> bool:
+    """判断当前调用是否已获真实用户/UI 批准（注册表不可用时保守拒绝）。"""
+    try:
+        from .registry import is_tool_call_approved
+    except Exception:  # noqa: BLE001 - 注册表不可用时按未批准处理
+        return False
+    try:
+        return bool(is_tool_call_approved(action))
+    except Exception:  # noqa: BLE001 - 判定异常按未批准处理
+        return False
+
+
+def _permission_gate(action: str, paths: str) -> dict | None:
+    """按权限模式判断 apply_patch 是否放行（第二层检查，防直接调用绕过）。"""
+    try:
+        mode = _config.get_permission_mode()
+    except Exception:  # noqa: BLE001 - 配置读取失败按最保守的 ask 处理
+        mode = _config.PERMISSION_MODE_ASK
+    if mode == _config.PERMISSION_MODE_READONLY:
+        return fail(
+            f"当前为只读模式（PERMISSION_MODE=readonly），拒绝 {action}：{paths}；"
+            "如需修改文件请把权限模式切换为 ask 或 auto",
+            {
+                "permission_blocked": "readonly",
+                "permission_mode": "readonly",
+                "tool": action,
+                "path": paths,
+                "side_effect_state": "none",
+                "partial_changes": False,
+            },
+        )
+    if mode == _config.PERMISSION_MODE_ASK and not _call_approved(action):
+        return {
+            "ok": False,
+            "data": {
+                "needs_confirmation": True,
+                "action": action,
+                "tool": action,
+                "path": paths,
+                "permission_mode": "ask",
+                "side_effect_state": "none",
+                "partial_changes": False,
+            },
+            "message": (
+                f"需要用户确认后才能执行：{action} {paths}；"
+                "请先把将要做什么告知用户，并等待用户在终端/界面作出决定；"
+                "不要自行补 confirm 或反复重试"
+            ),
+        }
+    return None
+
+
+def _assert_target_unchanged(item: _PreparedFile, root: Path) -> None:
+    """写盘前重新校验路径不是链接且内容仍是本补丁计算时的版本。"""
+    # 按补丁里的相对路径重新走一遍组件：防止解析后被替换成链接/联接点。
+    current = root
+    for part in PurePosixPath(item.path).parts:
+        current = current / part
+        if _is_link(current):
+            raise _PatchError(
+                f"目标路径在应用前变成符号链接或目录联接点：{current}",
+                code="unsafe_path",
+            )
+    try:
+        resolved = (root / item.path).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise _PatchError(f"目标路径在应用前无法解析：{item.path}", code="changed") from exc
+    if resolved != item.target:
+        raise _PatchError(
+            f"目标路径在应用前发生变化，拒绝覆盖：{item.path}", code="changed"
+        )
+    link_error = _link_error(item.target, root)
+    if link_error:
+        raise _PatchError(link_error, code="unsafe_path")
+    if not item.target.exists() or not item.target.is_file():
+        raise _PatchError(
+            f"目标文件在应用前消失或不再是普通文件：{item.path}", code="changed"
+        )
+    try:
+        current = item.target.read_bytes()
+    except OSError as exc:
+        raise _PatchError(
+            f"目标文件在应用前无法读取：{item.path}（{exc}）", code="changed"
+        ) from exc
+    if hashlib.sha256(current).hexdigest() != item.before_sha256:
+        raise _PatchError(
+            f"目标文件在应用前发生变化，拒绝覆盖：{item.path}", code="changed"
+        )
+
+
+def _atomic_replace(source: Path, target: Path) -> None:
+    """原子改名挂点；测试可替换它以模拟写入中途失败。"""
+    os.replace(source, target)
+
+
+def _temp_path(target: Path) -> Path:
+    """在目标文件同目录生成唯一临时文件名（保证同文件系统内原子改名）。"""
+    name = f".{target.name}.b12-{secrets.token_hex(8)}.tmp"
+    return target.parent / name
+
+
+def _write_bytes_atomic(target: Path, data: bytes) -> None:
+    """把一个临时文件写满并原子替换到目标路径（失败时清理临时文件）。"""
+    temp = _temp_path(target)
+    try:
+        with open(temp, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(temp, stat.S_IMODE(target.stat().st_mode))
+        except OSError:
+            pass
+        _atomic_replace(temp, target)
+    finally:
+        try:
+            if temp.exists():
+                temp.unlink()
+        except OSError:
+            pass
+
+
+def _write_prepared(prepared: tuple[_PreparedFile, ...], root: Path) -> None:
+    """先写全部临时文件，再逐个原子替换；失败回滚已替换文件。"""
+    temps: dict[Path, Path] = {}
+    replaced: list[_PreparedFile] = []
+    failure: _PatchError | None = None
+    try:
+        for item in prepared:
+            _assert_target_unchanged(item, root)
+            temp = _temp_path(item.target)
+            with open(temp, "wb") as handle:
+                handle.write(item.after)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                os.chmod(temp, stat.S_IMODE(item.target.stat().st_mode))
+            except OSError:
+                pass
+            temps[item.target] = temp
+
+        for item in prepared:
+            _assert_target_unchanged(item, root)
+            temp = temps[item.target]
+            _atomic_replace(temp, item.target)
+            replaced.append(item)
+            del temps[item.target]
+    except Exception as exc:  # noqa: BLE001 - 任何失败都必须回滚并转成工具错误
+        rollback_ok = True
+        for item in reversed(replaced):
+            try:
+                _write_bytes_atomic(item.target, item.before)
+            except Exception:  # noqa: BLE001 - 回滚失败如实上报
+                rollback_ok = False
+        if isinstance(exc, _PatchError):
+            failure = _PatchError(
+                str(exc), code=exc.code, rolled_back=rollback_ok
+            )
+        else:
+            failure = _PatchError(
+                f"应用补丁失败：{exc}", code="apply_failed", rolled_back=rollback_ok
+            )
+    finally:
+        for temp in temps.values():
+            try:
+                if temp.exists():
+                    temp.unlink()
+            except OSError:
+                pass
+
+    if failure is not None:
+        raise failure
+
+
+def _failure(
+    message: str,
+    *,
+    code: str,
+    rolled_back: bool = False,
+    extra: dict[str, Any] | None = None,
+) -> dict:
+    """构造补丁失败的固定结构（明确声明没有/已回滚副作用）。"""
+    data: dict[str, Any] = {
+        "error_code": code,
+        "side_effect_state": "none",
+        "partial_changes": False,
+        "rolled_back": rolled_back,
+        "writes": 0,
+    }
+    if extra:
+        data.update(extra)
+    return fail(message, data)
+
+
+def propose_patch(params: dict) -> dict:
+    """只读解析并校验 unified diff，返回文件清单/增删行数/规范化预览。
+
+    参数：params = {"patch": str}，patch 为 unified diff 文本。
+    返回：成功时 data = {"applied": False, "writes": 0, "file_count", "files",
+          "additions", "deletions", "hunks", "patch_bytes", "preview"}；
+          files 每项含 path/hunks/additions/deletions/bytes_*/before_sha256/
+          after_sha256。任何解析、边界或 hunk 校验失败返回 ok: false，且
+          绝不写文件（``writes`` 为 0、``side_effect_state`` 为 none）。
+    """
+    checked, error = validate_params(params)
+    if error or checked is None:
+        return fail(error or "params 必须是 dict 类型")
+    patch = checked.get("patch")
+    if not isinstance(patch, str):
+        return _failure(
+            "patch 必须是字符串", code="invalid_params", extra={"writes": 0}
+        )
+
+    root = _workspace_root()
+    try:
+        parsed, prepared = _prepare(patch, root)
+    except _PatchError as exc:
+        return _failure(str(exc), code=exc.code, extra={"writes": 0})
+    except Exception as exc:  # noqa: BLE001 - 工具不得向上抛异常
+        return _failure(
+            f"校验补丁失败：{exc}", code="internal_error", extra={"writes": 0}
+        )
+
+    data = {
+        "applied": False,
+        "writes": 0,
+        "side_effect_state": "none",
+        "partial_changes": False,
+        "file_count": len(prepared),
+        "files": _files_payload(prepared),
+        "additions": parsed.additions,
+        "deletions": parsed.deletions,
+        "hunks": parsed.hunks,
+        "patch_bytes": parsed.patch_bytes,
+        "preview": _render_preview(parsed.files),
+    }
+    return ok(
+        data,
+        f"补丁可应用（预览，未写入）：{len(prepared)} 个文件，"
+        f"+{parsed.additions} -{parsed.deletions}，{parsed.hunks} 个 hunk",
+    )
+
+
+def apply_patch(params: dict) -> dict:
+    """原子应用工作区内的 unified diff；需真实审批（ask 模式）。
+
+    参数：params = {"patch": str}；``confirm`` 参数不构成授权。
+    返回：成功时 data = {"applied": True, "file_count", "files",
+          "additions", "deletions", "hunks", "side_effect_state": "applied"}；
+          files 每项含 before_sha256/after_sha256 与字节数。
+          解析/hunk 校验/写入失败返回 ok: false、side_effect_state=none、
+          partial_changes=false；写入中途失败会回滚已替换文件并在
+          rolled_back 中如实报告结果。
+    """
+    checked, error = validate_params(params)
+    if error or checked is None:
+        return fail(error or "params 必须是 dict 类型")
+    patch = checked.get("patch")
+    if not isinstance(patch, str):
+        return _failure("patch 必须是字符串", code="invalid_params")
+
+    root = _workspace_root()
+    try:
+        parsed, prepared = _prepare(patch, root)
+    except _PatchError as exc:
+        return _failure(str(exc), code=exc.code, rolled_back=exc.rolled_back)
+    except Exception as exc:  # noqa: BLE001 - 工具不得向上抛异常
+        return _failure(f"校验补丁失败：{exc}", code="internal_error")
+
+    paths = ", ".join(item.path for item in prepared)
+    blocked = _permission_gate(ACTION_APPLY_PATCH, paths)
+    if blocked is not None:
+        return blocked
+
+    try:
+        _write_prepared(prepared, root)
+    except _PatchError as exc:
+        return _failure(
+            str(exc),
+            code=exc.code,
+            rolled_back=exc.rolled_back,
+            extra={"writes": 0},
+        )
+    except Exception as exc:  # noqa: BLE001 - 工具不得向上抛异常
+        return _failure(
+            f"应用补丁失败：{exc}",
+            code="apply_failed",
+            rolled_back=False,
+            extra={"writes": 0},
+        )
+
+    data = {
+        "applied": True,
+        "writes": len(prepared),
+        "file_count": len(prepared),
+        "files": _files_payload(prepared),
+        "additions": parsed.additions,
+        "deletions": parsed.deletions,
+        "hunks": parsed.hunks,
+        "patch_bytes": parsed.patch_bytes,
+        "side_effect_state": "applied",
+        "partial_changes": False,
+        "rolled_back": False,
+    }
+    return ok(
+        data,
+        f"已原子应用补丁：{len(prepared)} 个文件，"
+        f"+{parsed.additions} -{parsed.deletions}，{parsed.hunks} 个 hunk",
+    )
+
+
+def build_tool_specs() -> tuple[Any, Any]:
+    """构造 ``propose_patch`` / ``apply_patch`` 的 ToolSpec。
+
+    注册表集成方（或测试）可循环调用 ``registry.register_tool(spec)``；
+    本模块不修改 ``TOOL_REGISTRY``，避免与注册表模块产生导入环。
+    """
+    from .registry import ToolSpec
+
+    patch_property = {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": MAX_PATCH_BYTES,
+        "description": (
+            "unified diff 文本（---/+++ 与 @@ hunk）；只允许修改已存在的 "
+            "UTF-8 文本文件，路径必须位于工作区内"
+        ),
+    }
+    propose = ToolSpec(
+        name="propose_patch",
+        description=(
+            "只读解析并校验工作区（workspace）内的受限 unified diff：仅允许修改"
+            "已存在的 UTF-8 文本文件，路径必须在工作区内且不是符号链接/目录联接点；"
+            f"补丁最多 {MAX_PATCH_BYTES} 字节、{MAX_FILES} 个文件、{MAX_HUNKS} 个 hunk、"
+            f"单 hunk {MAX_HUNK_LINES} 行。返回文件清单、增删行数、前后 sha256 与"
+            "规范化预览，不写入任何文件。用于诊断后先预览补丁。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {"patch": patch_property},
+            "required": ["patch"],
+            "additionalProperties": False,
+        },
+        handler=propose_patch,
+        # 只读：只解析与读取目标文件，不修改工作区。
+        mutating=False,
+    )
+    apply = ToolSpec(
+        name="apply_patch",
+        description=(
+            "在工作区（workspace）内原子应用受限 unified diff：只允许修改已存在的"
+            "UTF-8 文本文件，路径必须在工作区内且不是符号链接/目录联接点；"
+            f"补丁最多 {MAX_PATCH_BYTES} 字节、{MAX_FILES} 个文件、{MAX_HUNKS} 个 hunk、"
+            f"单 hunk {MAX_HUNK_LINES} 行。任一 hunk 上下文/校验/写入失败都会回滚全部"
+            "文件，不留半截改动，并返回前后 sha256。属于 mutating 操作：readonly 拒绝，"
+            "ask（默认）必须由真实用户审批，模型自行补 confirm 无效。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {"patch": patch_property},
+            "required": ["patch"],
+            "additionalProperties": False,
+        },
+        handler=apply_patch,
+        mutating=True,
+        confirm_required=True,
+    )
+    return propose, apply
+
+
+__all__ = [
+    "MAX_PATCH_BYTES",
+    "MAX_FILES",
+    "MAX_HUNKS",
+    "MAX_HUNK_LINES",
+    "MAX_FILE_BYTES",
+    "ACTION_APPLY_PATCH",
+    "propose_patch",
+    "apply_patch",
+    "build_tool_specs",
+]

@@ -1,0 +1,10 @@
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ✓ src/state.test.ts (22 tests) 5ms
+
+ Test Files  1 passed (1)
+      Tests  22 passed (22)
+   Start at  00:32:08
+   Duration  2.36s (transform 52ms, setup 0ms, collect 53ms, tests 5ms, environment 912ms, prepare 86ms)
+
