@@ -31,7 +31,9 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from email.parser import Parser
 from pathlib import Path
+from typing import Any, Callable
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CLI_ROOT = PROJECT_ROOT / "cli"
@@ -150,6 +152,181 @@ def _copy_tree(source: Path, dest: Path) -> int:
     return sum(1 for item in dest.rglob("*") if item.is_file())
 
 
+def metadata_refresh_command() -> list[str]:
+    """返回刷新 editable 安装元数据的 pip 命令。
+
+    PyInstaller 的 onedir 产物会把 ``personal_agent_cli.egg-info/PKG-INFO``
+    原样收进 ``_internal/``；editable 元数据不刷新时，冻结包里的版本和
+    ``Requires-Dist`` 会停留在上次安装的状态。构建前重装本仓库即可让
+    PKG-INFO 与 ``cli/pyproject.toml`` 一致，且 ``--no-deps`` 不联网升级依赖。
+    """
+    return [
+        sys.executable,
+        "-m",
+        "pip",
+        "install",
+        "--disable-pip-version-check",
+        "--no-deps",
+        "-e",
+        str(CLI_ROOT),
+    ]
+
+
+def refresh_package_metadata(run: Callable[..., int] = _run) -> int:
+    """在 PyInstaller 之前刷新 ``personal-agent-cli`` 的 editable 元数据。
+
+    参数 ``run`` 仅用于测试注入（默认 :func:`_run`）。
+    返回 pip 退出码；非 0 时调用方必须终止构建，不能带着旧 PKG-INFO 打包。
+    """
+    return run(metadata_refresh_command(), CLI_ROOT)
+
+
+#: 冻结产物检查只读取磁盘上的文件，不启动安装后的 daemon，也不做联网冒烟。
+#: 验收/发布记录引用本检查时必须同时说明它不是已安装端到端（E2E）测试。
+FROZEN_ARCHIVE_INSPECTION_NOTE = (
+    "archive inspection only; not an installed end-to-end execution"
+)
+
+
+def _read_pkg_info(path: Path) -> tuple[str | None, list[str]]:
+    """读取 PKG-INFO / METADATA 的版本与 Requires-Dist 列表。"""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None, []
+    message = Parser().parsestr(text)
+    version = (message.get("Version") or "").strip() or None
+    requirements = [
+        value.strip()
+        for value in (message.get_all("Requires-Dist") or [])
+        if value.strip()
+    ]
+    return version, requirements
+
+
+def _find_frozen_pkg_info(install_dir: Path) -> tuple[Path | None, str | None, list[str]]:
+    """定位 onedir 里随包的包元数据（egg-info 或 dist-info）。"""
+    internal = install_dir / "_internal"
+    candidates = [
+        *sorted(internal.glob("personal_agent_cli*.egg-info/PKG-INFO")),
+        *sorted(internal.glob("personal_agent_cli*.dist-info/METADATA")),
+        *sorted(install_dir.glob("personal_agent_cli*.egg-info/PKG-INFO")),
+        *sorted(install_dir.glob("personal_agent_cli*.dist-info/METADATA")),
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            version, requirements = _read_pkg_info(candidate)
+            return candidate, version, requirements
+    return None, None, []
+
+
+def verify_frozen_archive(
+    install_dir: Path, *, expected_version: str | None = None
+) -> dict[str, Any]:
+    """检查 PyInstaller onedir 产物是否具备 daemon 运行所需的关键文件。
+
+    检查项（全部是文件级检查，见 :data:`FROZEN_ARCHIVE_INSPECTION_NOTE`）：
+
+    - 入口 exe 存在；
+    - 随包 ``personal-agent-cli`` 元数据的版本等于 ``cli/pyproject.toml``，
+      且声明 ``uvicorn[standard]``（否则冻结包会缺 WebSocket 传输依赖）；
+    - ``_internal/websockets`` 包被收集；
+    - ``_internal/tools/cdp_pipe_proxy.mjs``（B11 CDP helper）随包分发；
+    - ``_internal/daemon/server`` 模块与 exe 一起存在（daemon 入口）。
+
+    **这不是已安装 E2E**：只证明产物里有这些文件，不启动 daemon、不连接
+    端口、不验证运行期导入。返回值可直接序列化为 JSON。
+    """
+    install = Path(install_dir)
+    internal = install / "_internal"
+    expected = expected_version if expected_version is not None else _pyproject()["version"]
+    checks: dict[str, dict[str, Any]] = {}
+    issues: list[str] = []
+
+    def record(name: str, ok: bool, detail: str) -> None:
+        checks[name] = {"ok": ok, "detail": detail}
+        if not ok:
+            issues.append(f"{name}: {detail}")
+
+    exe = install / f"{DAEMON_DIRNAME}.exe"
+    record(
+        "entryExe",
+        exe.is_file(),
+        f"{exe} {'存在' if exe.is_file() else '缺失'}",
+    )
+
+    pkg_info, frozen_version, requirements = _find_frozen_pkg_info(install)
+    if pkg_info is None:
+        record("packageMetadata", False, "未找到 personal_agent_cli 的 egg-info/dist-info")
+    else:
+        version_ok = frozen_version == expected
+        record(
+            "packageMetadataVersion",
+            version_ok,
+            f"{pkg_info.name} 版本 {frozen_version!r}，pyproject 为 {expected!r}"
+            if not version_ok
+            else f"{pkg_info.name} 版本 {frozen_version}",
+        )
+        uvicorn = [
+            requirement
+            for requirement in requirements
+            if requirement.split(";")[0].strip().lower().startswith("uvicorn")
+        ]
+        standard_ok = any(
+            requirement.split(";")[0].strip().lower().startswith("uvicorn[standard]")
+            for requirement in uvicorn
+        )
+        record(
+            "packageMetadataUvicornStandard",
+            standard_ok,
+            f"Requires-Dist uvicorn[standard] {'存在' if standard_ok else '缺失'}"
+            + (f"（实际：{', '.join(uvicorn)}）" if uvicorn and not standard_ok else ""),
+        )
+
+    websockets = internal / "websockets"
+    websockets_entry = [
+        websockets / "__init__.py",
+        websockets / "__init__.pyc",
+    ]
+    websockets_ok = websockets.is_dir() and any(
+        item.is_file() for item in websockets_entry
+    )
+    record(
+        "websocketsPackage",
+        websockets_ok,
+        f"{websockets} {'存在且含 __init__' if websockets_ok else '缺失或为空'}",
+    )
+
+    cdp_helper = internal / "tools" / "cdp_pipe_proxy.mjs"
+    record(
+        "cdpHelper",
+        cdp_helper.is_file(),
+        f"{cdp_helper} {'存在' if cdp_helper.is_file() else '缺失'}",
+    )
+
+    daemon_dir = internal / "daemon"
+    daemon_server = [
+        item
+        for item in daemon_dir.glob("server.*")
+        if item.suffix in {".py", ".pyc", ".pyz"} and item.is_file()
+    ] if daemon_dir.is_dir() else []
+    record(
+        "daemonEntry",
+        bool(daemon_server),
+        f"{daemon_dir}/server.{{py,pyc,pyz}} "
+        f"{'存在' if daemon_server else '缺失'}（daemon 只在 serve 分支延迟导入）",
+    )
+
+    return {
+        "installDir": str(install),
+        "expectedVersion": expected,
+        "ok": not issues,
+        "issues": issues,
+        "checks": checks,
+        "note": FROZEN_ARCHIVE_INSPECTION_NOTE,
+    }
+
+
 def _pyproject() -> dict[str, str]:
     with (CLI_ROOT / "pyproject.toml").open("rb") as handle:
         project = tomllib.load(handle).get("project") or {}
@@ -201,6 +378,45 @@ def plan(argv: list[str] | None = None) -> list[str]:
         "unsigned": "签名：无 —— 构建未签名产物",
     }[sign_mode]
     targets = " ".join(EB_TARGETS)
+
+    if ns.install_only:
+        exe_plan = "   跳过（--install-only：不刷新包元数据、不跑 PyInstaller）"
+        web_plan = "   跳过（--install-only）"
+        npm_plan = "   跳过（--install-only：只归集已有安装包）"
+    elif ns.skip_exe:
+        exe_plan = (
+            f"   跳过（--skip-exe，复用 {DAEMON_EXE}；不刷新包元数据）"
+        )
+        web_plan = (
+            f"   复制 {WEB_SRC} → {WEB_DEST}"
+            if has_web
+            else f"   跳过（{WEB_SRC} 不存在；daemon 将返回占位页）"
+        )
+        npm_plan = (
+            "   跳过（--skip-npm：不装依赖、不打安装包）"
+            if ns.skip_npm
+            else f"   {npm} install --no-audit --no-fund\n"
+            f"   {npm} run build  # electron-builder --win {targets} "
+            f"-c {EB_CONFIG.name} → {RELEASE_DIR}"
+        )
+    else:
+        exe_plan = (
+            "   刷新 personal-agent-cli editable 元数据（pip install --no-deps -e cli）\n"
+            f"   构建 → {DAEMON_EXE}（onedir，含 skills/ prompts/）"
+        )
+        web_plan = (
+            f"   复制 {WEB_SRC} → {WEB_DEST}"
+            if has_web
+            else f"   跳过（{WEB_SRC} 不存在；daemon 将返回占位页）"
+        )
+        npm_plan = (
+            "   跳过（--skip-npm：不装依赖、不打安装包）"
+            if ns.skip_npm
+            else f"   {npm} install --no-audit --no-fund\n"
+            f"   {npm} run build  # electron-builder --win {targets} "
+            f"-c {EB_CONFIG.name} → {RELEASE_DIR}"
+        )
+
     lines = [
         "== 桌面端构建计划 ==",
         f"工程根：{PROJECT_ROOT}",
@@ -211,33 +427,21 @@ def plan(argv: list[str] | None = None) -> list[str]:
         *[f"   警告：{warning}" for warning in sign_warnings],
         "",
         "1. PyInstaller（复用 scripts/build_exe.py，cwd=" + str(CLI_ROOT) + "）",
-        (
-            f"   跳过（--skip-exe，复用 {DAEMON_EXE}）"
-            if ns.skip_exe
-            else f"   构建 → {DAEMON_EXE}（onedir，含 skills/ prompts/）"
-        ),
+        exe_plan,
         "",
         "2. Web UI 静态文件",
-        (
-            f"   复制 {WEB_SRC} → {WEB_DEST}"
-            if has_web
-            else f"   跳过（{WEB_SRC} 不存在；daemon 将返回占位页）"
-        ),
+        web_plan,
         "",
         "3. Electron 壳（cwd=" + str(APP_DIR) + "）",
-        (
-            "   跳过（--skip-npm：不装依赖、不打安装包）"
-            if ns.skip_npm
-            else f"   {npm} install --no-audit --no-fund\n"
-            f"   {npm} run build  # electron-builder --win {targets} "
-            f"-c {EB_CONFIG.name} → {RELEASE_DIR}"
-        ),
+        npm_plan,
         f"   签名配置：{EB_CONFIG.name}（环境变量驱动；无凭据时未签名）",
         f"   extraResources：{DAEMON_INSTALL_DIR} → resources/daemon/",
         "",
         "4. 归集安装包（名称含版本）与更新清单",
         (
-            "   跳过（--skip-npm）"
+            f"   从 {RELEASE_DIR} 归集本版本安装包、*.blockmap 与 {UPDATE_MANIFEST} → {INSTALLER_DEST}"
+            if ns.install_only
+            else "   跳过（--skip-npm）"
             if ns.skip_npm
             else f"   {RELEASE_DIR}/PersonalAgent-Setup-{meta['version']}.exe → {INSTALLER_DEST}/\n"
             f"   {RELEASE_DIR}/PersonalAgent-Portable-{meta['version']}.exe → {INSTALLER_DEST}/\n"
@@ -269,13 +473,16 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _build_daemon() -> int:
+def _build_daemon(run: Callable[..., int] = _run) -> int:
     """复用 scripts/build_exe.py 的元数据 / hidden-imports / 命令拼装来跑 PyInstaller。
 
     直接调用 :func:`build_exe.main` 会漏掉 daemon 的运行期依赖：``main.py``
     只在 ``serve`` 分支里延迟导入 ``daemon.server``，PyInstaller 静态分析看不到
     uvicorn / starlette / websockets。这里在 build_exe 的收集结果上追加它们，
     再走同一套 ``build_command`` / ``copy_data_dirs``。
+
+    顺序固定为「刷新 editable 元数据 → PyInstaller」：pip 失败立即返回，
+    绝不拿旧 PKG-INFO 继续打包。``run`` 仅用于测试注入。
     """
     if str(SCRIPTS_DIR) not in sys.path:
         sys.path.insert(0, str(SCRIPTS_DIR))
@@ -292,24 +499,12 @@ def _build_daemon() -> int:
     command = build_exe.build_command(meta, distpath, workpath, hidden)
     print(f"hidden-imports：{len(hidden)}（含 daemon 运行期依赖）")
 
-    code = _run(
-        [
-            sys.executable,
-            "-m",
-            "pip",
-            "install",
-            "--disable-pip-version-check",
-            "--no-deps",
-            "-e",
-            str(CLI_ROOT),
-        ],
-        CLI_ROOT,
-    )
+    code = refresh_package_metadata(run)
     if code != 0:
         print("刷新 personal-agent-cli 包元数据失败，终止构建", file=sys.stderr)
         return code
 
-    code = _run([sys.executable, "-m", "PyInstaller", *command], CLI_ROOT)
+    code = run([sys.executable, "-m", "PyInstaller", *command], CLI_ROOT)
     if code != 0:
         return code
     if not DAEMON_EXE.is_file():
@@ -399,6 +594,17 @@ def main(argv: list[str] | None = None) -> int:
         code = _build_daemon()
         if code != 0:
             print(f"PyInstaller 失败（退出码 {code}）", file=sys.stderr)
+            return 1
+        # 冻结产物自检：只查文件，不是已安装 E2E（见 FROZEN_ARCHIVE_INSPECTION_NOTE）。
+        report = verify_frozen_archive(
+            DAEMON_INSTALL_DIR, expected_version=_pyproject()["version"]
+        )
+        print(f"冻结产物自检（{report['note']}）：{'通过' if report['ok'] else '失败'}")
+        for name, check in report["checks"].items():
+            print(f"   {'OK' if check['ok'] else 'FAIL'} {name}：{check['detail']}")
+        if not report["ok"]:
+            for issue in report["issues"]:
+                print(f"冻结产物自检失败：{issue}", file=sys.stderr)
             return 1
 
     # 2. Web UI → daemon 静态目录

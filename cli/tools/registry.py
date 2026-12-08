@@ -36,6 +36,7 @@ from .download_tool import MAX_DOWNLOAD_BYTES, download_url
 from .example_tool import echo_params
 from .file_reader import read_text_file
 from .file_tools import edit_file, list_dir, write_file
+from .ooxml_tool import read_office_document, write_office_document
 from .shell_tool import is_readonly_command, run_shell
 from .skill_tool import load_skill
 from .summarize import summarize_items
@@ -409,6 +410,47 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         handler=read_attachment,
         mutating=False,
         confirm_required=False,
+    ),
+    "read_office_document": ToolSpec(
+        name="read_office_document",
+        description=(
+            "读取工作区内 DOCX/XLSX 的基本内容（M5 本地安全子集，只读）："
+            "DOCX 返回段落与简单表格；XLSX 返回工作表名称和单元格值。"
+            "不计算公式、不保留样式/图表/宏，不做 OCR；最大 10 MiB，"
+            "拒绝越界路径、链接、DTD/XXE、外部关系与宏。"
+        ),
+        parameters=_object_schema(
+            {"path": {"type": "string", "minLength": 1, "description": "工作区内 .docx/.xlsx 路径"}},
+            ["path"],
+        ),
+        handler=read_office_document,
+        mutating=False,
+        confirm_required=False,
+    ),
+    "write_office_document": ToolSpec(
+        name="write_office_document",
+        description=(
+            "在工作区生成新的 DOCX/XLSX（M5 本地安全子集，不覆盖已有文件）："
+            "DOCX 接受 paragraphs/tables；XLSX 接受 sheets/rows。"
+            "输出使用同目录临时文件后原子提交，失败不留半截文件；"
+            "不保留复杂样式/公式/宏，不声称 Office 往返保真。"
+        ),
+        parameters=_object_schema(
+            {
+                "path": {"type": "string", "minLength": 1, "description": "新的工作区 .docx/.xlsx 路径"},
+                "format": {"type": "string", "enum": ["docx", "xlsx"], "description": "可选，必须与扩展名一致"},
+                "paragraphs": {"type": "array", "items": {"type": "string"}},
+                "tables": {
+                    "type": "array",
+                    "items": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+                },
+                "sheets": {"type": "array", "items": {"type": "object"}},
+            },
+            ["path"],
+        ),
+        handler=write_office_document,
+        mutating=True,
+        confirm_required=True,
     ),
     "write_file": ToolSpec(
         name="write_file",

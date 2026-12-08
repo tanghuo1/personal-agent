@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -30,6 +31,7 @@ import unittest
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Callable
 from unittest.mock import patch
 from urllib.parse import parse_qs
 
@@ -232,12 +234,19 @@ class _ForgedDevToolsHandler(BaseHTTPRequestHandler):
 
 
 class BrowserToolTest(unittest.TestCase):
+    _skip_reason: str | None = None
+
     @classmethod
     def setUpClass(cls) -> None:
+        cls._skip_reason = None
         if not browser_tool.chrome_available():
-            raise unittest.SkipTest("本机没有可用的 Chrome，跳过 B11 浏览器验收")
+            cls._skip_reason = "本机没有可用的 Chrome，跳过 B11 浏览器验收"
+            return
         if browser_tool._find_node() is None:
-            raise unittest.SkipTest("本机没有可用的 Node，跳过 B11 浏览器验收")
+            cls._skip_reason = "本机没有可用的 Node，跳过 B11 浏览器验收"
+            return
+        # 启动器可能把 HOME 类变量收敛到临时目录；Chrome 158 只认 OS 用户目录。
+        cls.addClassCleanup(_restore_real_userprofile())
         cls.server = _QuietServer(("127.0.0.1", 0), _FixtureHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
@@ -264,6 +273,8 @@ class BrowserToolTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
+        if cls._skip_reason:
+            return
         profile = browser_tool.session_profile_dir()
         browser_tool.shutdown_browser()
         if profile and os.path.exists(profile):
@@ -278,6 +289,11 @@ class BrowserToolTest(unittest.TestCase):
             thread.join(timeout=5)
 
     def setUp(self) -> None:
+        # 每个用例单独 skip（不是一条 setUpClass 伪跳过），计数才能看清 25 个
+        # B11 用例是“未执行/缺依赖”，而不是含糊的 skipped=1。
+        skip_reason = type(self)._skip_reason
+        if skip_reason:
+            self.skipTest(skip_reason)
         _SUBMITS["click"] = 0
         _SUBMITS["form"] = 0
         _SecretHandler.hits = 0

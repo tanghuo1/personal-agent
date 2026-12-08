@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import threading
 import unittest
 from unittest import mock
 
 from agent import graph
+from daemon import protocol
+from daemon.approvals import ApprovalRegistry
 from tools import registry
 
 
@@ -271,6 +274,134 @@ class ApprovalHookTest(unittest.TestCase):
         self.assertFalse(result.get("ok"))
         self.assertEqual(called, [])
         self.assertEqual(executed, {})
+
+    def test_permission_recheck_failure_after_approval_skips_handler(self) -> None:
+        """审批回调返回 allow 后，二次权限闸门仍拒绝时不得执行 handler。"""
+        executed: dict = {}
+        approvals: list[str] = []
+
+        def fake_handler(params):
+            executed.update(params)
+            return {"ok": True, "data": {}, "message": "done"}
+
+        def gate(name, params, **kwargs):
+            if kwargs.get("approved"):
+                return {
+                    "ok": False,
+                    "data": {"reason": "permission revoked during approval"},
+                    "message": "审批后仍被拦截",
+                }
+            return {
+                "ok": False,
+                "data": {"needs_confirmation": True, "tool": name},
+                "message": "需要确认",
+            }
+
+        def approval(name, params, denial):
+            del params, denial
+            approvals.append(name)
+            return {"decision": "allow_once", "approvalToken": "token-abc"}
+
+        with (
+            mock.patch.object(graph, "_resolve_handler", return_value=fake_handler),
+            mock.patch.object(graph, "_validate_tool_params", return_value=[]),
+            mock.patch.object(graph, "check_tool_permission", gate),
+        ):
+            result = graph._execute_tool(
+                "write_file", {"path": "x.txt"}, approval_handler=approval
+            )
+
+        self.assertFalse(result.get("ok"))
+        self.assertEqual(approvals, ["write_file"], "只应询问一次审批")
+        self.assertEqual(executed, {}, "二次权限校验失败不得执行 handler")
+
+
+class ApprovalScopeIsolationTest(unittest.TestCase):
+    """审批令牌作用域：嵌套恢复、并发隔离、旧作用域退出后不可见。"""
+
+    def test_nested_scopes_restore_outer_token_and_reset(self) -> None:
+        with registry.approved_tool_call("apply_patch", "outer"):
+            self.assertEqual(registry.approval_token_for("apply_patch"), "outer")
+            with registry.approved_tool_call("apply_patch", "inner"):
+                self.assertEqual(
+                    registry.approval_token_for("apply_patch"), "inner"
+                )
+                self.assertIsNone(registry.approval_token_for("write_file"))
+            self.assertEqual(registry.approval_token_for("apply_patch"), "outer")
+        self.assertIsNone(registry.approval_token_for("apply_patch"))
+
+    def test_concurrent_scopes_do_not_leak_tokens_across_threads(self) -> None:
+        barrier = threading.Barrier(2)
+        seen: dict[str, str | None] = {}
+        after: dict[str, str | None] = {}
+
+        def worker(label: str, token: str) -> None:
+            with registry.approved_tool_call("apply_patch", token):
+                barrier.wait(timeout=5)
+                seen[label] = registry.approval_token_for("apply_patch")
+            after[label] = registry.approval_token_for("apply_patch")
+
+        threads = [
+            threading.Thread(target=worker, args=("a", "token-a")),
+            threading.Thread(target=worker, args=("b", "token-b")),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+
+        self.assertEqual(seen, {"a": "token-a", "b": "token-b"})
+        self.assertEqual(after, {"a": None, "b": None})
+
+
+class ApprovalRegistryLifecycleTest(unittest.TestCase):
+    """线程审批注册表：A/B 并发独立、超时与显式取消都按拒绝处理。"""
+
+    def test_two_approvals_resolve_independently(self) -> None:
+        registry_items = ApprovalRegistry()
+        first = registry_items.create("run_shell", {"command": "one"})
+        second = registry_items.create("write_file", {"path": "two.txt"})
+        decisions: dict[str, str] = {}
+
+        def wait(label: str, approval_id: str) -> None:
+            decisions[label] = registry_items.wait(approval_id, 2.0)
+
+        workers = [
+            threading.Thread(target=wait, args=("a", first.id)),
+            threading.Thread(target=wait, args=("b", second.id)),
+        ]
+        for thread in workers:
+            thread.start()
+        self.assertTrue(registry_items.resolve(second.id, protocol.APPROVAL_ALLOW_ONCE))
+        self.assertTrue(registry_items.resolve(first.id, protocol.APPROVAL_DENY))
+        for thread in workers:
+            thread.join(timeout=2)
+
+        self.assertEqual(
+            decisions,
+            {"a": protocol.APPROVAL_DENY, "b": protocol.APPROVAL_ALLOW_ONCE},
+        )
+        self.assertEqual(registry_items.pending(), [])
+
+    def test_timeout_and_explicit_cancel_deny_and_clean_up(self) -> None:
+        registry_items = ApprovalRegistry()
+        timed_out = registry_items.create("run_shell")
+        self.assertEqual(
+            registry_items.wait(timed_out.id, 0.01), protocol.APPROVAL_DENY
+        )
+        self.assertIsNone(registry_items.get(timed_out.id))
+        self.assertEqual(registry_items.pending(), [])
+
+        cancelled = registry_items.create("write_file")
+        self.assertTrue(
+            registry_items.resolve(cancelled.id, protocol.APPROVAL_DENY)
+        )
+        self.assertEqual(
+            registry_items.wait(cancelled.id, 1.0), protocol.APPROVAL_DENY
+        )
+        self.assertFalse(
+            registry_items.resolve(cancelled.id, protocol.APPROVAL_ALLOW_ONCE)
+        )
 
 
 if __name__ == "__main__":

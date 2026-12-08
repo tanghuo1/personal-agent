@@ -793,6 +793,19 @@ python scripts/build_exe.py --dry-run      # 只打印 PyInstaller 参数，不�
 - 杀软误报：PyInstaller 产物可能被 Microsoft Defender 等误报（常见为 generic/heuristic 报毒）；建议自行构建并保留构建来源，必要时只对构建输出目录 `dist\` 做本地排除，不要为此关整机防护或下载来源不明的 exe。
 - exe 只能在 Windows 构建；macOS / Linux 需在各自平台打包。
 
+`scripts/build_desktop.py` 在 PyInstaller **之前**执行
+`pip install --no-deps -e cli` 刷新 editable 元数据；pip 失败会立即终止构建，
+不会把旧版本/旧依赖的 `PKG-INFO` 打进 `_internal/`。`--skip-exe` 与
+`--install-only` 复用/只归集已有产物，计划与执行都不会声称刷新元数据。
+构建成功后脚本调用 `verify_frozen_archive()` 做文件级自检：入口 exe、包元数据
+版本与 `Requires-Dist: uvicorn[standard]`、`_internal/websockets`、B11 的
+`_internal/tools/cdp_pipe_proxy.mjs`、以及 `_internal/daemon/server.*`。
+**该自检只检查归档内容，不是已安装端到端（E2E）验证**：不启动 daemon、不连
+端口、不验证运行期导入；真正的安装后冒烟需单独执行。版本只有
+`cli/pyproject.toml` 一个来源，`agent.__version__`、冻结 `PKG-INFO` 与
+daemon `/api/health` 的 `version` 都应与它一致（测试
+`cli/tests/test_build_metadata.py` 从该文件读取期望值，不写死候选版本号）。
+
 ### 桌面端工作区
 
 打包态桌面端的文件 / shell 工具沙箱默认是系统「文档」目录下的
@@ -823,6 +836,7 @@ python scripts/e2e_offline.py
 python scripts/fault_injection.py
 python scripts/selfcheck_provider.py
 python scripts/build_exe.py --dry-run   # 只看 exe 打包参数，不实际构建
+python scripts/test_summary.py         # JSON 摘要 → stdout，一行摘要 → stderr
 node --test magpie-plugin/personal-agent.test.mjs   # 插件自检 5 项
 ```
 

@@ -426,6 +426,8 @@ export default function App() {
   const [opError, setOpError] = useState<string | null>(null);
   /** “重试上一条”被副作用保护拦下时的非阻塞提示。 */
   const [retryNotice, setRetryNotice] = useState<string | null>(null);
+  /** 已发送但尚未观察到 turn.start 的重试：阻止双击重复入队。 */
+  const retryPendingRef = useRef(false);
   /** 运维抽屉：关闭即卸载，任务轮询随组件清理停止。 */
   const [opsOpen, setOpsOpen] = useState(false);
 
@@ -507,6 +509,11 @@ export default function App() {
     appliedConfigRef.current = { id: s.info.id, hadSummary: hasSummary };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.activeId, active?.info.model, active?.info.permissionMode, active?.info.mode]);
+
+  // 新一轮错误或流式状态变化后解除重试去重，避免一次双击永久锁死按钮。
+  useEffect(() => {
+    retryPendingRef.current = false;
+  }, [state.lastError, active?.isStreaming, state.activeId]);
 
   /** 已落库的会话立即 PATCH；本地草稿等首次 prompt 建会话后再生效。 */
   const patchConfig = (patch: SessionConfigPatch) => {
@@ -651,6 +658,7 @@ export default function App() {
 
   /** 错误横幅的重试：重发当前会话最后一条用户消息，不伪造工具调用结果。 */
   const retryLastTurn = () => {
+    if (retryPendingRef.current) return;
     if (!active || active.isStreaming || !ws.ready) return;
     const lastUser = active.blocks
       .slice()
@@ -679,6 +687,7 @@ export default function App() {
       return;
     }
     setRetryNotice(null);
+    retryPendingRef.current = true;
     const requestId = newRequestId();
     ws.sendPrompt(
       requestId,

@@ -72,6 +72,39 @@ def tree_hashes(root: Path) -> dict[str, str]:
     return result
 
 
+def make_dir_link(link: Path, target: Path) -> bool:
+    """创建指向目录的符号链接/Windows junction；失败返回 False。"""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return True
+    except (OSError, NotImplementedError):
+        pass
+    if os.name != "nt":
+        return False
+    try:
+        completed = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    return completed.returncode == 0
+
+
+def remove_dir_link(link: Path) -> None:
+    """删除目录链接（junction 用 rmdir，符号链接用 unlink）。"""
+    try:
+        os.unlink(link)
+        return
+    except OSError:
+        pass
+    try:
+        os.rmdir(link)
+    except OSError:
+        pass
+
+
 def make_pdf(content: bytes, *, compress: bool = False, encrypt: bool = False) -> bytes:
     """生成最小的合法 PDF（文本内容流可 FlateDecode 压缩）。"""
     if compress:
@@ -428,6 +461,81 @@ class AttachmentToolCase(unittest.TestCase):
         self.assertEqual(result["data"]["side_effect_state"], "none")
         self.assertNotIn("rows", result["data"])
         self.assertNotIn("columns", result["data"])
+        dumped = json.dumps(result, ensure_ascii=False)
+        self.assertNotIn("TOPSECRET", dumped)
+        self.assertNotIn("secret,token", dumped)
+
+    def test_parent_swap_caught_by_identity_proof(self) -> None:
+        """父目录被换成根外链接时，身份证明单独可用也必须拒绝。"""
+        outside = self.root.parent / f"{self.root.name}-identity-outside"
+        outside.mkdir()
+        (outside / "secret.csv").write_text(
+            "secret,token\nTOPSECRET,1\n", encoding="utf-8"
+        )
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        parent = self.root / "data"
+        parent.mkdir()
+        (parent / "secret.csv").write_text("safe,value\n1,2\n", encoding="utf-8")
+        moved = self.root / "data-moved"
+        real_open = attachment_tool._open_attachment
+
+        def swap_parent(path: Path) -> int:
+            os.rename(parent, moved)
+            if not make_dir_link(parent, outside):
+                raise unittest.SkipTest("当前环境无法创建目录链接")
+            self.addCleanup(remove_dir_link, parent)
+            return real_open(path)
+
+        # 最终路径证明不可用，只剩文件身份可用于判断是否仍在工作区。
+        with mock.patch.object(
+            attachment_tool, "_open_attachment", side_effect=swap_parent
+        ), mock.patch.object(
+            attachment_tool, "_opened_final_path", return_value=None
+        ), mock.patch("socket.socket") as socket_mock:
+            result = attachment_tool.read_attachment({"path": "data/secret.csv"})
+            socket_mock.assert_not_called()
+
+        result = self.assert_result(result, expected_ok=False)
+        self.assertEqual(result["data"]["error_code"], "path_changed")
+        dumped = json.dumps(result, ensure_ascii=False)
+        self.assertNotIn("TOPSECRET", dumped)
+        self.assertNotIn("secret,token", dumped)
+
+    def test_parent_swap_caught_by_final_path_proof(self) -> None:
+        """父目录被换成根外链接时，最终路径证明单独可用也必须拒绝。"""
+        outside = self.root.parent / f"{self.root.name}-path-outside"
+        outside.mkdir()
+        (outside / "secret.csv").write_text(
+            "secret,token\nTOPSECRET,1\n", encoding="utf-8"
+        )
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        parent = self.root / "data"
+        parent.mkdir()
+        (parent / "secret.csv").write_text("safe,value\n1,2\n", encoding="utf-8")
+        moved = self.root / "data-moved"
+        real_open = attachment_tool._open_attachment
+
+        def swap_parent(path: Path) -> int:
+            os.rename(parent, moved)
+            if not make_dir_link(parent, outside):
+                raise unittest.SkipTest("当前环境无法创建目录链接")
+            self.addCleanup(remove_dir_link, parent)
+            return real_open(path)
+
+        # 身份证明不可用，只剩已打开句柄的真实路径可用于判断。
+        with mock.patch.object(
+            attachment_tool, "_open_attachment", side_effect=swap_parent
+        ), mock.patch.object(
+            attachment_tool, "_same_file_identity", return_value=None
+        ), mock.patch("socket.socket") as socket_mock:
+            result = attachment_tool.read_attachment({"path": "data/secret.csv"})
+            socket_mock.assert_not_called()
+
+        result = self.assert_result(result, expected_ok=False)
+        self.assertIn(
+            result["data"]["error_code"],
+            {"outside_workspace", "containment_unverified"},
+        )
         dumped = json.dumps(result, ensure_ascii=False)
         self.assertNotIn("TOPSECRET", dumped)
         self.assertNotIn("secret,token", dumped)

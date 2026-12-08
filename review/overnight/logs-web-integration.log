@@ -1,0 +1,26 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ✓ src/diff.test.ts (10 tests) 5ms
+ ✓ src/state.test.ts (25 tests) 10ms
+ ✓ src/protocol.test.ts (8 tests) 4ms
+ ✓ src/sessionAdmin.test.ts (5 tests) 6ms
+ ✓ src/models.test.ts (5 tests) 5ms
+ ✓ src/sessionConfig.test.ts (3 tests) 2ms
+ ✓ src/toolResult.test.ts (6 tests) 5ms
+ ✓ src/inputHistory.test.ts (9 tests) 6ms
+ ✓ src/markdown.test.ts (5 tests) 33ms
+ ✓ src/ops.test.ts (37 tests) 16ms
+ ✓ src/ws.test.tsx (3 tests) 22ms
+ ✓ src/App.test.tsx (2 tests) 50ms
+ ✓ src/OpsDrawer.test.tsx (24 tests) 855ms
+
+ Test Files  13 passed (13)
+      Tests  142 passed (142)
+   Start at  22:08:09
+   Duration  4.48s (transform 732ms, setup 0ms, collect 2.89s, tests 1.02s, environment 25.31s, prepare 2.26s)
+

@@ -22,6 +22,7 @@ import hashlib
 import os
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -766,6 +767,22 @@ class ApprovalPreviewTests(PatchToolCase):
         self.assertIn(sha256_bytes(patch.encode("utf-8")), rendered)
         self.assertEqual(target.read_bytes(), before, "拒绝时不得写文件")
 
+    def test_preview_exception_denies_without_prompting(self) -> None:
+        """预览生成抛异常时终端必须直接拒绝，不能提示用户批准。"""
+        self.write("calc.py", "x = 1\n")
+        patch = "--- a/calc.py\n+++ b/calc.py\n@@ -1,1 +1,1 @@\n-x = 1\n+x = 2\n"
+        with mock.patch.object(
+            patch_tool,
+            "approval_preview",
+            side_effect=RuntimeError("preview backend failed"),
+        ):
+            decision, rendered, prompt = self._terminal_decision(patch)
+
+        self.assertEqual(decision, "deny")
+        prompt.assert_not_called()
+        self.assertIn("预览不可用，已拒绝", rendered)
+        self.assertNotIn("允许本次操作", rendered)
+
 
 class ApprovalBindingTests(PatchToolCase):
     """ask 模式必须消费与审批预览完全匹配的一次性绑定。"""
@@ -1103,6 +1120,62 @@ class ApprovalBindingTests(PatchToolCase):
             )
         self.assertIs(applied["data"]["applied"], True)
         self.assertEqual(target.read_text(encoding="utf-8"), "x = 9\ny = changed\n")
+
+    def test_concurrent_approvals_use_their_own_token(self) -> None:
+        """两个线程各自持有 A/B 预览令牌，只能分别消费自己的快照。"""
+        self.mode(config.PERMISSION_MODE_ASK)
+        first = self.write("first.py", "a = 1\n")
+        second = self.write("second.py", "b = 1\n")
+        first_patch = (
+            "--- a/first.py\n+++ b/first.py\n"
+            "@@ -1,1 +1,1 @@\n-a = 1\n+a = 2\n"
+        )
+        second_patch = (
+            "--- a/second.py\n+++ b/second.py\n"
+            "@@ -1,1 +1,1 @@\n-b = 1\n+b = 2\n"
+        )
+        first_preview = self.preview(first_patch)
+        second_preview = self.preview(second_patch)
+        self.assertNotEqual(
+            first_preview["approvalToken"], second_preview["approvalToken"]
+        )
+        barrier = threading.Barrier(2)
+        results: dict[str, dict] = {}
+
+        def apply(label: str, patch: str, token: str) -> None:
+            with registry.approved_tool_call("apply_patch", token):
+                barrier.wait(timeout=5)
+                results[label] = patch_tool.apply_patch({"patch": patch})
+
+        workers = [
+            threading.Thread(
+                target=apply,
+                args=("first", first_patch, first_preview["approvalToken"]),
+            ),
+            threading.Thread(
+                target=apply,
+                args=("second", second_patch, second_preview["approvalToken"]),
+            ),
+        ]
+        for thread in workers:
+            thread.start()
+        for thread in workers:
+            thread.join(timeout=5)
+
+        self.assertEqual(set(results), {"first", "second"})
+        for label in results:
+            self.assertIs(results[label]["ok"], True, results[label]["message"])
+        self.assertEqual(first.read_text(encoding="utf-8"), "a = 2\n")
+        self.assertEqual(second.read_text(encoding="utf-8"), "b = 2\n")
+        # 两个令牌都已被消费；恢复内容也不能复用其中任何一个。
+        first.write_text("a = 1\n", encoding="utf-8")
+        with registry.approved_tool_call(
+            "apply_patch", first_preview["approvalToken"]
+        ):
+            reused = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": first_patch}), False
+            )
+        self.assertEqual(reused["data"]["error_code"], "approval_binding_missing")
 
     def test_model_supplied_token_is_not_a_binding(self) -> None:
         self.mode(config.PERMISSION_MODE_ASK)

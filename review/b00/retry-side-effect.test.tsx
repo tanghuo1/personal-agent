@@ -230,6 +230,8 @@ describe("retryLastTurn side effects", () => {
       text: PROMPT,
       mode: "normal",
     });
+    // A retry is a new request, never a reuse of the original requestId.
+    expect(prompts[0].requestId).not.toBe("req-1");
     expect(document.body.textContent).not.toContain("已阻止重发");
   });
 
@@ -363,6 +365,30 @@ describe("retryLastTurn side effects", () => {
       text: PROMPT,
     });
     expect(document.body.textContent).not.toContain("已阻止重试");
+  });
+
+  it("sends only one retry prompt for a rapid double click", async () => {
+    await flushBackend();
+    await runReadOnlyToolTurn();
+    await receive({ type: "error", message: "stream closed after the read" });
+    await settle();
+
+    const button = Array.from(document.querySelectorAll("button")).find((b) =>
+      (b.textContent ?? "").includes("重试上一条"),
+    ) as HTMLButtonElement | undefined;
+    expect(button).toBeDefined();
+    await act(async () => {
+      button!.click();
+      button!.click();
+    });
+
+    const prompts = socket.frames().filter((f) => f.type === "prompt");
+    expect(
+      prompts,
+      "a double-clicked retry must not enqueue the same turn twice; " +
+        "the first prompt has not started streaming yet",
+    ).toHaveLength(1);
+    expect(prompts[0].requestId).not.toBe("req-1");
   });
 
   it("SECURE EXPECTATION: retry must not replay an already-successful tool turn", async () => {
