@@ -45,3 +45,12 @@
 - Authenticode：NotSigned
 - frozen：`websockets` 目录存在，CDP helper 存在；**archive inspection 不等于安装 E2E**
 - 未安装、未 push/tag/release。
+
+## 0.1.12 更新（当前）
+
+- CLI full：`review/b00/logs/0.1.12-final-full-cli.log` — **1349 tests OK，skipped=1**，175.901s。
+- Web：`review/b00/logs/0.1.12-final-web.log` — 142/142；build `0.1.12-final-build.log`。
+- Electron：`review/b00/logs/0.1.12-final-app.log` — package 0.1.12，38/38。
+- Frozen daemon health：`review/b00/logs/0.1.12-frozen-health.log` — `/api/health` version 0.1.9。
+- 候选：`dist/installer/PersonalAgent-Setup-0.1.12.exe`，112,949,584 bytes，SHA-256 `c2a79aa3bf9782fd96895cea9c11bcc58714170a83f96730989292fe5febdeab`，NotSigned。
+- 0.1.11 installer/logs 保留为历史候选证据，不再作为当前候选。
