@@ -1,0 +1,50 @@
+
+> personal-agent-desktop@0.1.12 test
+> node --test test/navigation-policy.test.mjs test/ws-observer.test.mjs test/daemon-restart-policy.test.mjs test/workspace-path.test.mjs
+
+✔ 退出分类：正常退出码 0 不自动重启 (1.5416ms)
+✔ 退出分类：非零退出码视为异常并允许重启 (0.1034ms)
+✔ 退出分类：信号退出视为异常并保留信号 (0.0727ms)
+✔ 退出分类：同时提供 code 与 signal 时两者都保留 (0.0618ms)
+✔ 退出分类：未知退出状态按异常处理 (0.0826ms)
+✔ 退出分类：stopping / quitting 永不自动重启 (0.1033ms)
+✔ 退出分类：显式退出码 0 即使带 quitting=false 也正常 (0.0753ms)
+✔ 重启策略：默认 3 次 / 5 分钟 / 1s、2s、4s (0.7888ms)
+✔ 重启策略：plan 预览不占用次数，按 1s→2s→4s 递增 (0.2298ms)
+✔ 重启策略：3 次用尽后窗口内不再放行，窗口滑过后恢复 (0.1164ms)
+✔ 重启策略：窗口只统计最近 5 分钟内的尝试 (0.0706ms)
+✔ 重启策略：稳定健康窗口默认 60 秒 (0.0473ms)
+✔ 重启策略：reset 只重置连续失败退避，不清空滚动窗口 (0.0663ms)
+✔ 重启策略：连续健康满稳定窗口后 markStable 才清空配额 (0.049ms)
+✔ 重启策略：自定义上限与延迟数组按最后一次延迟封顶 (0.0456ms)
+✔ 重启策略：非法配置直接报错 (0.2845ms)
+✔ 当前守护进程 origin 视为内部导航 (1.5476ms)
+✔ 外部 https 判定为可外部打开 (0.1127ms)
+✔ 外部 http 一律阻止（不会交给系统浏览器） (0.0982ms)
+✔ origin 仿冒地址被阻止 (0.1294ms)
+✔ file: / data: / javascript: 等协议被阻止 (0.1613ms)
+✔ 壳自身 error.html 放行，查询串与 #retry 不影响 (0.0846ms)
+✔ 未提供 errorPageUrl 时不放行任何 file: URL (0.057ms)
+✔ 未连接守护进程时没有内部 origin (0.0449ms)
+✔ 无法解析的地址按阻止处理 (0.1298ms)
+✔ 返回值始终带有 url 与 reason，便于写日志 (0.1723ms)
+✔ 默认工作区位于「文档」下的 Personal Agent (1.112ms)
+✔ 备用工作区位于数据目录的 workspace 子目录 (0.1029ms)
+✔ 纯选择：显式覆盖优先且解析为绝对路径 (0.1291ms)
+✔ 纯选择：默认就绪用默认，否则用备用 (0.0811ms)
+✔ 默认目录创建成功时使用默认目录 (0.4483ms)
+✔ 默认目录创建失败：记录原因并退到数据目录工作区 (0.1801ms)
+✔ 默认与备用都失败：仍用数据目录工作区，不回退到 home (0.1939ms)
+✔ 显式覆盖创建失败：保留用户路径并记录日志，不替换为备用目录 (0.1338ms)
+✔ 握手成功并收到文本消息 (16.6014ms)
+✔ Sec-WebSocket-Accept 不匹配时拒绝连接 (1.8072ms)
+✔ 声明超过上限的帧时断开并触发 onClose (1.469ms)
+✔ 收到 ping 时回复带掩码的 pong (1.6166ms)
+ℹ tests 38
+ℹ suites 0
+ℹ pass 38
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 211.8542
