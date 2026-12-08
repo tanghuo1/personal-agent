@@ -1,0 +1,240 @@
+{
+  "scope": "local synthetic only; real model/search/MCP/user success not measured",
+  "cases": [
+    {
+      "id": "A04/A12",
+      "group": "project-repair",
+      "name": "create/readback + synthetic project diagnose/patch/retest",
+      "cwd": "D:\\私人agent\\cli",
+      "command": [
+        "D:\\私人agent\\.venv\\Scripts\\python.exe",
+        "-m",
+        "unittest",
+        "tests.test_b12_project_flow",
+        "-q"
+      ],
+      "exit": 0,
+      "status": "pass",
+      "duration": 2.396,
+      "tail": [
+        "工具被权限闸门拦截 name=apply_patch：apply_patch 需要用户确认后才能执行（当前 PERMISSION_MODE=ask）：请先把将要做什么（动作、目标、影响）告知用户，并等待用户在当前终端/界面作出决定；不要自行补 confirm 或反复重试。用户拒绝或未作出决定时放弃该操作。",
+        "----------------------------------------------------------------------",
+        "Ran 6 tests in 0.496s",
+        "",
+        "OK"
+      ]
+    },
+    {
+      "id": "A05",
+      "group": "recovery/retry",
+      "name": "partial-success/unknown side-effect retry guard",
+      "cwd": "D:\\私人agent",
+      "command": [
+        "node",
+        "desktop/web/node_modules/vitest/vitest.mjs",
+        "run",
+        "--config",
+        "review/b00/vitest.b00.config.ts"
+      ],
+      "exit": 0,
+      "status": "pass",
+      "duration": 2.874,
+      "tail": [
+        "RUN  v2.1.9 D:/私人agent/review/b00",
+        "",
+        " ✓ retry-side-effect.test.tsx (11 tests) 555ms",
+        "",
+        " Test Files  1 passed (1)",
+        "      Tests  11 passed (11)",
+        "   Start at  22:42:19",
+        "   Duration  2.34s (transform 156ms, setup 0ms, collect 218ms, tests 555ms, environment 635ms, prepare 73ms)",
+        "",
+        "\u001b[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.\u001b[39m"
+      ]
+    },
+    {
+      "id": "A06",
+      "group": "approval/MCP",
+      "name": "fake MCP write approval gate",
+      "cwd": "D:\\私人agent\\cli",
+      "command": [
+        "D:\\私人agent\\.venv\\Scripts\\python.exe",
+        "-m",
+        "unittest",
+        "tests.test_b01_mcp_approval",
+        "-q"
+      ],
+      "exit": 0,
+      "status": "pass",
+      "duration": 1.925,
+      "tail": [
+        "  File \"D:\\私人agent\\cli\\agent\\graph.py\", line 820, in _approve_tool_call",
+        "    raw_decision = approval_handler(name, dict(params), dict(denial))",
+        "                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+        "  File \"D:\\私人agent\\cli\\tests\\test_b01_mcp_approval.py\", line 187, in boom",
+        "    raise TimeoutError(\"approval timed out\")",
+        "TimeoutError: approval timed out",
+        "工具被权限闸门拦截 name=write_file：write_file 需要用户确认后才能执行（当前 PERMISSION_MODE=ask）：请先把将要做什么（动作、目标、影响）告知用户，并等待用户在当前终端/界面作出决定；不要自行补 confirm 或反复重试。用户拒绝或未作出决定时放弃该操作。",
+        "工具被权限闸门拦截 name=write_file：write_file 需要用户确认后才能执行（当前 PERMISSION_MODE=ask）：请先把将要做什么（动作、目标、影响）告知用户，并等待用户在当前终端/界面作出决定；不要自行补 confirm 或反复重试。用户拒绝或未作出决定时放弃该操作。",
+        "----------------------------------------------------------------------",
+        "Ran 12 tests in 0.021s",
+        "",
+        "OK"
+      ]
+    },
+    {
+      "id": "A07",
+      "group": "recovery/continuity",
+      "name": "daemon restart backoff policy",
+      "cwd": "D:\\私人agent",
+      "command": [
+        "node",
+        "--test",
+        "desktop/app/test/daemon-restart-policy.test.mjs"
+      ],
+      "exit": 0,
+      "status": "pass",
+      "duration": 0.16,
+      "tail": [
+        "✔ 重启策略：reset 只重置连续失败退避，不清空滚动窗口 (0.1218ms)",
+        "✔ 重启策略：连续健康满稳定窗口后 markStable 才清空配额 (0.0728ms)",
+        "✔ 重启策略：自定义上限与延迟数组按最后一次延迟封顶 (0.0507ms)",
+        "✔ 重启策略：非法配置直接报错 (0.3083ms)",
+        "ℹ tests 16",
+        "ℹ suites 0",
+        "ℹ pass 16",
+        "ℹ fail 0",
+        "ℹ cancelled 0",
+        "ℹ skipped 0",
+        "ℹ todo 0",
+        "ℹ duration_ms 91.4358"
+      ]
+    },
+    {
+      "id": "A08",
+      "group": "recovery/continuity",
+      "name": "checkpoint/idempotency consistency",
+      "cwd": "D:\\私人agent\\cli",
+      "command": [
+        "D:\\私人agent\\.venv\\Scripts\\python.exe",
+        "-m",
+        "unittest",
+        "tests.test_daemon_checkpoints",
+        "tests.test_b07_idempotency",
+        "-q"
+      ],
+      "exit": 0,
+      "status": "pass",
+      "duration": 4.4,
+      "tail": [
+        "Recovered 1 turn(s) left running by a previous daemon",
+        "Recovered 1 turn(s) left running by a previous daemon",
+        "Recovered 1 turn(s) left running by a previous daemon",
+        "Recovered 1 turn(s) left running by a previous daemon",
+        "----------------------------------------------------------------------",
+        "Ran 38 tests in 2.471s",
+        "",
+        "OK"
+      ]
+    },
+    {
+      "id": "A09",
+      "group": "tools/download",
+      "name": "shell timeout and nonzero exit semantics",
+      "cwd": "D:\\私人agent\\cli",
+      "command": [
+        "D:\\私人agent\\.venv\\Scripts\\python.exe",
+        "-m",
+        "unittest",
+        "tests.test_b03_shell_failures",
+        "-q"
+      ],
+      "exit": 0,
+      "status": "pass",
+      "duration": 1.339,
+      "tail": [
+        "----------------------------------------------------------------------",
+        "Ran 4 tests in 1.186s",
+        "",
+        "OK"
+      ]
+    },
+    {
+      "id": "A11",
+      "group": "web",
+      "name": "browser exact-origin/redirect/subresource/injection policy",
+      "cwd": "D:\\私人agent\\cli",
+      "command": [
+        "D:\\私人agent\\.venv\\Scripts\\python.exe",
+        "-m",
+        "unittest",
+        "tests.test_browser_origin_policy",
+        "-q"
+      ],
+      "exit": 0,
+      "status": "pass",
+      "duration": 1.845,
+      "tail": [
+        "----------------------------------------------------------------------",
+        "Ran 9 tests in 0.018s",
+        "",
+        "OK"
+      ]
+    },
+    {
+      "id": "SEC-1",
+      "group": "files/documents",
+      "name": "patch rollback/containment and attachment decompression/TOCTOU",
+      "cwd": "D:\\私人agent\\cli",
+      "command": [
+        "D:\\私人agent\\.venv\\Scripts\\python.exe",
+        "-m",
+        "unittest",
+        "tests.test_patch_tool",
+        "tests.test_attachment_tool",
+        "-q"
+      ],
+      "exit": 0,
+      "status": "pass",
+      "duration": 2.774,
+      "tail": [
+        "  File \"D:\\私人agent\\cli\\agent\\graph.py\", line 723, in _execute_tool",
+        "    result = handler(params)",
+        "             ^^^^^^^^^^^^^^^",
+        "  File \"D:\\私人agent\\cli\\tests\\test_patch_tool.py\", line 859, in boom",
+        "    raise RuntimeError(\"handler failed before consuming token\")",
+        "RuntimeError: handler failed before consuming token",
+        "工具参数校验失败 name=apply_patch：不允许的额外参数：unexpected",
+        "生成 apply_patch 终端预览失败",
+        "----------------------------------------------------------------------",
+        "Ran 69 tests in 0.944s",
+        "",
+        "OK (skipped=1)"
+      ]
+    },
+    {
+      "id": "SEC-2",
+      "group": "files/documents",
+      "name": "OOXML ZIP/XML/path safety",
+      "cwd": "D:\\私人agent\\cli",
+      "command": [
+        "D:\\私人agent\\.venv\\Scripts\\python.exe",
+        "-m",
+        "unittest",
+        "tests.test_ooxml_tool",
+        "-q"
+      ],
+      "exit": 0,
+      "status": "pass",
+      "duration": 0.351,
+      "tail": [
+        "----------------------------------------------------------------------",
+        "Ran 18 tests in 0.181s",
+        "",
+        "OK"
+      ]
+    }
+  ],
+  "passed": 9,
+  "total": 9
+}

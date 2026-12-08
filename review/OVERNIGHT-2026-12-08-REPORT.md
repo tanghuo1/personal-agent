@@ -19,9 +19,9 @@ Status: **M4/M5 local review gate; NO-GO install/release. B14/B15 not started.**
 | B M4 security sweep | **done** | 144 focused tests; approval/token/patch/attachment/retry gaps covered; one real UI retry double-click bug fixed |
 | C test/count profile | **done** | `scripts/test_summary.py` JSON; 1415 discovered=run; individual skip IDs; B11 manifest expands 25 IDs |
 | D M5 Office subset | **done** | stdlib DOCX/XLSX read/write; 18 tests; strict ZIP/XML/workspace limits |
-| E offline benchmark | **partial** | Local proxy cases index/matrix; real model/search/MCP/user success **not measured** |
+| E offline benchmark | **done (local proxy)** | `scripts/offline_cases.py` 9/9 local cases; real model/search/MCP/user success **not measured** |
 | F build/health/release gate | **done** | metadata refresh before PyInstaller; frozen archive gate; health 0.1.10; release checklist |
-| G UI health/status | **partial** | Existing connection/model/unknown-result tests checked; no new health dashboard implemented |
+| G UI health/status | **done (check-only)** | Existing connection/model/unknown-result/approval tests checked; no new health dashboard implemented |
 
 ## 2. Queue A — B11 Chrome/CDP
 
@@ -71,7 +71,9 @@ New `cli/tools/ooxml_tool.py`, stdlib `zipfile` + `ElementTree` only:
 
 ## 6. Queue E — offline capability matrix
 
-`review/overnight/cases/README.md` maps A04/A05/A06/A07/A08/A09/A10/A11/A12 and security denies to local tests. Real-service columns are **not measured**; no percentage is presented as user-task success.
+`review/overnight/cases/README.md` maps A04/A05/A06/A07/A08/A09/A10/A11/A12 and security denies to local tests.
+
+Executable local proxy: `scripts/offline_cases.py` → **9/9 passed** (A04/A12, A05, A06, A07, A08, A09, A11, SEC-1, SEC-2), saved in `review/overnight/offline-matrix.json`. Real-service columns are **not measured**; no percentage is presented as user-task success.
 
 ## 7. Queue F — build/health/release gate
 
@@ -83,7 +85,7 @@ New `cli/tools/ooxml_tool.py`, stdlib `zipfile` + `ElementTree` only:
 
 ## 8. Queue G — UI status
 
-Existing connection/model/“结果未知”/approval tests were reviewed; rapid-retry bug fixed. No new health dashboard was added. Local mock only; no real `/api/models` or provider calls.
+Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/retry tests were reviewed; rapid-retry bug fixed. Connection, model-unconfigured and unknown-result states are covered locally; no new health dashboard was added. Local mock only; no real `/api/models` or provider calls.
 
 ## 9. Candidate provenance
 

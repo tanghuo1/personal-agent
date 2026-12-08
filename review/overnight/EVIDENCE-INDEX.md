@@ -26,6 +26,8 @@ All paths/tests are local synthetic unless noted; no real model/network/MCP/acco
 | Candidate build | `logs/candidate-build-0.1.13-final.log` | HEAD before/after `bbe5518`; frozen gate passed; unsigned |
 | Frozen health | `logs/frozen-health-final.log` | `/api/health` version `0.1.10` |
 | Frozen archive | `logs/frozen-archive-list.txt` | `websockets`, `daemon.server`, `uvicorn.protocols.websockets.*` in PYZ; CDP helper on disk |
+| Offline local cases | `offline-matrix.json`, `logs/offline-matrix.stderr.log` | 9/9 local proxy cases pass; real services not measured |
+| Release checklist | `RELEASE-CHECKLIST.md` | lifecycle/signing/install explicitly NOT RUN |
 
 ## Stale / historical
 
