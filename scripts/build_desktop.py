@@ -292,6 +292,23 @@ def _build_daemon() -> int:
     command = build_exe.build_command(meta, distpath, workpath, hidden)
     print(f"hidden-imports：{len(hidden)}（含 daemon 运行期依赖）")
 
+    code = _run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            "--no-deps",
+            "-e",
+            str(CLI_ROOT),
+        ],
+        CLI_ROOT,
+    )
+    if code != 0:
+        print("刷新 personal-agent-cli 包元数据失败，终止构建", file=sys.stderr)
+        return code
+
     code = _run([sys.executable, "-m", "PyInstaller", *command], CLI_ROOT)
     if code != 0:
         return code

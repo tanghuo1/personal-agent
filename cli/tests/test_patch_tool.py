@@ -829,6 +829,39 @@ class ApprovalBindingTests(PatchToolCase):
         self.assertEqual(retry["data"]["error_code"], "approval_binding_missing")
         self.assertEqual(target.read_bytes(), before)
 
+    def test_handler_exception_after_approval_discards_binding(self) -> None:
+        """审批后 handler 提前抛异常：绑定被清理，旧 token 不能再写。"""
+        self.mode(config.PERMISSION_MODE_ASK)
+        target = self._setup_target()
+        self.preview(self.PATCH)
+        token = self.approval_token
+        self.assertIsNotNone(token)
+        before = target.read_bytes()
+
+        def boom(_params: dict) -> dict:
+            raise RuntimeError("handler failed before consuming token")
+
+        with mock.patch.object(graph, "_resolve_handler", return_value=boom):
+            result = graph._execute_tool(
+                "apply_patch",
+                {"patch": self.PATCH},
+                permission_mode=config.PERMISSION_MODE_ASK,
+                approval_handler=lambda *_: {
+                    "decision": "allow_once",
+                    "approvalToken": token,
+                },
+            )
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["data"]["error_code"], "handler_exception")
+        self.assertEqual(target.read_bytes(), before)
+
+        with registry.approved_tool_call("apply_patch", token):
+            retry = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": self.PATCH}), False
+            )
+        self.assertEqual(retry["data"]["error_code"], "approval_binding_missing")
+        self.assertEqual(target.read_bytes(), before)
+
     def test_missing_binding_rejects_even_when_approved(self) -> None:
         self.mode(config.PERMISSION_MODE_ASK)
         target = self._setup_target()

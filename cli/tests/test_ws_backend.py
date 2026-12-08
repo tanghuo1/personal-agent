@@ -69,6 +69,8 @@ class WebSocketBackendTest(unittest.TestCase):
     def _stop(server: uvicorn.Server, thread: threading.Thread) -> None:
         server.should_exit = True
         thread.join(timeout=10)
+        if thread.is_alive():
+            raise AssertionError("uvicorn 测试服务器线程未在 10 秒内结束")
 
 
 if __name__ == "__main__":

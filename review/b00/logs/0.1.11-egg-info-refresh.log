@@ -1,0 +1,21 @@
+Obtaining file:///D:/%E7%A7%81%E4%BA%BAagent/cli
+  Installing build dependencies: started
+  Installing build dependencies: finished with status 'done'
+  Checking if build backend supports build_editable: started
+  Checking if build backend supports build_editable: finished with status 'done'
+  Getting requirements to build editable: started
+  Getting requirements to build editable: finished with status 'done'
+  Preparing editable metadata (pyproject.toml): started
+  Preparing editable metadata (pyproject.toml): finished with status 'done'
+Building wheels for collected packages: personal-agent-cli
+  Building editable for personal-agent-cli (pyproject.toml): started
+  Building editable for personal-agent-cli (pyproject.toml): finished with status 'done'
+  Created wheel for personal-agent-cli: filename=personal_agent_cli-0.1.8-0.editable-py3-none-any.whl size=3317 sha256=9ebf252afe97a295ef2e22e0222b9d73f81cf62a40bf43d846d56d920bb7a1c7
+  Stored in directory: C:\Users\aaa\AppData\Local\Temp\pip-ephem-wheel-cache-g5g1iw0h\wheels\a6\95\11\88d115465289af2eb952e26a78a8efcf8d980f94e19037c813
+Successfully built personal-agent-cli
+Installing collected packages: personal-agent-cli
+  Attempting uninstall: personal-agent-cli
+    Found existing installation: personal-agent-cli 0.1.0
+    Uninstalling personal-agent-cli-0.1.0:
+      Successfully uninstalled personal-agent-cli-0.1.0
+Successfully installed personal-agent-cli-0.1.8
