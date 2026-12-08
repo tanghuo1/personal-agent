@@ -363,6 +363,24 @@ class WriteReadBackTests(OfficeToolCase):
         self.assertEqual(output_hash, sha256_file(output))
         self.assert_temp_files_absent()
 
+    def test_link_fallback_never_overwrites_concurrent_target(self) -> None:
+        target = self.root / "race.docx"
+
+        def unavailable_link(_src: object, dst: object, *args: object, **kwargs: object) -> None:
+            Path(dst).write_text("concurrent", encoding="utf-8")
+            raise OSError("hard links unavailable")
+
+        with mock.patch.object(ooxml_tool.os, "link", side_effect=unavailable_link):
+            result = self.assert_result(
+                ooxml_tool.write_office_document(
+                    {"path": "race.docx", "paragraphs": ["must not overwrite"]}
+                ),
+                False,
+            )
+        self.assertEqual(result["data"]["error_code"], "output_exists")
+        self.assertEqual(target.read_text(encoding="utf-8"), "concurrent")
+        self.assert_temp_files_absent()
+
     def test_xlsx_write_read_back(self) -> None:
         result = self.assert_result(
             ooxml_tool.write_office_document(

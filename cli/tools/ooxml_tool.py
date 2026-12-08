@@ -224,6 +224,57 @@ def _resolve_in_root(raw_path: object) -> tuple[Path, str]:
     return target, _relative(target)
 
 
+def _same_file_identity(before: os.stat_result, after: os.stat_result) -> bool | None:
+    """比较路径 stat 与已打开句柄 fstat 的卷/文件索引。"""
+    before_ino = getattr(before, "st_ino", 0)
+    after_ino = getattr(after, "st_ino", 0)
+    if not before_ino or not after_ino:
+        return None
+    return (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino)
+
+
+def _opened_final_path(fd: int) -> str | None:
+    """返回已打开句柄的真实路径；平台无法可靠取得时返回 None。"""
+    if os.name == "nt":
+        try:
+            import ctypes
+            import msvcrt
+
+            handle = msvcrt.get_osfhandle(fd)
+            if handle == -1:
+                return None
+            buffer = ctypes.create_unicode_buffer(32768)
+            length = ctypes.windll.kernel32.GetFinalPathNameByHandleW(
+                ctypes.c_void_p(handle), buffer, len(buffer), 0
+            )
+            if not length or length >= len(buffer):
+                return None
+            value = buffer.value
+            if value.startswith("\\\\?\\UNC\\"):
+                value = "\\\\" + value[len("\\\\?\\UNC\\") :]
+            elif value.startswith("\\\\?\\"):
+                value = value[len("\\\\?\\") :]
+            return value
+        except (AttributeError, OSError, ValueError):
+            return None
+    try:
+        return os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        return None
+
+
+def _opened_path_inside_root(fd: int) -> bool | None:
+    """检查句柄真实路径是否仍在工作区内；无法取得时返回 None。"""
+    final_path = _opened_final_path(fd)
+    if final_path is None:
+        return None
+    try:
+        candidate = Path(final_path)
+        return candidate.resolve().is_relative_to(_workspace_root())
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def _read_file_bounded(target: Path, display_path: str) -> bytes:
     """用一个句柄有界读取输入文件；拒绝链接、非普通文件与超限文件。"""
     try:
@@ -263,6 +314,18 @@ def _read_file_bounded(target: Path, display_path: str) -> bytes:
                     "file_too_large",
                     f"Office 文件超过大小上限（{MAX_OFFICE_BYTES} 字节），拒绝读取",
                     bytes=info.st_size,
+                )
+            identity = _same_file_identity(before, info)
+            inside = _opened_path_inside_root(handle.fileno())
+            if identity is False or inside is False:
+                raise _OfficeError(
+                    "containment_unverified",
+                    "文件在验证后已被替换或位于工作区外，拒绝读取",
+                )
+            if identity is not True and inside is not True:
+                raise _OfficeError(
+                    "containment_unverified",
+                    "无法确认打开的文件仍在工作区内，拒绝读取",
                 )
             data = handle.read(MAX_OFFICE_BYTES + 1)
     except _OfficeError:
@@ -1501,14 +1564,28 @@ def _commit_no_overwrite(temp_path: Path, target: Path, display: str) -> None:
             "output_exists", f"输出文件已存在，拒绝覆盖：{display}", path=display
         ) from exc
     except OSError:
-        # 某些文件系统不支持硬链接：退回“再次检查 + os.replace”。
-        if target.exists():
+        # 某些文件系统不支持硬链接：先用 O_EXCL 原子占位，确保不会覆盖
+        # 并发创建的目标；再用 os.replace 把已写满的临时文件换到占位名。
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            placeholder = os.open(target, flags, 0o600)
+        except FileExistsError as exc:
             raise _OfficeError(
                 "output_exists", f"输出文件已存在，拒绝覆盖：{display}", path=display
-            )
+            ) from exc
+        except OSError as exc:
+            raise _OfficeError(
+                "write_failed", f"创建输出占位文件失败：{exc}", path=display
+            ) from exc
+        else:
+            os.close(placeholder)
         try:
             os.replace(temp_path, target)
         except OSError as exc:
+            try:
+                target.unlink()
+            except OSError:
+                pass
             raise _OfficeError(
                 "write_failed", f"提交输出文件失败：{exc}", path=display
             ) from exc

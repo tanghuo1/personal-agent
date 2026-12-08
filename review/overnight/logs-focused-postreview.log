@@ -1,0 +1,39 @@
+工具被权限闸门拦截 name=write_file：需要确认
+审批回调异常 name=write_file：approval backend down
+Traceback (most recent call last):
+  File "D:\私人agent\cli\agent\graph.py", line 820, in _approve_tool_call
+    raw_decision = approval_handler(name, dict(params), dict(denial))
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\私人agent\cli\tests\test_approval_hook.py", line 162, in boom
+    raise RuntimeError("approval backend down")
+RuntimeError: approval backend down
+工具被权限闸门拦截 name=write_file：需要确认
+工具被权限闸门拦截 name=write_file：无法校验工具权限，已拒绝执行 write_file（权限注册表不可用）。
+工具被权限闸门拦截 name=run_shell：需要确认
+工具被权限闸门拦截 name=write_file：需要确认
+工具被权限闸门拦截 name=write_file：只读模式拒绝
+审批放行后仍被拦截 name=write_file：审批后仍被拦截
+工具被权限闸门拦截 name=write_file：需要确认
+权限闸门异常，已拒绝执行 name=run_shell：registry exploded
+Traceback (most recent call last):
+  File "D:\私人agent\cli\agent\graph.py", line 883, in _check_permission
+    return check_tool_permission(
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\私人agent\cli\tests\test_approval_hook.py", line 237, in gate
+    raise RuntimeError("registry exploded")
+RuntimeError: registry exploded
+工具被权限闸门拦截 name=run_shell：无法校验工具权限，已拒绝执行 run_shell（registry exploded）。
+工具执行异常 name=apply_patch duration=0.000s：handler failed before consuming token
+Traceback (most recent call last):
+  File "D:\私人agent\cli\agent\graph.py", line 723, in _execute_tool
+    result = handler(params)
+             ^^^^^^^^^^^^^^^
+  File "D:\私人agent\cli\tests\test_patch_tool.py", line 859, in boom
+    raise RuntimeError("handler failed before consuming token")
+RuntimeError: handler failed before consuming token
+工具参数校验失败 name=apply_patch：不允许的额外参数：unexpected
+生成 apply_patch 终端预览失败
+----------------------------------------------------------------------
+Ran 77 tests in 1.170s
+
+OK

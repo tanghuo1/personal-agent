@@ -689,7 +689,7 @@ export default function App() {
     setRetryNotice(null);
     retryPendingRef.current = true;
     const requestId = newRequestId();
-    ws.sendPrompt(
+    const sent = ws.sendPrompt(
       requestId,
       active.info.id,
       lastUser.text,
@@ -697,6 +697,11 @@ export default function App() {
       permission,
       model,
     );
+    if (!sent) {
+      // Socket can close between the ready check and sendPrompt. Do not leave
+      // the retry lock stuck when no frame was enqueued.
+      retryPendingRef.current = false;
+    }
   };
 
   const newSession = () => {
