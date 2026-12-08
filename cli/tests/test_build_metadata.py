@@ -344,7 +344,7 @@ class FrozenArchiveVerificationTests(unittest.TestCase):
 
     def test_real_desktop_archive_when_present(self) -> None:
         archive = build_desktop.DAEMON_INSTALL_DIR
-        if not (archive / "_internal" / "daemon").is_dir():
+        if not (archive / "personal-agent.exe").is_file():
             self.skipTest("本机没有桌面端冻结产物（只有 CLI 产物或未构建）")
         report = build_desktop.verify_frozen_archive(
             archive, expected_version=_pyproject_version()

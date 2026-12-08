@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -220,6 +221,44 @@ def _find_frozen_pkg_info(install_dir: Path) -> tuple[Path | None, str | None, l
     return None, None, []
 
 
+def _frozen_archive_modules(exe: Path) -> set[str] | None:
+    """用 PyInstaller archive viewer 列出冻结 exe 的模块名。
+
+    返回 None 表示 viewer 不可用或不是有效 PyInstaller 产物；调用方应退回
+    文件级检查，避免把“无法证实”误判成“缺失”。
+    """
+    candidates = [
+        Path(sys.executable).with_name("pyi-archive_viewer.exe"),
+        Path(sys.executable).with_name("pyi-archive_viewer"),
+    ]
+    viewer = next((path for path in candidates if path.is_file()), None)
+    if viewer is None:
+        found = shutil.which("pyi-archive_viewer")
+        viewer = Path(found) if found else None
+    if viewer is None:
+        return None
+    try:
+        completed = subprocess.run(
+            [str(viewer), "-l", "-r", "-b", str(exe)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode != 0:
+        return None
+    names: set[str] = set()
+    for line in completed.stdout.splitlines():
+        name = line.strip()
+        if not name or name.startswith(("Contents of", "Options in", "position,")):
+            continue
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", name):
+            names.add(name)
+    return names
+
+
 def verify_frozen_archive(
     install_dir: Path, *, expected_version: str | None = None
 ) -> dict[str, Any]:
@@ -283,18 +322,22 @@ def verify_frozen_archive(
             + (f"（实际：{', '.join(uvicorn)}）" if uvicorn and not standard_ok else ""),
         )
 
+    archive_modules = _frozen_archive_modules(exe) if exe.is_file() else None
+
     websockets = internal / "websockets"
-    websockets_entry = [
-        websockets / "__init__.py",
-        websockets / "__init__.pyc",
-    ]
-    websockets_ok = websockets.is_dir() and any(
-        item.is_file() for item in websockets_entry
-    )
+    websockets_ok = (
+        websockets.is_dir()
+        and any(item.is_file() for item in websockets.iterdir())
+    ) or (archive_modules is not None and "websockets" in archive_modules)
     record(
         "websocketsPackage",
         websockets_ok,
-        f"{websockets} {'存在且含 __init__' if websockets_ok else '缺失或为空'}",
+        f"{websockets} {'存在' if websockets.is_dir() else '缺失'}"
+        + (
+            "；archive 模块 websockets 存在"
+            if archive_modules is not None and "websockets" in archive_modules
+            else ""
+        ),
     )
 
     cdp_helper = internal / "tools" / "cdp_pipe_proxy.mjs"
@@ -305,16 +348,25 @@ def verify_frozen_archive(
     )
 
     daemon_dir = internal / "daemon"
-    daemon_server = [
+    daemon_files = [
         item
         for item in daemon_dir.glob("server.*")
         if item.suffix in {".py", ".pyc", ".pyz"} and item.is_file()
     ] if daemon_dir.is_dir() else []
+    daemon_ok = bool(daemon_files) or (
+        archive_modules is not None and "daemon.server" in archive_modules
+    )
     record(
         "daemonEntry",
-        bool(daemon_server),
+        daemon_ok,
         f"{daemon_dir}/server.{{py,pyc,pyz}} "
-        f"{'存在' if daemon_server else '缺失'}（daemon 只在 serve 分支延迟导入）",
+        f"{'存在' if daemon_files else '缺失'}"
+        + (
+            "；archive 模块 daemon.server 存在"
+            if archive_modules is not None and "daemon.server" in archive_modules
+            else ""
+        )
+        + "（daemon 只在 serve 分支延迟导入）",
     )
 
     return {
