@@ -438,6 +438,81 @@ describe("retry side-effect guard", () => {
   });
 });
 
+describe("approval preview", () => {
+  const preview = {
+    kind: "apply_patch",
+    fileCount: 1,
+    additions: 1,
+    deletions: 1,
+    hunks: 1,
+    files: [
+      {
+        path: "a.py",
+        hunks: 1,
+        additions: 1,
+        deletions: 1,
+        beforeSha256: "a".repeat(64),
+        afterSha256: "b".repeat(64),
+      },
+    ],
+    diff: "--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n",
+    diffTruncated: false,
+  };
+
+  it("stores the normalized preview from approval.request", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(
+      state,
+      event(1, "approval.request", {
+        id: "a1",
+        tool: "apply_patch",
+        params: { patch: "raw patch text" },
+        preview,
+      }),
+    );
+    const item = state.sessions[0].pendingApprovals.find((a) => a.id === "a1");
+    expect(item?.preview).toEqual(preview);
+  });
+
+  it("keeps the preview in snapshot pending approvals", () => {
+    const state = reducer(initialState(), {
+      type: "snapshot",
+      msg: {
+        type: "snapshot",
+        sessionId: "s1",
+        stateVersion: 1,
+        lastSeq: 0,
+        isStreaming: false,
+        pendingApprovals: [
+          {
+            id: "a1",
+            tool: "apply_patch",
+            params: { patch: "raw patch text" },
+            preview,
+          },
+        ],
+      },
+    });
+    expect(state.sessions[0].pendingApprovals[0].preview).toEqual(preview);
+  });
+
+  it("drops a malformed preview so the UI can fall back to params", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(
+      state,
+      event(1, "approval.request", {
+        id: "a1",
+        tool: "apply_patch",
+        params: { patch: "raw patch text" },
+        preview: { kind: "apply_patch", diff: "x" },
+      }),
+    );
+    const item = state.sessions[0].pendingApprovals.find((a) => a.id === "a1");
+    expect(item?.preview).toBeUndefined();
+    expect(item?.params).toEqual({ patch: "raw patch text" });
+  });
+});
+
 describe("context event", () => {
   it("stores estimated context categories and clamps unknown window", () => {
     let state = reducer(initialState(), snap("s1", 0));

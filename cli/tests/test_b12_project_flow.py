@@ -348,6 +348,48 @@ class SyntheticProjectFlowTests(unittest.TestCase):
         self.assertEqual(self._file_hashes(), before_hashes)
         self.assertEqual(target.read_text(encoding="utf-8"), long_before)
 
+    def test_failed_rollback_stays_unknown_through_execute_tool(self) -> None:
+        first = self.fixture / "a.py"
+        second = self.fixture / "b.py"
+        first.write_text("a = 1\n", encoding="utf-8")
+        second.write_text("b = 1\n", encoding="utf-8")
+        patch = make_patch("a.py", "a = 1\n", "a = 2\n") + make_patch(
+            "b.py", "b = 1\n", "b = 2\n"
+        )
+        real_replace = patch_tool._atomic_replace
+        calls = {"count": 0}
+
+        def flaky_replace(source: Path, target: Path) -> None:
+            calls["count"] += 1
+            if calls["count"] == 1:
+                real_replace(source, target)
+                return
+            if calls["count"] == 2:
+                raise OSError("simulated write failure")
+            raise OSError("simulated rollback failure")
+
+        with mock.patch.object(
+            patch_tool, "_atomic_replace", side_effect=flaky_replace
+        ):
+            applied = graph._execute_tool(
+                "apply_patch",
+                {"patch": patch},
+                permission_mode="ask",
+                approval_handler=self._allow_once,
+            )
+
+        self.assertIs(applied["ok"], False)
+        data = applied["data"]
+        # graph 的失败硬化不得把显式 unknown 改回 none。
+        self.assertEqual(data["side_effect_state"], "unknown")
+        self.assertIs(data["partial_changes"], True)
+        self.assertIs(data["rolled_back"], False)
+        self.assertIs(data["retryable"], False)
+        self.assertEqual(data["writes"], 1)
+        self.assertEqual(data["residual_paths"], ["a.py"])
+        self.assertEqual(first.read_text(encoding="utf-8"), "a = 2\n")
+        self.assertEqual(second.read_text(encoding="utf-8"), "b = 1\n")
+
     def test_path_escape_attempts_are_rejected_without_writes(self) -> None:
         outside_dir = Path(self.temp.name) / "outside"
         outside_dir.mkdir()

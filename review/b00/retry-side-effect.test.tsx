@@ -305,6 +305,29 @@ describe("retryLastTurn side effects", () => {
     expect(document.body.textContent).toContain("已阻止重试");
   });
 
+  it("blocks retry when apply_patch rollback failed and left residual files", async () => {
+    await flushBackend();
+    await runFailedToolTurn("apply_patch", {
+      error_code: "apply_failed",
+      retryable: false,
+      side_effect_state: "unknown",
+      partial_changes: true,
+      rolled_back: false,
+      writes: 1,
+      residual_paths: ["a.py"],
+      rollback_errors: [{ path: "a.py", error: "simulated rollback failure" }],
+    });
+    await receive({ type: "error", message: "apply_patch rollback failed" });
+    await settle();
+
+    await clickRetry();
+
+    const prompts = socket.frames().filter((f) => f.type === "prompt");
+    expect(prompts).toHaveLength(0);
+    expect(document.body.textContent).toContain("副作用状态未知");
+    expect(document.body.textContent).toContain("已阻止重试");
+  });
+
   it("blocks retry when an MCP isError result reports unknown state", async () => {
     await flushBackend();
     await runFailedToolTurn("mcp__remote__write_file", {

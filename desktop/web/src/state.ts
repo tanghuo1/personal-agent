@@ -1,14 +1,15 @@
 // 事件归并状态机：把服务端帧折叠成会话视图。
 // 去重键：(sessionId, seq)；重连时带 lastSeq 只补缺失事件。
 
-import type {
-  ApprovalPayload,
-  EventMessage,
-  ReceiptMessage,
-  SessionInfo,
-  SessionSummary,
-  SnapshotMessage,
-  WelcomeMessage,
+import {
+  parseApprovalPreview,
+  type ApprovalPayload,
+  type EventMessage,
+  type ReceiptMessage,
+  type SessionInfo,
+  type SessionSummary,
+  type SnapshotMessage,
+  type WelcomeMessage,
 } from "./protocol";
 
 // ---------------------------------------------------------------------------
@@ -72,6 +73,8 @@ export interface ApprovalHistoryItem {
   tool: string;
   params: Record<string, unknown>;
   risk?: string;
+  /** 可复核工具的规范化预览；缺失时回退到 params。 */
+  preview?: ApprovalPayload["preview"];
   decision: string;
   at?: number;
 }
@@ -236,6 +239,11 @@ function emptyAssistant(): Extract<Block, { kind: "assistant" }> {
   return { kind: "assistant", text: "", reasoning: "", streaming: true, tools: [] };
 }
 
+function clonePreview(preview?: ApprovalPayload["preview"]): ApprovalPayload["preview"] | undefined {
+  if (!preview) return undefined;
+  return { ...preview, files: preview.files.map((file) => ({ ...file })) };
+}
+
 function cloneSession(s: SessionState): SessionState {
   return {
     ...s,
@@ -243,8 +251,12 @@ function cloneSession(s: SessionState): SessionState {
     blocks: s.blocks.map((b) =>
       b.kind === "assistant" ? { ...b, tools: b.tools.map((t) => ({ ...t })) } : { ...b },
     ),
-    pendingApprovals: s.pendingApprovals.map((a) => ({ ...a })),
-    approvalHistory: s.approvalHistory.map((a) => ({ ...a, params: { ...a.params } })),
+    pendingApprovals: s.pendingApprovals.map((a) => ({ ...a, preview: clonePreview(a.preview) })),
+    approvalHistory: s.approvalHistory.map((a) => ({
+      ...a,
+      params: { ...a.params },
+      preview: clonePreview(a.preview),
+    })),
   };
 }
 
@@ -518,10 +530,15 @@ function applySnapshot(state: AppState, msg: SnapshotMessage): AppState {
   for (const payload of msg.pendingApprovals) {
     const existing = local.get(payload.id);
     if (existing) {
-      merged.push({ ...existing, tool: payload.tool || existing.tool, params: payload.params ?? existing.params });
+      merged.push({
+        ...existing,
+        tool: payload.tool || existing.tool,
+        params: payload.params ?? existing.params,
+        preview: parseApprovalPreview(payload.preview) ?? existing.preview,
+      });
       local.delete(payload.id);
     } else {
-      merged.push({ ...payload, status: "pending" });
+      merged.push({ ...payload, preview: parseApprovalPreview(payload.preview), status: "pending" });
     }
   }
   s.pendingApprovals = merged;
@@ -533,7 +550,7 @@ function applyApproval(state: AppState, sessionId: string, payload: ApprovalPayl
   const next = { ...state, sessions: state.sessions.map(cloneSession) };
   const s = upsertSession(next, sessionId);
   if (s.pendingApprovals.some((a) => a.id === payload.id)) return state; // 幂等。
-  s.pendingApprovals.push({ ...payload, status: "pending" });
+  s.pendingApprovals.push({ ...payload, preview: parseApprovalPreview(payload.preview), status: "pending" });
   s.isStreaming = true;
   if (!next.activeId) next.activeId = s.info.id;
   return next;
@@ -672,6 +689,7 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
           tool: String(data.tool ?? ""),
           params: (data.params as Record<string, unknown>) ?? {},
           risk: typeof data.risk === "string" ? data.risk : undefined,
+          preview: parseApprovalPreview(data.preview),
           status: "pending",
         });
       }
@@ -692,6 +710,7 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
         tool: pending?.tool ?? (typeof data.tool === "string" && data.tool ? data.tool : "工具"),
         params: pending?.params ?? ((data.params as Record<string, unknown>) ?? {}),
         risk: pending?.risk ?? (typeof data.risk === "string" ? data.risk : undefined),
+        preview: pending?.preview ?? parseApprovalPreview(data.preview),
         decision,
         at: msg.ts,
       };

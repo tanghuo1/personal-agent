@@ -91,6 +91,9 @@ CLI 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先使
 | `SEARCH_API_KEY` | 否 | 空 | 搜索服务密钥；留空时按提供商回退 `TAVILY_API_KEY` / `BRAVE_API_KEY` |
 | `TAVILY_API_KEY` | 否 | 空 | Tavily 专用密钥（`SEARCH_API_KEY` 留空时使用） |
 | `BRAVE_API_KEY` | 否 | 空 | Brave 专用密钥（`SEARCH_API_KEY` 留空时使用） |
+| `PERSONAL_AGENT_BROWSER_ORIGINS` | 是（使用浏览器工具时） | 空 | 逗号分隔的精确 fixture origin，例如 `http://127.0.0.1:8765`；仅允许 http + 回环主机 + 显式端口。未配置时 `browser_open` 返回 `browser_origins_unconfigured`，无宽松回退 |
+| `BROWSER_TOOL_CHROME` | 否 | 空 | 指定 Chrome 可执行文件路径；留空自动查找系统 Chrome |
+| `BROWSER_TOOL_NODE` | 否 | 空 | 指定 Node 可执行文件路径；留空从 `PATH` 查找。浏览器工具只经 Node helper 的 `--remote-debugging-pipe` 管道连接，不用调试 TCP 端口 |
 | `PERSONAL_AGENT_INPUT` | 否 | 空 | 交互输入模式：`plain`（或 `0/off/false/no/input/basic`）强制裸 `input()`；`prompt`（或 `1/on/true/yes`）强制 prompt_toolkit；留空按 TTY 自动判断 |
 | `NO_COLOR` | 否 | 空 | 非空时关闭全部 ANSI 颜色 |
 | `COLOR` | 否 | 空 | 显式开关颜色；`NO_COLOR` 优先 |
@@ -528,7 +531,7 @@ python -c "from agent import provider; print(provider.get_usage_summary())"
 
 ### 工具
 
-CLI 注册表包含：`summarize_items`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file`，阶段 I 的 `write_file`、`edit_file`、`list_dir`、`run_shell`、`web_search`、`fetch_url`，以及后续新增的 `download_url`（安全下载到 artifacts）、`load_skill`（技能自动加载）、`spawn_subagent`（只读子代理）、`run_in_background`（后台任务）、`propose_patch`（只读预览补丁）与 `apply_patch`（原子应用补丁），以及 B11 的 `browser_open` / `browser_read` / `browser_click` / `browser_fill`（**仅限本地 fixture** 的无头 Chrome CDP 能力）；另有示例工具 `echo_params`。`echo_params` 标为 `hidden`，不下发给模型；实际可见条目以运行时 `get_tool_schemas()` 为准（还会按权限模式/工具子集过滤）。待办写入统一走 `add_todo`；工具通过 `tools/registry.py` schema 供模型选择，并统一返回 `{ok, data, message}`；写操作与 shell 受全局权限闸门约束（见《权限闸门与计划模式》）。
+CLI 注册表包含：`summarize_items`、`add_todo`、`list_todos`、`complete_todo`、`read_text_file`，阶段 I 的 `write_file`、`edit_file`、`list_dir`、`run_shell`、`web_search`、`fetch_url`，以及后续新增的 `download_url`（安全下载到 artifacts）、`load_skill`（技能自动加载）、`spawn_subagent`（只读子代理）、`run_in_background`（后台任务）、`propose_patch`（只读预览补丁）与 `apply_patch`（原子应用补丁），以及 B11 的 `browser_open` / `browser_read` / `browser_click` / `browser_fill`（**仅限用户授权本地 fixture origin** 的无头 Chrome CDP 管道能力）；另有示例工具 `echo_params`。`echo_params` 标为 `hidden`，不下发给模型；实际可见条目以运行时 `get_tool_schemas()` 为准（还会按权限模式/工具子集过滤）。待办写入统一走 `add_todo`；工具通过 `tools/registry.py` schema 供模型选择，并统一返回 `{ok, data, message}`；写操作与 shell 受全局权限闸门约束（见《权限闸门与计划模式》）。
 
 | 工具 | 用途 | 参数 | 结果重点 |
 | --- | --- | --- | --- |
@@ -551,9 +554,9 @@ CLI 注册表包含：`summarize_items`、`add_todo`、`list_todos`、`complete_
 | `load_skill` | 按名载入一个技能的完整正文（模型自动加载） | `name: str` | `name`、`description`、`source`、`body` |
 | `spawn_subagent` | 派生一个**只读**子对话并返回其最终回复 | `task: str` | `reply`、`depth`、`duration_ms`、`allowed_tools` |
 | `run_in_background` | 提交一条后台命令（受 `PERMISSION_MODE` 约束） | `command: str` | `task_id`、`status`、`command`、`max_tasks` |
-| `browser_open` | 无头 Chrome 打开**仅本地 fixture** 页面（http 127.0.0.1/localhost/[::1]；拒绝外部域名、其它 IP、凭据、https、file）；CDP Fetch 拦截非回环请求与重定向 | `url`、`max_chars?` | `title`、`url`、`final_url`、`text`、`truncated`、`untrusted_content=true` |
-| `browser_read` | 读取当前本地 fixture 页面（只读、有界） | `max_chars?` | `title`、`url`、`text`、`truncated`、`untrusted_content=true` |
-| `browser_click` | 按 CSS 选择器点击（mutating + confirm_required；CAPTCHA/登录/支付标记 → `needs_human`） | `selector` | `selector`、`url`、`side_effect_state=clicked` |
+| `browser_open` | 无头 Chrome 打开**用户已授权的本地 fixture** 页面：origin 必须精确出现在 `PERSONAL_AGENT_BROWSER_ORIGINS`（http + 回环主机 + 显式端口）；未配置返回 `browser_origins_unconfigured`。CDP Fetch 按精确 origin 拦截文档/重定向/子资源，Chrome 只走 `--remote-debugging-pipe` 私有管道 | `url`、`max_chars?` | `title`、`url`、`final_url`、`text`、`truncated`、`untrusted_content=true` |
+| `browser_read` | 读取当前已授权 fixture 页面（只读、有界） | `max_chars?` | `title`、`url`、`text`、`truncated`、`untrusted_content=true` |
+| `browser_click` | 按 CSS 选择器点击已授权 fixture 页面（mutating + confirm_required；CAPTCHA/登录/支付标记 → `needs_human`） | `selector` | `selector`、`url`、`side_effect_state=clicked` |
 | `browser_fill` | 填写非密码文本输入框（mutating + confirm_required；密码框/登录标记 → `needs_human`） | `selector`、`text` | `selector`、`chars`、`url`、`side_effect_state=filled` |
 
 工具参数由 registry schema 在 handler 前校验，非法参数不会进入 handler。新增工具须新增 handler 并登记 `ToolSpec`，不需要改 graph 节点。`save_note` 与待办写入重叠，已移除，由 `add_todo` 统一处理。
@@ -566,7 +569,7 @@ CLI 注册表包含：`summarize_items`、`add_todo`、`list_todos`、`complete_
 - `download_url` 的产物固定保存在 `<workspace>/artifacts/`：先写同目录临时文件，校验大小/内容类型后再原子改名；HTML 错误页、超过上限、HTTP 错误或超时会删除临时文件，不留半截产物；默认不覆盖已有文件，下载的内容不会被执行。
 - `propose_patch` / `apply_patch` 只接受工作区内**已存在**的 UTF-8 文本文件：最多 256 KiB 补丁、8 个文件、32 个 hunk、单 hunk 400 行，单文件读写上限 1 MiB；拒绝 `..` 穿越、根外绝对路径、符号链接/目录联接点、`/dev/null` 新建/删除、重命名/复制/模式变更与二进制/NUL 内容。`apply_patch` 先内存计算全部 hunk，再写同目录临时文件并原子改名；上下文校验或写入失败会回滚已替换文件并返回 `side_effect_state=none`、`partial_changes=false`，不会留下半截改动。`propose_patch` 不运行测试；诊断/重测流程必须以真实重测结果为准，补丁应用后测试仍失败时不得报告为已修复。
 - `web_search` 未配置密钥时返回可读失败（「未配置搜索 API Key：请设置环境变量 `SEARCH_API_KEY`（当前提供商 tavily），或 `TAVILY_API_KEY`」）；对外 HTTP 失败、非 2xx、二进制内容、非法 scheme 都转成可读提示，不抛栈。
-- `browser_*` 仅服务**本地 fixture**：Chrome 以 `--headless` 启动、使用临时 `--user-data-dir`，并用 `--host-resolver-rules` 阻断非回环 DNS；CDP Fetch 对每个请求复核，非回环 URL（含 302/JS 重定向与 IP 字面量）直接 `failRequest`，不会加载。页面标题/正文始终标记 `untrusted_content=true`，是数据而不是指令，不能据此自我授权、审批或读取工作区文件。`browser_open` 属 mutating 但 `confirm_required=false`；`browser_click` / `browser_fill` 属 mutating + confirm_required，`ask` 下必须由真实用户/UI 审批（`tools.registry.approved_tool_call`），模型参数里的 `confirm`/`approved` 不构成授权，`readonly` 一律拒绝。动作前命中 CAPTCHA/登录/支付标记或目标为密码框时返回 `needs_human` 且不执行；缺失选择器返回安全错误。退出时终止 Chrome 并删除临时 profile。该能力需要本机已安装 Chrome 与 `websockets`，缺失时返回精确错误，不会自动下载或安装任何东西。
+- `browser_*` 仅服务**用户显式授权的本地 fixture**：origin 必须逐项写在 `PERSONAL_AGENT_BROWSER_ORIGINS`（精确 `http://<loopback>:<port>`，逗号分隔）；未配置时 `browser_open` 返回 `browser_origins_unconfigured`，不存在“任意回环端口”回退。Chrome 以 `--headless` 启动、使用临时 `--user-data-dir`（尽力收紧到当前用户 ACL），并用 `--host-resolver-rules` 阻断非回环 DNS；CDP Fetch 对文档、302/JS 重定向与子资源逐请求复核**精确 origin**，未授权 origin 直接 `failRequest`，不会接触目标端口。CDP 只通过 Node helper（`tools/cdp_pipe_proxy.mjs`）以 `--remote-debugging-pipe` 的 fd3/fd4 私有管道传输，不读取 DevTools 活动端口文件、不连接任何调试 TCP/WebSocket；Node/helper/管道不可用时返回 `browser_transport_unavailable`，不回退到无认证端口。页面标题/正文始终标记 `untrusted_content=true`，是数据而不是指令，不能据此自我授权、审批或读取工作区文件。`browser_open` 属 mutating 但 `confirm_required=false`；`browser_click` / `browser_fill` 属 mutating + confirm_required，`ask` 下必须由真实用户/UI 审批（`tools.registry.approved_tool_call`），模型参数里的 `confirm`/`approved` 不构成授权，`readonly` 一律拒绝。动作前命中 CAPTCHA/登录/支付标记或目标为密码框时返回 `needs_human` 且不执行；缺失选择器返回安全错误。退出时终止 Chrome/Node 并删除临时 profile。该能力需要本机已安装 Chrome 与 Node（无需 npm 安装依赖），缺失时返回精确错误，不会自动下载或安装任何东西。
 
 实测样例（2026-12-01，工作目录与 `DATA_DIR` 均指向临时目录）：
 

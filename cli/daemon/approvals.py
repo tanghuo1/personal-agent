@@ -19,10 +19,11 @@ class PendingApproval:
     session_id: str | None = None
     turn_id: str | None = None
     decision: str | None = None
+    preview: dict[str, Any] | None = None
     ready: threading.Event = field(default_factory=threading.Event, repr=False)
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "id": self.id,
             "sessionId": self.session_id,
             "turnId": self.turn_id,
@@ -31,6 +32,9 @@ class PendingApproval:
             "denial": dict(self.denial),
             "decision": self.decision,
         }
+        if self.preview is not None:
+            payload["preview"] = dict(self.preview)
+        return payload
 
 
 class ApprovalRegistry:
@@ -47,6 +51,7 @@ class ApprovalRegistry:
         session_id: str | None = None,
         turn_id: str | None = None,
         approval_id: str | None = None,
+        preview: dict[str, Any] | None = None,
     ) -> PendingApproval:
         item = PendingApproval(
             approval_id or uuid.uuid4().hex,
@@ -55,6 +60,7 @@ class ApprovalRegistry:
             dict(denial or {}),
             session_id,
             turn_id,
+            preview=dict(preview) if preview is not None else None,
         )
         with self._lock:
             self._pending[item.id] = item

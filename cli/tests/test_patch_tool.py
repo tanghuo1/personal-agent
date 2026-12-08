@@ -547,6 +547,136 @@ class ApplyPatchTests(PatchToolCase):
         self.assertEqual(second.read_text(encoding="utf-8"), "b = 1\n")
         self.assertEqual(list(self.root.rglob("*.tmp")), [])
 
+    def test_failed_rollback_reports_unknown_and_residual_path(self) -> None:
+        self.mode(config.PERMISSION_MODE_ASK)
+        first = self.write("a.py", "a = 1\n")
+        second = self.write("b.py", "b = 1\n")
+        patch = make_patch("a.py", "a = 1\n", "a = 2\n") + make_patch(
+            "b.py", "b = 1\n", "b = 2\n"
+        )
+        real_replace = patch_tool._atomic_replace
+        calls = {"count": 0}
+
+        def flaky_replace(source: Path, target: Path) -> None:
+            calls["count"] += 1
+            if calls["count"] == 1:
+                real_replace(source, target)
+                return
+            if calls["count"] == 2:
+                raise OSError("simulated write failure")
+            raise OSError("simulated rollback failure")
+
+        with (
+            registry.approved_tool_call("apply_patch"),
+            mock.patch.object(patch_tool, "_atomic_replace", side_effect=flaky_replace),
+        ):
+            result = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": patch}), False
+            )
+
+        data = result["data"]
+        self.assertEqual(data["error_code"], "apply_failed")
+        self.assertEqual(data["side_effect_state"], "unknown")
+        self.assertIs(data["partial_changes"], True)
+        self.assertIs(data["rolled_back"], False)
+        self.assertIs(data["retryable"], False)
+        self.assertEqual(data["writes"], 1)
+        self.assertEqual(data["residual_paths"], ["a.py"])
+        self.assertEqual(data["rollback_errors"][0]["path"], "a.py")
+        self.assertIn("simulated rollback failure", data["rollback_errors"][0]["error"])
+        # 回滚失败的文件保留补丁后的内容；失败发生前未替换的文件保持原样。
+        self.assertEqual(first.read_text(encoding="utf-8"), "a = 2\n")
+        self.assertEqual(second.read_text(encoding="utf-8"), "b = 1\n")
+        self.assertEqual(list(self.root.rglob("*.tmp")), [])
+
+
+class ApprovalPreviewTests(PatchToolCase):
+    """apply_patch 审批预览：规范化、只读、有界，并接入终端审批输出。"""
+
+    def test_preview_has_paths_counts_hashes_and_normalized_diff(self) -> None:
+        target = self.write("calc.py", "x = 1\n")
+        before_sha = sha256_bytes(target.read_bytes())
+        patch = make_patch("calc.py", "x = 1\n", "x = 2\n")
+        after_sha = sha256_bytes(b"x = 2\n")
+
+        preview = patch_tool.approval_preview({"patch": patch})
+        self.assertIsNotNone(preview)
+        assert preview is not None
+        self.assertEqual(preview["kind"], "apply_patch")
+        self.assertEqual(preview["fileCount"], 1)
+        self.assertEqual(preview["additions"], 1)
+        self.assertEqual(preview["deletions"], 1)
+        self.assertEqual(
+            preview["files"],
+            [
+                {
+                    "path": "calc.py",
+                    "hunks": 1,
+                    "additions": 1,
+                    "deletions": 1,
+                    "beforeSha256": before_sha,
+                    "afterSha256": after_sha,
+                }
+            ],
+        )
+        self.assertIn("--- a/calc.py", preview["diff"])
+        self.assertIn("-x = 1", preview["diff"])
+        self.assertIn("+x = 2", preview["diff"])
+        self.assertIs(preview["diffTruncated"], False)
+        # 仅预览，不得写盘。
+        self.assertEqual(sha256_bytes(target.read_bytes()), before_sha)
+        self.assertEqual(target.read_text(encoding="utf-8"), "x = 1\n")
+
+    def test_preview_truncates_overlong_diff_with_marker(self) -> None:
+        self.write("big.txt", "old\n")
+        after = "".join(f"line{i:03d} {'x' * 80}\n" for i in range(150))
+        patch = make_patch("big.txt", "old\n", after)
+        preview = patch_tool.approval_preview({"patch": patch})
+        self.assertIsNotNone(preview)
+        assert preview is not None
+        self.assertIs(preview["diffTruncated"], True)
+        self.assertIn("预览已截断", preview["diff"])
+        self.assertGreater(len(preview["diff"]), patch_tool.APPROVAL_PREVIEW_MAX_DIFF)
+        self.assertLessEqual(
+            len(preview["diff"]), patch_tool.APPROVAL_PREVIEW_MAX_DIFF + 200
+        )
+
+    def test_terminal_approval_prints_path_diff_and_hashes(self) -> None:
+        from types import SimpleNamespace
+
+        from cli import app as cli_app
+
+        target = self.write("cli.py", "x = 1\n")
+        before_sha = sha256_bytes(target.read_bytes())
+        after_sha = sha256_bytes(b"x = 2\n")
+        patch = make_patch("cli.py", "x = 1\n", "x = 2\n")
+        outputs: list[str] = []
+        stdin = SimpleNamespace(isatty=lambda: True)
+
+        with (
+            mock.patch.object(cli_app.sys, "stdin", stdin),
+            mock.patch("builtins.input", return_value="y"),
+            mock.patch(
+                "builtins.print",
+                side_effect=lambda *args, **kwargs: outputs.append(
+                    " ".join(str(arg) for arg in args)
+                ),
+            ),
+        ):
+            decision = cli_app._terminal_approval_handler(
+                "apply_patch", {"patch": patch}, {"data": {}}
+            )
+
+        self.assertEqual(decision, "allow_once")
+        rendered = "\n".join(outputs)
+        self.assertIn("cli.py", rendered)
+        self.assertIn("+1 -1", rendered)
+        self.assertIn(before_sha, rendered)
+        self.assertIn(after_sha, rendered)
+        self.assertIn("-x = 1", rendered)
+        self.assertIn("+x = 2", rendered)
+        self.assertEqual(target.read_text(encoding="utf-8"), "x = 1\n")
+
 
 class PatchRegistryTests(PatchToolCase):
     """注册表契约与全局闸门。"""

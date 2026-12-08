@@ -5,7 +5,8 @@
 - ``.csv`` / ``.tsv``：标准库 ``csv`` 严格解析，最多 1000 行；单元格一律按
   文本返回（``=SUM(...)`` 等公式保留字面量，绝不求值）；
 - ``.pdf``：只抽取未压缩或 ``FlateDecode`` 内容流里的简单文本操作数
-  （``Tj`` / ``TJ``）。加密、损坏、扫描件等抽不出文本时如实返回
+  （``Tj`` / ``TJ``）。单流解压 ≤2 MiB、全部流 ≤8 MiB、流数量 ≤64，超限
+  返回 ``pdf_too_large``；加密、损坏、扫描件等抽不出文本时如实返回
   ``pdf_text_unsupported``，不编造内容，也不依赖 ``pypdf``；
 - ``.png`` / ``.jpg`` / ``.jpeg`` / ``.gif`` / ``.bmp`` / ``.webp``：只读文件头
   得到格式与宽高，显式标记 ``vision_supported=false``，不做 OCR；
@@ -38,6 +39,16 @@ DEFAULT_MAX_CHARS = 8000
 MAX_CHARS_LIMIT = 20000
 # CSV/TSV 最多返回的数据行数（不含表头）。
 MAX_CSV_ROWS = 1000
+
+# PDF FlateDecode 防解压炸弹上限：单流、全部流与流数量都设硬上限。
+PDF_MAX_INFLATED_BYTES_PER_STREAM = 2 * 1024 * 1024
+PDF_MAX_INFLATED_BYTES_TOTAL = 8 * 1024 * 1024
+PDF_MAX_STREAMS = 64
+# PDF 文本抽取累计字符上限；超过后提前停止，不继续拼接大字符串。
+PDF_MAX_EXTRACTED_CHARS = MAX_CHARS_LIMIT
+
+# 从文件句柄分块读取的大小；只用于有界读取，绝不无上限 read_bytes。
+_READ_CHUNK_BYTES = 64 * 1024
 
 SIDE_EFFECT_NONE = "none"
 
@@ -200,6 +211,191 @@ def _resolve_attachment_path(raw_path: str) -> tuple[Path | None, str | None, st
     if not inside:
         return None, "解析后的目标路径超出工作区根目录，拒绝读取", "outside_workspace"
     return target, None, None
+
+
+def _stat_is_link_like(info: os.stat_result) -> bool:
+    """判断 stat/fstat 结果是否指向符号链接或 Windows 重解析点。"""
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    attributes = getattr(info, "st_file_attributes", 0)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(attributes & reparse_flag)
+
+
+def _same_file_identity(before: os.stat_result, after: os.stat_result) -> bool | None:
+    """比较路径 stat 与句柄 fstat 的卷/文件索引；信息不足时返回 None。"""
+    before_ino = getattr(before, "st_ino", 0)
+    after_ino = getattr(after, "st_ino", 0)
+    if not before_ino or not after_ino:
+        return None
+    return (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino)
+
+
+def _open_attachment(target: Path) -> int:
+    """打开附件句柄；可用时带上 ``O_NOFOLLOW`` 拒绝末级符号链接。
+
+    这是验证与打开之间的唯一入口，便于测试注入 TOCTOU 替换。
+    """
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    return os.open(target, flags)
+
+
+def _opened_final_path(fd: int) -> str | None:
+    """返回已打开句柄的真实路径；无法可靠取得时返回 None（不误判）。"""
+    if os.name == "nt":
+        try:
+            import ctypes
+            import msvcrt
+
+            handle = msvcrt.get_osfhandle(fd)
+            if handle == -1:
+                return None
+            buffer = ctypes.create_unicode_buffer(32768)
+            length = ctypes.windll.kernel32.GetFinalPathNameByHandleW(
+                ctypes.c_void_p(handle), buffer, len(buffer), 0
+            )
+            if not length or length >= len(buffer):
+                return None
+            value = buffer.value
+            if value.startswith("\\\\?\\UNC\\"):
+                value = "\\\\" + value[len("\\\\?\\UNC\\") :]
+            elif value.startswith("\\\\?\\"):
+                value = value[len("\\\\?\\") :]
+            return value
+        except (AttributeError, OSError, ValueError):
+            return None
+    try:
+        return os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        return None
+
+
+def _opened_path_inside_root(fd: int) -> bool | None:
+    """检查句柄真实路径是否仍在工作区内；无法取得真实路径时返回 None。"""
+    final_path = _opened_final_path(fd)
+    if final_path is None:
+        return None
+    try:
+        candidate = Path(final_path)
+        if not candidate.is_absolute():
+            return None
+        return candidate.resolve().is_relative_to(_workspace_root())
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _read_attachment_bytes(
+    target: Path, *, display_path: str, fmt: str
+) -> tuple[bytes | None, dict | None]:
+    """验证一次并只打开一个句柄，再有界读取附件内容。
+
+    顺序：``lstat`` 检查链接/类型/大小 → 打开句柄 → ``fstat`` 复核身份、
+    类型、大小与重解析状态 → 校验句柄真实路径仍在工作区 → 最多读取
+    ``MAX_FILE_BYTES + 1`` 字节。任何一步失败都返回结构化失败结果，绝不
+    回退到路径式无界 ``read_bytes``。
+    """
+
+    def failure(
+        message: str,
+        code: str,
+        *,
+        size: int = 0,
+        extra: dict | None = None,
+    ) -> dict:
+        return _failure(
+            message, code, fmt=fmt, size=size, path=display_path, extra=extra
+        )
+
+    try:
+        before = os.lstat(target)
+    except FileNotFoundError:
+        return None, failure(f"文件不存在：{display_path}", "file_not_found")
+    except OSError as exc:
+        return None, failure(f"读取文件信息失败：{exc}", "read_failed")
+    if _stat_is_link_like(before):
+        return None, failure(
+            "路径包含符号链接或联接点（symlink/junction），拒绝读取",
+            "link_rejected",
+            size=before.st_size,
+        )
+    if not stat.S_ISREG(before.st_mode):
+        return None, failure(
+            f"路径不是普通文件：{display_path}", "not_a_file", size=before.st_size
+        )
+    if before.st_size > MAX_FILE_BYTES:
+        return None, failure(
+            f"附件超过大小上限（{MAX_FILE_BYTES} 字节），拒绝读取",
+            "file_too_large",
+            size=before.st_size,
+            extra={"max_bytes": MAX_FILE_BYTES},
+        )
+
+    try:
+        fd = _open_attachment(target)
+    except OSError as exc:
+        return None, failure(f"打开文件失败：{exc}", "read_failed")
+
+    try:
+        try:
+            after = os.fstat(fd)
+        except OSError as exc:
+            return None, failure(f"读取文件信息失败：{exc}", "read_failed")
+
+        if _stat_is_link_like(after):
+            return None, failure(
+                "打开的文件句柄指向符号链接或联接点，拒绝读取",
+                "link_rejected",
+                size=after.st_size,
+            )
+        if _same_file_identity(before, after) is False:
+            return None, failure(
+                "文件在验证后已被替换，拒绝读取",
+                "path_changed",
+                size=after.st_size,
+            )
+        if not stat.S_ISREG(after.st_mode):
+            return None, failure(
+                f"路径不是普通文件：{display_path}",
+                "not_a_file",
+                size=after.st_size,
+            )
+        if after.st_size > MAX_FILE_BYTES + 1:
+            return None, failure(
+                f"附件超过大小上限（{MAX_FILE_BYTES} 字节），拒绝读取",
+                "file_too_large",
+                size=after.st_size,
+                extra={"max_bytes": MAX_FILE_BYTES},
+            )
+        inside = _opened_path_inside_root(fd)
+        if inside is False:
+            return None, failure(
+                "打开的文件位于工作区之外，拒绝读取",
+                "outside_workspace",
+                size=after.st_size,
+            )
+
+        limit = MAX_FILE_BYTES + 1
+        buffer = bytearray()
+        try:
+            while len(buffer) < limit:
+                chunk = os.read(fd, min(_READ_CHUNK_BYTES, limit - len(buffer)))
+                if not chunk:
+                    break
+                buffer.extend(chunk)
+        except OSError as exc:
+            return None, failure(f"读取文件失败：{exc}", "read_failed")
+
+        if len(buffer) > MAX_FILE_BYTES:
+            return None, failure(
+                f"附件超过大小上限（{MAX_FILE_BYTES} 字节），拒绝读取",
+                "file_too_large",
+                size=len(buffer),
+                extra={"max_bytes": MAX_FILE_BYTES},
+            )
+        return bytes(buffer), None
+    finally:
+        os.close(fd)
 
 
 def _validate_max_chars(value: object) -> tuple[int | None, str | None]:
@@ -437,9 +633,17 @@ def _pdf_items_text(items: list[bytes | float]) -> str:
     return "".join(pieces)
 
 
-def _extract_pdf_text(stream: bytes) -> str:
-    """从单个 PDF 内容流中抽取简单文本操作数（``Tj`` / ``TJ``）。"""
+def _extract_pdf_text(
+    stream: bytes, *, char_limit: int | None = None
+) -> tuple[str, bool]:
+    """从单个 PDF 内容流中抽取简单文本操作数（``Tj`` / ``TJ``）。
+
+    返回 (文本, 是否因 ``char_limit`` 提前停止)。达到上限后立即 break，
+    避免把超大内容流完整拼成 Python 字符串。
+    """
     lines: list[str] = []
+    produced = 0
+    cut = False
     pending: list[bytes] = []
     array_items: list[bytes | float] = []
     last_array: list[bytes | float] | None = None
@@ -514,18 +718,83 @@ def _extract_pdf_text(stream: bytes) -> str:
             else:
                 text = _pdf_items_text(list(pending))
             if text.strip():
-                lines.append(text)
+                separator = 1 if lines else 0
+                if char_limit is None:
+                    lines.append(text)
+                    produced += len(text) + separator
+                else:
+                    room = char_limit - produced - separator
+                    if room <= 0:
+                        cut = True
+                        break
+                    if len(text) > room:
+                        lines.append(text[:room])
+                        produced = char_limit
+                        cut = True
+                        break
+                    lines.append(text)
+                    produced += len(text) + separator
             pending = []
             last_array = None
         else:
             pending = []
             last_array = None
-    return "\n".join(lines)
+    return "\n".join(lines), cut
+
+
+class _PdfLimitExceeded(Exception):
+    """PDF 解压/流数量超过安全上限时抛出，由 ``_read_pdf`` 转为失败结果。"""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
+def _inflate_bounded(payload: bytes, limit: int) -> bytes | None:
+    """流式解压 ``payload``，输出严格不超过 ``limit`` 字节。
+
+    超过上限时抛 :class:`_PdfLimitExceeded`，绝不继续物化剩余输出；
+    流损坏/截断时返回 ``None``（由调用方按现有语义跳过）。
+    """
+    decompressor = zlib.decompressobj()
+    out = bytearray()
+    data = payload
+    try:
+        while True:
+            room = limit - len(out)
+            chunk = decompressor.decompress(data, room + 1)
+            out.extend(chunk)
+            if len(out) > limit:
+                raise _PdfLimitExceeded("inflated_stream_limit")
+            if decompressor.eof:
+                return bytes(out)
+            tail = decompressor.unconsumed_tail
+            if tail:
+                data = tail
+                continue
+            # 输入已耗尽但流未结束：再喂空串冲出内部缓冲；没有输出即视为损坏。
+            data = b""
+            chunk = decompressor.decompress(b"", limit - len(out) + 1)
+            out.extend(chunk)
+            if len(out) > limit:
+                raise _PdfLimitExceeded("inflated_stream_limit")
+            if decompressor.eof:
+                return bytes(out)
+            if not chunk and not decompressor.unconsumed_tail:
+                return None
+    except zlib.error:
+        return None
 
 
 def _pdf_stream_payloads(data: bytes) -> list[bytes]:
-    """提取未压缩或仅 FlateDecode 的数据流；跳过图像/对象/xref 流。"""
+    """提取未压缩或仅 FlateDecode 的数据流；跳过图像/对象/xref 流。
+
+    每个流与所有流的总解压大小均有硬上限；超限抛
+    :class:`_PdfLimitExceeded`，不会先解压出完整的大负载。
+    """
     payloads: list[bytes] = []
+    expanded_total = 0
+    stream_count = 0
     for match in _PDF_STREAM_RE.finditer(data):
         dictionary = data[max(0, match.start() - 4096) : match.start()]
         # 只看当前对象（上一个 endobj 之后），避免把上一对象的 /Filter 误用。
@@ -552,16 +821,28 @@ def _pdf_stream_payloads(data: bytes) -> list[bytes]:
         end = data.find(b"endstream", match.end())
         if end < 0:
             continue
+        stream_count += 1
+        if stream_count > PDF_MAX_STREAMS:
+            raise _PdfLimitExceeded("stream_count_limit")
+
         payload = data[match.end() : end]
         if payload.endswith(b"\r\n"):
             payload = payload[:-2]
         elif payload.endswith((b"\n", b"\r")):
             payload = payload[:-1]
         if compressed:
-            try:
-                payload = zlib.decompress(payload)
-            except zlib.error:
+            remaining = min(
+                PDF_MAX_INFLATED_BYTES_PER_STREAM,
+                PDF_MAX_INFLATED_BYTES_TOTAL - expanded_total,
+            )
+            if remaining <= 0:
+                raise _PdfLimitExceeded("inflated_total_limit")
+            payload = _inflate_bounded(payload, remaining)
+            if payload is None:
                 continue
+        expanded_total += len(payload)
+        if expanded_total > PDF_MAX_INFLATED_BYTES_TOTAL:
+            raise _PdfLimitExceeded("inflated_total_limit")
         payloads.append(payload)
     return payloads
 
@@ -589,11 +870,38 @@ def _read_pdf(
             extra={"detail": "encrypted"},
         )
 
+    try:
+        payloads = _pdf_stream_payloads(data)
+    except _PdfLimitExceeded as exc:
+        return _failure(
+            "PDF 解压负载或流数量超过安全上限，拒绝解析",
+            "pdf_too_large",
+            fmt=fmt,
+            size=size,
+            path=path,
+            extra={
+                "detail": exc.detail,
+                "max_inflated_bytes_per_stream": PDF_MAX_INFLATED_BYTES_PER_STREAM,
+                "max_inflated_bytes_total": PDF_MAX_INFLATED_BYTES_TOTAL,
+                "max_streams": PDF_MAX_STREAMS,
+            },
+        )
+
     pieces: list[str] = []
-    for payload in _pdf_stream_payloads(data):
-        extracted = _extract_pdf_text(payload)
+    used_chars = 0
+    chars_capped = False
+    for payload in payloads:
+        remaining = PDF_MAX_EXTRACTED_CHARS - used_chars
+        if remaining <= 0:
+            chars_capped = True
+            break
+        extracted, cut = _extract_pdf_text(payload, char_limit=remaining)
         if extracted.strip():
             pieces.append(extracted)
+            used_chars += len(extracted) + (1 if len(pieces) > 1 else 0)
+        if cut:
+            chars_capped = True
+            break
 
     text = "\n".join(pieces).strip()
     if not text:
@@ -607,19 +915,22 @@ def _read_pdf(
         )
 
     total_chars = len(text)
-    truncated = total_chars > max_chars
+    truncated = chars_capped or total_chars > max_chars
     shown = text[:max_chars]
     data_out = _base_data(fmt=fmt, size=size, truncated=truncated, path=path)
     data_out.update(
         {
             "text": shown,
             "total_chars": total_chars,
+            "total_chars_capped": chars_capped,
             "max_chars": max_chars,
             "text_only": True,
             "vision_supported": False,
         }
     )
     message = f"已抽取 PDF 文本（共 {total_chars} 字符"
+    if chars_capped:
+        message += "，抽取已到字符上限"
     if truncated:
         message += f"，已截断至 {max_chars} 字符"
     message += "）"
@@ -800,49 +1111,13 @@ def read_attachment(params: dict) -> dict:
     expected = _EXTENSION_FORMATS.get(extension)
     display_path = _relative(target)
 
-    try:
-        info = target.stat()
-    except FileNotFoundError:
-        return _failure(
-            f"文件不存在：{display_path}",
-            "file_not_found",
-            fmt=expected or "unknown",
-            path=display_path,
-        )
-    except OSError as exc:
-        return _failure(f"读取文件信息失败：{exc}", "read_failed", path=display_path)
-    if not stat.S_ISREG(info.st_mode):
-        return _failure(
-            f"路径不是普通文件：{display_path}",
-            "not_a_file",
-            fmt=expected or "unknown",
-            size=info.st_size,
-            path=display_path,
-        )
-    if info.st_size > MAX_FILE_BYTES:
-        return _failure(
-            f"附件超过大小上限（{MAX_FILE_BYTES} 字节），拒绝读取",
-            "file_too_large",
-            fmt=expected or "unknown",
-            size=info.st_size,
-            path=display_path,
-            extra={"max_bytes": MAX_FILE_BYTES},
-        )
-
-    try:
-        data = target.read_bytes()
-    except OSError as exc:
-        return _failure(f"读取文件失败：{exc}", "read_failed", path=display_path)
+    data, read_failure = _read_attachment_bytes(
+        target, display_path=display_path, fmt=expected or "unknown"
+    )
+    if read_failure is not None:
+        return read_failure
+    assert data is not None
     size = len(data)
-    if size > MAX_FILE_BYTES:
-        return _failure(
-            f"附件超过大小上限（{MAX_FILE_BYTES} 字节），拒绝读取",
-            "file_too_large",
-            fmt=expected or "unknown",
-            size=size,
-            path=display_path,
-            extra={"max_bytes": MAX_FILE_BYTES},
-        )
 
     sniffed = _sniff_format(data)
 
@@ -916,5 +1191,9 @@ __all__ = [
     "MAX_CHARS_LIMIT",
     "MAX_CSV_ROWS",
     "MAX_FILE_BYTES",
+    "PDF_MAX_EXTRACTED_CHARS",
+    "PDF_MAX_INFLATED_BYTES_PER_STREAM",
+    "PDF_MAX_INFLATED_BYTES_TOTAL",
+    "PDF_MAX_STREAMS",
     "read_attachment",
 ]

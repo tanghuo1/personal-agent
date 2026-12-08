@@ -254,6 +254,7 @@ def approval_request(
     *,
     risk: str | None = None,
     session_id: str | None = None,
+    preview: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "type": SERVER_APPROVAL_REQUEST,
@@ -265,6 +266,8 @@ def approval_request(
         payload["risk"] = risk
     if session_id:
         payload["sessionId"] = session_id
+    if preview is not None:
+        payload["preview"] = dict(preview)
     return payload
 
 
@@ -406,6 +409,9 @@ def validate_server_message(message: dict[str, Any]) -> dict[str, Any]:
             raise ProtocolError("approval.sessionId 必须是字符串")
         if not isinstance(message.get("params"), dict):
             raise ProtocolError("approval.params 必须是对象")
+        preview = message.get("preview")
+        if preview is not None and not isinstance(preview, dict):
+            raise ProtocolError("approval.preview 必须是对象")
     else:  # error
         _require(message, "code", str)
         _require(message, "message", str)

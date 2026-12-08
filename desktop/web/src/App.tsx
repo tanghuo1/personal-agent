@@ -14,7 +14,13 @@ import {
   type ToolCard,
   type UsageInfo,
 } from "./state";
-import { APPROVAL_UI_DECISIONS, newRequestId, type PermissionMode, type SessionConfigPatch } from "./protocol";
+import {
+  APPROVAL_UI_DECISIONS,
+  newRequestId,
+  type ApprovalPreview,
+  type PermissionMode,
+  type SessionConfigPatch,
+} from "./protocol";
 import { redactSecrets, renderMarkdown, setRedactionSecrets } from "./markdown";
 import { catalogFromFetch, initialCatalog, modelLabel, withSelectedModel, type ModelCatalog } from "./models";
 import { configFromSummary, isPermissionMode } from "./sessionConfig";
@@ -93,6 +99,36 @@ function DiffPreview({ rows }: { rows: DiffRow[] }) {
           <span className="diff-text">{redactSecrets(row.text)}</span>
         </div>
       ))}
+    </div>
+  );
+}
+
+/** apply_patch 的规范化审批预览；raw params 只在没有 preview 时兜底。 */
+function ApprovalPreviewView({ preview }: { preview: ApprovalPreview }) {
+  const files = preview.files;
+  return (
+    <div className="approval-preview" data-kind={preview.kind}>
+      <div className="approval-preview-summary">
+        补丁预览（未写入）：{preview.fileCount ?? files.length} 个文件，+{preview.additions ?? 0} -
+        {preview.deletions ?? 0}
+      </div>
+      <ul className="approval-preview-files">
+        {files.map((file) => (
+          <li key={file.path} data-path={file.path}>
+            <span className="tool-name">{redactSecrets(file.path)}</span>{" "}
+            <span className="counts">
+              +{file.additions} -{file.deletions}
+            </span>{" "}
+            <span className="hash" title={`${file.beforeSha256} → ${file.afterSha256}`}>
+              {shortHash(file.beforeSha256)} → {shortHash(file.afterSha256)}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {preview.diff.length > 0 && (
+        <pre className="approval-preview-diff">{redactSecrets(preview.diff)}</pre>
+      )}
+      {preview.diffTruncated && <div className="approval-preview-truncated">diff 已截断</div>}
     </div>
   );
 }
@@ -849,12 +885,17 @@ export default function App() {
         {active &&
           active.pendingApprovals.map((a) => {
             const diff = a.tool === "edit_file" ? editFileDiff(a.params) : null;
+            const preview = a.tool === "apply_patch" ? a.preview : undefined;
             return (
               <div className="approval-bar" key={a.id}>
                 <span>
                   请求批准执行 <span className="tool-name">{toolLabel(a.tool)}</span>
                 </span>
-                <span className="params">{redactSecrets(JSON.stringify(a.params))}</span>
+                {preview ? (
+                  <ApprovalPreviewView preview={preview} />
+                ) : (
+                  <span className="params">{redactSecrets(JSON.stringify(a.params))}</span>
+                )}
                 {diff && diff.length > 0 && <DiffPreview rows={diff} />}
                 <span className="actions">
                   {APPROVAL_UI_DECISIONS.map((decision) => {

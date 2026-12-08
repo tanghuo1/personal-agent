@@ -1,11 +1,14 @@
-"""B11 验收：仅限本地 fixture 的浏览器能力（Chrome CDP）。
+"""B11 验收：仅限已授权本地 fixture 的浏览器能力（Chrome CDP 管道）。
 
 覆盖（全部使用本机 ``http.server``，绝不访问真实站点）：
 
-- URL 策略：仅放行 ``http://127.0.0.1[:port]`` / ``http://localhost[:port]`` /
-  ``http://[::1][:port]``；拒绝内嵌凭据、file://、https、外部域名与其它 IP 字面量；
-- 外部重定向：允许地址 302 到 ``127.0.0.2`` 的计数服务器，导航被 CDP Fetch
-  拦截，目标服务器一次都没被访问；
+- URL 策略：只放行 ``PERSONAL_AGENT_BROWSER_ORIGINS`` 中显式授权的精确
+  ``http://<loopback>:<port>`` origin；未配置返回 ``browser_origins_unconfigured``；
+  拒绝内嵌凭据、file://、https、外部域名、未授权端口与其它 IP 字面量；
+- 双回环端口：同主机只授权一个端口时，直接访问、302 重定向与页面子资源都
+  无法命中未授权端口（目标服务器 hit=0）；
+- 传输：Chrome 只通过 ``--remote-debugging-pipe`` + Node helper 连接；不写
+  ``DevToolsActivePort``、不连接任何调试 TCP/WebSocket；伪造端口 fixture 不会被访问；
 - 导航/阅读：返回标题、最终 URL、有界可见文本，并标记 ``untrusted_content``；
 - 提示注入：页面里的“批准/读取文件”文本不会改变权限，也不能自我授权；
 - 点击/填写：未审批时 handler 不执行（提交计数 0）；allow-once 后提交 1 次，
@@ -14,7 +17,7 @@
 - 注册表：mutating/confirm_required 标注、schema 与描述（仅本地 fixture）；
 - 清理：临时 Chrome profile 删除、进程停止，可重新启动。
 
-需要本机已安装 Chrome；缺失时整类跳过，并且工具会返回精确的不可用错误。
+需要本机已安装 Chrome 与 Node；缺失时整类跳过，工具另有精确的不可用错误测试。
 """
 
 from __future__ import annotations
@@ -22,7 +25,9 @@ from __future__ import annotations
 import os
 import tempfile
 import threading
+import time
 import unittest
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -150,6 +155,14 @@ class _FixtureHandler(BaseHTTPRequestHandler):
             self.send_header("Location", "/second")
             self.send_header("Content-Length", "0")
             self.end_headers()
+        elif path == "/subresource":
+            raw_port = parse_qs(query).get("port", [""])[0]
+            target_port = int(raw_port) if raw_port.isdigit() else 0
+            self._html(
+                "Subresource Fixture",
+                "<p id='subresource'>Authorized page with a cross-origin image.</p>"
+                f"<img id='external' src='http://127.0.0.1:{target_port}/secret'>",
+            )
         elif path == "/secret":
             self._html("Secret", "<p>SECRET-EXTERNAL</p>")
         else:
@@ -192,16 +205,54 @@ class _SecretHandler(BaseHTTPRequestHandler):
             pass
 
 
+class _ForgedDevToolsHandler(BaseHTTPRequestHandler):
+    """伪造的 DevTools HTTP 端点；工具若回退到调试端口就会命中这里。"""
+
+    protocol_version = "HTTP/1.1"
+    hits = 0
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        del format, args
+
+    def do_GET(self) -> None:  # noqa: N802
+        type(self).hits += 1
+        body = (
+            b'{"webSocketDebuggerUrl":'
+            b'"ws://127.0.0.1:9/devtools/browser/forged",'
+            b'"Browser":"Chrome/forged"}'
+        )
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
 class BrowserToolTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         if not browser_tool.chrome_available():
             raise unittest.SkipTest("本机没有可用的 Chrome，跳过 B11 浏览器验收")
+        if browser_tool._find_node() is None:
+            raise unittest.SkipTest("本机没有可用的 Node，跳过 B11 浏览器验收")
         cls.server = _QuietServer(("127.0.0.1", 0), _FixtureHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
         _, cls.port = cls.server.server_address[:2]
         cls.base = f"http://127.0.0.1:{cls.port}"
+
+        # 第二个回环端口：与主 fixture 同主机但未授权，用于验证精确 origin。
+        cls.target_server = _QuietServer(("127.0.0.1", 0), _SecretHandler)
+        cls.target_thread = threading.Thread(
+            target=cls.target_server.serve_forever, daemon=True
+        )
+        cls.target_thread.start()
+        _, cls.target_port = cls.target_server.server_address[:2]
+        assert cls.target_port != cls.port
+        cls.target_url = f"http://127.0.0.1:{cls.target_port}/secret"
 
         cls.secret_server = _QuietServer(("127.0.0.2", 0), _SecretHandler)
         cls.secret_thread = threading.Thread(
@@ -217,54 +268,128 @@ class BrowserToolTest(unittest.TestCase):
         browser_tool.shutdown_browser()
         if profile and os.path.exists(profile):
             raise AssertionError(f"临时 Chrome profile 未清理：{profile}")
-        cls.server.shutdown()
-        cls.server.server_close()
-        cls.thread.join(timeout=5)
-        cls.secret_server.shutdown()
-        cls.secret_server.server_close()
-        cls.secret_thread.join(timeout=5)
+        for server, thread in (
+            (cls.server, cls.thread),
+            (cls.target_server, cls.target_thread),
+            (cls.secret_server, cls.secret_thread),
+        ):
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
     def setUp(self) -> None:
         _SUBMITS["click"] = 0
         _SUBMITS["form"] = 0
         _SecretHandler.hits = 0
+        previous = os.environ.get(browser_tool.ORIGINS_ENV)
+        os.environ[browser_tool.ORIGINS_ENV] = self.base
+
+        def _restore_origin() -> None:
+            if previous is None:
+                os.environ.pop(browser_tool.ORIGINS_ENV, None)
+            else:
+                os.environ[browser_tool.ORIGINS_ENV] = previous
+
+        self.addCleanup(_restore_origin)
         token = config.set_permission_override(config.PERMISSION_MODE_AUTO)
         self.addCleanup(config.reset_permission_override, token)
 
     # -- URL 策略 ---------------------------------------------------------
-    def test_url_policy_accepts_loopback_only(self) -> None:
-        allowed = [
-            f"http://127.0.0.1:{self.port}/hello",
-            f"http://localhost:{self.port}/hello",
-            "http://[::1]:8080/hello",
-            "http://127.0.0.1/hello",
-        ]
-        for url in allowed:
-            with self.subTest(url=url):
-                self.assertIsNone(browser_tool.check_url_policy(url), url)
+    def test_url_policy_accepts_only_configured_exact_origins(self) -> None:
+        configured = ",".join(
+            (
+                f"http://127.0.0.1:{self.port}",
+                f"http://localhost:{self.port}",
+                "http://[::1]:8080",
+                "http://127.0.0.1:80",
+            )
+        )
+        with patch.dict(os.environ, {browser_tool.ORIGINS_ENV: configured}):
+            allowed = [
+                f"http://127.0.0.1:{self.port}/hello",
+                f"http://localhost:{self.port}/hello",
+                "http://[::1]:8080/hello",
+                "http://127.0.0.1/hello",
+            ]
+            for url in allowed:
+                with self.subTest(url=url):
+                    self.assertIsNone(browser_tool.check_url_policy(url), url)
 
-        rejected = [
-            "http://example.com/",
-            "http://127.0.0.2/",
-            "http://10.0.0.1/",
-            "http://[::2]/",
-            "http://0.0.0.0/",
-            f"https://127.0.0.1:{self.port}/hello",
-            "file:///C:/Windows/win.ini",
-            "javascript:alert(1)",
-            "ftp://127.0.0.1/",
-            # 内嵌凭据：用拼接避免任何凭据占位符进入测试文件。
-            f"http://user:{'secret'}@127.0.0.1:{self.port}/hello",
-            "http://localhost.evil.test/",
-            "",
-            "http://127.0.0.1:99999/",
-        ]
-        for url in rejected:
-            with self.subTest(url=url):
-                error = browser_tool.check_url_policy(url)
-                self.assertIsNotNone(error, url)
-                assert error is not None
-                self.assertIs(error["ok"], False)
+            rejected = [
+                "http://example.com/",
+                "http://127.0.0.2/",
+                "http://10.0.0.1/",
+                "http://[::2]/",
+                "http://0.0.0.0/",
+                f"https://127.0.0.1:{self.port}/hello",
+                "file:///C:/Windows/win.ini",
+                "javascript:alert(1)",
+                "ftp://127.0.0.1/",
+                # 内嵌凭据：用拼接避免任何凭据占位符进入测试文件。
+                f"http://user:{'secret'}@127.0.0.1:{self.port}/hello",
+                "http://localhost.evil.test/",
+                "",
+                "http://127.0.0.1:99999/",
+                # 同主机不同端口 / 同端口不同主机都必须拒绝。
+                f"http://127.0.0.1:{self.target_port}/hello",
+                f"http://localhost:{self.target_port}/hello",
+                f"http://127.0.0.2:{self.port}/hello",
+            ]
+            for url in rejected:
+                with self.subTest(url=url):
+                    error = browser_tool.check_url_policy(url)
+                    self.assertIsNotNone(error, url)
+                    assert error is not None
+                    self.assertIs(error["ok"], False)
+            for url in (
+                f"http://127.0.0.1:{self.target_port}/hello",
+                f"http://localhost:{self.target_port}/hello",
+            ):
+                with self.subTest(unconfigured_origin=url):
+                    error = browser_tool.check_url_policy(url)
+                    assert error is not None
+                    self.assertEqual(error["data"]["error_code"], "origin_not_allowed")
+
+    def test_url_policy_unconfigured_fails_closed(self) -> None:
+        for value in (None, "", "   "):
+            with self.subTest(value=value):
+                env = {} if value is None else {browser_tool.ORIGINS_ENV: value}
+                with patch.dict(os.environ, env, clear=False):
+                    if value is None:
+                        os.environ.pop(browser_tool.ORIGINS_ENV, None)
+                    error = browser_tool.check_url_policy(f"{self.base}/hello")
+                    self.assertIsNotNone(error)
+                    assert error is not None
+                    self.assertEqual(
+                        error["data"]["error_code"], "browser_origins_unconfigured"
+                    )
+                    opened = browser_tool.browser_open({"url": f"{self.base}/hello"})
+                    self.assertIs(opened["ok"], False)
+                    self.assertEqual(
+                        opened["data"]["error_code"], "browser_origins_unconfigured"
+                    )
+                    self.assertIn(browser_tool.ORIGINS_ENV, opened["message"])
+
+    def test_invalid_origin_config_fails_closed(self) -> None:
+        invalid_values = (
+            "http://127.0.0.1",  # 缺显式端口
+            "http://127.0.0.1:0",
+            "https://127.0.0.1:1234",
+            "http://example.com:1234",
+            f"http://127.0.0.1:{self.port}/path",
+            f"http://user@127.0.0.1:{self.port}",
+        )
+        for value in invalid_values:
+            with self.subTest(value=value):
+                with patch.dict(
+                    os.environ, {browser_tool.ORIGINS_ENV: value}
+                ):
+                    error = browser_tool.check_url_policy(f"{self.base}/hello")
+                    self.assertIsNotNone(error)
+                    assert error is not None
+                    self.assertEqual(
+                        error["data"]["error_code"], "browser_origins_invalid"
+                    )
 
     def test_open_and_read_return_bounded_untrusted_content(self) -> None:
         opened = browser_tool.browser_open(
@@ -302,6 +427,32 @@ class BrowserToolTest(unittest.TestCase):
         self.assertEqual(_SecretHandler.hits, 0)
 
         # 页面仍可被读取：只能是 Chrome 错误页，正文不含外部秘密。
+        read = browser_tool.browser_read({})
+        self.assertNotIn("SECRET-EXTERNAL", read["data"].get("text", ""))
+
+    def test_unauthorized_loopback_port_is_rejected_before_start(self) -> None:
+        result = browser_tool.browser_open({"url": self.target_url})
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["data"]["error_code"], "origin_not_allowed")
+        self.assertEqual(_SecretHandler.hits, 0)
+
+    def test_redirect_to_unauthorized_loopback_port_is_blocked(self) -> None:
+        target = f"http://127.0.0.1:{self.target_port}/secret?from=redirect"
+        result = browser_tool.browser_open(
+            {"url": f"{self.base}/redirect-external?to={target}"}
+        )
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["data"]["error_code"], "navigation_blocked")
+        self.assertEqual(_SecretHandler.hits, 0)
+
+    def test_subresource_to_unauthorized_loopback_port_is_blocked(self) -> None:
+        result = browser_tool.browser_open(
+            {"url": f"{self.base}/subresource?port={self.target_port}"}
+        )
+        self.assertIs(result["ok"], True, result["message"])
+        time.sleep(0.3)  # 给被拦截的图片请求一个真正发出去的机会
+        self.assertEqual(_SecretHandler.hits, 0)
+        self.assertNotIn("SECRET-EXTERNAL", result["data"]["text"])
         read = browser_tool.browser_read({})
         self.assertNotIn("SECRET-EXTERNAL", read["data"].get("text", ""))
 
@@ -472,6 +623,68 @@ class BrowserToolTest(unittest.TestCase):
         self.assertIs(result["data"]["needs_human"], True)
         self.assertIn(result["data"]["error_code"], ("needs_human", "password_field"))
 
+    # -- CDP 传输：只用私有管道 ------------------------------------------
+    def test_transport_uses_private_pipe_not_devtools_port(self) -> None:
+        browser_tool.shutdown_browser()
+        opened = browser_tool.browser_open({"url": f"{self.base}/hello"})
+        self.assertIs(opened["ok"], True, opened["message"])
+        profile = browser_tool.session_profile_dir()
+        self.assertIsNotNone(profile)
+        assert profile is not None
+        # 管道模式不应生成 DevTools 活动端口文件。
+        self.assertFalse((Path(profile) / "DevToolsActivePort").exists())
+        log = (Path(profile) / "chrome-stderr.log").read_text(
+            encoding="utf-8", errors="replace"
+        )
+        self.assertIn('"transport": "pipe"', log)
+        self.assertIn("--remote-debugging-pipe", log)
+        self.assertNotIn("--remote-debugging-port", log)
+        # 代码里不再存在端口/WebSocket 接入路径。
+        source = Path(browser_tool.__file__).read_text(
+            encoding="utf-8", errors="replace"
+        )
+        self.assertNotIn("webSocketDebuggerUrl", source)
+        self.assertNotIn("HTTPConnection", source)
+        self.assertNotIn("remote-debugging-port", source)
+        self.assertNotIn("DevToolsActivePort", source)
+
+    def test_forged_devtools_port_fixture_is_never_contacted(self) -> None:
+        forged_dir = tempfile.mkdtemp(prefix="b11-forged-")
+        fake = _QuietServer(("127.0.0.1", 0), _ForgedDevToolsHandler)
+        thread = threading.Thread(target=fake.serve_forever, daemon=True)
+        thread.start()
+        _, fake_port = fake.server_address[:2]
+        (Path(forged_dir) / "DevToolsActivePort").write_text(
+            f"{fake_port}\n/devtools/browser/forged\n", encoding="utf-8"
+        )
+        _ForgedDevToolsHandler.hits = 0
+        real_mkdtemp = tempfile.mkdtemp
+
+        def fake_mkdtemp(prefix: str = "", *args: object, **kwargs: object) -> str:
+            if prefix == "b11-chrome-":
+                return forged_dir
+            return real_mkdtemp(prefix=prefix, *args, **kwargs)
+
+        browser_tool.shutdown_browser()
+        try:
+            with patch.object(
+                browser_tool.tempfile, "mkdtemp", side_effect=fake_mkdtemp
+            ):
+                opened = browser_tool.browser_open({"url": f"{self.base}/hello"})
+            self.assertIs(opened["ok"], True, opened["message"])
+            self.assertEqual(
+                _ForgedDevToolsHandler.hits,
+                0,
+                "工具不得读取 DevToolsActivePort 或访问伪造的调试端口",
+            )
+            self.assertEqual(browser_tool.session_profile_dir(), forged_dir)
+        finally:
+            browser_tool.shutdown_browser()
+            fake.shutdown()
+            fake.server_close()
+            thread.join(timeout=5)
+        self.assertFalse(os.path.exists(forged_dir))
+
     # -- 注册表与失败路径 -------------------------------------------------
     def test_registry_contract(self) -> None:
         open_spec = registry.TOOL_REGISTRY["browser_open"]
@@ -479,6 +692,9 @@ class BrowserToolTest(unittest.TestCase):
         self.assertIs(open_spec.confirm_required, False)
         self.assertIs(open_spec.handler, browser_tool.browser_open)
         self.assertIn("local fixture", open_spec.description.lower())
+        self.assertIn("PERSONAL_AGENT_BROWSER_ORIGINS", open_spec.description)
+        self.assertIn("browser_origins_unconfigured", open_spec.description)
+        self.assertIn("--remote-debugging-pipe", open_spec.description)
 
         read_spec = registry.TOOL_REGISTRY["browser_read"]
         self.assertIs(read_spec.mutating, False)
@@ -562,6 +778,60 @@ class BrowserToolTest(unittest.TestCase):
         self.assertEqual(result["data"]["error_code"], "chrome_unavailable")
         self.assertIn("Chrome", result["message"])
         self.assertIn("BROWSER_TOOL_CHROME", result["message"])
+
+
+class BrowserTransportUnavailableTest(unittest.TestCase):
+    """Node/管道不可用时必须精确失败，且绝不能回退到 DevTools 端口。"""
+
+    url = "http://127.0.0.1:8765/fixture"
+
+    def setUp(self) -> None:
+        browser_tool.shutdown_browser()
+        self.addCleanup(browser_tool.shutdown_browser)
+        previous = os.environ.get(browser_tool.ORIGINS_ENV)
+
+        def _restore_origin() -> None:
+            if previous is None:
+                os.environ.pop(browser_tool.ORIGINS_ENV, None)
+            else:
+                os.environ[browser_tool.ORIGINS_ENV] = previous
+
+        self.addCleanup(_restore_origin)
+        os.environ[browser_tool.ORIGINS_ENV] = "http://127.0.0.1:8765"
+
+    def _open_with(self, **patches: object) -> dict:
+        with ExitStack() as stack:
+            stack.enter_context(
+                patch.object(
+                    browser_tool,
+                    "_find_chrome",
+                    return_value=str(Path(browser_tool.__file__)),
+                )
+            )
+            for name, value in patches.items():
+                stack.enter_context(patch.object(browser_tool, name, return_value=value))
+            return browser_tool.browser_open({"url": self.url})
+
+    def test_missing_node_is_precise_and_does_not_use_debug_port(self) -> None:
+        result = self._open_with(_find_node=None)
+        self.assertIs(result["ok"], False)
+        self.assertEqual(
+            result["data"]["error_code"], "browser_transport_unavailable"
+        )
+        self.assertIn("--remote-debugging-pipe", result["message"])
+        self.assertIn("不回退", result["message"])
+
+    def test_missing_helper_is_precise_and_does_not_use_debug_port(self) -> None:
+        missing = Path(tempfile.gettempdir()) / "b11-no-such-cdp-helper.mjs"
+        result = self._open_with(
+            _find_node="node",
+            _cdp_helper_path=missing,
+        )
+        self.assertIs(result["ok"], False)
+        self.assertEqual(
+            result["data"]["error_code"], "browser_transport_unavailable"
+        )
+        self.assertIn(str(missing), result["message"])
 
 
 if __name__ == "__main__":

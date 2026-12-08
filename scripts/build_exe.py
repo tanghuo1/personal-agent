@@ -28,6 +28,7 @@ import argparse
 import importlib
 import importlib.util
 import json
+import os
 import pkgutil
 import shutil
 import subprocess
@@ -447,6 +448,11 @@ def build_command(
     ]
     for module in EXCLUDED_MODULES:
         args.extend(["--exclude-module", module])
+    # B11：浏览器工具的 Node CDP 管道 helper 必须随包分发；运行时
+    # browser_tool.py 通过自身目录查找该文件。
+    cdp_helper = CLI_ROOT / "tools" / "cdp_pipe_proxy.mjs"
+    if cdp_helper.is_file():
+        args.extend(["--add-data", f"{cdp_helper}{os.pathsep}tools"])
     return args
 
 

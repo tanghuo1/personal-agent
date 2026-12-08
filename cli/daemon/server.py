@@ -533,6 +533,7 @@ class Connection:
                 data.get("params"),
                 risk=data.get("risk"),
                 session_id=event.get("sessionId"),
+                preview=data.get("preview"),
             )
             self.send_threadsafe(request)
         self.send_threadsafe(event)

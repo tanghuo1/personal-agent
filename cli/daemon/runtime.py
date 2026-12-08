@@ -16,6 +16,7 @@ from agent.config import get_settings
 from agent.context import TurnContext
 from agent.graph import run_agent
 from agent.llm import StreamCallbacks, get_last_usage
+from tools import patch_tool
 
 from . import protocol
 from .approvals import ApprovalRegistry
@@ -40,6 +41,21 @@ _TOOL_RISK: dict[str, str] = {
     "write_file": "medium",
     "edit_file": "medium",
 }
+
+
+def _approval_preview(name: str, params: dict[str, Any]) -> dict[str, Any] | None:
+    """Build a bounded, read-only preview for reviewable approvals.
+
+    Only apply_patch has a normalized preview today; any failure is non-fatal
+    because the client can always fall back to the raw params.
+    """
+    if name != patch_tool.ACTION_APPLY_PATCH:
+        return None
+    try:
+        return patch_tool.approval_preview(params)
+    except Exception:  # noqa: BLE001 - preview must never block an approval
+        logger.warning("生成 %s 审批预览失败", name, exc_info=True)
+        return None
 
 
 def validate_session_id(session_id: str) -> str:
@@ -483,12 +499,14 @@ class Runtime:
         self._check_cancel(active)
         # Every call needs a fresh decision. ``allow_always`` is not a
         # supported grant any more, so there is nothing to reuse or read.
+        preview = _approval_preview(name, params)
         approval_id = self.approvals.create(
             name,
             params,
             denial,
             session_id=active.session_id,
             turn_id=active.id,
+            preview=preview,
         ).id
         self.store.create_approval(
             active.session_id,
@@ -499,11 +517,19 @@ class Runtime:
             approval_id=approval_id,
         )
         risk = self._risk(name, params, denial)
+        request_data: dict[str, Any] = {
+            "id": approval_id,
+            "tool": name,
+            "params": params,
+            "risk": risk,
+        }
+        if preview is not None:
+            request_data["preview"] = preview
         try:
             self._emit(
                 active,
                 protocol.EVENT_APPROVAL_REQUEST,
-                {"id": approval_id, "tool": name, "params": params, "risk": risk},
+                request_data,
             )
             decision = protocol.effective_approval_decision(
                 self.approvals.wait(approval_id, self.approval_timeout)

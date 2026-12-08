@@ -1,0 +1,15 @@
+工具被权限闸门拦截 name=apply_patch：apply_patch 需要用户确认后才能执行（当前 PERMISSION_MODE=ask）：请先把将要做什么（动作、目标、影响）告知用户，并等待用户在当前终端/界面作出决定；不要自行补 confirm 或反复重试。用户拒绝或未作出决定时放弃该操作。
+======================================================================
+FAIL: test_requirements_match_direct_third_party_imports (tests.test_structure.StructureTests.test_requirements_match_direct_third_party_imports)
+覆盖规格 3.1.8 第 6 条：requirements 与源码直接导入一致。
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\私人agent\cli\tests\test_structure.py", line 106, in test_requirements_match_direct_third_party_imports
+    self.assertEqual(imported_packages, declared_requirements())
+AssertionError: Items in the second set but not the first:
+'websockets'
+
+----------------------------------------------------------------------
+Ran 90 tests in 19.607s
+
+FAILED (failures=1, skipped=1)

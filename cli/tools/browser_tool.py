@@ -1,14 +1,20 @@
-"""B11：仅限本地 fixture 的浏览器能力（Chrome DevTools Protocol）。
+"""B11：仅限已授权本地 fixture 的浏览器能力（Chrome DevTools Protocol）。
 
 安全边界（全部由本模块强制，模型参数无法绕过）：
 
-- 页面地址只允许 ``http://127.0.0.1[:port]``、``http://localhost[:port]``、
-  ``http://[::1][:port]``；拒绝内嵌凭据、非 http(s)、file://、外部域名与其它
-  IP 字面量。``https`` 也不在本工具的白名单内——它只服务本地 http fixture；
-- 每次导航与每个网络请求都经 CDP ``Fetch`` 拦截复核：非回环请求直接
-  ``failRequest``，因此 302/JS 跳转到外部地址同样不会加载；
+- 页面地址只允许用户通过 ``PERSONAL_AGENT_BROWSER_ORIGINS`` 显式授权的
+  ``http://<loopback>:<port>`` 精确 origin（逗号分隔；回环主机 + 显式端口）；
+  不再有“任意回环端口”通配。未配置时 ``browser_open`` 返回
+  ``browser_origins_unconfigured``，绝不回退到宽松策略；内嵌凭据、非 http(s)、
+  file://、外部域名与其它 IP 字面量一律拒绝；
+- 每次导航与每个网络请求（文档、重定向、子资源）都经 CDP ``Fetch`` 复核
+  **精确 origin**：未授权请求直接 ``failRequest``，因此 302/JS 跳转或页面内的
+  子资源都无法接触未授权端口；
 - Chrome 以 ``--headless`` 启动，使用临时 ``--user-data-dir``，并带
   ``--host-resolver-rules`` 阻断非回环 DNS；``--no-proxy-server`` 禁止环境代理；
+- Chrome 只通过 ``--remote-debugging-pipe`` 暴露 CDP：``cdp_pipe_proxy.mjs``
+  用 fd3/fd4 承载 NUL 分隔的 CDP JSON，Python 只与这个私有子进程管道通信，
+  从不读取 DevTools 活动端口文件、也从不连接任何 TCP/WebSocket 调试端点；
 - 页面文本永远是**数据**：返回体带 ``untrusted_content=true``，工具不解析、
   不执行其中的“指令”，也不会因为正文要求就放行点击/填写或读取文件；
 - ``browser_open`` 会改动浏览器状态但无需确认；``browser_click`` /
@@ -21,7 +27,9 @@
   与 textarea）；
 - 所有 CDP 调用都有超时；退出时终止 Chrome 并删除临时 profile。
 
-依赖：本机已安装的 Chrome + ``websockets``（导入延迟，缺失时给出可读错误）。
+依赖：本机已安装的 Chrome 与 Node.js（无需 npm 安装依赖）。Node 缺失、helper
+缺失或管道不可用时返回精确的 ``browser_transport_unavailable``，不会回退到
+无认证的 DevTools TCP 端口。
 返回统一结构 ``{"ok": bool, "data": dict, "message": str}``。
 """
 
@@ -30,16 +38,16 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from http.client import HTTPConnection
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from . import fail, ok, validate_params
 
@@ -50,7 +58,6 @@ _MAX_TITLE_CHARS = 500
 _MAX_SELECTOR_CHARS = 2000
 
 # 超时（秒）。CDP 每次调用都受这些上限约束，Chrome 卡住不会挂死 CLI。
-CDP_CONNECT_TIMEOUT = 10.0
 CDP_CALL_TIMEOUT = 10.0
 CHROME_START_TIMEOUT = 25.0
 NAVIGATION_TIMEOUT = 15.0
@@ -60,6 +67,13 @@ _POLL_INTERVAL = 0.05
 # 唯一放行的页面地址族。localhost 只认字面量，不接受 ``localhost.evil``。
 _ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _ALLOWED_SCHEME = "http"
+_DEFAULT_HTTP_PORT = 80
+# 用户显式授权的 fixture origin（逗号分隔的 http://loopback:port）。
+ORIGINS_ENV = "PERSONAL_AGENT_BROWSER_ORIGINS"
+_NODE_ENV = "BROWSER_TOOL_NODE"
+_CDP_HELPER_NAME = "cdp_pipe_proxy.mjs"
+# Python <-> Node helper 的帧分隔符（与 Chrome fd3/fd4 相同）。
+_CDP_FRAME_SEPARATOR = b"\x00"
 
 # 人工处理标记：命中任意一组就拒绝自动点击/填写。
 _MARKER_GROUPS: dict[str, tuple[str, ...]] = {
@@ -182,11 +196,94 @@ class _BrowserError(Exception):
 # ---------------------------------------------------------------------------
 # URL 策略
 # ---------------------------------------------------------------------------
+_OriginKey = tuple[str, str, int]
+_ORIGIN_UNCONFIGURED = "browser_origins_unconfigured"
+_ORIGIN_INVALID = "browser_origins_invalid"
+
+
+def _origin_key(parsed: Any) -> _OriginKey | None:
+    """把已解析 URL 归一为 ``(scheme, host, port)``；非法输入返回 None。"""
+    try:
+        if parsed.scheme.lower() != _ALLOWED_SCHEME:
+            return None
+        if parsed.username is not None or parsed.password is not None:
+            return None
+        host = parsed.hostname
+        if not host or host not in _ALLOWED_HOSTS:
+            return None
+        port = parsed.port
+    except (AttributeError, ValueError, TypeError):
+        return None
+    if port is None:
+        port = _DEFAULT_HTTP_PORT
+    if not (1 <= port <= 65535):
+        return None
+    return (_ALLOWED_SCHEME, host.lower(), port)
+
+
+def _url_origin(url: str) -> _OriginKey | None:
+    if not isinstance(url, str) or not url:
+        return None
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    return _origin_key(parsed)
+
+
+def _configured_origins() -> frozenset[_OriginKey]:
+    """读取用户显式授权的 fixture origin 列表；未配置/非法时抛可读错误。"""
+    raw = os.environ.get(ORIGINS_ENV, "")
+    entries = [item.strip() for item in raw.split(",") if item.strip()]
+    if not entries:
+        raise _BrowserError(
+            f"浏览器 fixture origin 未配置：请在环境变量 {ORIGINS_ENV} 中设置逗号分隔的"
+            "精确 origin，例如 http://127.0.0.1:8765；本工具不再接受任意回环端口，"
+            "也不会回退到宽松白名单。",
+            _ORIGIN_UNCONFIGURED,
+        )
+    origins: set[_OriginKey] = set()
+    for entry in entries:
+        try:
+            parsed = urlsplit(entry)
+            port = parsed.port
+        except ValueError as exc:
+            raise _BrowserError(
+                f"{ORIGINS_ENV} 中的 origin {entry!r} 非法：{exc}；"
+                "每一项必须是 http://<loopback>:<显式端口>。",
+                _ORIGIN_INVALID,
+            ) from None
+        if (
+            parsed.scheme.lower() != _ALLOWED_SCHEME
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.hostname not in _ALLOWED_HOSTS
+            or port is None
+            or not (1 <= port <= 65535)
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise _BrowserError(
+                f"{ORIGINS_ENV} 中的 origin {entry!r} 非法；只接受精确的 "
+                "http://127.0.0.1:<端口>、http://localhost:<端口> 或 "
+                "http://[::1]:<端口>（必须显式写端口，不能带路径/查询/凭据）。",
+                _ORIGIN_INVALID,
+            )
+        origins.add((_ALLOWED_SCHEME, parsed.hostname.lower(), port))
+    return frozenset(origins)
+
+
+def _origin_failure(exc: _BrowserError) -> dict:
+    return _invalid_url(exc.message, exc.code, origins_env=ORIGINS_ENV)
+
+
 def check_url_policy(raw_url: Any) -> dict | None:
     """校验页面 URL；允许返回 None，拒绝返回可直接使用的 ``fail`` 结果。
 
-    只接受 ``http`` + 回环主机 ``127.0.0.1`` / ``localhost`` / ``::1``；
-    拒绝内嵌凭据、控制字符、非法端口与其它主机/IP 字面量。
+    只接受用户通过 ``PERSONAL_AGENT_BROWSER_ORIGINS`` 显式授权的精确
+    ``http://<loopback>:<port>`` origin；未配置时返回
+    ``browser_origins_unconfigured``，没有宽松回退。
     """
     url = raw_url.strip() if isinstance(raw_url, str) else ""
     if not url:
@@ -201,8 +298,7 @@ def check_url_policy(raw_url: Any) -> dict | None:
     scheme = parsed.scheme.lower()
     if scheme != _ALLOWED_SCHEME:
         return _invalid_url(
-            f"仅允许本地 http fixture 地址（http://127.0.0.1、http://localhost、"
-            f"http://[::1]），已拒绝 {scheme or '无协议'}://",
+            f"仅允许用户授权的本地 http fixture 地址，已拒绝 {scheme or '无协议'}://",
             "invalid_scheme",
             url=url,
         )
@@ -213,7 +309,7 @@ def check_url_policy(raw_url: Any) -> dict | None:
         return _invalid_url("URL 缺少主机名，已拒绝", "invalid_url", url=url)
     if host not in _ALLOWED_HOSTS:
         return _invalid_url(
-            f"外部主机/IP 字面量 {host!r} 不在本地 fixture 白名单内"
+            f"外部主机/IP 字面量 {host!r} 不在本地 fixture 范围内"
             "（只允许 127.0.0.1、localhost、::1），已拒绝",
             "url_not_allowed",
             url=url,
@@ -224,6 +320,25 @@ def check_url_policy(raw_url: Any) -> dict | None:
         return _invalid_url(f"URL 端口非法：{exc}", "invalid_url", url=url)
     if port is not None and not (1 <= port <= 65535):
         return _invalid_url(f"URL 端口越界：{port}", "invalid_url", url=url)
+
+    try:
+        origins = _configured_origins()
+    except _BrowserError as exc:
+        return _origin_failure(exc)
+    origin = _origin_key(parsed)
+    if origin is None or origin not in origins:
+        allowed = ", ".join(
+            f"http://{'[' + host + ']' if ':' in host else host}:{origin_port}"
+            for _scheme, host, origin_port in sorted(origins)
+        )
+        return _invalid_url(
+            f"origin {scheme}://{host}:{port or _DEFAULT_HTTP_PORT} 不在用户授权的 "
+            f"fixture 列表内；已配置：{allowed}。请让用户把该精确 origin 加入 "
+            f"{ORIGINS_ENV} 后再试。",
+            "origin_not_allowed",
+            url=url,
+            origins_env=ORIGINS_ENV,
+        )
     return None
 
 
@@ -239,21 +354,13 @@ def _invalid_url(message: str, error_code: str, **extra: Any) -> dict:
 
 
 def _allowed_network_url(url: str) -> bool:
-    """CDP Fetch 拦截用：判断一个网络请求是否允许继续。"""
-    if not isinstance(url, str):
-        return False
+    """CDP Fetch 拦截用：网络请求必须与用户授权的 origin 精确匹配。"""
     try:
-        parsed = urlsplit(url)
-        if parsed.scheme.lower() != _ALLOWED_SCHEME:
-            return False
-        if parsed.username is not None or parsed.password is not None:
-            return False
-        if parsed.hostname not in _ALLOWED_HOSTS:
-            return False
-        parsed.port  # 触发端口合法性检查
-    except (ValueError, TypeError):
+        origins = _configured_origins()
+    except _BrowserError:
         return False
-    return True
+    origin = _url_origin(url)
+    return origin is not None and origin in origins
 
 
 # ---------------------------------------------------------------------------
@@ -304,12 +411,21 @@ def _chrome_missing_message() -> str:
     )
 
 
-class _CDP:
-    """极简同步 CDP 客户端：请求/响应匹配 + Fetch 事件即时处理。"""
+_DEFAULT_SESSION = object()
 
-    def __init__(self, websocket: Any) -> None:
-        self._ws = websocket
+
+class _CDP:
+    """极简同步 CDP 客户端：请求/响应匹配 + Fetch 事件即时处理。
+
+    所有帧都经由 ``_CDPTransport``（Node helper 的私有管道）收发；browser 级
+    命令不带 sessionId，页面命令带 ``Target.attachToTarget(flatten=True)``
+    返回的 sessionId。
+    """
+
+    def __init__(self, transport: "_CDPTransport") -> None:
+        self._transport = transport
         self._next_id = 0
+        self.default_session_id: str | None = None
         self.load_events = 0
         self.last_frame_url = ""
         self.blocked_documents: list[str] = []
@@ -317,14 +433,25 @@ class _CDP:
 
     def _send_raw(self, payload: dict[str, Any]) -> None:
         try:
-            self._ws.send(json.dumps(payload))
+            self._transport.send(payload)
+        except _BrowserError:
+            raise
         except Exception as exc:  # noqa: BLE001 - 连接已断统一转可读错误
-            raise _BrowserError(f"Chrome DevTools 连接已断开：{exc}", "cdp_disconnected") from None
+            raise _BrowserError(f"Chrome DevTools 管道已断开：{exc}", "cdp_disconnected") from None
 
-    def _send_command(self, method: str, params: dict[str, Any]) -> None:
+    def _send_command(
+        self, method: str, params: dict[str, Any], *, session_id: str | None = None
+    ) -> None:
         """发送不等待响应的 CDP 命令（事件应答也必须带整数 id）。"""
         self._next_id += 1
-        self._send_raw({"id": self._next_id, "method": method, "params": params})
+        payload: dict[str, Any] = {
+            "id": self._next_id,
+            "method": method,
+            "params": params,
+        }
+        if session_id:
+            payload["sessionId"] = session_id
+        self._send_raw(payload)
 
     def call(
         self,
@@ -332,16 +459,20 @@ class _CDP:
         params: dict[str, Any] | None = None,
         *,
         timeout: float = CDP_CALL_TIMEOUT,
-        session_id: str | None = None,
+        session_id: str | None | object = _DEFAULT_SESSION,
     ) -> dict[str, Any]:
         """发送 CDP 命令并等待同 id 响应；期间处理 Fetch 暂停事件。"""
+        if session_id is _DEFAULT_SESSION:
+            active_session = self.default_session_id
+        else:
+            active_session = session_id  # type: ignore[assignment]
         self._next_id += 1
         request_id = self._next_id
         payload: dict[str, Any] = {"id": request_id, "method": method}
         if params is not None:
             payload["params"] = params
-        if session_id:
-            payload["sessionId"] = session_id
+        if active_session:
+            payload["sessionId"] = active_session
         self._send_raw(payload)
         deadline = time.monotonic() + timeout
         while True:
@@ -379,22 +510,18 @@ class _CDP:
 
     def _recv(self, timeout: float) -> dict[str, Any] | None:
         try:
-            raw = self._ws.recv(timeout=timeout)
-        except TimeoutError:
-            return None
+            return self._transport.recv(timeout)
+        except _BrowserError:
+            raise
         except Exception as exc:  # noqa: BLE001
-            raise _BrowserError(f"Chrome DevTools 连接异常：{exc}", "cdp_disconnected") from None
-        try:
-            message = json.loads(raw)
-        except (TypeError, ValueError):
-            return None
-        return message if isinstance(message, dict) else None
+            raise _BrowserError(f"Chrome DevTools 管道异常：{exc}", "cdp_disconnected") from None
 
     def _handle_event(self, message: dict[str, Any]) -> None:
         method = message.get("method")
         params = message.get("params") or {}
+        session_id = message.get("sessionId")
         if method == "Fetch.requestPaused":
-            self._handle_request_paused(params)
+            self._handle_request_paused(params, session_id)
         elif method == "Page.loadEventFired":
             self.load_events += 1
         elif method == "Page.frameNavigated":
@@ -404,7 +531,9 @@ class _CDP:
         elif method == "Inspector.detached":
             raise _BrowserError("Chrome 页面会话已分离（Inspector.detached）", "cdp_detached")
 
-    def _handle_request_paused(self, params: dict[str, Any]) -> None:
+    def _handle_request_paused(
+        self, params: dict[str, Any], session_id: str | None
+    ) -> None:
         request_id = params.get("requestId")
         request = params.get("request") or {}
         url = str(request.get("url") or "")
@@ -412,7 +541,9 @@ class _CDP:
             return
         if _allowed_network_url(url):
             self._send_command(
-                "Fetch.continueRequest", {"requestId": request_id}
+                "Fetch.continueRequest",
+                {"requestId": request_id},
+                session_id=session_id,
             )
             return
         self.blocked_requests.append(url)
@@ -421,31 +552,287 @@ class _CDP:
         self._send_command(
             "Fetch.failRequest",
             {"requestId": request_id, "errorReason": "BlockedByClient"},
+            session_id=session_id,
         )
 
 
-def _connect_websocket(url: str) -> Any:
+def _find_node() -> str | None:
+    """返回 Node 可执行文件路径；未安装时返回 None。"""
+    override = os.environ.get(_NODE_ENV)
+    if override:
+        candidate = Path(override)
+        if candidate.is_file():
+            return str(candidate)
+    return shutil.which("node") or shutil.which("node.exe")
+
+
+def _cdp_helper_path() -> Path:
+    return Path(__file__).resolve().with_name(_CDP_HELPER_NAME)
+
+
+def _transport_missing_message(detail: str) -> str:
+    return (
+        "浏览器 CDP 传输不可用：本工具只通过 Node helper 的 "
+        "--remote-debugging-pipe 私有管道连接 Chrome，不启用也不回退到任何 "
+        f"DevTools TCP/WebSocket 端口。{detail}"
+    )
+
+
+def _no_window_flags() -> int:
+    if sys.platform.startswith("win"):
+        return getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return 0
+
+
+def _kill_process_tree(process: subprocess.Popen[bytes]) -> None:
+    """强制终止 helper（Windows 上连同其 Chrome 子进程）。"""
+    if sys.platform.startswith("win"):
+        try:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                capture_output=True,
+                timeout=10,
+                creationflags=_no_window_flags(),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            process.kill()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            process.wait(timeout=3)
+        except Exception:  # noqa: BLE001
+            pass
+        return
     try:
-        from websockets.sync.client import connect  # 延迟导入：缺失不拖垮注册表
-    except Exception as exc:  # noqa: BLE001
-        raise _BrowserError(
-            "缺少 websockets 依赖，无法连接 Chrome DevTools；"
-            f"请在当前环境安装 websockets（{exc}）",
-            "chrome_unavailable",
-        ) from None
+        process.terminate()
+        process.wait(timeout=3)
+    except Exception:  # noqa: BLE001
+        try:
+            process.kill()
+            process.wait(timeout=3)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _helper_identity_mismatch(process: subprocess.Popen[bytes], node_path: str) -> bool:
+    """确认 helper PID 仍是计划启动的 Node 进程；查不到时按尽力而为放行。"""
+    if process.poll() is not None:
+        return True
+    expected = Path(node_path).name.lower()
+    if sys.platform.startswith("win") and expected and not expected.endswith(".exe"):
+        expected += ".exe"
     try:
-        return connect(
-            url,
-            proxy=None,
-            legacy=True,
-            open_timeout=CDP_CONNECT_TIMEOUT,
-            close_timeout=CDP_CONNECT_TIMEOUT,
-            max_size=32 * 1024 * 1024,
+        if sys.platform.startswith("win"):
+            completed = subprocess.run(
+                [
+                    "tasklist",
+                    "/FI",
+                    f"PID eq {process.pid}",
+                    "/FO",
+                    "CSV",
+                    "/NH",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                creationflags=_no_window_flags(),
+            )
+            lines = [line for line in completed.stdout.splitlines() if line.strip()]
+            if not lines:
+                # 查询结果缺失（权限/竞态）时按尽力而为放行；Popen 句柄仍有效。
+                return False
+            image = lines[0].split(",", 1)[0].strip().strip('"').lower()
+            return bool(image) and image != expected
+        return os.path.realpath(f"/proc/{process.pid}/exe") != os.path.realpath(node_path)
+    except Exception:  # noqa: BLE001 - 查询失败不阻断已由 Popen 持有的子进程
+        return False
+
+
+def _harden_profile_acl(path: str) -> None:
+    """尽力把临时 profile 限制为当前用户（Windows icacls / POSIX chmod）。"""
+    try:
+        if sys.platform.startswith("win"):
+            user = os.environ.get("USERNAME")
+            domain = os.environ.get("USERDOMAIN")
+            account = f"{domain}\\{user}" if domain and user else user
+            if not account:
+                return
+            subprocess.run(
+                [
+                    "icacls",
+                    path,
+                    "/inheritance:r",
+                    "/grant:r",
+                    f"{account}:(OI)(CI)F",
+                ],
+                capture_output=True,
+                timeout=15,
+                creationflags=_no_window_flags(),
+            )
+        else:
+            os.chmod(path, 0o700)
+    except Exception:  # noqa: BLE001 - ACL 收紧是纵深防御，失败不阻断启动
+        return
+
+
+_TRANSPORT_CLOSED = object()
+
+
+class _CDPTransport:
+    """Node helper 私有管道的 Python 端：NUL 分隔 JSON 帧 + 后台读取线程。"""
+
+    def __init__(self, process: subprocess.Popen[bytes]) -> None:
+        self.process = process
+        self._queue: queue.Queue[Any] = queue.Queue()
+        self._write_lock = threading.Lock()
+        self._reader = threading.Thread(
+            target=self._read_loop, name="browser-cdp-pipe", daemon=True
         )
-    except Exception as exc:  # noqa: BLE001
-        raise _BrowserError(
-            f"连接 Chrome DevTools WebSocket 失败：{exc}", "cdp_connect_failed"
-        ) from None
+        self._reader.start()
+
+    @classmethod
+    def start(
+        cls,
+        chrome: str,
+        chrome_arguments: list[str],
+        environment: dict[str, str],
+        log_handle: Any,
+    ) -> "_CDPTransport":
+        node = _find_node()
+        if node is None:
+            raise _BrowserError(
+                _transport_missing_message(
+                    "未找到 node（可设置 BROWSER_TOOL_NODE 指向 node 可执行文件）。"
+                ),
+                "browser_transport_unavailable",
+            )
+        helper = _cdp_helper_path()
+        if not helper.is_file():
+            raise _BrowserError(
+                _transport_missing_message(f"缺少 Node helper：{helper}"),
+                "browser_transport_unavailable",
+            )
+        config = json.dumps({"chrome": chrome, "args": chrome_arguments})
+        try:
+            process = subprocess.Popen(
+                [node, str(helper), config],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=log_handle,
+                env=environment,
+                bufsize=0,
+                creationflags=_no_window_flags(),
+            )
+        except OSError as exc:
+            raise _BrowserError(
+                _transport_missing_message(f"无法启动 Node helper：{exc}"),
+                "browser_transport_unavailable",
+            ) from None
+        if process.stdin is None or process.stdout is None:
+            try:
+                process.kill()
+            except OSError:
+                pass
+            raise _BrowserError(
+                _transport_missing_message("Node helper 管道创建失败。"),
+                "browser_transport_unavailable",
+            )
+        if _helper_identity_mismatch(process, node):
+            try:
+                process.kill()
+                process.wait(timeout=3)
+            except Exception:  # noqa: BLE001
+                pass
+            raise _BrowserError(
+                _transport_missing_message(
+                    f"Node helper 进程身份校验失败（pid={process.pid}）。"
+                ),
+                "browser_transport_unavailable",
+            )
+        return cls(process)
+
+    def send(self, payload: dict[str, Any]) -> None:
+        if self.process.poll() is not None:
+            raise _BrowserError(
+                "Chrome/Node CDP 管道已退出。", "cdp_disconnected"
+            )
+        data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        data += _CDP_FRAME_SEPARATOR
+        if self.process.stdin is None:
+            raise _BrowserError("CDP 管道 stdin 已关闭。", "cdp_disconnected")
+        fd = self.process.stdin.fileno()
+        view = memoryview(data)
+        try:
+            with self._write_lock:
+                while view:
+                    written = os.write(fd, view)
+                    if written <= 0:
+                        raise OSError("short write")
+                    view = view[written:]
+        except (OSError, ValueError) as exc:
+            raise _BrowserError(
+                f"写入 CDP 管道失败：{exc}", "cdp_disconnected"
+            ) from None
+
+    def recv(self, timeout: float) -> dict[str, Any] | None:
+        try:
+            item = self._queue.get(timeout=max(0.0, timeout))
+        except queue.Empty:
+            return None
+        if item is _TRANSPORT_CLOSED:
+            raise _BrowserError(
+                "Chrome/Node CDP 管道已关闭。", "cdp_disconnected"
+            )
+        return item if isinstance(item, dict) else None
+
+    def _read_loop(self) -> None:
+        assert self.process.stdout is not None
+        fd = self.process.stdout.fileno()
+        buffer = b""
+        try:
+            while True:
+                try:
+                    chunk = os.read(fd, 65536)
+                except (OSError, ValueError):
+                    break
+                if not chunk:
+                    break
+                buffer += chunk
+                if len(buffer) > 64 * 1024 * 1024:
+                    break
+                while _CDP_FRAME_SEPARATOR in buffer:
+                    frame, _, buffer = buffer.partition(_CDP_FRAME_SEPARATOR)
+                    if not frame:
+                        continue
+                    try:
+                        message = json.loads(frame.decode("utf-8", errors="replace"))
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(message, dict):
+                        self._queue.put(message)
+        finally:
+            self._queue.put(_TRANSPORT_CLOSED)
+
+    def close(self, timeout: float = 5.0) -> None:
+        process = self.process
+        try:
+            if process.stdin is not None:
+                process.stdin.close()
+        except (OSError, ValueError):
+            pass
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_process_tree(process)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if process.stdout is not None:
+                process.stdout.close()
+        except (OSError, ValueError):
+            pass
 
 
 class _BrowserSession:
@@ -454,9 +841,9 @@ class _BrowserSession:
     def __init__(self) -> None:
         self.profile_dir: str | None = None
         self.process: subprocess.Popen[bytes] | None = None
-        self.websocket: Any = None
+        self.transport: _CDPTransport | None = None
         self.cdp: _CDP | None = None
-        self.port: int | None = None
+        self.session_id: str | None = None
         self._log_handle: Any = None
         self._log_path: str | None = None
 
@@ -466,6 +853,7 @@ class _BrowserSession:
         if chrome is None:
             raise _BrowserError(_chrome_missing_message(), "chrome_unavailable")
         self.profile_dir = tempfile.mkdtemp(prefix="b11-chrome-")
+        _harden_profile_acl(self.profile_dir)
         self._log_path = os.path.join(self.profile_dir, "chrome-stderr.log")
         try:
             self._log_handle = open(self._log_path, "wb")
@@ -486,8 +874,9 @@ class _BrowserSession:
         ):
             environment.pop(key, None)
 
+        # 只通过私有管道暴露 CDP：绝不传任何调试端口/监听地址参数，
+        # 也绝不提供初始 URL（headless 管道模式只允许一个浏览器级 target）。
         arguments = [
-            chrome,
             "--headless=new",
             "--disable-gpu",
             "--no-first-run",
@@ -514,42 +903,45 @@ class _BrowserSession:
             "--metrics-recording-only",
             "--no-proxy-server",
             "--proxy-bypass-list=*",
-            "--remote-debugging-address=127.0.0.1",
-            "--remote-debugging-port=0",
+            "--remote-debugging-pipe",
             "--safebrowsing-disable-auto-update",
             # 非回环 DNS 一律失败；IP 字面量由 Fetch 拦截兜底。
             "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
             f"--user-data-dir={self.profile_dir}",
             "--window-size=1280,720",
-            "about:blank",
         ]
-        creationflags = 0
-        if sys.platform.startswith("win"):
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        try:
-            self.process = subprocess.Popen(
-                arguments,
-                stdin=subprocess.DEVNULL,
-                stdout=self._log_handle,
-                stderr=self._log_handle,
-                env=environment,
-                creationflags=creationflags,
-            )
-        except OSError as exc:
-            if self._log_handle is not None:
-                try:
-                    self._log_handle.close()
-                except OSError:
-                    pass
-                self._log_handle = None
-            self._remove_profile()
-            raise _BrowserError(f"启动 Chrome 失败：{exc}", "chrome_unavailable") from None
+        self._write_launch_log(chrome, arguments)
 
         try:
-            self.port = self._wait_for_devtools()
-            page_endpoint = self._page_websocket(self.port)
-            self.websocket = _connect_websocket(page_endpoint)
-            self.cdp = _CDP(self.websocket)
+            transport = _CDPTransport.start(
+                chrome,
+                arguments,
+                environment,
+                self._log_handle,
+            )
+            self.transport = transport
+            self.process = transport.process
+            self.cdp = _CDP(transport)
+            self._wait_for_cdp()
+            target = self.cdp.call(
+                "Target.createTarget", {"url": "about:blank"}
+            )
+            target_id = str(target.get("targetId") or "")
+            if not target_id:
+                raise _BrowserError(
+                    "Chrome 未返回 page target id", "browser_transport_unavailable"
+                )
+            attached = self.cdp.call(
+                "Target.attachToTarget",
+                {"targetId": target_id, "flatten": True},
+            )
+            session_id = str(attached.get("sessionId") or "")
+            if not session_id:
+                raise _BrowserError(
+                    "Chrome 未返回 flat session id", "browser_transport_unavailable"
+                )
+            self.session_id = session_id
+            self.cdp.default_session_id = session_id
             self.cdp.call("Page.enable")
             self.cdp.call("Runtime.enable")
             self.cdp.call(
@@ -570,28 +962,77 @@ class _BrowserSession:
             self.stop()
             raise
 
-    def stop(self) -> None:
-        websocket, process = self.websocket, self.process
-        self.websocket = None
-        self.cdp = None
-        self.process = None
-        self.port = None
-        if websocket is not None:
+    def _wait_for_cdp(self) -> None:
+        """在启动超时内等待管道上的 Chrome 响应（Browser.getVersion）。"""
+        assert self.cdp is not None
+        deadline = time.monotonic() + CHROME_START_TIMEOUT
+        while time.monotonic() < deadline:
+            transport = self.transport
+            if transport is not None and transport.process.poll() is not None:
+                tail = self._read_log_tail()
+                raise _BrowserError(
+                    "Chrome 启动后立即退出"
+                    f"（exit={transport.process.returncode}）"
+                    + (f"；stderr 尾部：{tail}" if tail else ""),
+                    "chrome_unavailable",
+                )
             try:
-                websocket.close()
-            except Exception:  # noqa: BLE001 - 关闭失败不影响清理
+                self.cdp.call("Browser.getVersion", timeout=1.0, session_id=None)
+                return
+            except _BrowserError as exc:
+                if exc.code in ("cdp_disconnected", "browser_transport_unavailable"):
+                    tail = self._read_log_tail()
+                    raise _BrowserError(
+                        f"CDP 管道不可用：{exc.message}"
+                        + (f"；stderr 尾部：{tail}" if tail else ""),
+                        "browser_transport_unavailable",
+                    ) from None
+            time.sleep(_POLL_INTERVAL)
+        tail = self._read_log_tail()
+        raise _BrowserError(
+            f"Chrome 未在 {CHROME_START_TIMEOUT:g} 秒内通过管道响应 Browser.getVersion"
+            + (f"；stderr 尾部：{tail}" if tail else ""),
+            "browser_transport_unavailable",
+        )
+
+    def _write_launch_log(self, chrome: str, arguments: list[str]) -> None:
+        if self._log_handle is None:
+            return
+        try:
+            line = json.dumps(
+                {
+                    "event": "browser_tool_launch",
+                    "transport": "pipe",
+                    "chrome": chrome,
+                    "args": arguments,
+                },
+                ensure_ascii=False,
+            )
+            self._log_handle.write((line + "\n").encode("utf-8"))
+            self._log_handle.flush()
+        except OSError:
+            pass
+
+    def stop(self) -> None:
+        cdp, transport, process = self.cdp, self.transport, self.process
+        self.cdp = None
+        self.transport = None
+        self.process = None
+        self.session_id = None
+        if cdp is not None:
+            try:
+                cdp.call("Browser.close", timeout=2.0, session_id=None)
+            except Exception:  # noqa: BLE001 - 关闭失败继续走强制清理
                 pass
-        if process is not None:
+        if transport is not None:
+            transport.close()
+        elif process is not None:
             try:
                 if process.poll() is None:
                     process.terminate()
                 process.wait(timeout=10)
             except Exception:  # noqa: BLE001
-                try:
-                    process.kill()
-                    process.wait(timeout=5)
-                except Exception:  # noqa: BLE001
-                    pass
+                _kill_process_tree(process)
         if self._log_handle is not None:
             try:
                 self._log_handle.close()
@@ -627,89 +1068,6 @@ class _BrowserSession:
         except OSError:
             return ""
         return content.strip()[-limit:]
-
-    def _wait_for_devtools(self) -> int:
-        assert self.profile_dir is not None
-        active_port = Path(self.profile_dir) / "DevToolsActivePort"
-        deadline = time.monotonic() + CHROME_START_TIMEOUT
-        while time.monotonic() < deadline:
-            process = self.process
-            if process is not None and process.poll() is not None:
-                tail = self._read_log_tail()
-                raise _BrowserError(
-                    "Chrome 启动后立即退出"
-                    f"（exit={process.returncode}）"
-                    + (f"；stderr 尾部：{tail}" if tail else ""),
-                    "chrome_unavailable",
-                )
-            try:
-                lines = active_port.read_text(encoding="utf-8", errors="replace").splitlines()
-                if lines and lines[0].strip().isdigit():
-                    port = int(lines[0].strip())
-                    if 1 <= port <= 65535:
-                        return port
-            except (OSError, ValueError):
-                pass
-            time.sleep(_POLL_INTERVAL)
-        tail = self._read_log_tail()
-        raise _BrowserError(
-            f"Chrome 未在 {CHROME_START_TIMEOUT:g} 秒内写出 DevToolsActivePort"
-            + (f"；stderr 尾部：{tail}" if tail else ""),
-            "chrome_unavailable",
-        )
-
-    def _page_websocket(self, port: int) -> str:
-        target = self._fetch_page_target(port)
-        if target is None:
-            target = self._create_page_target(port)
-        if target is None:
-            raise _BrowserError("Chrome 没有可用的 page target", "chrome_unavailable")
-        raw_url = str(target.get("webSocketDebuggerUrl") or "")
-        if not raw_url:
-            raise _BrowserError("Chrome page target 缺少 webSocketDebuggerUrl", "chrome_unavailable")
-        parsed = urlsplit(raw_url)
-        # Chrome 常把主机写成 localhost；固定回 127.0.0.1，避免 IPv6 解析差异。
-        return urlunsplit(("ws", f"127.0.0.1:{port}", parsed.path, parsed.query, ""))
-
-    def _fetch_page_target(self, port: int) -> dict[str, Any] | None:
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            data = self._http_json(port, "GET", "/json/list")
-            if isinstance(data, list):
-                for target in data:
-                    if (
-                        isinstance(target, dict)
-                        and target.get("type") == "page"
-                        and target.get("webSocketDebuggerUrl")
-                    ):
-                        return target
-            time.sleep(_POLL_INTERVAL)
-        return None
-
-    def _create_page_target(self, port: int) -> dict[str, Any] | None:
-        data = self._http_json(port, "PUT", "/json/new?about:blank")
-        return data if isinstance(data, dict) else None
-
-    @staticmethod
-    def _http_json(port: int, method: str, path: str) -> Any:
-        connection = HTTPConnection("127.0.0.1", port, timeout=5.0)
-        try:
-            connection.request(method, path)
-            response = connection.getresponse()
-            body = response.read()
-        except (OSError, ValueError):
-            return None
-        finally:
-            try:
-                connection.close()
-            except OSError:
-                pass
-        if response.status < 200 or response.status >= 300:
-            return None
-        try:
-            return json.loads(body.decode("utf-8", errors="replace"))
-        except (TypeError, ValueError):
-            return None
 
 
 # ---------------------------------------------------------------------------
@@ -833,12 +1191,6 @@ def _require_page(session: _BrowserSession) -> _CDP:
     if cdp is None:
         raise _BrowserError("浏览器页面不可用，请重新调用 browser_open", "no_page")
     return cdp
-
-
-def _current_allowed_url(session: _BrowserSession) -> tuple[str, bool]:
-    cdp = _require_page(session)
-    info = _page_info(cdp, timeout=ACTION_SETTLE_TIMEOUT)
-    return info["url"], _allowed_network_url(info["url"])
 
 
 # ---------------------------------------------------------------------------
@@ -1279,6 +1631,7 @@ def browser_fill(params: dict) -> dict:
 __all__ = [
     "DEFAULT_MAX_CHARS",
     "MAX_TEXT_CHARS",
+    "ORIGINS_ENV",
     "browser_click",
     "browser_fill",
     "browser_open",

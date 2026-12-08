@@ -96,6 +96,28 @@ export interface ReceiptMessage {
   message?: string;
 }
 
+/** apply_patch 审批预览里的单个文件摘要（daemon 已规范化，不含原始参数）。 */
+export interface ApprovalPreviewFile {
+  path: string;
+  additions: number;
+  deletions: number;
+  hunks?: number;
+  beforeSha256: string;
+  afterSha256: string;
+}
+
+/** apply_patch 审批预览：只读解析结果，diff 已按服务端上限截断。 */
+export interface ApprovalPreview {
+  kind: "apply_patch" | string;
+  fileCount?: number;
+  additions?: number;
+  deletions?: number;
+  hunks?: number;
+  files: ApprovalPreviewFile[];
+  diff: string;
+  diffTruncated?: boolean;
+}
+
 /** approval.request / snapshot.pendingApprovals 共用形状。 */
 export interface ApprovalPayload {
   id: string;
@@ -103,6 +125,52 @@ export interface ApprovalPayload {
   params: Record<string, unknown>;
   risk?: string;
   sessionId?: string;
+  /** 仅 apply_patch 等可复核工具提供；缺失时 UI 回退到 params。 */
+  preview?: ApprovalPreview;
+}
+
+function previewNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+/** 校验线上 JSON 里的 preview；形状不对返回 undefined，让 UI 回退到 params。 */
+export function parseApprovalPreview(value: unknown): ApprovalPreview | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (!Array.isArray(raw.files) || typeof raw.diff !== "string") return undefined;
+  const files: ApprovalPreviewFile[] = [];
+  for (const entry of raw.files) {
+    if (typeof entry !== "object" || entry === null) return undefined;
+    const file = entry as Record<string, unknown>;
+    if (
+      typeof file.path !== "string" ||
+      typeof file.additions !== "number" ||
+      typeof file.deletions !== "number" ||
+      typeof file.beforeSha256 !== "string" ||
+      typeof file.afterSha256 !== "string"
+    ) {
+      return undefined;
+    }
+    files.push({
+      path: file.path,
+      additions: file.additions,
+      deletions: file.deletions,
+      hunks: previewNumber(file.hunks),
+      beforeSha256: file.beforeSha256,
+      afterSha256: file.afterSha256,
+    });
+  }
+  return {
+    kind: typeof raw.kind === "string" && raw.kind ? raw.kind : "apply_patch",
+    fileCount: previewNumber(raw.fileCount),
+    additions: previewNumber(raw.additions),
+    deletions: previewNumber(raw.deletions),
+    hunks: previewNumber(raw.hunks),
+    files,
+    diff: raw.diff,
+    diffTruncated:
+      typeof raw.diffTruncated === "boolean" ? raw.diffTruncated : undefined,
+  };
 }
 
 export interface ApprovalRequestMessage extends ApprovalPayload {

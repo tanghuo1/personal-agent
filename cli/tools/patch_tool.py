@@ -36,6 +36,8 @@ MAX_HUNKS = 32
 MAX_HUNK_LINES = 400
 # 单个目标文件读取/写入上限。
 MAX_FILE_BYTES = 1024 * 1024
+# 审批预览里最多展示的规范化 diff 字符数；超出部分截断并加标记。
+APPROVAL_PREVIEW_MAX_DIFF = 8000
 # 写操作动作名，供权限闸门生成 needs_confirmation。
 ACTION_APPLY_PATCH = "apply_patch"
 
@@ -66,10 +68,15 @@ class _PatchError(ValueError):
         *,
         code: str = "invalid_patch",
         rolled_back: bool = False,
+        residual_paths: tuple[str, ...] = (),
+        rollback_errors: tuple[dict[str, str], ...] = (),
     ) -> None:
         super().__init__(message)
         self.code = code
         self.rolled_back = rolled_back
+        # 回滚失败时，这些路径可能仍保留补丁后的内容；错误逐条保留证据。
+        self.residual_paths = residual_paths
+        self.rollback_errors = rollback_errors
 
 
 @dataclass(frozen=True)
@@ -626,6 +633,56 @@ def _render_preview(files: tuple[_FilePatch, ...]) -> str:
     return "".join(parts)
 
 
+def _bounded_text(text: str, limit: int) -> tuple[str, bool]:
+    """把文本截断到 ``limit`` 字符以内；截断时追加显式标记。"""
+    if len(text) <= limit:
+        return text, False
+    marker = f"\n… [预览已截断：仅显示前 {limit} 字符，共 {len(text)} 字符]\n"
+    return text[:limit].rstrip("\n") + marker, True
+
+
+def approval_preview(params: dict) -> dict[str, Any] | None:
+    """为 ``apply_patch`` 审批生成只读、规范化的有界预览。
+
+    复用 :func:`_prepare` 的解析与 hunk 校验，绝不写盘；解析失败或参数
+    不合法时返回 ``None``，让调用方回退到原始参数展示。
+    """
+    if not isinstance(params, dict):
+        return None
+    patch = params.get("patch")
+    if not isinstance(patch, str) or not patch:
+        return None
+    root = _workspace_root()
+    try:
+        parsed, prepared = _prepare(patch, root)
+    except Exception:  # noqa: BLE001 - 预览失败不得影响审批流程
+        return None
+
+    diff, truncated = _bounded_text(
+        _render_preview(parsed.files), APPROVAL_PREVIEW_MAX_DIFF
+    )
+    return {
+        "kind": ACTION_APPLY_PATCH,
+        "fileCount": len(prepared),
+        "additions": parsed.additions,
+        "deletions": parsed.deletions,
+        "hunks": parsed.hunks,
+        "files": [
+            {
+                "path": item.path,
+                "hunks": item.hunks,
+                "additions": item.additions,
+                "deletions": item.deletions,
+                "beforeSha256": item.before_sha256,
+                "afterSha256": item.after_sha256,
+            }
+            for item in prepared
+        ],
+        "diff": diff,
+        "diffTruncated": truncated,
+    }
+
+
 def _files_payload(prepared: tuple[_PreparedFile, ...]) -> list[dict[str, Any]]:
     """构造返回给上层的文件级摘要（含前后 sha256）。"""
     return [
@@ -791,19 +848,31 @@ def _write_prepared(prepared: tuple[_PreparedFile, ...], root: Path) -> None:
             replaced.append(item)
             del temps[item.target]
     except Exception as exc:  # noqa: BLE001 - 任何失败都必须回滚并转成工具错误
-        rollback_ok = True
+        rollback_errors: list[dict[str, str]] = []
         for item in reversed(replaced):
             try:
                 _write_bytes_atomic(item.target, item.before)
-            except Exception:  # noqa: BLE001 - 回滚失败如实上报
-                rollback_ok = False
+            except Exception as rollback_exc:  # noqa: BLE001 - 回滚失败如实上报
+                rollback_errors.append(
+                    {"path": item.path, "error": str(rollback_exc)}
+                )
+        residual_paths = tuple(entry["path"] for entry in rollback_errors)
+        rollback_ok = not residual_paths
         if isinstance(exc, _PatchError):
             failure = _PatchError(
-                str(exc), code=exc.code, rolled_back=rollback_ok
+                str(exc),
+                code=exc.code,
+                rolled_back=rollback_ok,
+                residual_paths=residual_paths,
+                rollback_errors=tuple(rollback_errors),
             )
         else:
             failure = _PatchError(
-                f"应用补丁失败：{exc}", code="apply_failed", rolled_back=rollback_ok
+                f"应用补丁失败：{exc}",
+                code="apply_failed",
+                rolled_back=rollback_ok,
+                residual_paths=residual_paths,
+                rollback_errors=tuple(rollback_errors),
             )
     finally:
         for temp in temps.values():
@@ -822,16 +891,27 @@ def _failure(
     *,
     code: str,
     rolled_back: bool = False,
+    side_effect_state: str = "none",
+    partial_changes: bool = False,
+    retryable: bool | None = None,
+    writes: int = 0,
     extra: dict[str, Any] | None = None,
 ) -> dict:
-    """构造补丁失败的固定结构（明确声明没有/已回滚副作用）。"""
+    """构造补丁失败的固定结构（明确声明副作用状态）。
+
+    默认是「没有写入 / 已完整回滚」；回滚失败时必须由调用方显式传入
+    ``side_effect_state="unknown"``、``partial_changes=True`` 与非零 writes，
+    不能继续声称零副作用。
+    """
     data: dict[str, Any] = {
         "error_code": code,
-        "side_effect_state": "none",
-        "partial_changes": False,
+        "side_effect_state": side_effect_state,
+        "partial_changes": partial_changes,
         "rolled_back": rolled_back,
-        "writes": 0,
+        "writes": writes,
     }
+    if retryable is not None:
+        data["retryable"] = retryable
     if extra:
         data.update(extra)
     return fail(message, data)
@@ -920,6 +1000,21 @@ def apply_patch(params: dict) -> dict:
     try:
         _write_prepared(prepared, root)
     except _PatchError as exc:
+        if exc.residual_paths:
+            residual = "、".join(exc.residual_paths)
+            return _failure(
+                f"{exc}；回滚失败，以下文件可能保留新内容：{residual}",
+                code=exc.code,
+                rolled_back=False,
+                side_effect_state="unknown",
+                partial_changes=True,
+                retryable=False,
+                writes=len(exc.residual_paths),
+                extra={
+                    "residual_paths": list(exc.residual_paths),
+                    "rollback_errors": [dict(entry) for entry in exc.rollback_errors],
+                },
+            )
         return _failure(
             str(exc),
             code=exc.code,
@@ -927,11 +1022,15 @@ def apply_patch(params: dict) -> dict:
             extra={"writes": 0},
         )
     except Exception as exc:  # noqa: BLE001 - 工具不得向上抛异常
+        # 未经过 _write_prepared 的意外异常无法证明没有写入：按未知处理。
         return _failure(
             f"应用补丁失败：{exc}",
             code="apply_failed",
             rolled_back=False,
-            extra={"writes": 0},
+            side_effect_state="unknown",
+            partial_changes=True,
+            retryable=False,
+            writes=len(prepared),
         )
 
     data = {
@@ -1019,8 +1118,10 @@ __all__ = [
     "MAX_HUNKS",
     "MAX_HUNK_LINES",
     "MAX_FILE_BYTES",
+    "APPROVAL_PREVIEW_MAX_DIFF",
     "ACTION_APPLY_PATCH",
     "propose_patch",
     "apply_patch",
+    "approval_preview",
     "build_tool_specs",
 ]

@@ -260,6 +260,51 @@ def _approval_target(params: dict[str, Any]) -> str:
     return ""
 
 
+def _terminal_approval_preview(
+    name: str, params: dict[str, Any], denial: dict[str, Any]
+) -> dict[str, Any] | None:
+    """取审批预览：优先用上层附带的，其次为 apply_patch 现算只读预览。"""
+    if isinstance(denial, dict):
+        supplied = denial.get("preview")
+        if isinstance(supplied, dict):
+            return supplied
+    if name != "apply_patch" or not isinstance(params, dict):
+        return None
+    try:
+        from tools import patch_tool
+
+        return patch_tool.approval_preview(params)
+    except Exception:  # noqa: BLE001 - 预览失败不能阻断终端审批
+        logger.warning("生成 apply_patch 终端预览失败", exc_info=True)
+        return None
+
+
+def _print_approval_preview(preview: dict[str, Any]) -> None:
+    """在终端打印规范化补丁预览：路径、增删行数、前后哈希与有界 diff。"""
+    files = preview.get("files")
+    if isinstance(files, list) and files:
+        print("补丁审批预览（未写入）：")
+        for item in files:
+            if not isinstance(item, dict):
+                continue
+            path = item.get("path")
+            additions = item.get("additions", 0)
+            deletions = item.get("deletions", 0)
+            print(f"文件：{path}  +{additions} -{deletions}")
+            before = item.get("beforeSha256")
+            after = item.get("afterSha256")
+            if isinstance(before, str):
+                print(f"  before sha256: {before}")
+            if isinstance(after, str):
+                print(f"  after  sha256: {after}")
+    diff = preview.get("diff")
+    if isinstance(diff, str) and diff:
+        print("diff:")
+        print(diff.rstrip("\n"))
+    if preview.get("diffTruncated"):
+        print("（diff 已截断，仅显示前部分）")
+
+
 def _terminal_approval_handler(
     name: str, params: dict[str, Any], denial: dict[str, Any]
 ) -> str:
@@ -282,6 +327,13 @@ def _terminal_approval_handler(
     print(f"需要确认：{name}")
     if target:
         print(f"目标：{target}")
+    preview = _terminal_approval_preview(
+        name,
+        params if isinstance(params, dict) else {},
+        denial if isinstance(denial, dict) else {},
+    )
+    if preview is not None:
+        _print_approval_preview(preview)
     print("允许本次操作？[y/N] ", end="", flush=True)
 
     timeout = _approval_timeout()

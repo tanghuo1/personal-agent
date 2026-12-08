@@ -6,6 +6,8 @@
 
 - CSV/TSV 正常解析、公式单元格按字面量返回、严格解析拒绝坏引号；
 - 5 MiB 大小上限、1000 行上限、``max_chars`` 上限与截断标记；
+- 单句柄有界读取：验证后替换路径（TOCTOU）与验证后增长文件都被拒绝；
+- PDF 解压炸弹：单流 2 MiB、总量 8 MiB、流数量 64 的硬上限；
 - ``..`` 穿越、根外绝对路径、符号链接与 Windows junction 均拒绝；
 - 自生成的简单 PDF（未压缩/FlateDecode）抽取 ``Tj``/``TJ`` 文本；
   加密、损坏、扫描件无可抽取文本时如实失败（``pdf_text_unsupported``）；
@@ -23,6 +25,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import tracemalloc
 import unittest
 import zlib
 from pathlib import Path
@@ -107,6 +110,27 @@ def pdf_with_text(text: str, **kwargs: object) -> bytes:
     """把一行文本包成 ``(text) Tj`` 内容流。"""
     content = b"BT /F1 24 Tf 72 720 Td (" + text.encode("latin-1") + b") Tj ET"
     return make_pdf(content, **kwargs)
+
+
+def make_pdf_with_streams(streams: list[bytes], *, compress: bool = True) -> bytes:
+    """生成包含多个内容流的 PDF；用于验证解压总量/流数量上限。"""
+    objects: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [] /Count 0 >>",
+    ]
+    for content in streams:
+        payload = zlib.compress(content) if compress else content
+        dictionary = f"<< /Length {len(payload)}".encode()
+        if compress:
+            dictionary += b" /Filter /FlateDecode"
+        dictionary += b" >>"
+        objects.append(dictionary + b"\nstream\n" + payload + b"\nendstream")
+
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    for number, obj in enumerate(objects, 1):
+        out += f"{number} 0 obj\n".encode() + obj + b"\nendobj\n"
+    out += b"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+    return bytes(out)
 
 
 def png_bytes(width: int, height: int) -> bytes:
@@ -305,6 +329,79 @@ class AttachmentToolCase(unittest.TestCase):
         self.assertEqual(data["bytes"], attachment_tool.MAX_FILE_BYTES + 1)
         self.assertEqual(data["side_effect_state"], "none")
 
+    def test_toctou_swap_between_validate_and_open(self) -> None:
+        """验证后把路径换成根外链接/硬链接，打开内容必须被拒绝。"""
+        safe_content = b"safe,value\n1,2\n"
+        target = self.write_text("swap.csv", safe_content.decode("utf-8"))
+        outside = self.root.parent / f"{self.root.name}-swap-secret.csv"
+        outside.write_text("secret,token\nTOPSECRET,1\n", encoding="utf-8")
+        self.addCleanup(lambda: outside.exists() and outside.unlink())
+
+        real_open = attachment_tool._open_attachment
+
+        def swap(path: Path) -> int:
+            os.unlink(target)
+            try:
+                os.symlink(outside, target)
+            except (OSError, NotImplementedError):
+                try:
+                    os.link(outside, target)
+                except OSError as exc:
+                    raise unittest.SkipTest(
+                        f"当前环境无法注入链接替换：{exc}"
+                    ) from exc
+            return real_open(path)
+
+        # 注入会故意改动工作区，因此直接调用工具，不使用 read() 的无写盘快照。
+        with mock.patch.object(
+            attachment_tool, "_open_attachment", side_effect=swap
+        ), mock.patch("socket.socket") as socket_mock:
+            result = attachment_tool.read_attachment({"path": "swap.csv"})
+            socket_mock.assert_not_called()
+        result = self.assert_result(result, expected_ok=False)
+        self.assertIn(
+            result["data"]["error_code"],
+            {"path_changed", "outside_workspace", "link_rejected", "read_failed"},
+        )
+        dumped = json.dumps(result, ensure_ascii=False)
+        self.assertNotIn("TOPSECRET", dumped)
+        self.assertNotIn("secret,token", dumped)
+
+    def test_growth_after_stat_is_bounded_and_rejected(self) -> None:
+        """stat 后文件增长到上限+1：最多读上限+1 字节并拒绝。"""
+        self.write_text("grow.csv", "a,b\n")
+        real_open = attachment_tool._open_attachment
+        real_read = os.read
+        requested: list[int] = []
+
+        def grow(path: Path) -> int:
+            os.truncate(path, attachment_tool.MAX_FILE_BYTES + 1)
+            return real_open(path)
+
+        def counting_read(fd: int, count: int) -> bytes:
+            requested.append(count)
+            return real_read(fd, count)
+
+        with mock.patch.object(
+            attachment_tool, "_open_attachment", side_effect=grow
+        ), mock.patch.object(
+            attachment_tool.os, "read", side_effect=counting_read
+        ), mock.patch(
+            "socket.socket"
+        ) as socket_mock:
+            result = attachment_tool.read_attachment({"path": "grow.csv"})
+            socket_mock.assert_not_called()
+
+        result = self.assert_result(result, expected_ok=False)
+        data = result["data"]
+        self.assertEqual(data["error_code"], "file_too_large")
+        self.assertEqual(data["bytes"], attachment_tool.MAX_FILE_BYTES + 1)
+        self.assertEqual(sum(requested), attachment_tool.MAX_FILE_BYTES + 1)
+        self.assertLessEqual(
+            max(requested), attachment_tool._READ_CHUNK_BYTES
+        )
+        self.assertEqual(data["side_effect_state"], "none")
+
     def test_path_traversal_and_absolute_outside(self) -> None:
         """``..`` 与根外绝对路径都被拒绝，且不返回内容。"""
         outside = self.root.parent / f"{self.root.name}-outside.csv"
@@ -395,6 +492,51 @@ class AttachmentToolCase(unittest.TestCase):
         self.assertIn("line", text)
         self.assertIn("A (B) \\ C", text)
         self.assertIn("Hello", text)
+
+    def test_pdf_inflate_bomb_is_bounded(self) -> None:
+        """15KB 级压缩流膨胀到 16MB 时必须 fail-fast，且不物化完整输出。"""
+        expanded = 16 * 1024 * 1024
+        bomb = make_pdf_with_streams([b"\x00" * expanded])
+        self.assertLess(len(bomb), 20 * 1024, "测试夹具应压缩到 20KB 以内")
+        self.write_bytes("bomb.pdf", bomb)
+
+        tracemalloc.start()
+        try:
+            result = self.assert_result(
+                self.read({"path": "bomb.pdf"}), expected_ok=False
+            )
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        self.assertEqual(result["data"]["error_code"], "pdf_too_large")
+        self.assertNotIn("text", result["data"])
+        # 单流上限 2 MiB；若先解压完整 16MB，峰值会远高于 8 MiB。
+        self.assertLess(peak, 8 * 1024 * 1024)
+
+    def test_pdf_multi_stream_aggregate_limit(self) -> None:
+        """多个合规小流累计超过 8 MiB 时整体拒绝。"""
+        chunk = b"\x00" * (1024 * 1024)
+        self.write_bytes("aggregate.pdf", make_pdf_with_streams([chunk] * 9))
+        result = self.assert_result(
+            self.read({"path": "aggregate.pdf"}), expected_ok=False
+        )
+        self.assertEqual(result["data"]["error_code"], "pdf_too_large")
+        self.assertEqual(result["data"].get("detail"), "inflated_total_limit")
+        self.assertEqual(
+            result["data"]["max_inflated_bytes_total"],
+            attachment_tool.PDF_MAX_INFLATED_BYTES_TOTAL,
+        )
+
+    def test_pdf_stream_count_limit(self) -> None:
+        """内容流数量超过 64 时拒绝，避免扫描/抽取开销无上限。"""
+        streams = [b"BT (x) Tj ET" for _ in range(attachment_tool.PDF_MAX_STREAMS + 1)]
+        self.write_bytes("many-streams.pdf", make_pdf_with_streams(streams))
+        result = self.assert_result(
+            self.read({"path": "many-streams.pdf"}), expected_ok=False
+        )
+        self.assertEqual(result["data"]["error_code"], "pdf_too_large")
+        self.assertEqual(result["data"].get("detail"), "stream_count_limit")
 
     def test_pdf_max_chars_truncation(self) -> None:
         """PDF 文本遵守 max_chars 并标记 truncated。"""
