@@ -1,0 +1,212 @@
+HEAD_BEFORE=04a19ed5edef401dccd74da4a432eecfb9c0f395
+TIME_BEFORE=2026-12-08T02:51:12Z
+== 桌面端构建计划 ==
+工程根：D:\私人agent
+Python：D:\私人agent\.venv\Scripts\python.exe
+npm：npm
+版本：daemon 0.1.5（cli/pyproject.toml）｜壳 0.1.8（desktop/app/package.json）
+签名：无 —— 构建未签名产物
+   警告：未发现签名凭据（CSC_LINK / CSC_KEY_PASSWORD 或 Azure Trusted Signing 变量），构建未签名产物。
+
+1. PyInstaller（复用 scripts/build_exe.py，cwd=D:\私人agent\cli）
+   构建 → D:\私人agent\dist\personal-agent\personal-agent.exe（onedir，含 skills/ prompts/）
+
+2. Web UI 静态文件
+   复制 D:\私人agent\desktop\web\dist → D:\私人agent\dist\personal-agent\web
+
+3. Electron 壳（cwd=D:\私人agent\desktop\app）
+   npm install --no-audit --no-fund
+   npm run build  # electron-builder --win nsis portable -c electron-builder.config.cjs → D:\私人agent\desktop\app\release
+   签名配置：electron-builder.config.cjs（环境变量驱动；无凭据时未签名）
+   extraResources：D:\私人agent\dist\personal-agent → resources/daemon/
+
+4. 归集安装包（名称含版本）与更新清单
+   D:\私人agent\desktop\app\release/PersonalAgent-Setup-0.1.8.exe → D:\私人agent\dist\installer/
+   D:\私人agent\desktop\app\release/PersonalAgent-Portable-0.1.8.exe → D:\私人agent\dist\installer/
+   D:\私人agent\desktop\app\release/PersonalAgent-Setup-0.1.8.exe.blockmap → D:\私人agent\dist\installer/
+   D:\私人agent\desktop\app\release/latest.yml → D:\私人agent\dist\installer/（electron-updater 更新清单，缺失即报错）
+
+警告：未发现签名凭据（CSC_LINK / CSC_KEY_PASSWORD 或 Azure Trusted Signing 变量），构建未签名产物。
+签名模式：unsigned
+== 步骤 1：PyInstaller ==
+hidden-imports：2440（含 daemon 运行期依赖）
+$ D:\私人agent\.venv\Scripts\python.exe -m PyInstaller D:\私人agent\cli\main.py --name personal-agent --onedir --console --noconfirm --clean --distpath D:\私人agent\dist --workpath D:\私人agent\build --specpath D:\私人agent\build --additional-hooks-dir D:\私人agent\build\hooks --paths D:\私人agent\cli --version-file D:\私人agent\build\version_info.txt --exclude-module tkinter --exclude-module matplotlib --exclude-module numpy --exclude-module pandas --exclude-module scipy --exclude-module PIL --exclude-module IPython --exclude-module jupyter --exclude-module notebook --exclude-module pytest --exclude-module hypothesis --exclude-module PyQt5 --exclude-module PySide2 --exclude-module wx --exclude-module pyglet --exclude-module setuptools --exclude-module pip --add-data D:\私人agent\cli\tools\cdp_pipe_proxy.mjs;tools   (cwd=D:\私人agent\cli)
+257 INFO: PyInstaller: 6.22.3, contrib hooks: 2026.10
+257 INFO: Python: 3.12.10
+434 INFO: Platform: Windows-11-10.0.22631-SP0
+434 INFO: Python environment: D:\私人agent\.venv
+435 INFO: wrote D:\私人agent\build\personal-agent.spec
+438 INFO: Removing temporary files and cleaning cache in C:\Users\aaa\AppData\Local\pyinstaller
+449 INFO: Module search paths (PYTHONPATH):
+['D:\\私人agent\\cli',
+ 'C:\\Users\\aaa\\AppData\\Local\\Programs\\Python\\Python312\\python312.zip',
+ 'C:\\Users\\aaa\\AppData\\Local\\Programs\\Python\\Python312\\DLLs',
+ 'C:\\Users\\aaa\\AppData\\Local\\Programs\\Python\\Python312\\Lib',
+ 'C:\\Users\\aaa\\AppData\\Local\\Programs\\Python\\Python312',
+ 'D:\\私人agent\\.venv',
+ 'D:\\私人agent\\.venv\\Lib\\site-packages',
+ 'D:\\私人agent\\.venv\\Lib\\site-packages\\win32',
+ 'D:\\私人agent\\.venv\\Lib\\site-packages\\win32\\lib',
+ 'D:\\私人agent\\.venv\\Lib\\site-packages\\pythonwin',
+ 'D:\\私人agent\\cli']
+882 INFO: Appending 'datas' from .spec
+883 INFO: checking Analysis
+883 INFO: Building Analysis because Analysis-00.toc is non existent
+883 INFO: Looking for Python shared library...
+883 INFO: Using Python shared library: C:\Users\aaa\AppData\Local\Programs\Python\Python312\python312.dll
+883 INFO: Running Analysis Analysis-00.toc
+883 INFO: Target bytecode optimization level: 0
+883 INFO: Initializing module dependency graph...
+886 INFO: Initializing module graph hook caches...
+898 INFO: Analyzing modules for base_library.zip ...
+1817 INFO: Processing standard module hook 'hook-heapq.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+1871 INFO: Processing standard module hook 'hook-encodings.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+2838 INFO: Processing standard module hook 'hook-math.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+2983 INFO: Processing standard module hook 'hook-pickle.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+3938 INFO: Caching module dependency graph...
+3961 INFO: Analyzing D:\私人agent\cli\main.py
+4074 INFO: Processing standard module hook 'hook-multiprocessing.util.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+4166 INFO: Processing standard module hook 'hook-xml.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+4424 INFO: Processing standard module hook 'hook-_ctypes.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+4689 INFO: Processing standard module hook 'hook-platform.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+4696 INFO: Processing standard module hook 'hook-uvicorn.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+6389 INFO: Processing pre-safe-import-module hook 'hook-typing_extensions.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+6396 INFO: SetuptoolsInfo: initializing cached setuptools info...
+8041 INFO: Processing standard module hook 'hook-difflib.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+8509 INFO: Processing standard module hook 'hook-webbrowser.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+9013 INFO: Processing standard module hook 'hook-websockets.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+11143 INFO: Processing standard module hook 'hook-anyio.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+14589 INFO: Processing standard module hook 'hook-agent.py' from 'D:\\私人agent\\build\\hooks'
+14897 INFO: Processing standard module hook 'hook-sqlite3.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+15723 INFO: Processing standard module hook 'hook-pydantic.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+17304 INFO: Processing standard module hook 'hook-zoneinfo.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+17364 INFO: Processing standard module hook 'hook-sysconfig.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+17793 INFO: Processing standard module hook 'hook-rich.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+18477 INFO: Processing standard module hook 'hook-pygments.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+24756 INFO: Processing pre-safe-import-module hook 'hook-packaging.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+24941 INFO: Processing standard module hook 'hook-urllib3.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+25187 INFO: Processing pre-safe-import-module hook 'hook-backports.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+25190 INFO: Setuptools: 'backports' appears to be a full setuptools-vendored copy - creating alias to 'setuptools._vendor.backports'!
+26006 INFO: Processing standard module hook 'hook-certifi.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+26159 INFO: Processing standard module hook 'hook-charset_normalizer.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+26617 INFO: Processing standard module hook 'hook-cryptography.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+28500 INFO: hook-cryptography: cryptography does not seem to be using dynamically linked OpenSSL.
+40693 INFO: Processing standard module hook 'hook-orjson.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+43011 INFO: Processing pre-safe-import-module hook 'hook-importlib_resources.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+59766 INFO: Processing standard module hook 'hook-xml.etree.cElementTree.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+60743 INFO: Processing standard module hook 'hook-ormsgpack.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\ormsgpack\\_pyinstaller'
+67041 INFO: Processing standard module hook 'hook-wcwidth.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+71122 INFO: Processing standard module hook 'hook-xml.dom.domreg.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks'
+72745 INFO: Processing module hooks (post-graph stage)...
+74184 WARNING: Hidden import "langgraph.checkpoint.sqlite" not found!
+74987 INFO: Processing standard module hook 'hook-jsonschema.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+75851 INFO: Processing standard module hook 'hook-jsonschema_specifications.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+76499 INFO: Processing standard module hook 'hook-pywintypes.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\stdhooks'
+92987 INFO: Processing pre-safe-import-module hook 'hook-tomli.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\pre_safe_import_module'
+92993 INFO: Setuptools: 'tomli' appears to be a setuptools-vendored copy - creating alias to 'setuptools._vendor.tomli'!
+93221 WARNING: Hidden import "tzdata" not found!
+98939 INFO: Performing binary vs. data reclassification (43 entries)
+98977 INFO: Looking for ctypes DLLs
+99465 INFO: Analyzing run-time hooks ...
+99507 INFO: Including run-time hook 'pyi_rth_inspect.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+99515 INFO: Including run-time hook 'pyi_rth_pkgutil.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+99527 INFO: Including run-time hook 'pyi_rth_multiprocessing.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\PyInstaller\\hooks\\rthooks'
+99536 INFO: Including run-time hook 'pyi_rth_cryptography_openssl.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\rthooks'
+99541 INFO: Including run-time hook 'pyi_rth_pywintypes.py' from 'D:\\私人agent\\.venv\\Lib\\site-packages\\_pyinstaller_hooks_contrib\\rthooks'
+99788 INFO: Creating base_library.zip...
+99880 INFO: Looking for dynamic libraries
+104043 INFO: Extra DLL search directories (AddDllDirectory): []
+104044 INFO: Extra DLL search directories (PATH): []
+109126 INFO: Warnings written to D:\私人agent\build\personal-agent\warn-personal-agent.txt
+110426 INFO: Graph cross-reference written to D:\私人agent\build\personal-agent\xref-personal-agent.html
+110775 INFO: checking PYZ
+110776 INFO: Building PYZ because PYZ-00.toc is non existent
+110776 INFO: Building PYZ (ZlibArchive) D:\私人agent\build\personal-agent\PYZ-00.pyz
+116888 INFO: Building PYZ (ZlibArchive) D:\私人agent\build\personal-agent\PYZ-00.pyz completed successfully.
+117180 INFO: checking PKG
+117181 INFO: Building PKG because PKG-00.toc is non existent
+117181 INFO: Building PKG (CArchive) personal-agent.pkg
+117306 INFO: Building PKG (CArchive) personal-agent.pkg completed successfully.
+117311 INFO: Bootloader D:\私人agent\.venv\Lib\site-packages\PyInstaller\bootloader\Windows-64bit-intel\run.exe
+117311 INFO: checking EXE
+117312 INFO: Building EXE because EXE-00.toc is non existent
+117312 INFO: Building EXE from EXE-00.toc
+117314 INFO: Copying bootloader EXE to D:\私人agent\build\personal-agent\personal-agent.exe
+117335 INFO: Copying icon to EXE
+117355 INFO: Copying version information to EXE
+117521 INFO: Copying 0 resources to EXE
+117521 INFO: Embedding manifest in EXE
+117685 INFO: Appending PKG archive to EXE
+117715 INFO: Fixing EXE headers
+118059 INFO: Building EXE from EXE-00.toc completed successfully.
+118073 INFO: checking COLLECT
+118074 INFO: Building COLLECT because COLLECT-00.toc is non existent
+118075 INFO: Removing dir D:\私人agent\dist\personal-agent
+118395 INFO: Building COLLECT COLLECT-00.toc
+120454 INFO: Building COLLECT COLLECT-00.toc completed successfully.
+120486 INFO: Build complete! The results are available in: D:\私人agent\dist
+== 步骤 2：Web UI ==
+复制 3 个文件 → D:\私人agent\dist\personal-agent\web
+== 步骤 3：npm ==
+$ C:\Windows\system32\cmd.exe /d /c C:\Program Files\nodejs\npm.CMD install --no-audit --no-fund   (cwd=D:\私人agent\desktop\app)
+
+up to date in 562ms
+npm warn install-scripts 1 package has install scripts not yet covered by allowScripts:
+npm warn install-scripts   electron@33.4.11 (postinstall: node install.js)
+npm warn install-scripts
+npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+$ C:\Windows\system32\cmd.exe /d /c C:\Program Files\nodejs\npm.CMD run build   (cwd=D:\私人agent\desktop\app)
+
+> personal-agent-desktop@0.1.8 build
+> electron-builder --win nsis portable -c electron-builder.config.cjs --publish never
+
+  • electron-builder  version=25.1.8 os=10.0.22631
+[signing] 未发现签名凭据（CSC_LINK / Azure），构建未签名产物。
+  • loaded configuration  file=D:\私人agent\desktop\app\electron-builder.config.cjs
+  • executing @electron/rebuild  electronVersion=33.4.11 arch=x64 buildFromSource=false appDir=./
+  • installing native dependencies  arch=x64
+  • completed installing native dependencies
+  • packaging       platform=win32 arch=x64 electron=33.4.11 appOutDir=release\win-unpacked
+  • updating asar integrity executable resource  executablePath=release\win-unpacked\Personal Agent.exe
+  • building        target=nsis file=release\PersonalAgent-Setup-0.1.8.exe archs=x64 oneClick=false perMachine=false
+  • signing with signtool.exe  path=release\__uninstaller-nsis-personal-agent-desktop.exe
+  • no signing info identified, signing is skipped  signHook=false cscInfo=null
+  • signing with signtool.exe  path=release\PersonalAgent-Setup-0.1.8.exe
+  • no signing info identified, signing is skipped  signHook=false cscInfo=null
+  • building block map  blockMapFile=release\PersonalAgent-Setup-0.1.8.exe.blockmap
+  • building        target=portable file=release\PersonalAgent-Portable-0.1.8.exe archs=x64
+  • signing with signtool.exe  path=release\PersonalAgent-Portable-0.1.8.exe
+  • no signing info identified, signing is skipped  signHook=false cscInfo=null
+== 步骤 4：归集安装包与更新清单 ==
+跳过非本版本产物：builder-debug.yml
+D:\私人agent\desktop\app\release\latest.yml → D:\私人agent\dist\installer\latest.yml
+跳过非本版本产物：PersonalAgent-Portable-0.1.0.exe
+跳过非本版本产物：PersonalAgent-Portable-0.1.1.exe
+跳过非本版本产物：PersonalAgent-Portable-0.1.2.exe
+跳过非本版本产物：PersonalAgent-Portable-0.1.3.exe
+跳过非本版本产物：PersonalAgent-Portable-0.1.4.exe
+跳过非本版本产物：PersonalAgent-Portable-0.1.5.exe
+跳过非本版本产物：PersonalAgent-Portable-0.1.6.exe
+跳过非本版本产物：PersonalAgent-Portable-0.1.7.exe
+D:\私人agent\desktop\app\release\PersonalAgent-Portable-0.1.8.exe → D:\私人agent\dist\installer\PersonalAgent-Portable-0.1.8.exe
+跳过非本版本产物：PersonalAgent-Setup-0.1.0.exe
+跳过非本版本产物：PersonalAgent-Setup-0.1.0.exe.blockmap
+跳过非本版本产物：PersonalAgent-Setup-0.1.1.exe
+跳过非本版本产物：PersonalAgent-Setup-0.1.1.exe.blockmap
+跳过非本版本产物：PersonalAgent-Setup-0.1.2.exe
+跳过非本版本产物：PersonalAgent-Setup-0.1.2.exe.blockmap
+跳过非本版本产物：PersonalAgent-Setup-0.1.3.exe
+跳过非本版本产物：PersonalAgent-Setup-0.1.3.exe.blockmap
+跳过非本版本产物：PersonalAgent-Setup-0.1.4.exe
+跳过非本版本产物：PersonalAgent-Setup-0.1.4.exe.blockmap
+跳过非本版本产物：PersonalAgent-Setup-0.1.5.exe
+跳过非本版本产物：PersonalAgent-Setup-0.1.5.exe.blockmap
+跳过非本版本产物：PersonalAgent-Setup-0.1.6.exe
+跳过非本版本产物：PersonalAgent-Setup-0.1.6.exe.blockmap
+跳过非本版本产物：PersonalAgent-Setup-0.1.7.exe
+跳过非本版本产物：PersonalAgent-Setup-0.1.7.exe.blockmap
+D:\私人agent\desktop\app\release\PersonalAgent-Setup-0.1.8.exe → D:\私人agent\dist\installer\PersonalAgent-Setup-0.1.8.exe
+D:\私人agent\desktop\app\release\PersonalAgent-Setup-0.1.8.exe.blockmap → D:\私人agent\dist\installer\PersonalAgent-Setup-0.1.8.exe.blockmap
+== 桌面端构建完成 ==
+HEAD_AFTER=04a19ed5edef401dccd74da4a432eecfb9c0f395
+TIME_AFTER=2026-12-08T02:54:01Z
