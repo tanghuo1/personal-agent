@@ -20,6 +20,9 @@ import os
 import re
 import secrets
 import stat
+import threading
+import time
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -38,6 +41,12 @@ MAX_HUNK_LINES = 400
 MAX_FILE_BYTES = 1024 * 1024
 # 审批预览里最多展示的规范化 diff 字符数；超出部分截断并加标记。
 APPROVAL_PREVIEW_MAX_DIFF = 8000
+# 审批绑定（预览 → 应用）有效期与内存条目上限。
+APPROVAL_BINDING_TTL_SECONDS = 600.0
+MAX_APPROVAL_BINDINGS = 32
+# 预览不可用时回退展示的路径条数与单条字符数上限。
+APPROVAL_FALLBACK_MAX_PATHS = 8
+APPROVAL_FALLBACK_MAX_PATH_CHARS = 200
 # 写操作动作名，供权限闸门生成 needs_confirmation。
 ACTION_APPLY_PATCH = "apply_patch"
 
@@ -137,6 +146,117 @@ class _PreparedFile:
     additions: int
     deletions: int
     hunks: int
+
+
+@dataclass(frozen=True)
+class _ApprovalBinding:
+    """服务端保存的「本次审批预览」快照，只由 :func:`approval_preview` 创建。
+
+    绑定按规范化补丁摘要索引，记录审批时看到的精确目标集合与前后哈希；
+    ``apply_patch`` 在 ask 模式下必须消费一条匹配的未过期绑定，绝不接受
+    模型参数里的任何哈希/路径字段。
+    """
+
+    digest: str
+    paths: tuple[str, ...]
+    targets: tuple[str, ...]
+    hashes: tuple[tuple[str, str, str], ...]
+    created: float
+    expires: float
+
+
+# 审批绑定只存在进程内存中：进程重启后必须重新预览/审批。条目有上限，
+# 过期或最旧的先淘汰；所有读写都在锁内完成，daemon 并发 turn 安全。
+_APPROVAL_BINDINGS: "OrderedDict[str, _ApprovalBinding]" = OrderedDict()
+_APPROVAL_BINDINGS_LOCK = threading.Lock()
+
+
+def _now() -> float:
+    """返回绑定时钟；测试可替换以模拟过期。"""
+    return time.monotonic()
+
+
+def _approval_digest(files: tuple[_FilePatch, ...]) -> str:
+    """规范化补丁摘要：sha256(规范化预览文本)，忽略原始 diff 元数据噪音。"""
+    return hashlib.sha256(_render_preview(files).encode("utf-8")).hexdigest()
+
+
+def _remember_approval_binding(
+    parsed: _ParsedPatch, prepared: tuple[_PreparedFile, ...]
+) -> str:
+    """保存（或刷新）一条审批绑定，并淘汰过期/最旧条目。"""
+    digest = _approval_digest(parsed.files)
+    now = _now()
+    binding = _ApprovalBinding(
+        digest=digest,
+        paths=tuple(item.path for item in prepared),
+        targets=tuple(str(item.target) for item in prepared),
+        hashes=tuple(
+            (item.path, item.before_sha256, item.after_sha256) for item in prepared
+        ),
+        created=now,
+        expires=now + APPROVAL_BINDING_TTL_SECONDS,
+    )
+    with _APPROVAL_BINDINGS_LOCK:
+        expired_keys = [
+            key for key, item in _APPROVAL_BINDINGS.items() if now >= item.expires
+        ]
+        for key in expired_keys:
+            del _APPROVAL_BINDINGS[key]
+        _APPROVAL_BINDINGS.pop(digest, None)
+        _APPROVAL_BINDINGS[digest] = binding
+        while len(_APPROVAL_BINDINGS) > MAX_APPROVAL_BINDINGS:
+            _APPROVAL_BINDINGS.popitem(last=False)
+    return digest
+
+
+def _take_approval_binding(
+    digest: str, prepared: tuple[_PreparedFile, ...]
+) -> tuple[_ApprovalBinding | None, str | None]:
+    """校验并一次性消费匹配的绑定。
+
+    返回 ``(binding, None)`` 表示匹配且已消费；否则返回 ``(None, error_code)``，
+    ``error_code`` 为 ``approval_binding_missing``（不存在/已过期/已使用）或
+    ``approval_snapshot_changed``（路径/目标/前后哈希与审批快照不一致）。
+    任何失败都会先丢弃该绑定，避免失败后继续复用。
+    """
+    now = _now()
+    with _APPROVAL_BINDINGS_LOCK:
+        binding = _APPROVAL_BINDINGS.get(digest)
+        if binding is None:
+            return None, "approval_binding_missing"
+        expired = now >= binding.expires
+        paths = tuple(item.path for item in prepared)
+        targets = tuple(str(item.target) for item in prepared)
+        hashes = tuple(
+            (item.path, item.before_sha256, item.after_sha256) for item in prepared
+        )
+        mismatch = (
+            binding.paths != paths
+            or binding.targets != targets
+            or binding.hashes != hashes
+            or binding.digest != digest
+        )
+        if expired or mismatch:
+            del _APPROVAL_BINDINGS[digest]
+        if expired:
+            return None, "approval_binding_missing"
+        if mismatch:
+            return None, "approval_snapshot_changed"
+        del _APPROVAL_BINDINGS[digest]
+        return binding, None
+
+
+def _clear_approval_bindings() -> None:
+    """清空绑定（测试隔离用；生产路径只按 TTL/上限淘汰）。"""
+    with _APPROVAL_BINDINGS_LOCK:
+        _APPROVAL_BINDINGS.clear()
+
+
+def _discard_approval_binding(digest: str) -> None:
+    """丢弃指定摘要的绑定：失败的 apply 不得留下可复用的审批快照。"""
+    with _APPROVAL_BINDINGS_LOCK:
+        _APPROVAL_BINDINGS.pop(digest, None)
 
 
 def _workspace_root() -> Path:
@@ -587,9 +707,8 @@ def _apply_hunks(file_patch: _FilePatch, text: str) -> str:
     return "".join(output)
 
 
-def _prepare(patch: str, root: Path) -> tuple[_ParsedPatch, tuple[_PreparedFile, ...]]:
-    """解析补丁并在内存中计算每个文件的新内容；不写盘。"""
-    parsed = _parse_patch(patch, root)
+def _prepare_from_parsed(parsed: _ParsedPatch) -> tuple[_PreparedFile, ...]:
+    """在内存中计算每个文件的新内容；不写盘。失败抛 :class:`_PatchError`。"""
     prepared: list[_PreparedFile] = []
     for file_patch in parsed.files:
         before, text = _read_existing_text(file_patch.target)
@@ -613,7 +732,13 @@ def _prepare(patch: str, root: Path) -> tuple[_ParsedPatch, tuple[_PreparedFile,
                 hunks=len(file_patch.hunks),
             )
         )
-    return parsed, tuple(prepared)
+    return tuple(prepared)
+
+
+def _prepare(patch: str, root: Path) -> tuple[_ParsedPatch, tuple[_PreparedFile, ...]]:
+    """解析补丁并在内存中计算每个文件的新内容；不写盘。"""
+    parsed = _parse_patch(patch, root)
+    return parsed, _prepare_from_parsed(parsed)
 
 
 def _render_preview(files: tuple[_FilePatch, ...]) -> str:
@@ -642,10 +767,12 @@ def _bounded_text(text: str, limit: int) -> tuple[str, bool]:
 
 
 def approval_preview(params: dict) -> dict[str, Any] | None:
-    """为 ``apply_patch`` 审批生成只读、规范化的有界预览。
+    """为 ``apply_patch`` 审批生成只读、规范化的有界预览并登记一次性绑定。
 
     复用 :func:`_prepare` 的解析与 hunk 校验，绝不写盘；解析失败或参数
-    不合法时返回 ``None``，让调用方回退到原始参数展示。
+    不合法时返回 ``None``，让调用方回退到原始参数展示。成功时同时把本次
+    预览的目标集合、前后 sha256 与过期时间保存为服务端绑定，供
+    ``apply_patch`` 在 ask 模式下校验并一次性消费。
     """
     if not isinstance(params, dict):
         return None
@@ -657,6 +784,8 @@ def approval_preview(params: dict) -> dict[str, Any] | None:
         parsed, prepared = _prepare(patch, root)
     except Exception:  # noqa: BLE001 - 预览失败不得影响审批流程
         return None
+
+    _remember_approval_binding(parsed, prepared)
 
     diff, truncated = _bounded_text(
         _render_preview(parsed.files), APPROVAL_PREVIEW_MAX_DIFF
@@ -681,6 +810,71 @@ def approval_preview(params: dict) -> dict[str, Any] | None:
         "diff": diff,
         "diffTruncated": truncated,
     }
+
+
+def _fallback_paths(patch: str, root: Path) -> list[str]:
+    """尽力解析补丁涉及的路径：优先完整解析，失败时只扫描 ``+++`` 头。"""
+    try:
+        parsed = _parse_patch(patch, root)
+    except Exception:  # noqa: BLE001 - 回退信息不得再抛错
+        parsed = None
+    if parsed is not None:
+        return [item.path for item in parsed.files][:APPROVAL_FALLBACK_MAX_PATHS]
+
+    paths: list[str] = []
+    seen: set[str] = set()
+    for line in patch.splitlines():
+        if not line.startswith("+++ "):
+            continue
+        value = line[4:].strip()
+        if "\t" in value:
+            value = value.split("\t", 1)[0].strip()
+        value = value.replace("\\", "/")
+        if value.startswith(("a/", "b/")):
+            value = value[2:]
+        if (
+            not value
+            or value == "/dev/null"
+            or len(value) > APPROVAL_FALLBACK_MAX_PATH_CHARS
+            or any(ord(char) < 32 for char in value)
+        ):
+            continue
+        key = value.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        paths.append(value)
+        if len(paths) >= APPROVAL_FALLBACK_MAX_PATHS:
+            break
+    return paths
+
+
+def approval_fallback(params: dict) -> dict[str, Any]:
+    """预览不可用时构造有界回退信息（工具名、补丁摘要/长度、可解析路径）。
+
+    CLI 用它在不向用户提问的情况下说明拒绝原因；返回内容不含原始 diff，
+    路径条数与单条长度都有上限。绝不写盘。
+    """
+    info: dict[str, Any] = {
+        "tool": ACTION_APPLY_PATCH,
+        "patchSha256": None,
+        "patchBytes": None,
+        "paths": [],
+    }
+    if not isinstance(params, dict):
+        return info
+    patch = params.get("patch")
+    if not isinstance(patch, str):
+        return info
+    try:
+        raw = patch.encode("utf-8")
+    except UnicodeEncodeError:
+        # 非法 UTF-8 不可能通过预览；这里只为回显稳定的长度/摘要。
+        raw = patch.encode("utf-8", "surrogatepass")
+    info["patchSha256"] = hashlib.sha256(raw).hexdigest()
+    info["patchBytes"] = len(raw)
+    info["paths"] = _fallback_paths(patch, _workspace_root())
+    return info
 
 
 def _files_payload(prepared: tuple[_PreparedFile, ...]) -> list[dict[str, Any]]:
@@ -712,12 +906,17 @@ def _call_approved(action: str) -> bool:
         return False
 
 
+def _permission_mode() -> str:
+    """读取当前生效权限模式；配置读取失败按最保守的 ask 处理。"""
+    try:
+        return _config.get_permission_mode()
+    except Exception:  # noqa: BLE001 - 配置读取失败按最保守的 ask 处理
+        return _config.PERMISSION_MODE_ASK
+
+
 def _permission_gate(action: str, paths: str) -> dict | None:
     """按权限模式判断 apply_patch 是否放行（第二层检查，防直接调用绕过）。"""
-    try:
-        mode = _config.get_permission_mode()
-    except Exception:  # noqa: BLE001 - 配置读取失败按最保守的 ask 处理
-        mode = _config.PERMISSION_MODE_ASK
+    mode = _permission_mode()
     if mode == _config.PERMISSION_MODE_READONLY:
         return fail(
             f"当前为只读模式（PERMISSION_MODE=readonly），拒绝 {action}：{paths}；"
@@ -969,7 +1168,11 @@ def propose_patch(params: dict) -> dict:
 def apply_patch(params: dict) -> dict:
     """原子应用工作区内的 unified diff；需真实审批（ask 模式）。
 
-    参数：params = {"patch": str}；``confirm`` 参数不构成授权。
+    参数：params = {"patch": str}；``confirm`` 参数不构成授权，任何哈希/
+    路径字段都不被信任。ask 模式还要求先由 :func:`approval_preview` 登记
+    与本次规范化补丁完全一致的未过期绑定（一次性消费）；缺失、过期或
+    目标集合/应用前哈希不匹配时返回 ``approval_binding_missing`` /
+    ``approval_snapshot_changed``，不写任何文件并要求重新预览审批。
     返回：成功时 data = {"applied": True, "file_count", "files",
           "additions", "deletions", "hunks", "side_effect_state": "applied"}；
           files 每项含 before_sha256/after_sha256 与字节数。
@@ -985,17 +1188,52 @@ def apply_patch(params: dict) -> dict:
         return _failure("patch 必须是字符串", code="invalid_params")
 
     root = _workspace_root()
+    parsed: _ParsedPatch | None = None
     try:
-        parsed, prepared = _prepare(patch, root)
+        parsed = _parse_patch(patch, root)
+        prepared = _prepare_from_parsed(parsed)
     except _PatchError as exc:
+        if parsed is not None and _permission_mode() == _config.PERMISSION_MODE_ASK:
+            # 审批后快照已无法按原补丁计算：一并消费绑定，失败不得留下可复用授权。
+            _discard_approval_binding(_approval_digest(parsed.files))
         return _failure(str(exc), code=exc.code, rolled_back=exc.rolled_back)
     except Exception as exc:  # noqa: BLE001 - 工具不得向上抛异常
+        if parsed is not None and _permission_mode() == _config.PERMISSION_MODE_ASK:
+            _discard_approval_binding(_approval_digest(parsed.files))
         return _failure(f"校验补丁失败：{exc}", code="internal_error")
 
     paths = ", ".join(item.path for item in prepared)
     blocked = _permission_gate(ACTION_APPLY_PATCH, paths)
     if blocked is not None:
         return blocked
+
+    # ask 模式：只认服务端在 approval_preview 时登记的精确快照绑定。
+    # 绑定一次性消费；缺失/过期/目标集合或哈希不一致都拒绝且不写盘。
+    digest = _approval_digest(parsed.files)
+    mode = _permission_mode()
+    if mode == _config.PERMISSION_MODE_ASK:
+        binding, binding_error = _take_approval_binding(digest, prepared)
+        if binding is None:
+            if binding_error == "approval_snapshot_changed":
+                message = (
+                    "审批后的补丁快照已变化（目标路径、文件集合或应用前内容与"
+                    "审批预览不一致），本次拒绝写入；请重新生成预览并再次审批"
+                )
+            else:
+                message = (
+                    "缺少与本次补丁完全匹配的审批绑定（未生成预览、已过期或已"
+                    "使用），本次拒绝写入；请重新生成预览并再次审批"
+                )
+            return _failure(
+                message,
+                code=binding_error or "approval_binding_missing",
+                retryable=True,
+                extra={"requires_reapproval": True, "writes": 0},
+            )
+    else:
+        # auto：无需审批即可应用；若恰好存在同补丁的旧绑定，顺手消费掉，
+        # 避免它之后被 ask 模式复用。
+        _take_approval_binding(digest, prepared)
 
     try:
         _write_prepared(prepared, root)
@@ -1119,9 +1357,14 @@ __all__ = [
     "MAX_HUNK_LINES",
     "MAX_FILE_BYTES",
     "APPROVAL_PREVIEW_MAX_DIFF",
+    "APPROVAL_BINDING_TTL_SECONDS",
+    "MAX_APPROVAL_BINDINGS",
+    "APPROVAL_FALLBACK_MAX_PATHS",
+    "APPROVAL_FALLBACK_MAX_PATH_CHARS",
     "ACTION_APPLY_PATCH",
     "propose_patch",
     "apply_patch",
     "approval_preview",
+    "approval_fallback",
     "build_tool_specs",
 ]

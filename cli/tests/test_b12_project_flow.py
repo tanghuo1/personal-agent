@@ -124,6 +124,8 @@ class SyntheticProjectFlowTests(unittest.TestCase):
         )
         workspace.start()
         self.addCleanup(workspace.stop)
+        patch_tool._clear_approval_bindings()
+        self.addCleanup(patch_tool._clear_approval_bindings)
 
         self.calls: list[dict] = []
         propose_spec, apply_spec = patch_tool.build_tool_specs()
@@ -181,7 +183,11 @@ class SyntheticProjectFlowTests(unittest.TestCase):
 
     @staticmethod
     def _allow_once(name: str, params: dict, denial: dict) -> str:
-        del name, params, denial
+        del denial
+        # 真实审批界面会先展示 approval_preview（并登记一次性绑定），
+        # 这里模拟同一流程，确保 apply_patch 能消费匹配的审批快照。
+        if name == "apply_patch":
+            patch_tool.approval_preview(params)
         return "allow_once"
 
     def _file_hashes(self) -> dict[str, str]:

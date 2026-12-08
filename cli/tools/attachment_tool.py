@@ -348,7 +348,8 @@ def _read_attachment_bytes(
                 "link_rejected",
                 size=after.st_size,
             )
-        if _same_file_identity(before, after) is False:
+        identity = _same_file_identity(before, after)
+        if identity is False:
             return None, failure(
                 "文件在验证后已被替换，拒绝读取",
                 "path_changed",
@@ -372,6 +373,12 @@ def _read_attachment_bytes(
             return None, failure(
                 "打开的文件位于工作区之外，拒绝读取",
                 "outside_workspace",
+                size=after.st_size,
+            )
+        if identity is not True and inside is not True:
+            return None, failure(
+                "无法确认打开的文件仍在工作区内，拒绝读取",
+                "containment_unverified",
                 size=after.st_size,
             )
 

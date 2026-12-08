@@ -17,6 +17,9 @@ from daemon.events import EventHub
 from daemon.runtime import Runtime
 from daemon.store import Store
 
+from agent import config
+from tools import patch_tool, registry
+
 PREVIEW = {
     "kind": "apply_patch",
     "fileCount": 1,
@@ -136,6 +139,92 @@ class RuntimeApprovalPreviewTest(unittest.TestCase):
         ]
         self.assertEqual(len(requests), 1)
         self.assertEqual(requests[0]["data"]["preview"], PREVIEW)
+
+    def _fixture(self) -> tuple[Path, str, str]:
+        root = Path(self.temp.name) / "repo"
+        root.mkdir()
+        target = root / "calc.py"
+        target.write_text("x = 1\ny = 2\n", encoding="utf-8")
+        patch = (
+            "--- a/calc.py\n+++ b/calc.py\n"
+            "@@ -1,1 +1,1 @@\n-x = 1\n+x = 9\n"
+        )
+        return root, str(target), patch
+
+    def test_preview_generated_before_approval_is_consumed_by_apply(self) -> None:
+        root, target_name, patch = self._fixture()
+        target = Path(target_name)
+        results: list[dict] = []
+
+        def fake_agent(text, **kwargs):
+            del text
+            decision = kwargs["approval_handler"](
+                "apply_patch",
+                {"patch": patch},
+                {"data": {"needs_confirmation": True}},
+            )
+            if decision != protocol.APPROVAL_ALLOW_ONCE:
+                return "denied"
+            with registry.approved_tool_call("apply_patch"):
+                results.append(patch_tool.apply_patch({"patch": patch}))
+            return "done"
+
+        with (
+            mock.patch.object(config, "workspace_root", return_value=root),
+            mock.patch("daemon.runtime.run_agent", side_effect=fake_agent),
+        ):
+            self.runtime.start_turn("s1", "r1", "apply", permission_mode="ask")
+            approval = self._wait_for_approval()
+            self.assertIn("preview", approval)
+            self.assertEqual(approval["preview"]["files"][0]["path"], "calc.py")
+            self.runtime.approvals.resolve(
+                approval["id"], protocol.APPROVAL_ALLOW_ONCE
+            )
+            self._wait_for_idle()
+
+        self.assertEqual(len(results), 1)
+        self.assertIs(results[0]["ok"], True, results[0].get("message"))
+        self.assertEqual(target.read_text(encoding="utf-8"), "x = 9\ny = 2\n")
+
+    def test_concurrent_change_after_approval_is_rejected(self) -> None:
+        root, target_name, patch = self._fixture()
+        target = Path(target_name)
+        results: list[dict] = []
+
+        def fake_agent(text, **kwargs):
+            del text
+            decision = kwargs["approval_handler"](
+                "apply_patch",
+                {"patch": patch},
+                {"data": {"needs_confirmation": True}},
+            )
+            if decision != protocol.APPROVAL_ALLOW_ONCE:
+                return "denied"
+            # 用户批准之后、真正写盘之前，文件被外部改动（hunk 之外）。
+            target.write_text("x = 1\ny = changed\n", encoding="utf-8")
+            with registry.approved_tool_call("apply_patch"):
+                results.append(patch_tool.apply_patch({"patch": patch}))
+            return "done"
+
+        with (
+            mock.patch.object(config, "workspace_root", return_value=root),
+            mock.patch("daemon.runtime.run_agent", side_effect=fake_agent),
+        ):
+            self.runtime.start_turn("s1", "r1", "apply", permission_mode="ask")
+            approval = self._wait_for_approval()
+            self.runtime.approvals.resolve(
+                approval["id"], protocol.APPROVAL_ALLOW_ONCE
+            )
+            self._wait_for_idle()
+
+        self.assertEqual(len(results), 1)
+        result = results[0]
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["data"]["error_code"], "approval_snapshot_changed")
+        self.assertEqual(result["data"]["writes"], 0)
+        self.assertEqual(
+            target.read_text(encoding="utf-8"), "x = 1\ny = changed\n"
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover

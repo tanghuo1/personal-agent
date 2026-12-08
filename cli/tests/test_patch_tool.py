@@ -88,6 +88,8 @@ class PatchToolCase(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name) / "repo"
         self.root.mkdir()
+        patch_tool._clear_approval_bindings()
+        self.addCleanup(patch_tool._clear_approval_bindings)
 
         workspace = mock.patch.object(
             config, "workspace_root", return_value=self.root
@@ -124,6 +126,13 @@ class PatchToolCase(unittest.TestCase):
         token = config.set_permission_override(mode)
         self.addCleanup(config.reset_permission_override, token)
         return token
+
+    def preview(self, patch: str) -> dict:
+        """生成审批预览并登记一次性绑定；断言成功返回。"""
+        preview = patch_tool.approval_preview({"patch": patch})
+        self.assertIsNotNone(preview)
+        assert preview is not None
+        return preview
 
     def assert_result_shape(self, result: object, expected_ok: bool) -> dict:
         """校验固定返回结构并返回结果。"""
@@ -321,6 +330,7 @@ class ProposePatchTests(PatchToolCase):
         self.assertEqual(proposal["data"]["deletions"], 1)
 
         self.mode(config.PERMISSION_MODE_ASK)
+        self.preview(patch)
         with registry.approved_tool_call("apply_patch"):
             applied = self.assert_result_shape(
                 patch_tool.apply_patch({"patch": patch}), True
@@ -346,6 +356,7 @@ class ProposePatchTests(PatchToolCase):
         )
         self.mode(config.PERMISSION_MODE_ASK)
 
+        self.preview(patch)
         with registry.approved_tool_call("apply_patch"):
             applied = self.assert_result_shape(
                 patch_tool.apply_patch({"patch": patch}), True
@@ -357,6 +368,7 @@ class ProposePatchTests(PatchToolCase):
         after_crlf = "a\r\nc\r\n"
         self.write("crlf2.py", before_crlf)
         patch_crlf = make_patch("crlf2.py", before_crlf, after_crlf)
+        self.preview(patch_crlf)
         with registry.approved_tool_call("apply_patch"):
             applied = self.assert_result_shape(
                 patch_tool.apply_patch({"patch": patch_crlf}), True
@@ -438,6 +450,7 @@ class ApplyPatchTests(PatchToolCase):
         before_hashes = tree_hashes(self.root)
         outside_hash = sha256_bytes(outside.read_bytes())
 
+        self.preview(patch)
         with registry.approved_tool_call("apply_patch"):
             result = self.assert_result_shape(
                 patch_tool.apply_patch({"patch": patch}), True
@@ -532,6 +545,7 @@ class ApplyPatchTests(PatchToolCase):
                 raise OSError("simulated disk full")
             real_replace(source, target)
 
+        self.preview(patch)
         with (
             registry.approved_tool_call("apply_patch"),
             mock.patch.object(patch_tool, "_atomic_replace", side_effect=flaky_replace),
@@ -566,6 +580,7 @@ class ApplyPatchTests(PatchToolCase):
                 raise OSError("simulated write failure")
             raise OSError("simulated rollback failure")
 
+        self.preview(patch)
         with (
             registry.approved_tool_call("apply_patch"),
             mock.patch.object(patch_tool, "_atomic_replace", side_effect=flaky_replace),
@@ -676,6 +691,306 @@ class ApprovalPreviewTests(PatchToolCase):
         self.assertIn("-x = 1", rendered)
         self.assertIn("+x = 2", rendered)
         self.assertEqual(target.read_text(encoding="utf-8"), "x = 1\n")
+
+    def _terminal_decision(
+        self, patch: str
+    ) -> tuple[str, str, mock.Mock]:
+        """在 TTY 下调用终端审批，捕获输出与 input mock（不真正读取）。"""
+        from types import SimpleNamespace
+
+        from cli import app as cli_app
+
+        outputs: list[str] = []
+        stdin = SimpleNamespace(isatty=lambda: True)
+        prompt = mock.Mock(return_value="y")
+        with (
+            mock.patch.object(cli_app.sys, "stdin", stdin),
+            mock.patch("builtins.input", prompt),
+            mock.patch(
+                "builtins.print",
+                side_effect=lambda *args, **kwargs: outputs.append(
+                    " ".join(str(arg) for arg in args)
+                ),
+            ),
+        ):
+            decision = cli_app._terminal_approval_handler(
+                "apply_patch", {"patch": patch}, {"data": {}}
+            )
+        return decision, "\n".join(outputs), prompt
+
+    def test_parse_failure_denies_without_prompting(self) -> None:
+        patch = "this is not a diff\n"
+        decision, rendered, prompt = self._terminal_decision(patch)
+
+        self.assertEqual(decision, "deny")
+        prompt.assert_not_called()
+        self.assertIn("预览不可用，已拒绝", rendered)
+        self.assertNotIn("允许本次操作", rendered)
+        self.assertIn("apply_patch", rendered)
+        self.assertIn(sha256_bytes(patch.encode("utf-8")), rendered)
+        self.assertIn(f"{len(patch.encode('utf-8'))} 字节", rendered)
+
+    def test_read_failure_denies_with_fallback_paths_without_prompting(self) -> None:
+        target = self.write_bytes("bin.dat", b"\x00\x01\n")
+        patch = (
+            "--- a/bin.dat\n+++ b/bin.dat\n"
+            "@@ -1,1 +1,1 @@\n-old\n+new\n"
+        )
+        before = target.read_bytes()
+        decision, rendered, prompt = self._terminal_decision(patch)
+
+        self.assertEqual(decision, "deny")
+        prompt.assert_not_called()
+        self.assertIn("预览不可用，已拒绝", rendered)
+        self.assertIn("bin.dat", rendered, "可解析路径应出现在回退信息里")
+        self.assertIn(sha256_bytes(patch.encode("utf-8")), rendered)
+        self.assertEqual(target.read_bytes(), before, "拒绝时不得写文件")
+
+
+class ApprovalBindingTests(PatchToolCase):
+    """ask 模式必须消费与审批预览完全匹配的一次性绑定。"""
+
+    PATCH = (
+        "--- a/calc.py\n+++ b/calc.py\n"
+        "@@ -1,1 +1,1 @@\n-x = 1\n+x = 9\n"
+    )
+
+    def _setup_target(self) -> Path:
+        return self.write("calc.py", "x = 1\ny = 2\n")
+
+    def test_change_outside_hunk_rejects_without_writing(self) -> None:
+        self.mode(config.PERMISSION_MODE_ASK)
+        target = self._setup_target()
+        self.preview(self.PATCH)
+        # 改动落在 hunk 之外：补丁仍可解析，但应用前哈希与审批快照不一致。
+        target.write_text("x = 1\ny = changed\n", encoding="utf-8")
+        before = target.read_bytes()
+
+        with registry.approved_tool_call("apply_patch"):
+            result = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": self.PATCH}), False
+            )
+
+        data = result["data"]
+        self.assertEqual(data["error_code"], "approval_snapshot_changed")
+        self.assertEqual(data["side_effect_state"], "none")
+        self.assertEqual(data["writes"], 0)
+        self.assertIs(data["requires_reapproval"], True)
+        self.assertEqual(target.read_bytes(), before)
+        self.assertEqual(list(self.root.rglob("*.tmp")), [])
+
+    def test_missing_binding_rejects_even_when_approved(self) -> None:
+        self.mode(config.PERMISSION_MODE_ASK)
+        target = self._setup_target()
+        before = target.read_bytes()
+
+        with registry.approved_tool_call("apply_patch"):
+            result = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": self.PATCH}), False
+            )
+
+        data = result["data"]
+        self.assertEqual(data["error_code"], "approval_binding_missing")
+        self.assertEqual(data["side_effect_state"], "none")
+        self.assertEqual(data["writes"], 0)
+        self.assertEqual(target.read_bytes(), before)
+
+    def test_model_supplied_hashes_are_not_a_binding(self) -> None:
+        self.mode(config.PERMISSION_MODE_ASK)
+        target = self._setup_target()
+        before = target.read_bytes()
+
+        with registry.approved_tool_call("apply_patch"):
+            result = self.assert_result_shape(
+                patch_tool.apply_patch(
+                    {
+                        "patch": self.PATCH,
+                        "confirm": True,
+                        "beforeSha256": sha256_bytes(before),
+                        "afterSha256": sha256_bytes(b"x = 9\ny = 2\n"),
+                    }
+                ),
+                False,
+            )
+
+        self.assertEqual(result["data"]["error_code"], "approval_binding_missing")
+        self.assertEqual(result["data"]["writes"], 0)
+        self.assertEqual(target.read_bytes(), before)
+
+    def test_expired_binding_rejects(self) -> None:
+        self.mode(config.PERMISSION_MODE_ASK)
+        target = self._setup_target()
+        before = target.read_bytes()
+        start = 1000.0
+        with mock.patch.object(patch_tool, "_now", return_value=start):
+            self.preview(self.PATCH)
+
+        with mock.patch.object(
+            patch_tool,
+            "_now",
+            return_value=start + patch_tool.APPROVAL_BINDING_TTL_SECONDS + 1,
+        ):
+            with registry.approved_tool_call("apply_patch"):
+                result = self.assert_result_shape(
+                    patch_tool.apply_patch({"patch": self.PATCH}), False
+                )
+
+        self.assertEqual(result["data"]["error_code"], "approval_binding_missing")
+        self.assertEqual(result["data"]["writes"], 0)
+        self.assertEqual(target.read_bytes(), before)
+
+    def test_exact_snapshot_applies_and_binding_is_one_shot(self) -> None:
+        self.mode(config.PERMISSION_MODE_ASK)
+        target = self._setup_target()
+        self.preview(self.PATCH)
+
+        with registry.approved_tool_call("apply_patch"):
+            applied = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": self.PATCH}), True
+            )
+        self.assertIs(applied["data"]["applied"], True)
+        self.assertEqual(target.read_text(encoding="utf-8"), "x = 9\ny = 2\n")
+
+        # 恢复原内容但不再预览：同一绑定已被消费，必须重新审批。
+        target.write_text("x = 1\ny = 2\n", encoding="utf-8")
+        with registry.approved_tool_call("apply_patch"):
+            reused = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": self.PATCH}), False
+            )
+        self.assertEqual(reused["data"]["error_code"], "approval_binding_missing")
+        self.assertEqual(target.read_text(encoding="utf-8"), "x = 1\ny = 2\n")
+
+    def test_failed_apply_does_not_leave_reusable_binding(self) -> None:
+        self.mode(config.PERMISSION_MODE_ASK)
+        target = self._setup_target()
+        self.preview(self.PATCH)
+
+        with (
+            registry.approved_tool_call("apply_patch"),
+            mock.patch.object(
+                patch_tool, "_atomic_replace", side_effect=OSError("simulated")
+            ),
+        ):
+            failed = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": self.PATCH}), False
+            )
+        self.assertEqual(failed["data"]["error_code"], "apply_failed")
+        self.assertEqual(target.read_text(encoding="utf-8"), "x = 1\ny = 2\n")
+
+        with registry.approved_tool_call("apply_patch"):
+            retried = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": self.PATCH}), False
+            )
+        self.assertEqual(retried["data"]["error_code"], "approval_binding_missing")
+        self.assertEqual(target.read_text(encoding="utf-8"), "x = 1\ny = 2\n")
+
+    def test_context_failure_after_preview_consumes_binding(self) -> None:
+        self.mode(config.PERMISSION_MODE_ASK)
+        target = self._setup_target()
+        self.preview(self.PATCH)
+        # hunk 上下文被改动：本次 apply 在写盘前就失败。
+        target.write_text("x = WRONG\ny = 2\n", encoding="utf-8")
+        with registry.approved_tool_call("apply_patch"):
+            failed = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": self.PATCH}), False
+            )
+        self.assertEqual(failed["data"]["error_code"], "checksum")
+        self.assertEqual(failed["data"]["writes"], 0)
+
+        # 恢复原内容后也不能复用上次绑定：必须重新预览/审批。
+        target.write_text("x = 1\ny = 2\n", encoding="utf-8")
+        with registry.approved_tool_call("apply_patch"):
+            retried = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": self.PATCH}), False
+            )
+        self.assertEqual(retried["data"]["error_code"], "approval_binding_missing")
+        self.assertEqual(target.read_text(encoding="utf-8"), "x = 1\ny = 2\n")
+
+    def test_different_patch_digest_is_not_accepted(self) -> None:
+        self.mode(config.PERMISSION_MODE_ASK)
+        target = self._setup_target()
+        self.preview(self.PATCH)
+        other = self.write("other.py", "z = 1\n")
+        other_patch = (
+            "--- a/other.py\n+++ b/other.py\n"
+            "@@ -1,1 +1,1 @@\n-z = 1\n+z = 2\n"
+        )
+        before = target.read_bytes()
+        other_before = other.read_bytes()
+
+        with registry.approved_tool_call("apply_patch"):
+            result = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": other_patch}), False
+            )
+
+        self.assertEqual(result["data"]["error_code"], "approval_binding_missing")
+        self.assertEqual(target.read_bytes(), before)
+        self.assertEqual(other.read_bytes(), other_before)
+
+    def test_target_set_change_same_digest_rejects(self) -> None:
+        self.mode(config.PERMISSION_MODE_ASK)
+        target = self._setup_target()
+        self.preview(self.PATCH)
+        # 同一个相对路径与内容，但工作区根换成了另一个目录：规范化摘要相同，
+        # 目标绝对路径不同，必须按快照变化拒绝。
+        other_root = Path(self.temp.name) / "other-repo"
+        other_root.mkdir()
+        other_target = other_root / "calc.py"
+        other_target.write_text("x = 1\ny = 2\n", encoding="utf-8")
+
+        with mock.patch.object(config, "workspace_root", return_value=other_root):
+            with registry.approved_tool_call("apply_patch"):
+                result = self.assert_result_shape(
+                    patch_tool.apply_patch({"patch": self.PATCH}), False
+                )
+
+        self.assertEqual(result["data"]["error_code"], "approval_snapshot_changed")
+        self.assertEqual(other_target.read_text(encoding="utf-8"), "x = 1\ny = 2\n")
+        self.assertEqual(target.read_text(encoding="utf-8"), "x = 1\ny = 2\n")
+
+    def test_auto_mode_applies_without_binding(self) -> None:
+        self.mode(config.PERMISSION_MODE_AUTO)
+        target = self._setup_target()
+        result = self.assert_result_shape(
+            patch_tool.apply_patch({"patch": self.PATCH}), True
+        )
+        self.assertIs(result["data"]["applied"], True)
+        self.assertEqual(target.read_text(encoding="utf-8"), "x = 9\ny = 2\n")
+
+    def test_binding_store_is_bounded_and_prunes_expired(self) -> None:
+        self.mode(config.PERMISSION_MODE_ASK)
+        self._setup_target()
+        for index in range(patch_tool.MAX_APPROVAL_BINDINGS + 2):
+            name = f"f{index}.py"
+            self.write(name, "x = 1\n")
+            patch = (
+                f"--- a/{name}\n+++ b/{name}\n"
+                "@@ -1,1 +1,1 @@\n-x = 1\n+x = 2\n"
+            )
+            self.preview(patch)
+        with patch_tool._APPROVAL_BINDINGS_LOCK:
+            self.assertEqual(
+                len(patch_tool._APPROVAL_BINDINGS),
+                patch_tool.MAX_APPROVAL_BINDINGS,
+            )
+
+        patch_tool._clear_approval_bindings()
+        start = 5000.0
+        with mock.patch.object(patch_tool, "_now", return_value=start):
+            self.preview(self.PATCH)
+        self.write("later.py", "x = 1\n")
+        later = (
+            "--- a/later.py\n+++ b/later.py\n"
+            "@@ -1,1 +1,1 @@\n-x = 1\n+x = 2\n"
+        )
+        with mock.patch.object(
+            patch_tool,
+            "_now",
+            return_value=start + patch_tool.APPROVAL_BINDING_TTL_SECONDS + 1,
+        ):
+            self.preview(later)
+        with patch_tool._APPROVAL_BINDINGS_LOCK:
+            self.assertEqual(len(patch_tool._APPROVAL_BINDINGS), 1)
 
 
 class PatchRegistryTests(PatchToolCase):

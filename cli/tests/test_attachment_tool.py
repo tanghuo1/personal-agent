@@ -7,6 +7,7 @@
 - CSV/TSV 正常解析、公式单元格按字面量返回、严格解析拒绝坏引号；
 - 5 MiB 大小上限、1000 行上限、``max_chars`` 上限与截断标记；
 - 单句柄有界读取：验证后替换路径（TOCTOU）与验证后增长文件都被拒绝；
+  身份与最终路径证明都不可得时 fail-closed（``containment_unverified``）；
 - PDF 解压炸弹：单流 2 MiB、总量 8 MiB、流数量 64 的硬上限；
 - ``..`` 穿越、根外绝对路径、符号链接与 Windows junction 均拒绝；
 - 自生成的简单 PDF（未压缩/FlateDecode）抽取 ``Tj``/``TJ`` 文本；
@@ -366,6 +367,90 @@ class AttachmentToolCase(unittest.TestCase):
         dumped = json.dumps(result, ensure_ascii=False)
         self.assertNotIn("TOPSECRET", dumped)
         self.assertNotIn("secret,token", dumped)
+
+    def test_unverifiable_containment_fails_closed(self) -> None:
+        """身份与最终路径都不可得且父目录被换成根外联接：必须失败且不返回内容。"""
+        outside = self.root.parent / f"{self.root.name}-outside-parent"
+        outside.mkdir()
+        (outside / "secret.csv").write_text(
+            "secret,token\nTOPSECRET,1\n", encoding="utf-8"
+        )
+        self.addCleanup(shutil.rmtree, str(outside), True)
+
+        parent = self.root / "data"
+        parent.mkdir()
+        (parent / "secret.csv").write_text("safe,value\n1,2\n", encoding="utf-8")
+        moved = self.root / "data-moved"
+        real_open = attachment_tool._open_attachment
+
+        def remove_dir_link(link: Path) -> None:
+            try:
+                os.unlink(link)
+            except OSError:
+                try:
+                    os.rmdir(link)
+                except OSError:
+                    pass
+
+        def swap_parent(path: Path) -> int:
+            os.rename(parent, moved)
+            try:
+                os.symlink(outside, parent, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                try:
+                    completed = subprocess.run(
+                        ["cmd", "/c", "mklink", "/J", str(parent), str(outside)],
+                        capture_output=True,
+                        check=False,
+                    )
+                except OSError as exc:
+                    raise unittest.SkipTest(
+                        f"当前环境无法创建目录链接：{exc}"
+                    ) from exc
+                if completed.returncode != 0:
+                    raise unittest.SkipTest("当前环境无法创建目录链接")
+            self.addCleanup(remove_dir_link, parent)
+            return real_open(path)
+
+        # 注入会改动工作区，因此直接调用工具，不使用 read() 的写盘快照。
+        with mock.patch.object(
+            attachment_tool, "_open_attachment", side_effect=swap_parent
+        ), mock.patch.object(
+            attachment_tool, "_same_file_identity", return_value=None
+        ), mock.patch.object(
+            attachment_tool, "_opened_final_path", return_value=None
+        ), mock.patch("socket.socket") as socket_mock:
+            result = attachment_tool.read_attachment({"path": "data/secret.csv"})
+            socket_mock.assert_not_called()
+
+        result = self.assert_result(result, expected_ok=False)
+        self.assertEqual(result["data"]["error_code"], "containment_unverified")
+        self.assertEqual(result["data"]["side_effect_state"], "none")
+        self.assertNotIn("rows", result["data"])
+        self.assertNotIn("columns", result["data"])
+        dumped = json.dumps(result, ensure_ascii=False)
+        self.assertNotIn("TOPSECRET", dumped)
+        self.assertNotIn("secret,token", dumped)
+
+    def test_each_containment_proof_alone_suffices(self) -> None:
+        """身份或最终路径任一为 True 即允许读取；两者都不可得才拒绝。"""
+        self.write_text("proven.csv", "a,b\n1,2\n")
+
+        # 最终路径证明可用、身份不可用 → 允许。
+        with mock.patch.object(
+            attachment_tool, "_same_file_identity", return_value=None
+        ):
+            result = self.read({"path": "proven.csv"})
+        result = self.assert_result(result, expected_ok=True)
+        self.assertEqual(result["data"]["rows"], [["1", "2"]])
+
+        # 身份证明可用、最终路径 API 不可用 → 允许。
+        with mock.patch.object(
+            attachment_tool, "_opened_final_path", return_value=None
+        ):
+            result = self.read({"path": "proven.csv"})
+        result = self.assert_result(result, expected_ok=True)
+        self.assertEqual(result["data"]["rows"], [["1", "2"]])
 
     def test_growth_after_stat_is_bounded_and_rejected(self) -> None:
         """stat 后文件增长到上限+1：最多读上限+1 字节并拒绝。"""

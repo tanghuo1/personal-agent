@@ -263,20 +263,20 @@ def _approval_target(params: dict[str, Any]) -> str:
 def _terminal_approval_preview(
     name: str, params: dict[str, Any], denial: dict[str, Any]
 ) -> dict[str, Any] | None:
-    """取审批预览：优先用上层附带的，其次为 apply_patch 现算只读预览。"""
+    """取审批预览：apply_patch 必须现算并登记绑定，其他工具用上层附带的。"""
+    if name == "apply_patch" and isinstance(params, dict):
+        try:
+            from tools import patch_tool
+
+            return patch_tool.approval_preview(params)
+        except Exception:  # noqa: BLE001 - 预览失败不能阻断终端审批
+            logger.warning("生成 apply_patch 终端预览失败", exc_info=True)
+            return None
     if isinstance(denial, dict):
         supplied = denial.get("preview")
         if isinstance(supplied, dict):
             return supplied
-    if name != "apply_patch" or not isinstance(params, dict):
-        return None
-    try:
-        from tools import patch_tool
-
-        return patch_tool.approval_preview(params)
-    except Exception:  # noqa: BLE001 - 预览失败不能阻断终端审批
-        logger.warning("生成 apply_patch 终端预览失败", exc_info=True)
-        return None
+    return None
 
 
 def _print_approval_preview(preview: dict[str, Any]) -> None:
@@ -305,6 +305,31 @@ def _print_approval_preview(preview: dict[str, Any]) -> None:
         print("（diff 已截断，仅显示前部分）")
 
 
+def _print_approval_fallback(name: str, params: dict[str, Any]) -> None:
+    """预览不可用时打印有界回退信息，并明确说明已拒绝、不写文件。"""
+    info: dict[str, Any] = {}
+    try:
+        from tools import patch_tool
+
+        info = patch_tool.approval_fallback(params)
+    except Exception:  # noqa: BLE001 - 回退信息失败也必须保持拒绝
+        logger.warning("生成审批回退信息失败", exc_info=True)
+    print("")
+    print(f"需要确认：{name}")
+    print("预览不可用，已拒绝")
+    digest = info.get("patchSha256")
+    if isinstance(digest, str) and digest:
+        print(f"补丁 sha256：{digest}")
+    size = info.get("patchBytes")
+    if isinstance(size, int):
+        print(f"补丁长度：{size} 字节")
+    paths = info.get("paths")
+    if isinstance(paths, list) and paths:
+        safe_paths = [str(item) for item in paths[:8]]
+        print("涉及路径：" + "、".join(safe_paths))
+    print("未生成可核对预览，无法安全审批；未执行任何写入。")
+
+
 def _terminal_approval_handler(
     name: str, params: dict[str, Any], denial: dict[str, Any]
 ) -> str:
@@ -323,15 +348,20 @@ def _terminal_approval_handler(
         return "deny"
 
     target = _approval_target(params if isinstance(params, dict) else {})
-    print("")
-    print(f"需要确认：{name}")
-    if target:
-        print(f"目标：{target}")
     preview = _terminal_approval_preview(
         name,
         params if isinstance(params, dict) else {},
         denial if isinstance(denial, dict) else {},
     )
+    if name == "apply_patch" and preview is None:
+        _print_approval_fallback(
+            name, params if isinstance(params, dict) else {}
+        )
+        return "deny"
+    print("")
+    print(f"需要确认：{name}")
+    if target:
+        print(f"目标：{target}")
     if preview is not None:
         _print_approval_preview(preview)
     print("允许本次操作？[y/N] ", end="", flush=True)
