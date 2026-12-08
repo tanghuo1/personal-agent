@@ -1,0 +1,122 @@
+# Overnight 2026-12-08 Report
+
+Start HEAD: `4e1ca9651cad7d1b8932be1014d658e68a105613`
+Final candidate source: `bbe551836cfa25040ef2a1ae0a72de917c0d0fae`
+Candidate: desktop **0.1.13** / CLI **0.1.10**, unsigned
+Status: **M4/M5 local review gate; NO-GO install/release. B14/B15 not started.**
+
+## 0. Safe takeover
+
+- Branch `main`; `origin/main=1aebd300589b70589b40f1373b85658592b2b374`; start ahead 35, worktree clean.
+- No reset/clean/stash/amend; prior dirty files were absent. New commits are local and listed below.
+- All new capabilities used synthetic workspaces, local loopback fixtures, and temporary profiles only.
+
+## 1. Queue status
+
+| Queue | Status | Result |
+|---|---|---|
+| A B11 Chrome/CDP stability | **done** | Root cause isolated; harness fixed; 29 B11 tests pass in sanitized local-browser env; 3× fresh profile |
+| B M4 security sweep | **done** | 144 focused tests; approval/token/patch/attachment/retry gaps covered; one real UI retry double-click bug fixed |
+| C test/count profile | **done** | `scripts/test_summary.py` JSON; 1415 discovered=run; individual skip IDs; B11 manifest expands 25 IDs |
+| D M5 Office subset | **done** | stdlib DOCX/XLSX read/write; 18 tests; strict ZIP/XML/workspace limits |
+| E offline benchmark | **partial** | Local proxy cases index/matrix; real model/search/MCP/user success **not measured** |
+| F build/health/release gate | **done** | metadata refresh before PyInstaller; frozen archive gate; health 0.1.10; release checklist |
+| G UI health/status | **partial** | Existing connection/model/unknown-result tests checked; no new health dashboard implemented |
+
+## 2. Queue A — B11 Chrome/CDP
+
+Environment: Chrome 158.0.8127.108, Node v26.13.0, Windows 11 22631.
+
+- **Root cause of the 25-test difference:** when `setUpClass` raises `SkipTest`, unittest records one class pseudo-skip and `testsRun` omits the 25 methods. When Chrome is absent, B11 is not 1 test; it is 25 skipped tests.
+- **Root cause of Chrome pipe failure:** Chrome 158 rejects `--remote-debugging-pipe` when the child `USERPROFILE` is changed to a synthetic home, even with an explicit non-default `--user-data-dir`. `HOME`/`APPDATA`/`TEMP`/`LOCALAPPDATA` can be sandboxed; `USERPROFILE` must canonicalize to the OS profile. The test harness now temporarily restores the real `USERPROFILE` only for Chrome and restores it after class cleanup.
+- Product fix: Windows `_find_chrome()` now falls back to `PATH` (`chrome`/`chromium`) after standard install paths.
+- Tests now call `skipTest` per B11 case, not one class skip. `test_b11_harness.py --manifest` lists 25 concrete IDs when Chrome is missing.
+- 3 consecutive fresh-profile runs: pipe handshake, local origin fixture, no `DevToolsActivePort`, no TCP fallback, Chrome/Node exit, profile cleanup.
+- Logs: `review/overnight/logs/b11-*`, `b11-manifest.json`, `b11-diagnosis.log`.
+
+## 3. Queue B — M4 security sweep
+
+New regressions include:
+
+- approval token A/B concurrency, schema failure, handler-early exception, permission recheck fail, timeout/cancel, preview exception, TTL/capacity, nested contextvars;
+- patch hunk-external change, root swap, junction/symlink, multi-file rollback success/failure;
+- retry: success/unknown side effects block whole-turn retry; read-only `none` retry; duplicate requestId;
+- attachment parent swap with each containment proof alone, and both-unknown fail-closed;
+- B11 exact-origin/cross-port/injection pure-Python policy tests.
+
+**Real finding/fix:** rapid double-click on “retry” could enqueue two prompt frames before `turn.start` set `isStreaming`. Added `retryPendingRef`; B00 regression verifies exactly one prompt. No other source defect found.
+
+## 4. Queue C — test counts
+
+`scripts/test_summary.py` emits JSON and a one-line summary without filtering:
+
+- current: **discovered 1415 = testsRun 1415; passed 1414; skipped 1; failures 0; errors 0; duration 188.34s; reconciled true**.
+- only skip: `test_attachment_tool.AttachmentToolCase.test_symlink_rejected` (`WinError 1314`, no symlink privilege). Junction path runs.
+- B11 baseline profile expands missing-Chrome class skip into 25 concrete IDs; no single misleading skip.
+- Historical `m4-review-fixes-targeted.log` remains stale and is superseded; current index separates stale/current.
+
+Log: `review/overnight/summary-final-3.json`, `logs/summary-final-3.log`.
+
+## 5. Queue D — M5 DOCX/XLSX
+
+New `cli/tools/ooxml_tool.py`, stdlib `zipfile` + `ElementTree` only:
+
+- DOCX: body paragraphs (`w:t`/tab/br) and simple tables; generate minimal paragraphs/tables into a **new** path and read back.
+- XLSX: sheet names, shared/inline strings, numeric/bool/error/formula-cached values; generate minimal sheets and read back.
+- Limits: 10 MiB input; 256 ZIP entries; 8 MiB per entry; 32 MiB total; 500:1 ratio; DOCX table/paragraph caps; XLSX 64 sheets/20k rows/256 cols.
+- Rejects traversal/absolute/backslash/duplicate entries, symlinks, encrypted entries, macros, external relationships, DTD/ENTITY/XXE, malformed UTF-8 XML.
+- Output is new-only, temp+fsync+atomic no-overwrite, self-checked by the reader; no incomplete output.
+- 18 synthetic tests: read/write/reopen, hashes, no-overwrite, ZIP/XML attacks.
+- Explicit non-support: OCR, scanned documents, complex formatting fidelity, formula recalculation, legacy `.doc/.xls`.
+
+## 6. Queue E — offline capability matrix
+
+`review/overnight/cases/README.md` maps A04/A05/A06/A07/A08/A09/A10/A11/A12 and security denies to local tests. Real-service columns are **not measured**; no percentage is presented as user-task success.
+
+## 7. Queue F — build/health/release gate
+
+- `scripts/build_desktop.py` now refreshes editable package metadata before PyInstaller; pip failure aborts; `--skip-exe`/`--install-only` explicitly do not claim refresh.
+- Post-build `verify_frozen_archive()` checks entry exe, frozen `PKG-INFO` version + `uvicorn[standard]`, websockets, CDP helper, daemon.server. It now inspects the PyInstaller archive for PYZ-packed modules instead of requiring on-disk directories.
+- Frozen `PKG-INFO`: `Version: 0.1.10`, `Requires-Dist: uvicorn[standard]`.
+- Frozen daemon `/api/health`: `version: 0.1.10`, protocol 1.
+- Archive inspection is explicitly **not installed E2E**.
+
+## 8. Queue G — UI status
+
+Existing connection/model/“结果未知”/approval tests were reviewed; rapid-retry bug fixed. No new health dashboard was added. Local mock only; no real `/api/models` or provider calls.
+
+## 9. Candidate provenance
+
+- Source: `bbe551836cfa25040ef2a1ae0a72de917c0d0fae`
+- Version: desktop **0.1.13** / CLI **0.1.10**
+- Build: `.venv\Scripts\python.exe scripts/build_desktop.py`
+- Time: 2026-12-08 22:26 +0800 (see log)
+- Artifact: `dist/installer/PersonalAgent-Setup-0.1.13.exe`
+- Size: **112,985,178 bytes**
+- SHA-256: `57c30d6d96cba87e59dc0639481d532d468cea60008d4f97988b8eaedd439bc1`
+- Authenticode: **NotSigned**
+- Frozen gate: passed (entry, metadata, websockets module, CDP helper, daemon.server)
+- Frozen health: passed, version 0.1.10
+- Build log: `review/overnight/logs/candidate-build-0.1.13-final.log`
+- **Not installed, not signed, not pushed/tagged/released.**
+
+## 10. Commits
+
+- `12af0f2` — M5 OOXML + B11 harness (mixed integration)
+- `947b305` — M4 security sweep/retry fix
+- `f711535` — 0.1.13/0.1.10 version
+- `bbe5518` — frozen archive PYZ gate + evidence
+- final docs commit for this report
+
+## 11. Remaining / NO-GO
+
+- Installer/Electron lifecycle E2E: **NOT RUN**.
+- Real model/search/MCP/external websites/accounts: **NOT RUN**.
+- B11 requires local Chrome + Node; explicit loopback origins only.
+- B13/OOXML support remains a small subset; no OCR/vision/complex Office.
+- Approval token bindings are process-memory TTL/cap; restart requires re-approval.
+- Multi-file patch rollback is compensating, not crash-atomic.
+- Enterprise proxy and real network not measured.
+- B14/B15 intentionally not started.
+
+**Stop at M4/M5 synthetic local review gate. NO-GO install/release.**
