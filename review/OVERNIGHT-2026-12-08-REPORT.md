@@ -1,7 +1,7 @@
 # Overnight 2026-12-08 Report
 
 Start HEAD: `4e1ca9651cad7d1b8932be1014d658e68a105613`
-Final candidate source: `bbe551836cfa25040ef2a1ae0a72de917c0d0fae`
+Final candidate source: `ec004c0b9ea41835eba88d491be558c270313a6c`
 Candidate: desktop **0.1.13** / CLI **0.1.10**, unsigned
 Status: **M4/M5 local review gate; NO-GO install/release. B14/B15 not started.**
 
@@ -50,12 +50,12 @@ New regressions include:
 
 `scripts/test_summary.py` emits JSON and a one-line summary without filtering:
 
-- current: **discovered 1415 = testsRun 1415; passed 1414; skipped 1; failures 0; errors 0; duration 188.34s; reconciled true**.
+- current: **discovered 1416 = testsRun 1416; passed 1415; skipped 1; failures 0; errors 0; duration 187.46s; reconciled true**.
 - only skip: `test_attachment_tool.AttachmentToolCase.test_symlink_rejected` (`WinError 1314`, no symlink privilege). Junction path runs.
 - B11 baseline profile expands missing-Chrome class skip into 25 concrete IDs; no single misleading skip.
 - Historical `m4-review-fixes-targeted.log` remains stale and is superseded; current index separates stale/current.
 
-Log: `review/overnight/summary-final-3.json`, `logs/summary-final-3.log`.
+Log: `review/overnight/summary-final-4.json`, `logs/summary-final-4.log`.
 
 ## 5. Queue D — M5 DOCX/XLSX
 
@@ -81,6 +81,7 @@ Executable local proxy: `scripts/offline_cases.py` → **9/9 passed** (A04/A12, 
 - Post-build `verify_frozen_archive()` checks entry exe, frozen `PKG-INFO` version + `uvicorn[standard]`, websockets, CDP helper, daemon.server. It now inspects the PyInstaller archive for PYZ-packed modules instead of requiring on-disk directories.
 - Frozen `PKG-INFO`: `Version: 0.1.10`, `Requires-Dist: uvicorn[standard]`.
 - Frozen daemon `/api/health`: `version: 0.1.10`, protocol 1.
+- Post-review fixes: retry lock released when `sendPrompt` returns false; OOXML fallback uses O_EXCL placeholder; handle containment proof.
 - Archive inspection is explicitly **not installed E2E**.
 
 ## 8. Queue G — UI status
@@ -89,17 +90,17 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 
 ## 9. Candidate provenance
 
-- Source: `bbe551836cfa25040ef2a1ae0a72de917c0d0fae`
+- Source: `ec004c0b9ea41835eba88d491be558c270313a6c`
 - Version: desktop **0.1.13** / CLI **0.1.10**
 - Build: `.venv\Scripts\python.exe scripts/build_desktop.py`
-- Time: 2026-12-08 22:26 +0800 (see log)
+- Time: 2026-12-08 23:33 +0800 (see log)
 - Artifact: `dist/installer/PersonalAgent-Setup-0.1.13.exe`
-- Size: **112,985,178 bytes**
-- SHA-256: `57c30d6d96cba87e59dc0639481d532d468cea60008d4f97988b8eaedd439bc1`
+- Size: **112,987,595 bytes**
+- SHA-256: `0dc3d57739b4fa618b1f2c9dd9dde995f4596591a5ef422ebcdc8e86121f0b51`
 - Authenticode: **NotSigned**
 - Frozen gate: passed (entry, metadata, websockets module, CDP helper, daemon.server)
 - Frozen health: passed, version 0.1.10
-- Build log: `review/overnight/logs/candidate-build-0.1.13-final.log`
+- Build log: `review/overnight/logs/candidate-build-0.1.13-postreview.log`
 - **Not installed, not signed, not pushed/tagged/released.**
 
 ## 10. Commits
@@ -108,6 +109,7 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 - `947b305` — M4 security sweep/retry fix
 - `f711535` — 0.1.13/0.1.10 version
 - `bbe5518` — frozen archive PYZ gate + evidence
+- `ec004c0` — retry lock release + OOXML no-overwrite/containment hardening
 - final docs commit for this report
 
 ## 11. Remaining / NO-GO
