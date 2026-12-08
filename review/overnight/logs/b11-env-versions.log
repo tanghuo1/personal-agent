@@ -1,0 +1,23 @@
+# B11 environment record
+utc=2026-12-08T14:02:33.855157+00:00
+host=DESKTOP-CA8MN9Q os=Windows-11-10.0.22631-SP0 machine=AMD64
+python=C:\Users\aaa\AppData\Local\Programs\Python\Python312\python.exe version=3.12.10
+venv_python=D:\私人agent\.venv\Scripts\python.exe version=Python 3.12.10
+chrome=C:\Program Files\Google\Chrome\Application\chrome.exe productVersion=158.0.8127.108 fileVersion=158.0.8127.108
+node=C:\Program Files\nodejs\node.exe version=v26.13.0
+PROGRAMFILES=C:\Program Files
+PROGRAMFILES(X86)=C:\Program Files (x86)
+LOCALAPPDATA=C:\Users\aaa\AppData\Local
+APPDATA=C:\Users\aaa\AppData\Roaming
+TEMP=C:\Users\aaa\AppData\Local\Temp
+HOME=<unset>
+USERPROFILE=C:\Users\aaa
+PATH=C:\Program Files\BellSoft\LibericaJDK-11\bin\;C:\Program Files\Common Files\Oracle\Java\javapath;C:\Program Files (x86)\Common Files\Oracle\Java\javapath;C:\Windows\system32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0\;C:\Windows\System32\OpenSSH\;C:\Program Files (x86)\NVIDIA Corporation\PhysX\Common;C:\Program Files\NVIDIA Corporation\NVIDIA App\NvDLISR;C:\Program Files\dotnet\;C:\Program Files (x86)\dotnet\;C:\Program Files\Git\cmd;C:\Program Files\nodejs\;D:\aria2-1.37.0-win-64bit-build1\aria2-1.37.0-win-64bit-build1;D:\CodeArts Agent\bin;D:\;C:\Program Files\Tailscale;C:\Users\aaa\.local\bin;C:\Users\aaa\AppData\Roaming\npm;C:\Users\aaa\AppData\Local\Alma\bin;C:\Users\aaa\AppData\Local\Programs\orca\resources\bin;C:\Users\aaa\.local/share/ego\active_version_dir;C:\Users\aaa\AppData\Local\cursor-agent;C:\Users\aaa\AppData\Local\Programs\Python\Python312;C:\Users\aaa\AppData\Local\Programs\Python\Python312\Scripts;C:\Program Files\Git\bin;C:\Program Files\Git\usr\bin
+BROWSER_TOOL_CHROME=<unset>
+BROWSER_TOOL_NODE=<unset>
+FOLDERID_Profile=C:\Users\aaa
+real_chrome_LocalState=C:\Users\aaa\AppData\Local\Google\Chrome\User Data\Local State mtime=2026-12-08T09:44:40.878180+00:00 size=94468
+
+B11 产品只使用 tempfile.mkdtemp(prefix='b11-chrome-') + --user-data-dir；不读取真实 profile。
+测试启动环境契约见 cli/tests/test_b11_harness.py：DATA_DIR/APPDATA/HOME/TEMP/TMP/LOCALAPPDATA 沙箱化，
+USERPROFILE 必须规范化为 FOLDERID_Profile（Chrome 158 的远程调试限制）。

@@ -1,0 +1,49 @@
+{
+  "commit": "4e1ca9651cad7d1b8932be1014d658e68a105613",
+  "python": "3.12.10",
+  "cwd": "D:\\私人agent",
+  "command": "D:\\私人agent\\.venv\\Scripts\\python.exe -m unittest discover -s D:\\私人agent\\cli\\tests -p test_build_metadata.py",
+  "discovered": 18,
+  "testsRun": 18,
+  "passed": 17,
+  "skipped": 1,
+  "skippedTestCases": 1,
+  "failures": 0,
+  "errors": 0,
+  "expectedFailures": 0,
+  "unexpectedSuccesses": 0,
+  "skip_ids": [
+    "test_build_metadata.FrozenArchiveVerificationTests.test_real_desktop_archive_when_present"
+  ],
+  "skippedClasses": [],
+  "duration": 1.761567,
+  "exit": 0,
+  "reconciled": true,
+  "reconciliation": {
+    "startedIdsMatchTestsRun": true,
+    "passedFormula": true,
+    "discoveredMatchesRunPlusClassSkips": true
+  },
+  "profile": {
+    "name": "local-browser",
+    "detected": "local-browser",
+    "platform": "win32",
+    "chrome": {
+      "available": true,
+      "path": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "source": "env:PROGRAMFILES"
+    },
+    "node": {
+      "available": true,
+      "path": "C:\\Program Files\\nodejs\\node.EXE"
+    },
+    "warnings": [],
+    "b11": {
+      "classSkipped": false,
+      "skippedClassCount": 0,
+      "skippedTestCount": 0,
+      "testIds": [],
+      "reason": null
+    }
+  }
+}

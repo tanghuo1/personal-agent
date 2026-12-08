@@ -1,0 +1,153 @@
+# B11 (0.1.11 review) 全量不稳定诊断：矩阵、根因与修复边界
+
+- 日期：2026-12-08（UTC）
+- 仓库：`D:\私人agent`，HEAD `4e1ca96`（0.1.12 候选线）
+- 本机：Windows 11 10.0.22631 / x64
+- Chrome：`C:\Program Files\Google\Chrome\Application\chrome.exe`，ProductVersion **158.0.8127.108**
+- Node：`C:\Program Files\nodejs\node.exe`，**v26.13.0**
+- Python（验证）：`D:\私人agent\.venv\Scripts\python.exe`，3.12.10
+- 生产代码未改；未使用真实站点/账号/真实 Chrome profile；未提交。
+
+## 1. 复现矩阵
+
+| # | 场景 | 环境 | 观察 | 分类 |
+|---|---|---|---|---|
+| a | `PROGRAMFILES` 被删（0.1.11 原始行为） | 无 `BROWSER_TOOL_CHROME`；`HOME/TEMP/APPDATA/LOCALAPPDATA/DATA_DIR` 沙箱；`USERPROFILE` 沙箱 | `unittest` 只报 `Ran 2 tests`、`OK (skipped=1)`；`setUpClass (...)` 一条伪跳过；**25 个 `BrowserToolTest` 用例从计数消失** | 计数/发现缺口（已复现并修复） |
+| a'' | `PROGRAMFILES` 被删（修复后） | 同上 | `Ran 27 tests`、`OK (skipped=25)`；25 条 skip 各自带测试 ID | 逐测试可见 |
+| a' | `PROGRAMFILES` 被删 + `BROWSER_TOOL_CHROME/NODE` 固定 | 同上 | `27/27 OK`（`test_browser_tool`）；沙箱无残留 | 启动器可通过显式路径修复 |
+| b | `USERPROFILE` 指向合成 home | 最小启动 env；显式 `--user-data-dir=<沙箱>\temp\b11-chrome-*` | Chrome 158 stderr：`DevTools remote debugging requires a non-default data directory. Specify this using --user-data-dir.`；`Browser.getVersion` 超时；`error_code=browser_transport_unavailable`；profile 已创建（19 项）但无 CDP 握手；无 `DevToolsActivePort`；helper/Chrome 均退出；profile 已清理 | 环境/启动器问题（非产品 profile 边界） |
+| b' | `USERPROFILE` = OS 真值；其余应用状态目录仍沙箱 | 同上 | `27/27 OK`；连续 3 次全新 profile 均管道握手成功 | 正确隔离配方 |
+
+证据文件：
+
+- `review/overnight/logs/b11-programfiles-removed.log`（a，含逐测试 ID 清单）
+- `review/overnight/logs/b11-synthetic-userprofile-repro.json`（b，argv/stderr/profile/进程/清理）
+- `review/overnight/logs/b11-focused-sanitized.log`（a'+b'：29 tests OK）
+- `review/overnight/logs/b11-harness-3x.log`（3 次 harness 调用，每次 3 个全新 profile）
+- `review/overnight/logs/b11-env-versions.log`（版本/路径/环境记录）
+- `review/overnight/logs/b11-userprofile-matrix.json` + `b11-userprofile-probe.mjs`（USERPROFILE 触发矩阵）
+
+## 2. `DevTools remote debugging requires a non-default data directory` 的触发条件
+
+Chrome 158 在启用 `--remote-debugging-pipe` / 调试端口前，会把**子进程的 `USERPROFILE`**
+规范化后与 OS 用户目录（`SHGetKnownFolderPath(FOLDERID_Profile)`）比较。
+即使命令行已显式给出非默认 `--user-data-dir`，只要 `USERPROFILE` 是另一个真实目录，
+Chrome 就拒绝远程调试并输出该消息。直接启动 Chrome 的矩阵：
+
+| USERPROFILE | 结果 |
+|---|---|
+| `C:\Users\aaa`（OS 真值） | 不拒绝 |
+| OS 真值 + 尾随 `\` | 不拒绝 |
+| OS 真值 + `\AppData\..` | 不拒绝 |
+| OS 真值小写 | 不拒绝 |
+| OS 真值改 `/` | 不拒绝 |
+| 指向 OS 真值的 junction | 不拒绝（会规范化） |
+| 合成 home（另一个真实目录） | **拒绝** |
+| 合成 home + `LOCALAPPDATA` 指向真实值 | **拒绝**（与 LOCALAPPDATA 无关） |
+| `USERPROFILE` 未设置 | 不拒绝 |
+
+因此：
+
+- 不是 profile ACL/锁/清理/管道继承问题：关闭 `_harden_profile_acl` 后仍复现；
+  失败时 profile 已被 Chrome 写入（`Crashpad`/`Default`/`Local State` 等）。
+- 不是产品读取真实 profile：Chrome 使用的是显式 `--user-data-dir`；真实 Local State
+  未被修改（见 `b11-env-versions.log` 的 mtime）。
+- 是**启动环境契约**：启动器/CI 若把 `USERPROFILE` 改写到临时 home，Chrome 158 会
+  拒绝所有 B11 管道调试。`HOME` 可以沙箱化；`USERPROFILE` 不行。
+
+## 3. 逐测试跳过清单（a 的计数缺口）
+
+0.1.11 原始行为：`BrowserToolTest.setUpClass` 抛 `SkipTest` 时，unittest 只记录：
+
+```
+setUpClass (tests.test_browser_tool.BrowserToolTest) ... skipped '本机没有可用的 Chrome...'
+OK (skipped=1)
+```
+
+实际 `BrowserToolTest` 有 **25** 个测试方法；它们不会出现在 `testsRun` 中。
+修复后 `setUpClass` 只记录跳过原因，`setUp` 对每个用例调用 `skipTest`：
+
+```
+Ran 27 tests ... OK (skipped=25)
+```
+
+`cli/tests/test_b11_harness.py --manifest` 另外提供**不运行测试**的预检清单，把同一
+原因展开为 25 个具体 ID（`skippedTestIds`），并在 `tests/test_b11_harness.py` 中
+断言（`test_skip_manifest_lists_every_test_id`）：
+
+- `testCount == 25`；
+- `skippedTestIds` 与 loader 得到的 ID 完全一致；
+- 不含任何 `setUpClass` 伪 ID。
+
+`scripts/test_summary.py`（其他 owner 的 launcher 工作）也能展开类跳过；本文件提供
+B11 专用的、无需运行全部测试的 manifest，便于 CI 在缺失 Chrome/Node 时报告
+“25 个 B11 用例未执行”，而不是“1 skip”。
+
+## 4. 产品缺口（不在本任务允许的修改范围）
+
+`cli/tools/browser_tool.py:377-397` 的 Windows 分支只查
+`PROGRAMFILES` / `PROGRAMFILES(X86)` / `LOCALAPPDATA`，**没有 PATH 回退**；
+但 `_chrome_missing_message()`（同文件 405 起）与函数文档宣称会查
+“PATH 中的 chrome/chromium”。
+
+最小复现（不启动 Chrome）：
+
+```text
+PROGRAMFILES / PROGRAMFILES(X86) / PROGRAMW6432 / BROWSER_TOOL_CHROME / CHROME_PATH 删除
+PATH 前置 C:\Program Files\Google\Chrome\Application
+shutil.which("chrome") -> C:\Program Files\Google\Chrome\Application\chrome.EXE
+browser_tool._find_chrome() -> None
+```
+
+`test_b11_harness.py --manifest` 的 `pathFallbackGap` 记录该缺口；
+`test_windows_chrome_discovery_path_fallback_is_reported` 断言探测自洽。
+需要产品侧修复时，应在 `_find_chrome()` 的 Windows 分支末尾追加 `shutil.which`
+回退（或修正错误文案）；本任务不修改生产文件。
+
+## 5. 仅测试侧的修复
+
+1. `cli/tests/test_browser_tool.py`
+   - `setUpClass` 不再整类抛 `SkipTest`：缺失 Chrome/Node 时记录原因，由 `setUp`
+     对 25 个用例逐一 `skipTest`，`tearDownClass` 在跳过时直接返回；
+   - 新增 `_os_user_profile()`（ctypes `SHGetKnownFolderPath(FOLDERID_Profile)`）；
+   - `_restore_real_userprofile()`：仅当 `USERPROFILE` 不能规范化为 OS 用户目录时
+     临时还原，返回恢复函数；
+   - `BrowserToolTest.setUpClass` 在 Chrome/Node 可用后调用
+     `addClassCleanup(_restore_real_userprofile())`，类结束恢复原值。
+   - 不改变任何权限/URL 策略断言；产品仍只用临时 `--user-data-dir`。
+2. `cli/tests/test_b11_harness.py`（新）
+   - `b11_status()/b11_test_ids()`：逐测试 ID 的可用性/跳过清单；
+   - `launch_env(minimal=...)`：`DATA_DIR/APPDATA/HOME/TEMP/TMP/LOCALAPPDATA`
+     全部沙箱化，保留 `SystemRoot/PATH/ProgramFiles/PATHEXT/USERNAME/USERDOMAIN`，
+     `USERPROFILE` 固定 OS 真值，固定 `BROWSER_TOOL_CHROME/NODE`；
+   - `test_three_consecutive_fresh_profile_pipe_runs`：3 次全新 profile，每次断言
+     管道握手（`Browser.getVersion`）、本地 fixture 正文、无 `DevToolsActivePort`、
+     argv 只有 `--remote-debugging-pipe`（无 `--remote-debugging-port`）、
+     helper/Chrome PID 退出、profile 删除且三次路径互异；
+   - `classify_launch_failure()`：把该 stderr 归类为 `userprofile_mismatch`
+     （USERPROFILE 被改写）或 `chrome_refuses_remote_debugging`（其他）；
+   - 诊断入口：`--manifest`、`--repro-synthetic-userprofile`（输出已脱敏为
+     `<B11_SANDBOX>` / `<B11_PROFILE>` / `<OS_PROFILE>`）。
+
+## 6. 验证结果
+
+| 项 | 命令（cli/ 下） | 结果 | 日志 |
+|---|---|---|---|
+| B11 baseline | `python -m unittest -v tests.test_browser_tool tests.test_ws_backend` | **29 tests OK**，18.1s | `b11-focused-baseline.log` |
+| B11 沙箱启动器（PROGRAMFILES 删除 + USERPROFILE/HOME/TEMP/APPDATA/LOCALAPPDATA 合成） | 同上，`BROWSER_TOOL_CHROME/NODE` 固定 | **29 tests OK**，18.1s；沙箱无残留 | `b11-focused-sanitized.log` |
+| harness 3 连跑 | `python -m unittest -v tests.test_b11_harness` ×3（沙箱 env） | **3/3 exit 0**，每次 `Ran 5 tests ... OK`，每次含 3 次全新 profile | `b11-harness-3x.log` |
+| 合成 USERPROFILE 复现 | `python tests/test_b11_harness.py --repro-synthetic-userprofile` | `classification=userprofile_mismatch`；`openOk=false`；`argvHasPipe=true`；`argvHasDebugPort=false`；profile 19 项、无 `DevToolsActivePort`；helper/chrome `Exited=true`；`profileCleanedUp=true` | `b11-synthetic-userprofile-repro.json` |
+| PROGRAMFILES 删除（修复前，0.1.11 观察） | `python -m unittest -v tests.test_browser_tool` | `Ran 2 tests`、`OK (skipped=1)` | 上文矩阵 a |
+| PROGRAMFILES 删除（修复后） | 同上 | `Ran 27 tests`、`OK (skipped=25)`；每个 skip 带 ID；manifest 列出 25 个 ID | `b11-programfiles-removed.log` |
+| USERPROFILE 触发矩阵 | `node review/overnight/logs/b11-userprofile-probe.mjs <chrome> <out>` | 9 个变体；仅 2 个“合成 home”变体拒绝 | `b11-userprofile-matrix.json` |
+
+## 7. 边界/未做
+
+- 不访问真实站点、不使用账号、不读取/修改真实 Chrome profile；所有页面来自本机
+  回环 fixture。
+- 未安装/下载 Chrome、Node；使用本机已安装版本。
+- 未修改生产 `browser_tool/registry`，未改 SSL/权限/URL 策略断言。
+- 无 commit/push/tag/install。
+- `_find_chrome` 的 Windows PATH 缺口只报告并给出复现/探测，未在产品侧修复。
+- Chrome 对 `USERPROFILE` 的内部实现未做反汇编级确认；结论来自可重复的黑盒矩阵
+  （真实/小写/尾随分隔符/`..`/正斜杠/junction 均通过，另一个真实目录失败）。

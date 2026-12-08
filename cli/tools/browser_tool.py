@@ -394,6 +394,11 @@ def _find_chrome() -> str | None:
     for candidate in candidates:
         if candidate.is_file():
             return str(candidate)
+    if sys.platform.startswith("win"):
+        for name in ("chrome", "chrome.exe", "chromium", "chromium.exe"):
+            found = shutil.which(name)
+            if found:
+                return found
     return None
 
 

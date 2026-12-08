@@ -17,7 +17,8 @@
 - 注册表：mutating/confirm_required 标注、schema 与描述（仅本地 fixture）；
 - 清理：临时 Chrome profile 删除、进程停止，可重新启动。
 
-需要本机已安装 Chrome 与 Node；缺失时整类跳过，工具另有精确的不可用错误测试。
+需要本机已安装 Chrome 与 Node；缺失时每个用例单独 skip（逐 ID 可见），
+工具另有精确的不可用错误测试。
 """
 
 from __future__ import annotations
@@ -231,6 +232,82 @@ class _ForgedDevToolsHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+
+# -- 启动环境（不是产品安全边界） -----------------------------------------
+# Chrome 158 只认可规范化为 OS 用户目录的 ``USERPROFILE``：即使显式传入非默认
+# ``--user-data-dir``，只要子进程的 ``USERPROFILE`` 指向另一个真实目录，Chrome
+# 就拒绝 ``--remote-debugging-pipe`` 并输出
+# ``DevTools remote debugging requires a non-default data directory``。
+# 测试启动器/CI 常把 HOME 类变量收敛到临时目录；B11 必须先把 USERPROFILE 还原
+# 为 OS 真值再启动 Chrome，否则整类 25 个用例会一起失败。它不改变产品边界：
+# 临时 ``--user-data-dir`` 仍是唯一的浏览器 profile。
+def _os_user_profile() -> str | None:
+    """OS 用户目录真值（Windows FOLDERID_Profile）；不可用时退回环境变量。"""
+    if not sys.platform.startswith("win"):
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", wintypes.DWORD),
+                ("Data2", wintypes.WORD),
+                ("Data3", wintypes.WORD),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+        folder = _GUID(
+            0x5E6C858F,
+            0x0E22,
+            0x4760,
+            (ctypes.c_ubyte * 8)(0x9A, 0xFE, 0xEA, 0x33, 0x17, 0xB6, 0x71, 0x73),
+        )
+        value = ctypes.c_wchar_p()
+        hr = ctypes.windll.shell32.SHGetKnownFolderPath(  # type: ignore[attr-defined]
+            ctypes.byref(folder), 0, None, ctypes.byref(value)
+        )
+        try:
+            if hr == 0 and value.value:
+                return value.value
+        finally:
+            ctypes.windll.ole32.CoTaskMemFree(value)  # type: ignore[attr-defined]
+    except (AttributeError, OSError, ValueError):
+        pass
+    fallback = os.environ.get("USERPROFILE", "").strip()
+    return fallback or None
+
+
+def _same_path(left: str, right: str) -> bool:
+    try:
+        return os.path.normcase(os.path.realpath(left)) == os.path.normcase(
+            os.path.realpath(right)
+        )
+    except OSError:
+        return os.path.normcase(left) == os.path.normcase(right)
+
+
+def _restore_real_userprofile() -> Callable[[], None]:
+    """USERPROFILE 被改写/置空时临时还原为 OS 真值；返回恢复函数。
+
+    未设置 ``USERPROFILE`` 时 Chrome 158 接受私有管道；但显式空值会被视为
+    另一个数据目录而拒绝，所以“存在但为空”也要修正。
+    """
+    if not sys.platform.startswith("win"):
+        return lambda: None
+    real = _os_user_profile()
+    if not real or "USERPROFILE" not in os.environ:
+        return lambda: None
+    current = os.environ.get("USERPROFILE", "")
+    if current and _same_path(current, real):
+        return lambda: None
+    os.environ["USERPROFILE"] = real
+
+    def restore() -> None:
+        os.environ["USERPROFILE"] = current
+
+    return restore
 
 
 class BrowserToolTest(unittest.TestCase):

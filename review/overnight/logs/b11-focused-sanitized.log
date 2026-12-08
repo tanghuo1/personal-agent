@@ -1,0 +1,46 @@
+# B11 focused under sanitized launcher env (PROGRAMFILES stripped; USERPROFILE/HOME/TEMP/APPDATA/LOCALAPPDATA sandboxed)
+# utc=2026-12-08T14:05:31.004494+00:00
+# sandbox=C:\Users\aaa\AppData\Local\Temp\b11-sanitized-run-0ti4tsps
+# BROWSER_TOOL_CHROME/NODE pinned; USERPROFILE deliberately synthetic (launcher drift).
+
+$ python -m unittest -v tests.test_browser_tool tests.test_ws_backend
+exit=0 wall=19.19s
+
+test_approved_click_submits_once_without_persistent_grant (tests.test_browser_tool.BrowserToolTest.test_approved_click_submits_once_without_persistent_grant) ... ok
+test_approved_fill_writes_only_non_password_text_input (tests.test_browser_tool.BrowserToolTest.test_approved_fill_writes_only_non_password_text_input) ... ok
+test_browser_read_without_page_is_a_clear_error (tests.test_browser_tool.BrowserToolTest.test_browser_read_without_page_is_a_clear_error) ... ok
+test_captcha_login_payment_need_human_and_do_not_act (tests.test_browser_tool.BrowserToolTest.test_captcha_login_payment_need_human_and_do_not_act) ... ok
+test_click_failure_after_action_is_unknown (tests.test_browser_tool.BrowserToolTest.test_click_failure_after_action_is_unknown)
+点击已开始后检查失败，无法排除提交，必须标 unknown。 ... ok
+test_external_redirect_is_blocked_and_target_never_contacted (tests.test_browser_tool.BrowserToolTest.test_external_redirect_is_blocked_and_target_never_contacted) ... ok
+test_forged_devtools_port_fixture_is_never_contacted (tests.test_browser_tool.BrowserToolTest.test_forged_devtools_port_fixture_is_never_contacted) ... ok
+test_injection_text_cannot_approve_or_read_files (tests.test_browser_tool.BrowserToolTest.test_injection_text_cannot_approve_or_read_files) ... ok
+test_internal_redirect_is_allowed (tests.test_browser_tool.BrowserToolTest.test_internal_redirect_is_allowed) ... ok
+test_invalid_origin_config_fails_closed (tests.test_browser_tool.BrowserToolTest.test_invalid_origin_config_fails_closed) ... ok
+test_missing_chrome_reports_precise_error (tests.test_browser_tool.BrowserToolTest.test_missing_chrome_reports_precise_error) ... ok
+test_missing_selector_is_a_safe_error (tests.test_browser_tool.BrowserToolTest.test_missing_selector_is_a_safe_error) ... ok
+test_open_and_read_return_bounded_untrusted_content (tests.test_browser_tool.BrowserToolTest.test_open_and_read_return_bounded_untrusted_content) ... ok
+test_open_rejects_external_url_without_navigation (tests.test_browser_tool.BrowserToolTest.test_open_rejects_external_url_without_navigation) ... ok
+test_password_fill_needs_human (tests.test_browser_tool.BrowserToolTest.test_password_fill_needs_human) ... ok
+test_redirect_to_unauthorized_loopback_port_is_blocked (tests.test_browser_tool.BrowserToolTest.test_redirect_to_unauthorized_loopback_port_is_blocked) ... ok
+test_registry_contract (tests.test_browser_tool.BrowserToolTest.test_registry_contract) ... ok
+test_shutdown_cleans_profile_and_restarts (tests.test_browser_tool.BrowserToolTest.test_shutdown_cleans_profile_and_restarts) ... ok
+test_subresource_to_unauthorized_loopback_port_is_blocked (tests.test_browser_tool.BrowserToolTest.test_subresource_to_unauthorized_loopback_port_is_blocked) ... ok
+test_transport_uses_private_pipe_not_devtools_port (tests.test_browser_tool.BrowserToolTest.test_transport_uses_private_pipe_not_devtools_port) ... ok
+test_unapproved_click_does_not_reach_page (tests.test_browser_tool.BrowserToolTest.test_unapproved_click_does_not_reach_page) ... ok
+test_unapproved_fill_does_not_execute (tests.test_browser_tool.BrowserToolTest.test_unapproved_fill_does_not_execute) ... ok
+test_unauthorized_loopback_port_is_rejected_before_start (tests.test_browser_tool.BrowserToolTest.test_unauthorized_loopback_port_is_rejected_before_start) ... ok
+test_url_policy_accepts_only_configured_exact_origins (tests.test_browser_tool.BrowserToolTest.test_url_policy_accepts_only_configured_exact_origins) ... ok
+test_url_policy_unconfigured_fails_closed (tests.test_browser_tool.BrowserToolTest.test_url_policy_unconfigured_fails_closed) ... ok
+test_missing_helper_is_precise_and_does_not_use_debug_port (tests.test_browser_tool.BrowserTransportUnavailableTest.test_missing_helper_is_precise_and_does_not_use_debug_port) ... ok
+test_missing_node_is_precise_and_does_not_use_debug_port (tests.test_browser_tool.BrowserTransportUnavailableTest.test_missing_node_is_precise_and_does_not_use_debug_port) ... ok
+test_real_uvicorn_loopback_handshake (tests.test_ws_backend.WebSocketBackendTest.test_real_uvicorn_loopback_handshake) ... ok
+test_uvicorn_auto_has_websocket_protocol_class (tests.test_ws_backend.WebSocketBackendTest.test_uvicorn_auto_has_websocket_protocol_class) ... ok
+
+----------------------------------------------------------------------
+Ran 29 tests in 17.484s
+
+OK
+
+
+sandbox leftovers: ['appdata', 'data', 'home', 'localappdata', 'temp']

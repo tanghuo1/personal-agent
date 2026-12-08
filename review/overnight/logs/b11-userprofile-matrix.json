@@ -1,0 +1,62 @@
+{
+  "chrome": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "osProfile": "C:\\Users\\aaa",
+  "sandbox": "C:\\Users\\aaa\\AppData\\Local\\Temp\\b11-up-probe-WyASC6",
+  "junctionCreated": true,
+  "results": [
+    {
+      "label": "USERPROFILE=OS",
+      "refusal": false,
+      "exit": "null/SIGTERM",
+      "stderrTail": ""
+    },
+    {
+      "label": "USERPROFILE=OS+trailing",
+      "refusal": false,
+      "exit": "null/SIGTERM",
+      "stderrTail": ""
+    },
+    {
+      "label": "USERPROFILE=OS+dotdot",
+      "refusal": false,
+      "exit": "null/SIGTERM",
+      "stderrTail": ""
+    },
+    {
+      "label": "USERPROFILE=OS+lowercase",
+      "refusal": false,
+      "exit": "null/SIGTERM",
+      "stderrTail": ""
+    },
+    {
+      "label": "USERPROFILE=OS+forward-slash",
+      "refusal": false,
+      "exit": "null/SIGTERM",
+      "stderrTail": ""
+    },
+    {
+      "label": "USERPROFILE=junction-to-OS",
+      "refusal": false,
+      "exit": "null/SIGTERM",
+      "stderrTail": ""
+    },
+    {
+      "label": "USERPROFILE=sandbox-home",
+      "refusal": true,
+      "exit": "null/SIGTERM",
+      "stderrTail": "DevTools remote debugging requires a non-default data directory. Specify this using --user-data-dir."
+    },
+    {
+      "label": "USERPROFILE=sandbox+LOCALAPPDATA=real",
+      "refusal": true,
+      "exit": "null/SIGTERM",
+      "stderrTail": "DevTools remote debugging requires a non-default data directory. Specify this using --user-data-dir."
+    },
+    {
+      "label": "USERPROFILE=unset",
+      "refusal": false,
+      "exit": "null/SIGTERM",
+      "stderrTail": ""
+    }
+  ]
+}

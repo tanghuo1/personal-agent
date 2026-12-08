@@ -1,0 +1,106 @@
+# B11 scenario (a): PROGRAMFILES removed -> per-test skip IDs (fixed) and old class-skip observation
+# utc=2026-12-08T14:07:14.014149+00:00
+# sandbox=C:\Users\aaa\AppData\Local\Temp\b11-nopf-_eyufa5_
+# env: PROGRAMFILES/PROGRAMFILES(X86)/BROWSER_TOOL_CHROME/CHROME_PATH/BROWSER_TOOL_NODE removed;
+#      USERPROFILE/HOME/TEMP/APPDATA/LOCALAPPDATA/DATA_DIR point inside sandbox.
+# 0.1.11 observed: Ran 2 tests / OK (skipped=1), 25 BrowserToolTest methods invisible.
+
+$ python -m unittest -v tests.test_browser_tool
+exit=0
+test_approved_click_submits_once_without_persistent_grant (tests.test_browser_tool.BrowserToolTest.test_approved_click_submits_once_without_persistent_grant) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_approved_fill_writes_only_non_password_text_input (tests.test_browser_tool.BrowserToolTest.test_approved_fill_writes_only_non_password_text_input) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_browser_read_without_page_is_a_clear_error (tests.test_browser_tool.BrowserToolTest.test_browser_read_without_page_is_a_clear_error) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_captcha_login_payment_need_human_and_do_not_act (tests.test_browser_tool.BrowserToolTest.test_captcha_login_payment_need_human_and_do_not_act) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_click_failure_after_action_is_unknown (tests.test_browser_tool.BrowserToolTest.test_click_failure_after_action_is_unknown)
+点击已开始后检查失败，无法排除提交，必须标 unknown。 ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_external_redirect_is_blocked_and_target_never_contacted (tests.test_browser_tool.BrowserToolTest.test_external_redirect_is_blocked_and_target_never_contacted) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_forged_devtools_port_fixture_is_never_contacted (tests.test_browser_tool.BrowserToolTest.test_forged_devtools_port_fixture_is_never_contacted) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_injection_text_cannot_approve_or_read_files (tests.test_browser_tool.BrowserToolTest.test_injection_text_cannot_approve_or_read_files) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_internal_redirect_is_allowed (tests.test_browser_tool.BrowserToolTest.test_internal_redirect_is_allowed) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_invalid_origin_config_fails_closed (tests.test_browser_tool.BrowserToolTest.test_invalid_origin_config_fails_closed) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_missing_chrome_reports_precise_error (tests.test_browser_tool.BrowserToolTest.test_missing_chrome_reports_precise_error) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_missing_selector_is_a_safe_error (tests.test_browser_tool.BrowserToolTest.test_missing_selector_is_a_safe_error) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_open_and_read_return_bounded_untrusted_content (tests.test_browser_tool.BrowserToolTest.test_open_and_read_return_bounded_untrusted_content) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_open_rejects_external_url_without_navigation (tests.test_browser_tool.BrowserToolTest.test_open_rejects_external_url_without_navigation) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_password_fill_needs_human (tests.test_browser_tool.BrowserToolTest.test_password_fill_needs_human) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_redirect_to_unauthorized_loopback_port_is_blocked (tests.test_browser_tool.BrowserToolTest.test_redirect_to_unauthorized_loopback_port_is_blocked) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_registry_contract (tests.test_browser_tool.BrowserToolTest.test_registry_contract) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_shutdown_cleans_profile_and_restarts (tests.test_browser_tool.BrowserToolTest.test_shutdown_cleans_profile_and_restarts) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_subresource_to_unauthorized_loopback_port_is_blocked (tests.test_browser_tool.BrowserToolTest.test_subresource_to_unauthorized_loopback_port_is_blocked) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_transport_uses_private_pipe_not_devtools_port (tests.test_browser_tool.BrowserToolTest.test_transport_uses_private_pipe_not_devtools_port) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_unapproved_click_does_not_reach_page (tests.test_browser_tool.BrowserToolTest.test_unapproved_click_does_not_reach_page) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_unapproved_fill_does_not_execute (tests.test_browser_tool.BrowserToolTest.test_unapproved_fill_does_not_execute) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_unauthorized_loopback_port_is_rejected_before_start (tests.test_browser_tool.BrowserToolTest.test_unauthorized_loopback_port_is_rejected_before_start) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_url_policy_accepts_only_configured_exact_origins (tests.test_browser_tool.BrowserToolTest.test_url_policy_accepts_only_configured_exact_origins) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_url_policy_unconfigured_fails_closed (tests.test_browser_tool.BrowserToolTest.test_url_policy_unconfigured_fails_closed) ... skipped '本机没有可用的 Chrome，跳过 B11 浏览器验收'
+test_missing_helper_is_precise_and_does_not_use_debug_port (tests.test_browser_tool.BrowserTransportUnavailableTest.test_missing_helper_is_precise_and_does_not_use_debug_port) ... ok
+test_missing_node_is_precise_and_does_not_use_debug_port (tests.test_browser_tool.BrowserTransportUnavailableTest.test_missing_node_is_precise_and_does_not_use_debug_port) ... ok
+
+----------------------------------------------------------------------
+Ran 27 tests in 0.064s
+
+OK (skipped=25)
+
+
+$ python tests/test_b11_harness.py --manifest
+exit=0
+{
+  "mode": "manifest",
+  "status": {
+    "class": "BrowserToolTest",
+    "testCount": 25,
+    "runnable": false,
+    "reason": "chrome_missing",
+    "detail": "未找到可用的 Chrome，无法启动本地浏览器。已查找 Windows 的 PROGRAMFILES/PROGRAMFILES(X86)/LOCALAPPDATA 下 Google\\Chrome\\Application\\chrome.exe 以及 PATH 中的 chrome/chromium；可用环境变量 BROWSER_TOOL_CHROME 指定 chrome.exe 的绝对路径。",
+    "blockers": [
+      {
+        "code": "chrome_missing",
+        "detail": "未找到可用的 Chrome，无法启动本地浏览器。已查找 Windows 的 PROGRAMFILES/PROGRAMFILES(X86)/LOCALAPPDATA 下 Google\\Chrome\\Application\\chrome.exe 以及 PATH 中的 chrome/chromium；可用环境变量 BROWSER_TOOL_CHROME 指定 chrome.exe 的绝对路径。"
+      }
+    ],
+    "warnings": [
+      {
+        "code": "userprofile_mismatch",
+        "detail": "USERPROFILE 不是 OS 用户目录；Chrome 158 会拒绝 --remote-debugging-pipe。验收用例启动前会临时还原为 OS 真值。"
+      }
+    ],
+    "skippedTestIds": [
+      "tests.test_browser_tool.BrowserToolTest.test_approved_click_submits_once_without_persistent_grant",
+      "tests.test_browser_tool.BrowserToolTest.test_approved_fill_writes_only_non_password_text_input",
+      "tests.test_browser_tool.BrowserToolTest.test_browser_read_without_page_is_a_clear_error",
+      "tests.test_browser_tool.BrowserToolTest.test_captcha_login_payment_need_human_and_do_not_act",
+      "tests.test_browser_tool.BrowserToolTest.test_click_failure_after_action_is_unknown",
+      "tests.test_browser_tool.BrowserToolTest.test_external_redirect_is_blocked_and_target_never_contacted",
+      "tests.test_browser_tool.BrowserToolTest.test_forged_devtools_port_fixture_is_never_contacted",
+      "tests.test_browser_tool.BrowserToolTest.test_injection_text_cannot_approve_or_read_files",
+      "tests.test_browser_tool.BrowserToolTest.test_internal_redirect_is_allowed",
+      "tests.test_browser_tool.BrowserToolTest.test_invalid_origin_config_fails_closed",
+      "tests.test_browser_tool.BrowserToolTest.test_missing_chrome_reports_precise_error",
+      "tests.test_browser_tool.BrowserToolTest.test_missing_selector_is_a_safe_error",
+      "tests.test_browser_tool.BrowserToolTest.test_open_and_read_return_bounded_untrusted_content",
+      "tests.test_browser_tool.BrowserToolTest.test_open_rejects_external_url_without_navigation",
+      "tests.test_browser_tool.BrowserToolTest.test_password_fill_needs_human",
+      "tests.test_browser_tool.BrowserToolTest.test_redirect_to_unauthorized_loopback_port_is_blocked",
+      "tests.test_browser_tool.BrowserToolTest.test_registry_contract",
+      "tests.test_browser_tool.BrowserToolTest.test_shutdown_cleans_profile_and_restarts",
+      "tests.test_browser_tool.BrowserToolTest.test_subresource_to_unauthorized_loopback_port_is_blocked",
+      "tests.test_browser_tool.BrowserToolTest.test_transport_uses_private_pipe_not_devtools_port",
+      "tests.test_browser_tool.BrowserToolTest.test_unapproved_click_does_not_reach_page",
+      "tests.test_browser_tool.BrowserToolTest.test_unapproved_fill_does_not_execute",
+      "tests.test_browser_tool.BrowserToolTest.test_unauthorized_loopback_port_is_rejected_before_start",
+      "tests.test_browser_tool.BrowserToolTest.test_url_policy_accepts_only_configured_exact_origins",
+      "tests.test_browser_tool.BrowserToolTest.test_url_policy_unconfigured_fails_closed"
+    ],
+    "environment": {
+      "chrome": null,
+      "node": "C:\\Program Files\\nodejs\\node.EXE",
+      "helper": "D:\\私人agent\\cli\\tools\\cdp_pipe_proxy.mjs",
+      "programFiles": null,
+      "userProfile": "C:\\Users\\aaa\\AppData\\Local\\Temp\\b11-nopf-_eyufa5_\\home",
+      "osUserProfile": "C:\\Users\\aaa"
+    }
+  },
+  "pathFallbackGap": {
+    "probed": false
+  }
+}

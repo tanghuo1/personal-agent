@@ -1,0 +1,28 @@
+{
+  "mode": "manifest",
+  "status": {
+    "class": "BrowserToolTest",
+    "testCount": 25,
+    "runnable": true,
+    "reason": null,
+    "detail": null,
+    "blockers": [],
+    "warnings": [],
+    "skippedTestIds": [],
+    "environment": {
+      "chrome": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "node": "C:\\Program Files\\nodejs\\node.EXE",
+      "helper": "D:\\私人agent\\cli\\tools\\cdp_pipe_proxy.mjs",
+      "programFiles": "C:\\Program Files",
+      "userProfile": "C:\\Users\\aaa",
+      "osUserProfile": "C:\\Users\\aaa"
+    }
+  },
+  "pathFallbackGap": {
+    "probed": true,
+    "chromeOnPath": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.EXE",
+    "foundByProduct": null,
+    "gap": true,
+    "source": "browser_tool._find_chrome"
+  }
+}

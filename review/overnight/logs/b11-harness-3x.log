@@ -1,0 +1,44 @@
+# B11 harness: 3 consecutive invocations; each does 3 fresh-profile pipe runs
+# utc=2026-12-08T14:05:31.005497+00:00
+# sandbox=C:\Users\aaa\AppData\Local\Temp\b11-sanitized-run-0ti4tsps
+
+$ (run 1/3) python -m unittest -v tests.test_b11_harness  exit=0 wall=3.85s
+test_launch_env_isolates_app_state_and_preserves_launch_inputs (tests.test_b11_harness.B11HarnessTest.test_launch_env_isolates_app_state_and_preserves_launch_inputs) ... ok
+test_manifest_reports_userprofile_mismatch_as_warning_not_skip (tests.test_b11_harness.B11HarnessTest.test_manifest_reports_userprofile_mismatch_as_warning_not_skip) ... ok
+test_skip_manifest_lists_every_test_id (tests.test_b11_harness.B11HarnessTest.test_skip_manifest_lists_every_test_id) ... ok
+test_three_consecutive_fresh_profile_pipe_runs (tests.test_b11_harness.B11HarnessTest.test_three_consecutive_fresh_profile_pipe_runs) ... ok
+test_windows_chrome_discovery_path_fallback_is_reported (tests.test_b11_harness.B11HarnessTest.test_windows_chrome_discovery_path_fallback_is_reported)
+记录产品缺口：Windows ``_find_chrome`` 不查 PATH，但错误信息宣称会查。 ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 2.225s
+
+OK
+
+$ (run 2/3) python -m unittest -v tests.test_b11_harness  exit=0 wall=3.98s
+test_launch_env_isolates_app_state_and_preserves_launch_inputs (tests.test_b11_harness.B11HarnessTest.test_launch_env_isolates_app_state_and_preserves_launch_inputs) ... ok
+test_manifest_reports_userprofile_mismatch_as_warning_not_skip (tests.test_b11_harness.B11HarnessTest.test_manifest_reports_userprofile_mismatch_as_warning_not_skip) ... ok
+test_skip_manifest_lists_every_test_id (tests.test_b11_harness.B11HarnessTest.test_skip_manifest_lists_every_test_id) ... ok
+test_three_consecutive_fresh_profile_pipe_runs (tests.test_b11_harness.B11HarnessTest.test_three_consecutive_fresh_profile_pipe_runs) ... ok
+test_windows_chrome_discovery_path_fallback_is_reported (tests.test_b11_harness.B11HarnessTest.test_windows_chrome_discovery_path_fallback_is_reported)
+记录产品缺口：Windows ``_find_chrome`` 不查 PATH，但错误信息宣称会查。 ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 2.216s
+
+OK
+
+$ (run 3/3) python -m unittest -v tests.test_b11_harness  exit=0 wall=3.81s
+test_launch_env_isolates_app_state_and_preserves_launch_inputs (tests.test_b11_harness.B11HarnessTest.test_launch_env_isolates_app_state_and_preserves_launch_inputs) ... ok
+test_manifest_reports_userprofile_mismatch_as_warning_not_skip (tests.test_b11_harness.B11HarnessTest.test_manifest_reports_userprofile_mismatch_as_warning_not_skip) ... ok
+test_skip_manifest_lists_every_test_id (tests.test_b11_harness.B11HarnessTest.test_skip_manifest_lists_every_test_id) ... ok
+test_three_consecutive_fresh_profile_pipe_runs (tests.test_b11_harness.B11HarnessTest.test_three_consecutive_fresh_profile_pipe_runs) ... ok
+test_windows_chrome_discovery_path_fallback_is_reported (tests.test_b11_harness.B11HarnessTest.test_windows_chrome_discovery_path_fallback_is_reported)
+记录产品缺口：Windows ``_find_chrome`` 不查 PATH，但错误信息宣称会查。 ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 2.192s
+
+OK
+
+sandbox leftovers: ['appdata', 'data', 'home', 'localappdata', 'temp']

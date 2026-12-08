@@ -610,6 +610,55 @@ cd cli
 ..\.venv\Scripts\python.exe -m unittest tests.test_attachment_tool -v
 ```
 
+### Office 文档（M5 本地 DOCX/XLSX 子集）
+
+M5 新增 `tools/ooxml_tool.py`，只用标准库 `zipfile` + `xml.etree.ElementTree`
+读取/生成最小 DOCX/XLSX。它**不是**完整 Office 库：不保留样式、图片、页眉页脚、
+批注、域、修订、合并单元格、图表或数据透视表，不计算公式，不做 OCR，也不声称
+与 Office 往返一致；旧版 `.doc`/`.xls` 不支持。全部处理在本地完成，不联网、
+不调用模型。
+
+| 类型 | 读取（`read_office_document`） | 生成（`write_office_document`） |
+| --- | --- | --- |
+| DOCX | `word/document.xml` body 下的段落（`w:t`/`w:tab`/`w:br`）与简单表格（行/单元格文本） | 段落 + 表格行 → 最小 DOCX；输出必须是新路径，随后可被本工具读回 |
+| XLSX | `xl/workbook.xml` 工作表名、`xl/_rels/workbook.xml.rels`、`xl/sharedStrings.xml`、`xl/worksheets/sheet*.xml` 的共享/内联字符串、数字、布尔、错误字面量与公式缓存值 | 工作表名称 + 行/单元格值（`str`/`int`/`float`/`bool`/`None`）→ 最小 XLSX；字符串用内联字符串，`None` 表示空单元格 |
+
+返回结构统一为 `{"ok", "data", "message"}`：DOCX 读取返回 `paragraphs`、
+`tables`、`paragraph_count`、`table_count`、`truncated`；XLSX 返回
+`sheet_names`、`sheets`（每项含 `name`/`rows`/`row_count`/`column_count`）、
+`sheet_count`。失败带 `error_code` 与 `side_effect_state="none"`；写入成功带
+`created=true`、`bytes` 与 `sha256`。
+
+限制与安全边界：
+
+- 输入文件最大 **10 MiB**；ZIP 条目数 ≤ **256**、单条目解压 ≤ **8 MiB**、
+  全部条目解压合计 ≤ **32 MiB**、单条目压缩比 ≤ **500**。超限直接失败，不做
+  “尽量解析”。
+- 拒绝 ZIP 条目穿越（`..`）、绝对路径（`/`、盘符、反斜杠）、重复名称、符号
+  链接条目、加密条目、`vbaProject.bin` 宏，以及任何外部关系
+  （`TargetMode="External"` 或带 URI scheme 的 `Target`）。
+- 解析 XML 前先拒绝 `<!DOCTYPE` / `<!ENTITY`，避免 DTD/XXE 与实体膨胀；
+  ElementTree 不获取外部实体。XML 部件仅按 UTF-8 解析，UTF-16/UTF-32
+  直接拒绝，避免用其他编码绕过声明扫描。
+- 路径必须位于 `config.workspace_root()` 内，拒绝 `..` 穿越、根外绝对路径、
+  符号链接与 Windows 联接点（junction）。
+- 写入先在同目录临时文件中完成并 `fsync`，再用硬链接/原子改名提交；目标已
+  存在时直接返回 `output_exists`，绝不覆盖；任何失败都会删除临时文件，不留
+  半截产物。生成后会用读取端同一套 ZIP 上限自检，保证刚写出的文件可被读回。
+- 读取数量上限：DOCX 段落 10000、表格 100、表格行 50000、表格单元格
+  100000（超出截断并置 `truncated=true`）；XLSX 工作表 64、每表 20000 行、
+  256 列、200000 单元格、单元格文本 32767 字符（超出返回 `limits_exceeded`）。
+- **明确不支持**：OCR、扫描件、复杂 Office 保真、公式计算/重算、宏、外部
+  链接资源、旧版二进制 Office 格式。
+
+验收测试全部使用临时合成的 DOCX/XLSX/ZIP 夹具，包含读回、哈希不变与恶意
+ZIP/XML 用例：
+
+```powershell
+cd cli
+..\.venv\Scripts\python.exe -m unittest tests.test_ooxml_tool -v
+```
+
 ### 技能与提示词模板（阶段 II）
 
 技能：`skills/<名称>/SKILL.md`（项目根；开发态是仓库根，打包态是 exe 所在目录）优先，其次 `%APPDATA%\personal-agent\skills\<名称>\SKILL.md`。文件开头可写 frontmatter：
@@ -839,6 +888,32 @@ python scripts/build_exe.py --dry-run   # 只看 exe 打包参数，不实际构
 python scripts/test_summary.py         # JSON 摘要 → stdout，一行摘要 → stderr
 node --test magpie-plugin/personal-agent.test.mjs   # 插件自检 5 项
 ```
+
+`scripts/test_summary.py` 是 `unittest discover` 的机器可读包装，默认跑
+`cli/tests` 全量、**不过滤**，并在执行测试时切到 `cli/`（与 CI 的
+`cd cli && python -m unittest discover -s tests` 对齐；`--cwd` 可覆盖），
+输出字段 `{commit, python, cwd, command, discovered, testsRun, passed, skipped,
+failures, errors, skip_ids, duration, exit}`（另含 `skippedClasses`、
+`reconciled`、`skippedClassTests`、`profile`；`invokedCwd` 记录启动位置，
+`cwd` 记录实际测试工作目录）。计数口径容易误读，
+文档与 JSON 里都固定为：
+
+- `testsRun` 包含普通跳过（装饰器/`skipTest`），但不包含 `setUpClass`
+  `SkipTest` 的整类伪跳过（unittest 只记一条 `setUpClass (...)`，`testsRun`
+  为 0）；因此 `discovered == testsRun + 整类展开测试数`。
+- `skipped` 是 unittest 汇总行口径（普通跳过 + 整类伪跳过条目）；
+  `skippedTestCases` 是普通跳过数，`skippedClassTests` 是整类跳过展开后的
+  测试数；`passed == testsRun - skippedTestCases - failures - errors -
+  expectedFailures - unexpectedSuccesses`。
+- `skip_ids` 把整类跳过展开成具体测试 ID；`skippedClasses` 保留类 ID、原因与
+  测试数。缺 Chrome 的 B11 不再显示为含义模糊的 `1 skip`。
+
+`--profile baseline|local-browser` 只标记环境，默认 `auto` 按调用方环境探测：
+Chrome 取 `BROWSER_TOOL_CHROME` / `CHROME_PATH`、`PROGRAMFILES` /
+`PROGRAMFILES(X86)` / `LOCALAPPDATA` / `APPDATA` 与 `PATH`，不写死用户目录；Node 取
+`PATH`。`--json PATH` 把 JSON 写入文件（`-` 等价于默认 stdout）。未找到
+Chrome/Node 时 profile 为 `baseline`，`profile.b11` 列出该类全部跳过测试 ID
+或明确的 class count；退出码与 unittest 一致（失败/错误为 1）。
 
 CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。最近一次全量回归（拆分目录后，Windows / Python 3.12.10）为 **1078 项全部通过、0 失败 0 skip**（`Ran 1078 tests ... OK`，约 140s）；其余离线自检现状：`compileall` 退出码 0、`scripts/dry_run.py` 退出码 0、`scripts/e2e_offline.py` 退出码 0 并打 `E2E_OFFLINE_OK`、`scripts/fault_injection.py` 退出码 0 并打 `FAULT_INJECTION_OK`、`scripts/selfcheck_provider.py` 退出码 0、`scripts/build_exe.py --dry-run` 退出码 0（只打印参数不构建）、`node --test magpie-plugin/personal-agent.test.mjs` 为 **5 项 pass / 0 fail**。逐条结果见 [阶段 I 验收](docs/acceptance-phaseI.md)、[阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 III 验收](docs/acceptance-phaseIII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)、[阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)、[阶段 IV-L2 验收](docs/acceptance-phaseIV-L2.md)、[阶段 V 验收](docs/acceptance-phaseV.md)、[W1–W2 附加验收](docs/acceptance-extra.md)。
 
