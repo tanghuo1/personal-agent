@@ -152,12 +152,12 @@ class _PreparedFile:
 class _ApprovalBinding:
     """服务端保存的「本次审批预览」快照，只由 :func:`approval_preview` 创建。
 
-    绑定按规范化补丁摘要索引，记录审批时看到的精确目标集合与前后哈希；
-    ``apply_patch`` 在 ask 模式下必须消费一条匹配的未过期绑定，绝不接受
-    模型参数里的任何哈希/路径字段。
+    绑定按随机一次性令牌索引（不是补丁摘要），记录审批时看到的精确目标
+    集合与前后哈希；同一补丁预览两次会得到两个独立绑定，互不覆盖。
+    ``apply_patch`` 在 ask 模式下只能消费审批上下文提供的令牌，绝不接受
+    模型参数里的任何令牌/哈希/路径字段。
     """
 
-    digest: str
     paths: tuple[str, ...]
     targets: tuple[str, ...]
     hashes: tuple[tuple[str, str, str], ...]
@@ -176,19 +176,11 @@ def _now() -> float:
     return time.monotonic()
 
 
-def _approval_digest(files: tuple[_FilePatch, ...]) -> str:
-    """规范化补丁摘要：sha256(规范化预览文本)，忽略原始 diff 元数据噪音。"""
-    return hashlib.sha256(_render_preview(files).encode("utf-8")).hexdigest()
-
-
-def _remember_approval_binding(
-    parsed: _ParsedPatch, prepared: tuple[_PreparedFile, ...]
-) -> str:
-    """保存（或刷新）一条审批绑定，并淘汰过期/最旧条目。"""
-    digest = _approval_digest(parsed.files)
+def _remember_approval_binding(prepared: tuple[_PreparedFile, ...]) -> str:
+    """保存一条新绑定并返回其一次性令牌；淘汰过期/最旧条目。"""
+    token = secrets.token_urlsafe(32)
     now = _now()
     binding = _ApprovalBinding(
-        digest=digest,
         paths=tuple(item.path for item in prepared),
         targets=tuple(str(item.target) for item in prepared),
         hashes=tuple(
@@ -203,26 +195,28 @@ def _remember_approval_binding(
         ]
         for key in expired_keys:
             del _APPROVAL_BINDINGS[key]
-        _APPROVAL_BINDINGS.pop(digest, None)
-        _APPROVAL_BINDINGS[digest] = binding
+        _APPROVAL_BINDINGS[token] = binding
         while len(_APPROVAL_BINDINGS) > MAX_APPROVAL_BINDINGS:
             _APPROVAL_BINDINGS.popitem(last=False)
-    return digest
+    return token
 
 
 def _take_approval_binding(
-    digest: str, prepared: tuple[_PreparedFile, ...]
+    token: str | None, prepared: tuple[_PreparedFile, ...]
 ) -> tuple[_ApprovalBinding | None, str | None]:
-    """校验并一次性消费匹配的绑定。
+    """按审批上下文令牌校验并一次性消费匹配的绑定。
 
     返回 ``(binding, None)`` 表示匹配且已消费；否则返回 ``(None, error_code)``，
-    ``error_code`` 为 ``approval_binding_missing``（不存在/已过期/已使用）或
-    ``approval_snapshot_changed``（路径/目标/前后哈希与审批快照不一致）。
-    任何失败都会先丢弃该绑定，避免失败后继续复用。
+    ``error_code`` 为 ``approval_binding_missing``（令牌缺失/不存在/已过期/
+    已使用）或 ``approval_snapshot_changed``（路径/目标/前后哈希与审批快照
+    不一致）。任何失败都会先丢弃该令牌对应绑定，避免失败后继续复用。
+    绝不按补丁摘要回退查找。
     """
+    if not isinstance(token, str) or not token:
+        return None, "approval_binding_missing"
     now = _now()
     with _APPROVAL_BINDINGS_LOCK:
-        binding = _APPROVAL_BINDINGS.get(digest)
+        binding = _APPROVAL_BINDINGS.get(token)
         if binding is None:
             return None, "approval_binding_missing"
         expired = now >= binding.expires
@@ -235,15 +229,14 @@ def _take_approval_binding(
             binding.paths != paths
             or binding.targets != targets
             or binding.hashes != hashes
-            or binding.digest != digest
         )
         if expired or mismatch:
-            del _APPROVAL_BINDINGS[digest]
+            del _APPROVAL_BINDINGS[token]
         if expired:
             return None, "approval_binding_missing"
         if mismatch:
             return None, "approval_snapshot_changed"
-        del _APPROVAL_BINDINGS[digest]
+        del _APPROVAL_BINDINGS[token]
         return binding, None
 
 
@@ -253,10 +246,12 @@ def _clear_approval_bindings() -> None:
         _APPROVAL_BINDINGS.clear()
 
 
-def _discard_approval_binding(digest: str) -> None:
-    """丢弃指定摘要的绑定：失败的 apply 不得留下可复用的审批快照。"""
+def _discard_approval_binding(token: str | None) -> None:
+    """丢弃指定令牌的绑定：失败的 apply 不得留下可复用的审批快照。"""
+    if not isinstance(token, str) or not token:
+        return
     with _APPROVAL_BINDINGS_LOCK:
-        _APPROVAL_BINDINGS.pop(digest, None)
+        _APPROVAL_BINDINGS.pop(token, None)
 
 
 def _workspace_root() -> Path:
@@ -770,9 +765,11 @@ def approval_preview(params: dict) -> dict[str, Any] | None:
     """为 ``apply_patch`` 审批生成只读、规范化的有界预览并登记一次性绑定。
 
     复用 :func:`_prepare` 的解析与 hunk 校验，绝不写盘；解析失败或参数
-    不合法时返回 ``None``，让调用方回退到原始参数展示。成功时同时把本次
-    预览的目标集合、前后 sha256 与过期时间保存为服务端绑定，供
-    ``apply_patch`` 在 ask 模式下校验并一次性消费。
+    不合法时返回 ``None``，让调用方回退到原始参数展示。成功时把本次
+    预览的目标集合、前后 sha256 与过期时间保存为服务端绑定，并把随机
+    一次性令牌放进返回值的 ``approvalToken`` 字段，供审批方随 allow
+    决定交回；``apply_patch`` 只在真实审批上下文里消费该令牌。
+    同一补丁预览两次会得到两个独立令牌/绑定，互不覆盖。
     """
     if not isinstance(params, dict):
         return None
@@ -785,13 +782,14 @@ def approval_preview(params: dict) -> dict[str, Any] | None:
     except Exception:  # noqa: BLE001 - 预览失败不得影响审批流程
         return None
 
-    _remember_approval_binding(parsed, prepared)
+    approval_token = _remember_approval_binding(prepared)
 
     diff, truncated = _bounded_text(
         _render_preview(parsed.files), APPROVAL_PREVIEW_MAX_DIFF
     )
     return {
         "kind": ACTION_APPLY_PATCH,
+        "approvalToken": approval_token,
         "fileCount": len(prepared),
         "additions": parsed.additions,
         "deletions": parsed.deletions,
@@ -904,6 +902,23 @@ def _call_approved(action: str) -> bool:
         return bool(is_tool_call_approved(action))
     except Exception:  # noqa: BLE001 - 判定异常按未批准处理
         return False
+
+
+def _approval_token(action: str) -> str | None:
+    """读取真实审批上下文随 allow 决定交回的一次性令牌。
+
+    令牌只由 :func:`tools.registry.approval_token_for` 从 contextvar 提供；
+    模型参数里的同名字段永远读不到，也没有按补丁摘要回退的路径。
+    """
+    try:
+        from .registry import approval_token_for
+    except Exception:  # noqa: BLE001 - 注册表不可用时按无令牌处理
+        return None
+    try:
+        token = approval_token_for(action)
+    except Exception:  # noqa: BLE001 - 读取异常按无令牌处理
+        return None
+    return token if isinstance(token, str) and token else None
 
 
 def _permission_mode() -> str:
@@ -1169,9 +1184,10 @@ def apply_patch(params: dict) -> dict:
     """原子应用工作区内的 unified diff；需真实审批（ask 模式）。
 
     参数：params = {"patch": str}；``confirm`` 参数不构成授权，任何哈希/
-    路径字段都不被信任。ask 模式还要求先由 :func:`approval_preview` 登记
-    与本次规范化补丁完全一致的未过期绑定（一次性消费）；缺失、过期或
-    目标集合/应用前哈希不匹配时返回 ``approval_binding_missing`` /
+    路径/审批令牌字段都不被信任。ask 模式只消费真实审批上下文
+    （``registry.approval_token_for``）提供的一次性令牌所对应的未过期
+    预览绑定；同一补丁被预览两次也各用各的令牌，互不覆盖。令牌缺失、
+    过期或目标集合/应用前哈希不匹配时返回 ``approval_binding_missing`` /
     ``approval_snapshot_changed``，不写任何文件并要求重新预览审批。
     返回：成功时 data = {"applied": True, "file_count", "files",
           "additions", "deletions", "hunks", "side_effect_state": "applied"}；
@@ -1188,18 +1204,24 @@ def apply_patch(params: dict) -> dict:
         return _failure("patch 必须是字符串", code="invalid_params")
 
     root = _workspace_root()
+    mode = _permission_mode()
+    approval_token = (
+        _approval_token(ACTION_APPLY_PATCH)
+        if mode == _config.PERMISSION_MODE_ASK
+        else None
+    )
     parsed: _ParsedPatch | None = None
     try:
         parsed = _parse_patch(patch, root)
         prepared = _prepare_from_parsed(parsed)
     except _PatchError as exc:
-        if parsed is not None and _permission_mode() == _config.PERMISSION_MODE_ASK:
+        if parsed is not None and mode == _config.PERMISSION_MODE_ASK:
             # 审批后快照已无法按原补丁计算：一并消费绑定，失败不得留下可复用授权。
-            _discard_approval_binding(_approval_digest(parsed.files))
+            _discard_approval_binding(approval_token)
         return _failure(str(exc), code=exc.code, rolled_back=exc.rolled_back)
     except Exception as exc:  # noqa: BLE001 - 工具不得向上抛异常
-        if parsed is not None and _permission_mode() == _config.PERMISSION_MODE_ASK:
-            _discard_approval_binding(_approval_digest(parsed.files))
+        if parsed is not None and mode == _config.PERMISSION_MODE_ASK:
+            _discard_approval_binding(approval_token)
         return _failure(f"校验补丁失败：{exc}", code="internal_error")
 
     paths = ", ".join(item.path for item in prepared)
@@ -1207,12 +1229,11 @@ def apply_patch(params: dict) -> dict:
     if blocked is not None:
         return blocked
 
-    # ask 模式：只认服务端在 approval_preview 时登记的精确快照绑定。
-    # 绑定一次性消费；缺失/过期/目标集合或哈希不一致都拒绝且不写盘。
-    digest = _approval_digest(parsed.files)
-    mode = _permission_mode()
+    # ask 模式：只认审批上下文里的令牌所对应的服务端预览快照。
+    # 令牌一次性消费；缺失/过期/目标集合或哈希不一致都拒绝且不写盘。
+    # 绝不按补丁摘要回退查找，模型参数里的令牌/哈希/路径都不被信任。
     if mode == _config.PERMISSION_MODE_ASK:
-        binding, binding_error = _take_approval_binding(digest, prepared)
+        binding, binding_error = _take_approval_binding(approval_token, prepared)
         if binding is None:
             if binding_error == "approval_snapshot_changed":
                 message = (
@@ -1221,7 +1242,7 @@ def apply_patch(params: dict) -> dict:
                 )
             else:
                 message = (
-                    "缺少与本次补丁完全匹配的审批绑定（未生成预览、已过期或已"
+                    "缺少与本次补丁完全匹配的审批令牌（未生成预览、已过期或已"
                     "使用），本次拒绝写入；请重新生成预览并再次审批"
                 )
             return _failure(
@@ -1230,10 +1251,6 @@ def apply_patch(params: dict) -> dict:
                 retryable=True,
                 extra={"requires_reapproval": True, "writes": 0},
             )
-    else:
-        # auto：无需审批即可应用；若恰好存在同补丁的旧绑定，顺手消费掉，
-        # 避免它之后被 ask 模式复用。
-        _take_approval_binding(digest, prepared)
 
     try:
         _write_prepared(prepared, root)

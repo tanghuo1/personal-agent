@@ -590,7 +590,13 @@ def _execute_tool(
     allowed_tools: list[str] | None = None,
     observer: Callable[[str, dict[str, Any]], None] | None = None,
     permission_mode: str | None = None,
-    approval_handler: Callable[[str, dict[str, Any], dict[str, Any]], str] | None = None,
+    approval_handler: (
+        Callable[
+            [str, dict[str, Any], dict[str, Any]],
+            str | dict[str, Any],
+        ]
+        | None
+    ) = None,
     call_id: str | None = None,
 ) -> dict[str, Any]:
     """统一工具执行入口：按注册表取 handler，异常转为工具错误结构。
@@ -603,7 +609,10 @@ def _execute_tool(
     ``tools.registry.check_tool_permission``（readonly / ask / plan / 工具子集）。
     模型参数里的 ``confirm`` 一律先剥离，不能自我授权；只有 ``approval_handler``
     返回 allow 后才以 ``approved=True`` 重试闸门，并在 handler 执行期间建立
-    审批作用域。工具自身的权限检查保留不动（重复拦截无害）。
+    审批作用域。审批回调可返回 ``"allow_once"`` 字符串，或
+    ``{"decision": "allow_once", "approvalToken": ...}``；令牌只写入服务端
+    审批上下文（``approved_tool_call(name, token)``），绝不并入模型参数。
+    工具自身的权限检查保留不动（重复拦截无害）。
 
     工具状态通过 ``callbacks.on_tool_state`` 广播，顺序为
     ``start`` → （``ok`` 或 ``error``）→ ``end``。
@@ -651,8 +660,9 @@ def _execute_tool(
         permission_mode=permission_mode,
     )
     approval_granted = False
+    approval_token: str | None = None
     if denial is not None:
-        approved = _approve_tool_call(
+        approval = _approve_tool_call(
             name,
             params,
             denial,
@@ -661,7 +671,7 @@ def _execute_tool(
             allowed_tools=allowed_tools,
             permission_mode=permission_mode,
         )
-        if approved is None:
+        if approval is None:
             # 权限拒绝发生在 handler 之前：副作用明确为无，重试不会被本工具
             # 的未知执行状态挡住（但拒绝原因仍保留在 data 里）。
             denial_data = denial.get("data")
@@ -673,7 +683,7 @@ def _execute_tool(
             _notify_tool_state(callbacks, name, "error")
             _notify_tool_state(callbacks, name, "end")
             return denial
-        params = approved
+        params, approval_token = approval
         approval_granted = True
 
     # P1-2：分发前按 schema 校验参数，不合法直接返回错误，不进入 handler。
@@ -702,8 +712,9 @@ def _execute_tool(
     try:
         if approval_granted and approved_tool_call is not None:
             # 只有真实审批回调返回 allow 后才建立作用域，handler 的第二层
-            # 权限检查据此放行；模型参数本身无法伪造该作用域。
-            with approved_tool_call(name):
+            # 权限检查据此放行；一次性令牌也只写入该作用域，模型参数本身
+            # 无法伪造审批或令牌。
+            with approved_tool_call(name, approval_token=approval_token):
                 result = handler(params)
         else:
             result = handler(params)
@@ -762,16 +773,28 @@ def _approve_tool_call(
     name: str,
     params: dict[str, Any],
     denial: dict[str, Any],
-    approval_handler: Callable[[str, dict[str, Any], dict[str, Any]], str] | None,
+    approval_handler: (
+        Callable[
+            [str, dict[str, Any], dict[str, Any]],
+            str | dict[str, Any],
+        ]
+        | None
+    ),
     *,
     mode: str | None,
     allowed_tools: list[str] | None,
     permission_mode: str | None,
-) -> dict[str, Any] | None:
+) -> tuple[dict[str, Any], str | None] | None:
     """在 ``needs_confirmation`` 拒绝上挂起等待用户决定。
 
-    返回带 ``confirm=True`` 的参数字典表示放行；``None`` 表示维持拒绝
-    （无 handler、用户拒绝、超时、handler 异常或重试仍被拦截）。
+    返回 ``(带 confirm=True 的参数字典, 一次性审批令牌或 None)`` 表示放行；
+    ``None`` 表示维持拒绝（无 handler、用户拒绝、超时、handler 异常或重试
+    仍被拦截）。
+
+    审批回调可返回旧的 ``"allow_once"`` 字符串（无令牌，apply_patch 这类
+    需要预览绑定的工具会因缺少令牌而 fail-closed），或
+    ``{"decision": "allow_once", "approvalToken": "..."}``。令牌只通过
+    ``approved_tool_call`` 作用域传给工具，绝不写入模型可见参数。
 
     兼容旧回调的 ``allow_always`` 会降级为 ``allow_once``：一次放行、不持久化，
     下一次调用必须重新审批。
@@ -786,10 +809,17 @@ def _approve_tool_call(
     if data.get("permission_blocked") == "permission_unavailable":
         return None
     try:
-        decision = approval_handler(name, dict(params), dict(denial))
+        raw_decision = approval_handler(name, dict(params), dict(denial))
     except Exception as exc:  # noqa: BLE001 - 审批失败必须按拒绝处理
         logger.error("审批回调异常 name=%s：%s", name, exc, exc_info=True)
         return None
+    approval_token: str | None = None
+    decision: Any = raw_decision
+    if isinstance(raw_decision, dict):
+        decision = raw_decision.get("decision")
+        token_value = raw_decision.get("approvalToken")
+        if isinstance(token_value, str) and token_value.strip():
+            approval_token = token_value
     if decision == "allow_always":
         # 核心不再支持持久授权：旧审批方返回 allow_always 时也只放行这一次，
         # 绝不落成可复用的 grant（daemon 早已降级；CLI 走同一规则）。
@@ -811,8 +841,13 @@ def _approve_tool_call(
     if retry is not None:
         logger.warning("审批放行后仍被拦截 name=%s：%s", name, retry.get("message"))
         return None
-    logger.info("工具审批通过 name=%s decision=%s", name, decision)
-    return approved
+    logger.info(
+        "工具审批通过 name=%s decision=%s token=%s",
+        name,
+        decision,
+        "present" if approval_token else "none",
+    )
+    return approved, approval_token
 
 
 def _check_permission(

@@ -156,6 +156,8 @@ class RuntimeApprovalPreviewTest(unittest.TestCase):
         target = Path(target_name)
         results: list[dict] = []
 
+        tokens: list[str] = []
+
         def fake_agent(text, **kwargs):
             del text
             decision = kwargs["approval_handler"](
@@ -163,9 +165,15 @@ class RuntimeApprovalPreviewTest(unittest.TestCase):
                 {"patch": patch},
                 {"data": {"needs_confirmation": True}},
             )
-            if decision != protocol.APPROVAL_ALLOW_ONCE:
+            if not isinstance(decision, dict):
                 return "denied"
-            with registry.approved_tool_call("apply_patch"):
+            if decision.get("decision") != protocol.APPROVAL_ALLOW_ONCE:
+                return "denied"
+            token = decision.get("approvalToken")
+            if not isinstance(token, str) or not token:
+                return "denied-without-token"
+            tokens.append(token)
+            with registry.approved_tool_call("apply_patch", token):
                 results.append(patch_tool.apply_patch({"patch": patch}))
             return "done"
 
@@ -177,6 +185,7 @@ class RuntimeApprovalPreviewTest(unittest.TestCase):
             approval = self._wait_for_approval()
             self.assertIn("preview", approval)
             self.assertEqual(approval["preview"]["files"][0]["path"], "calc.py")
+            self.assertNotIn("approvalToken", approval["preview"])
             self.runtime.approvals.resolve(
                 approval["id"], protocol.APPROVAL_ALLOW_ONCE
             )
@@ -185,6 +194,16 @@ class RuntimeApprovalPreviewTest(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertIs(results[0]["ok"], True, results[0].get("message"))
         self.assertEqual(target.read_text(encoding="utf-8"), "x = 9\ny = 2\n")
+        self.assertEqual(len(tokens), 1)
+        events = self.events.replay("s1", 0)
+        self.assertNotIn(tokens[0], str(events))
+        requests = [
+            event
+            for event in events
+            if event["name"] == protocol.EVENT_APPROVAL_REQUEST
+        ]
+        self.assertEqual(len(requests), 1)
+        self.assertNotIn("approvalToken", requests[0]["data"]["preview"])
 
     def test_concurrent_change_after_approval_is_rejected(self) -> None:
         root, target_name, patch = self._fixture()
@@ -198,11 +217,16 @@ class RuntimeApprovalPreviewTest(unittest.TestCase):
                 {"patch": patch},
                 {"data": {"needs_confirmation": True}},
             )
-            if decision != protocol.APPROVAL_ALLOW_ONCE:
+            if not isinstance(decision, dict):
                 return "denied"
+            if decision.get("decision") != protocol.APPROVAL_ALLOW_ONCE:
+                return "denied"
+            token = decision.get("approvalToken")
+            if not isinstance(token, str) or not token:
+                return "denied-without-token"
             # 用户批准之后、真正写盘之前，文件被外部改动（hunk 之外）。
             target.write_text("x = 1\ny = changed\n", encoding="utf-8")
-            with registry.approved_tool_call("apply_patch"):
+            with registry.approved_tool_call("apply_patch", token):
                 results.append(patch_tool.apply_patch({"patch": patch}))
             return "done"
 

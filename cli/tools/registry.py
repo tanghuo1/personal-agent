@@ -119,20 +119,36 @@ _APPROVED_CALLS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar
     "approved_tool_calls", default=frozenset()
 )
 
+# 审批回调随决定返回的一次性令牌（如 apply_patch 的审批预览令牌）。
+# 令牌只存在于服务端审批上下文，绝不来自模型参数；工具必须用
+# :func:`approval_token_for` 读取并以「预览 → 应用」快照校验消费。
+_APPROVAL_TOKENS: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+    "approval_tokens", default=None
+)
+
 
 @contextlib.contextmanager
-def approved_tool_call(name: str):
+def approved_tool_call(name: str, approval_token: str | None = None):
     """在 ``with`` 作用域内标记 ``name`` 已获用户批准。
 
-    参数：name 为工具名。
-    返回：上下文管理器；退出时恢复原批准集合。
+    参数：name 为工具名；approval_token 为审批方返回的一次性令牌
+    （可选，仅用于需要绑定预览快照的工具，如 apply_patch）。
+    返回：上下文管理器；退出时恢复原批准集合与令牌映射。
     """
     current = _APPROVED_CALLS.get()
-    token = _APPROVED_CALLS.set(current | {str(name)})
+    current_tokens = _APPROVAL_TOKENS.get() or {}
+    token_handle = None
+    if isinstance(approval_token, str) and approval_token:
+        token_handle = _APPROVAL_TOKENS.set(
+            {**current_tokens, str(name): approval_token}
+        )
+    approved_handle = _APPROVED_CALLS.set(current | {str(name)})
     try:
         yield
     finally:
-        _APPROVED_CALLS.reset(token)
+        _APPROVED_CALLS.reset(approved_handle)
+        if token_handle is not None:
+            _APPROVAL_TOKENS.reset(token_handle)
 
 
 def is_tool_call_approved(name: str) -> bool:
@@ -142,6 +158,18 @@ def is_tool_call_approved(name: str) -> bool:
     返回：在 :func:`approved_tool_call` 作用域内返回 True，否则 False。
     """
     return str(name) in _APPROVED_CALLS.get()
+
+
+def approval_token_for(name: str) -> str | None:
+    """返回当前审批作用域内 ``name`` 的一次性令牌（没有则 None）。
+
+    参数：name 为工具名。
+    返回：真实审批回调返回的令牌；模型参数永远不能写入该值。
+    """
+    tokens = _APPROVAL_TOKENS.get()
+    if not tokens:
+        return None
+    return tokens.get(str(name))
 
 
 def _object_schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -1134,6 +1162,7 @@ __all__ = [
     "ToolSpec",
     "TOOL_REGISTRY",
     "approved_tool_call",
+    "approval_token_for",
     "check_tool_permission",
     "is_tool_call_approved",
     "validate_params",

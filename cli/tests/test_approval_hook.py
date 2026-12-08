@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 from agent import graph
+from tools import registry
 
 
 class ApprovalHookTest(unittest.TestCase):
@@ -43,6 +44,76 @@ class ApprovalHookTest(unittest.TestCase):
         self.assertTrue(result.get("ok"))
         self.assertEqual(executed.get("path"), "x.txt")
         self.assertIs(executed.get("confirm"), True)
+
+    def test_approval_token_reaches_handler_context_only(self) -> None:
+        seen: list[str | None] = []
+        executed: dict = {}
+
+        def tool_handler(params):
+            seen.append(registry.approval_token_for("write_file"))
+            executed.update(params)
+            return {"ok": True, "data": {}, "message": "done"}
+
+        def gate(name, params, **kwargs):
+            if params.get("confirm") is True:
+                return None
+            return {
+                "ok": False,
+                "data": {"needs_confirmation": True, "tool": name},
+                "message": "需要确认",
+            }
+
+        def approval(name, params, denial):
+            del name, params, denial
+            return {"decision": "allow_once", "approvalToken": "token-abc"}
+
+        with (
+            mock.patch.object(graph, "_resolve_handler", return_value=tool_handler),
+            mock.patch.object(graph, "_validate_tool_params", return_value=[]),
+            mock.patch.object(graph, "check_tool_permission", gate),
+        ):
+            result = graph._execute_tool(
+                "write_file", {"path": "x.txt"}, approval_handler=approval
+            )
+
+        self.assertTrue(result.get("ok"))
+        self.assertEqual(seen, ["token-abc"])
+        # 令牌只进受信上下文，不进入模型可见/传给 handler 的参数。
+        self.assertNotIn("approvalToken", executed)
+        self.assertNotIn("approvalToken", result.get("data", {}))
+
+    def test_legacy_string_approval_has_no_token(self) -> None:
+        seen: list[str | None] = []
+
+        def tool_handler(params):
+            del params
+            seen.append(registry.approval_token_for("write_file"))
+            return {"ok": True, "data": {}, "message": "done"}
+
+        def gate(name, params, **kwargs):
+            if params.get("confirm") is True:
+                return None
+            return {
+                "ok": False,
+                "data": {"needs_confirmation": True, "tool": name},
+                "message": "需要确认",
+            }
+
+        def approval(name, params, denial):
+            del name, params, denial
+            return "allow_once"
+
+        with (
+            mock.patch.object(graph, "_resolve_handler", return_value=tool_handler),
+            mock.patch.object(graph, "_validate_tool_params", return_value=[]),
+            mock.patch.object(graph, "check_tool_permission", gate),
+        ):
+            result = graph._execute_tool(
+                "write_file", {"path": "x.txt"}, approval_handler=approval
+            )
+
+        self.assertTrue(result.get("ok"))
+        self.assertEqual(seen, [None])
 
     def test_allow_always_is_downgraded_to_one_shot(self) -> None:
         """旧回调返回 allow_always：只放行当前一次，不产生持久授权。"""

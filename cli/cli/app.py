@@ -332,11 +332,13 @@ def _print_approval_fallback(name: str, params: dict[str, Any]) -> None:
 
 def _terminal_approval_handler(
     name: str, params: dict[str, Any], denial: dict[str, Any]
-) -> str:
+) -> str | dict[str, Any]:
     """在终端向用户展示工具调用并读取 y/n 决定。
 
     参数：name 为工具名，params 为模型给的参数，denial 为权限闸门的拒绝结果。
-    返回：``allow_once`` 或 ``deny``；没有可交互终端时返回 ``deny``。
+    返回：``deny``；允许时返回 ``allow_once``，若预览带一次性审批令牌则返回
+    ``{"decision": "allow_once", "approvalToken": ...}`` 交给内核写入受信审批
+    上下文（令牌不打印、不进入模型参数）。没有可交互终端时返回 ``deny``。
     """
     stream = getattr(sys, "stdin", None)
     try:
@@ -395,6 +397,12 @@ def _terminal_approval_handler(
         answer = box.get("value")
 
     if answer is not None and answer.strip().lower() in APPROVAL_ALLOW_WORDS:
+        token = (
+            preview.get("approvalToken") if isinstance(preview, dict) else None
+        )
+        if isinstance(token, str) and token:
+            # 令牌只回传给内核的受信审批上下文；不打印、不进模型参数。
+            return {"decision": "allow_once", "approvalToken": token}
         return "allow_once"
     return "deny"
 

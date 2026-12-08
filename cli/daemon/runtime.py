@@ -495,18 +495,32 @@ class Runtime:
 
     def _approval(
         self, active: ActiveTurn, name: str, params: dict[str, Any], denial: dict[str, Any]
-    ) -> str:
+    ) -> str | dict[str, Any]:
         self._check_cancel(active)
         # Every call needs a fresh decision. ``allow_always`` is not a
         # supported grant any more, so there is nothing to reuse or read.
         preview = _approval_preview(name, params)
+        # The one-time approval token stays server-side: it is returned to the
+        # kernel's trusted approval context on allow, never published to the
+        # client snapshot/event or stored in model-visible params.
+        approval_token: str | None = None
+        client_preview: dict[str, Any] | None = None
+        if isinstance(preview, dict):
+            candidate = preview.get("approvalToken")
+            if isinstance(candidate, str) and candidate:
+                approval_token = candidate
+            client_preview = {
+                key: value
+                for key, value in preview.items()
+                if key != "approvalToken"
+            }
         approval_id = self.approvals.create(
             name,
             params,
             denial,
             session_id=active.session_id,
             turn_id=active.id,
-            preview=preview,
+            preview=client_preview,
         ).id
         self.store.create_approval(
             active.session_id,
@@ -523,8 +537,8 @@ class Runtime:
             "params": params,
             "risk": risk,
         }
-        if preview is not None:
-            request_data["preview"] = preview
+        if client_preview is not None:
+            request_data["preview"] = client_preview
         try:
             self._emit(
                 active,
@@ -550,6 +564,10 @@ class Runtime:
             )
             if active.cancel.is_set():
                 raise TurnCancelled()
+            if decision == protocol.APPROVAL_ALLOW_ONCE and approval_token:
+                # Hand the token back only to the kernel's trusted approval
+                # context; it never travels to the client or tool params.
+                return {"decision": decision, "approvalToken": approval_token}
             return decision
         except BaseException:
             self.approvals.resolve(approval_id, protocol.APPROVAL_DENY)

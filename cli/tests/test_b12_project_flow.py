@@ -182,12 +182,17 @@ class SyntheticProjectFlowTests(unittest.TestCase):
         return "deny"
 
     @staticmethod
-    def _allow_once(name: str, params: dict, denial: dict) -> str:
+    def _allow_once(name: str, params: dict, denial: dict) -> str | dict:
         del denial
         # 真实审批界面会先展示 approval_preview（并登记一次性绑定），
-        # 这里模拟同一流程，确保 apply_patch 能消费匹配的审批快照。
+        # 这里模拟同一流程，并把预览令牌随 allow 决定交回内核，确保
+        # apply_patch 能消费与用户所见快照对应的绑定。
         if name == "apply_patch":
-            patch_tool.approval_preview(params)
+            preview = patch_tool.approval_preview(params)
+            if isinstance(preview, dict):
+                token = preview.get("approvalToken")
+                if isinstance(token, str) and token:
+                    return {"decision": "allow_once", "approvalToken": token}
         return "allow_once"
 
     def _file_hashes(self) -> dict[str, str]:
