@@ -254,6 +254,11 @@ def _discard_approval_binding(token: str | None) -> None:
         _APPROVAL_BINDINGS.pop(token, None)
 
 
+def discard_approval_binding(token: str | None) -> None:
+    """丢弃一次性审批令牌对应的绑定（审批后校验失败时使用）。"""
+    _discard_approval_binding(token)
+
+
 def _workspace_root() -> Path:
     """返回补丁工具的工作区根；与 file_tools 一致，配置失败回退当前目录。"""
     try:
@@ -1383,5 +1388,6 @@ __all__ = [
     "apply_patch",
     "approval_preview",
     "approval_fallback",
+    "discard_approval_binding",
     "build_tool_specs",
 ]

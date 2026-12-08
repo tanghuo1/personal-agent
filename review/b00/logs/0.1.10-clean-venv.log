@@ -1,0 +1,10 @@
+VENV=C:/Users/aaa/AppData/Local/Temp/pa-clean-nk050E
+INSTALL_EXIT=0
+uvicorn 0.56.0
+ws_protocol_class <class 'uvicorn.protocols.websockets.websockets_sansio_impl.WebSocketsSansIOProtocol'>
+websockets 17.4
+CHECK_EXIT=0
+----------------------------------------------------------------------
+Ran 2 tests in 0.296s
+
+OK

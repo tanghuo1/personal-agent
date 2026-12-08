@@ -59,6 +59,7 @@ try:
         check_tool_permission,
         get_handler,
         get_tool_schemas,
+        release_approval_token,
         validate_params,
     )
 except Exception:  # noqa: BLE001 - 注册表缺失属于并行开发期的预期状态
@@ -67,6 +68,7 @@ except Exception:  # noqa: BLE001 - 注册表缺失属于并行开发期的预�
     validate_params = None  # type: ignore[assignment]
     check_tool_permission = None  # type: ignore[assignment]
     approved_tool_call = None  # type: ignore[assignment]
+    release_approval_token = None  # type: ignore[assignment]
     TOOL_REGISTRY = None  # type: ignore[assignment]
     _REGISTRY_AVAILABLE = False
 else:
@@ -693,6 +695,9 @@ def _execute_tool(
     )
     if errors:
         logger.warning("工具参数校验失败 name=%s：%s", name, "；".join(errors))
+        if approval_granted and release_approval_token is not None:
+            # handler 未执行：立即丢弃绑定，避免 TTL 内残留可消费授权。
+            release_approval_token(name, approval_token)
         result = {
             "ok": False,
             "data": {"error_code": "invalid_params", "side_effect_state": "none"},
@@ -728,6 +733,9 @@ def _execute_tool(
         )
         # handler 已进入执行阶段：mutating 工具的异常无法判定是否已产生部分
         # 副作用，必须标 unknown 阻止整轮重试；只读工具明确标记 none。
+        if approval_granted and release_approval_token is not None:
+            # 若 handler 尚未消费令牌，异常退出时立即丢弃绑定。
+            release_approval_token(name, approval_token)
         result = {
             "ok": False,
             "data": {

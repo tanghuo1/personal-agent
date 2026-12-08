@@ -15,4 +15,5 @@ mcp>=1.0,<2
 
 # 桌面 daemon：WebSocket/HTTP 传输（daemon/server.py）。
 starlette>=0.37,<2.0
-uvicorn>=0.30,<1.0
+# [standard] 明确保证 WebSocket backend（websockets/wsproto）随声明安装。
+uvicorn[standard]>=0.30,<1.0

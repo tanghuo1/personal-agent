@@ -28,7 +28,7 @@ from unittest import mock
 
 # 先按生产入口顺序初始化 graph，避免 tools.registry 的导入反噬缓存。
 import agent.graph  # noqa: F401,E402
-from agent import config  # noqa: E402
+from agent import config, graph  # noqa: E402
 from tools import patch_tool, registry  # noqa: E402
 
 TOOL_NAMES = ("propose_patch", "apply_patch")
@@ -798,6 +798,36 @@ class ApprovalBindingTests(PatchToolCase):
         self.assertIs(data["requires_reapproval"], True)
         self.assertEqual(target.read_bytes(), before)
         self.assertEqual(list(self.root.rglob("*.tmp")), [])
+
+    def test_schema_failure_after_approval_discards_binding(self) -> None:
+        """审批后 schema 校验失败：handler 不执行、绑定不可再被消费。"""
+        self.mode(config.PERMISSION_MODE_ASK)
+        target = self._setup_target()
+        self.preview(self.PATCH)
+        token = self.approval_token
+        self.assertIsNotNone(token)
+        before = target.read_bytes()
+
+        result = graph._execute_tool(
+            "apply_patch",
+            {"patch": self.PATCH, "unexpected": "model-controlled"},
+            permission_mode=config.PERMISSION_MODE_ASK,
+            approval_handler=lambda *_: {
+                "decision": "allow_once",
+                "approvalToken": token,
+            },
+        )
+        self.assertIs(result["ok"], False)
+        self.assertEqual(result["data"]["error_code"], "invalid_params")
+        self.assertEqual(target.read_bytes(), before)
+
+        # schema 失败发生在 handler 前；绑定必须已丢弃，旧 token 不能补写。
+        with registry.approved_tool_call("apply_patch", token):
+            retry = self.assert_result_shape(
+                patch_tool.apply_patch({"patch": self.PATCH}), False
+            )
+        self.assertEqual(retry["data"]["error_code"], "approval_binding_missing")
+        self.assertEqual(target.read_bytes(), before)
 
     def test_missing_binding_rejects_even_when_approved(self) -> None:
         self.mode(config.PERMISSION_MODE_ASK)

@@ -172,6 +172,26 @@ def approval_token_for(name: str) -> str | None:
     return tokens.get(str(name))
 
 
+def release_approval_token(name: str, token: str | None) -> None:
+    """审批已通过但 handler 未执行时，丢弃对应一次性绑定。
+
+    目前只有 ``apply_patch`` 持有预览快照；任何清理失败都不应阻断主流程，
+    但绑定本身会按 TTL/容量淘汰。该函数只清理由服务端生成的 token，不接受
+    模型参数。
+    """
+    if not isinstance(token, str) or not token:
+        return
+    if str(name) != "apply_patch":
+        return
+    try:
+        from . import patch_tool
+
+        patch_tool.discard_approval_binding(token)
+    except Exception:  # noqa: BLE001 - 清理失败不影响 fail-closed
+        return
+
+
+
 def _object_schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
     """构造标准的 object 类型 JSON Schema，默认禁止额外字段。
 
@@ -1163,6 +1183,7 @@ __all__ = [
     "TOOL_REGISTRY",
     "approved_tool_call",
     "approval_token_for",
+    "release_approval_token",
     "check_tool_permission",
     "is_tool_call_approved",
     "validate_params",
