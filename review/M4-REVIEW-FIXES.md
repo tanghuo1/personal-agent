@@ -29,6 +29,8 @@
 
 PDF bomb red-check：关闭上限时同一 15KB 输入展开 16MB、峰值 47.8MB；有界实现峰值 4.51MB。TOCTOU red-check：关闭身份/最终路径检查会泄漏 `TOPSECRET`，修复后拒绝。
 
+> **证据更正（2026-12-08，0.1.8 fresh review 后）：** 上表 `m4-review-fixes-targeted.log` 是修复前 stale run（90 tests、1 个 `websockets` 依赖失败），不再作为通过证据；当前有效定向日志为 `0.1.8-review-fixes-targeted-current.log`（80 OK，skipped=1）。旧 Electron 日志标题为 0.1.7；当前有效日志为 `0.1.9-app-current.log`（package 0.1.9，38/38）。CLI 当前复跑为 1339 tests OK（日志 `0.1.8-review-full-cli-current.log`）；fresh reviewer 观察到的 1297 executed 与 unittest 报告数并存，不混用旧 1322。Web 当前为 13 files / 142 tests。0.1.8 候选已被 0.1.9 修复候选取代，详见 `review/M4-0.1.8-REVIEW-FIXES.md`。
+
 ## 候选 provenance
 
 - 源码提交：`04a19ed5edef401dccd74da4a432eecfb9c0f395`
