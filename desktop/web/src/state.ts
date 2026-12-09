@@ -164,6 +164,7 @@ const TOOL_NAME: Record<string, string> = {
   web_search: "联网搜索",
   read_file: "读取文件",
   write_file: "写入文件",
+  write_office_document: "生成文档",
   download_url: "下载文件",
 };
 
@@ -184,6 +185,7 @@ const SIDE_EFFECT_TOOL_NAMES: Record<string, true> = {
   browser_click: true,
   browser_fill: true,
   apply_patch: true,
+  write_office_document: true,
 };
 
 /** MCP 工具名统一带 ``mcp__`` 前缀；它们可能写外部系统，按副作用处理。 */

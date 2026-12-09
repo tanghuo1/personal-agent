@@ -354,7 +354,7 @@ describe("retry side-effect guard", () => {
   });
 
   it("treats local browser actions and patch application as side effects", () => {
-    for (const name of ["browser_open", "browser_click", "browser_fill", "apply_patch"]) {
+    for (const name of ["browser_open", "browser_click", "browser_fill", "apply_patch", "write_office_document"]) {
       expect(isSideEffectingTool(name)).toBe(true);
       expect(hasSuccessfulSideEffect(assistantWith(name, "success"))).toBe(true);
     }

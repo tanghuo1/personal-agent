@@ -383,6 +383,25 @@ class WriteReadBackTests(OfficeToolCase):
         self.assertEqual(output_hash, sha256_file(output))
         self.assert_temp_files_absent()
 
+    def test_output_parent_junction_is_rejected(self) -> None:
+        parent = self.root / "race"
+        parent.mkdir()
+        real_link_check = ooxml_tool._is_link_like
+
+        def link_after_resolve(path: Path) -> bool:
+            return path == parent or real_link_check(path)
+
+        with mock.patch.object(ooxml_tool, "_is_link_like", side_effect=link_after_resolve):
+            result = self.assert_result(
+                ooxml_tool.write_office_document(
+                    {"path": "race/out.docx", "paragraphs": ["must not escape"]}
+                ),
+                False,
+            )
+        self.assertEqual(result["data"]["error_code"], "link_rejected")
+        self.assertFalse((parent / "out.docx").exists())
+        self.assert_temp_files_absent()
+
     def test_link_fallback_never_overwrites_concurrent_target(self) -> None:
         target = self.root / "race.docx"
 

@@ -1574,6 +1574,39 @@ def _commit_no_overwrite(temp_path: Path, target: Path, display: str) -> None:
         ) from exc
 
 
+def _verify_output_parent(target: Path, display: str) -> None:
+    """在任何写盘节点前复核输出父目录仍在工作区内且非链接。"""
+    root = _workspace_root()
+    parent = target.parent
+    try:
+        relative = parent.relative_to(root)
+    except ValueError as exc:
+        raise _OfficeError(
+            "outside_workspace", "输出父目录不在工作区内，拒绝写入", path=display
+        ) from exc
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if _is_link_like(current):
+            raise _OfficeError(
+                "link_rejected", "输出父目录包含符号链接/联接点，拒绝写入", path=display
+            )
+    try:
+        resolved = parent.resolve()
+        if not resolved.is_relative_to(root):
+            raise _OfficeError(
+                "outside_workspace", "输出父目录解析后超出工作区，拒绝写入", path=display
+            )
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise _OfficeError(
+            "outside_workspace", "输出父目录无法安全解析，拒绝写入", path=display
+        ) from exc
+    if not parent.is_dir():
+        raise _OfficeError(
+            "write_failed", "输出父目录不是目录，拒绝写入", path=display
+        )
+
+
 def _write_atomic(target: Path, display: str, payload: bytes) -> dict:
     """先写同目录临时文件，完整落盘后再原子提交。"""
     if target.exists():
@@ -1583,6 +1616,9 @@ def _write_atomic(target: Path, display: str, payload: bytes) -> dict:
     try:
         if not target.parent.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
+        _verify_output_parent(target, display)
+    except _OfficeError:
+        raise
     except OSError as exc:
         raise _OfficeError(
             "write_failed", f"创建输出目录失败：{exc}", path=display
@@ -1599,10 +1635,16 @@ def _write_atomic(target: Path, display: str, payload: bytes) -> dict:
 
     temp_path = Path(temp_name)
     try:
+        try:
+            _verify_output_parent(target, display)
+        except _OfficeError:
+            os.close(descriptor)
+            raise
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
+        _verify_output_parent(target, display)
         _commit_no_overwrite(temp_path, target, display)
     except _OfficeError:
         raise

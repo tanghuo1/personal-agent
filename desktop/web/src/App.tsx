@@ -426,14 +426,15 @@ export default function App() {
   const [opError, setOpError] = useState<string | null>(null);
   /** “重试上一条”被副作用保护拦下时的非阻塞提示。 */
   const [retryNotice, setRetryNotice] = useState<string | null>(null);
-  /** 已发送但尚未观察到对应 turn.start 的重试：按会话/请求绑定。 */
-  const retryPendingRef = useRef<{ sessionId: string; requestId: string } | null>(null);
-  const retryTimerRef = useRef<number | null>(null);
-  const clearRetryPending = useCallback((notice?: string) => {
-    retryPendingRef.current = null;
-    if (retryTimerRef.current !== null) {
-      window.clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = null;
+  /** 已发送但尚未确认的重试：每个 session 独立，避免跨会话互相阻塞。 */
+  const retryPendingRef = useRef(new Map<string, { requestId: string }>());
+  const retryTimersRef = useRef(new Map<string, number>());
+  const clearRetryPending = useCallback((sessionId: string, notice?: string) => {
+    retryPendingRef.current.delete(sessionId);
+    const timer = retryTimersRef.current.get(sessionId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      retryTimersRef.current.delete(sessionId);
     }
     if (notice) setRetryNotice(notice);
   }, []);
@@ -519,29 +520,26 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.activeId, active?.info.model, active?.info.permissionMode, active?.info.mode]);
 
-  // 只在对应请求被确认/拒绝时解除重试去重；无关会话错误或切会话不清锁。
+  // 按 pending 所属会话确认：切到别的会话后，后台 turn.start/accepted 仍能解锁。
   useEffect(() => {
-    const pending = retryPendingRef.current;
-    if (!pending) return;
-    if (
-      active?.info.id === pending.sessionId &&
-      active.activeRequestId === pending.requestId
-    ) {
-      clearRetryPending();
-      return;
+    for (const [sessionId, pending] of Array.from(retryPendingRef.current)) {
+      const session = state.sessions.find((s) => s.info.id === sessionId);
+      if (session?.activeRequestId === pending.requestId) {
+        clearRetryPending(sessionId);
+        continue;
+      }
+      const receipt = state.receipts[pending.requestId];
+      if (receipt === "accepted") {
+        clearRetryPending(sessionId);
+      } else if (receipt === "rejected") {
+        clearRetryPending(sessionId, "重试请求未被服务端接受，请核对后再试。");
+      }
     }
-    if (state.receipts[pending.requestId] === "rejected") {
-      clearRetryPending("重试请求未被服务端接受，请核对后再试。");
-    }
-  }, [
-    active?.info.id,
-    active?.activeRequestId,
-    state.receipts,
-    clearRetryPending,
-  ]);
+  }, [state.sessions, state.receipts, clearRetryPending]);
 
   useEffect(() => () => {
-    if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+    for (const timer of retryTimersRef.current.values()) window.clearTimeout(timer);
+    retryTimersRef.current.clear();
   }, []);
 
   /** 已落库的会话立即 PATCH；本地草稿等首次 prompt 建会话后再生效。 */
@@ -687,8 +685,8 @@ export default function App() {
 
   /** 错误横幅的重试：重发当前会话最后一条用户消息，不伪造工具调用结果。 */
   const retryLastTurn = () => {
-    if (retryPendingRef.current) return;
     if (!active || active.isStreaming || !ws.ready) return;
+    if (retryPendingRef.current.has(active.info.id)) return;
     const lastUser = active.blocks
       .slice()
       .reverse()
@@ -717,14 +715,17 @@ export default function App() {
     }
     setRetryNotice(null);
     const requestId = newRequestId();
-    const pending = { sessionId: active.info.id, requestId };
-    retryPendingRef.current = pending;
-    if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
-    retryTimerRef.current = window.setTimeout(() => {
-      if (retryPendingRef.current === pending) {
-        clearRetryPending("重试请求尚未确认；请核对会话状态后再试。");
+    const pending = { requestId };
+    const sessionId = active.info.id;
+    retryPendingRef.current.set(sessionId, pending);
+    const previousTimer = retryTimersRef.current.get(sessionId);
+    if (previousTimer !== undefined) window.clearTimeout(previousTimer);
+    const timer = window.setTimeout(() => {
+      if (retryPendingRef.current.get(sessionId) === pending) {
+        clearRetryPending(sessionId, "重试请求尚未确认；请核对会话状态后再试。");
       }
     }, 30_000);
+    retryTimersRef.current.set(sessionId, timer);
     const sent = ws.sendPrompt(
       requestId,
       active.info.id,
@@ -736,7 +737,7 @@ export default function App() {
     if (!sent) {
       // Socket can close between the ready check and sendPrompt. Do not leave
       // the retry lock stuck when no frame was enqueued.
-      clearRetryPending();
+      clearRetryPending(sessionId);
     }
   };
 
