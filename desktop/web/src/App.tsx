@@ -529,9 +529,7 @@ export default function App() {
         continue;
       }
       const receipt = state.receipts[pending.requestId];
-      if (receipt === "accepted") {
-        clearRetryPending(sessionId);
-      } else if (receipt === "rejected") {
+      if (receipt === "rejected") {
         clearRetryPending(sessionId, "重试请求未被服务端接受，请核对后再试。");
       }
     }

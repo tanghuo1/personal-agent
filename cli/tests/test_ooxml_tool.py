@@ -21,6 +21,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 import warnings
@@ -383,23 +384,44 @@ class WriteReadBackTests(OfficeToolCase):
         self.assertEqual(output_hash, sha256_file(output))
         self.assert_temp_files_absent()
 
-    def test_output_parent_junction_is_rejected(self) -> None:
-        parent = self.root / "race"
-        parent.mkdir()
-        real_link_check = ooxml_tool._is_link_like
+    def test_real_junction_after_resolve_is_rejected_by_verify(self) -> None:
+        parent = self.root / "race-real"
+        outside_file = self.outside / "out.docx"
+        original_build = ooxml_tool._build_docx
+        created = {"value": False}
 
-        def link_after_resolve(path: Path) -> bool:
-            return path == parent or real_link_check(path)
+        def build_then_inject(paragraphs: list[str], tables: list[list[list[str]]]) -> dict:
+            completed = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(parent), str(self.outside)],
+                capture_output=True,
+                check=False,
+            )
+            if completed.returncode == 0:
+                created["value"] = True
+            return original_build(paragraphs, tables)
 
-        with mock.patch.object(ooxml_tool, "_is_link_like", side_effect=link_after_resolve):
+        calls = {"value": 0}
+        original_verify = ooxml_tool._verify_output_parent
+
+        def counted_verify(target: Path, display: str) -> None:
+            calls["value"] += 1
+            original_verify(target, display)
+
+        with (
+            mock.patch.object(ooxml_tool, "_build_docx", side_effect=build_then_inject),
+            mock.patch.object(ooxml_tool, "_verify_output_parent", side_effect=counted_verify),
+        ):
             result = self.assert_result(
                 ooxml_tool.write_office_document(
-                    {"path": "race/out.docx", "paragraphs": ["must not escape"]}
+                    {"path": "race-real/out.docx", "paragraphs": ["escape?"]}
                 ),
                 False,
             )
+        if not created["value"]:
+            self.skipTest("当前环境无法创建目录 junction")
+        self.assertGreater(calls["value"], 0, "必须实际执行输出父目录复核")
         self.assertEqual(result["data"]["error_code"], "link_rejected")
-        self.assertFalse((parent / "out.docx").exists())
+        self.assertFalse(outside_file.exists())
         self.assert_temp_files_absent()
 
     def test_link_fallback_never_overwrites_concurrent_target(self) -> None:

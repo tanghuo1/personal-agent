@@ -391,6 +391,31 @@ describe("retryLastTurn side effects", () => {
     expect(prompts[0].requestId).not.toBe("req-1");
   });
 
+  it("does not unlock retry on accepted receipt before turn.start", async () => {
+    await flushBackend();
+    await runReadOnlyToolTurn();
+    await receive({ type: "error", message: "stream closed after the read" });
+    await settle();
+
+    await clickRetry();
+    let prompts = socket.frames().filter((f) => f.type === "prompt");
+    expect(prompts).toHaveLength(1);
+    const requestId = String(prompts[0].requestId);
+
+    await receive({ type: "receipt", requestId, status: "accepted" });
+    await settle();
+    await clickRetry();
+    prompts = socket.frames().filter((f) => f.type === "prompt");
+    expect(prompts).toHaveLength(1);
+
+    await receive(serverEvent(7, "turn.start", { text: PROMPT, requestId }));
+    await receive(serverEvent(8, "turn.end", { status: "done", reply: "done" }));
+    await receive({ type: "error", message: "after" });
+    await settle();
+    await clickRetry();
+    expect(socket.frames().filter((f) => f.type === "prompt")).toHaveLength(2);
+  });
+
   it("keeps retry dedupe across unrelated errors and confirms by requestId", async () => {
     await flushBackend();
     await runReadOnlyToolTurn();
