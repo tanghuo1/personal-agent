@@ -5,8 +5,8 @@ Status: **NOT APPROVED for install or release.**
 
 | Gate | Status | Evidence / note |
 |---|---|---|
-| Source commit recorded | PASS | `bbe5518` |
-| Build from clean HEAD | PASS | build log `review/overnight/logs/candidate-build-0.1.13-final.log` |
+| Source commit recorded | PASS | `d9c07b6` |
+| Build from clean HEAD | PASS | build log `review/overnight/logs/candidate-build-0.1.13-final4.log` |
 | Frozen metadata version / uvicorn[standard] | PASS | frozen gate; PKG-INFO 0.1.10 |
 | WebSocket modules in frozen archive | PASS | PYZ archive inspection |
 | CDP helper in frozen archive | PASS | `_internal/tools/cdp_pipe_proxy.mjs` |

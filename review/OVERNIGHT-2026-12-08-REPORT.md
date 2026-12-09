@@ -1,7 +1,7 @@
 # Overnight 2026-12-08 Report
 
 Start HEAD: `4e1ca9651cad7d1b8932be1014d658e68a105613`
-Final candidate source: `1b50f13f22e60c672ebc51859f1ffc36b6228a97`
+Final candidate source: `d9c07b61ee119e88f6ef30b816c1181d32dfc478`
 Candidate: desktop **0.1.13** / CLI **0.1.10**, unsigned
 Status: **M4/M5 local review gate; NO-GO install/release. B14/B15 not started.**
 
@@ -17,7 +17,7 @@ Status: **M4/M5 local review gate; NO-GO install/release. B14/B15 not started.**
 |---|---|---|
 | A B11 Chrome/CDP stability | **done** | Root cause isolated; harness fixed; 29 B11 tests pass in sanitized local-browser env; 3× fresh profile |
 | B M4 security sweep | **done** | 144 focused tests; approval/token/patch/attachment/retry gaps covered; one real UI retry double-click bug fixed |
-| C test/count profile | **done** | `scripts/test_summary.py` JSON; 1415 discovered=run; individual skip IDs; B11 manifest expands 25 IDs |
+| C test/count profile | **done** | `scripts/test_summary.py` JSON; 1418 discovered=run; individual skip IDs; B11 manifest expands 25 IDs |
 | D M5 Office subset | **done** | stdlib DOCX/XLSX read/write; 21 tests; strict ZIP/XML/workspace limits |
 | E offline benchmark | **done (local proxy)** | `scripts/offline_cases.py` 9/9 local cases; real model/search/MCP/user success **not measured** |
 | F build/health/release gate | **done** | metadata refresh before PyInstaller; frozen archive gate; health 0.1.10; release checklist |
@@ -50,7 +50,7 @@ New regressions include:
 
 `scripts/test_summary.py` emits JSON and a one-line summary without filtering:
 
-- current: **discovered 1418 = testsRun 1418; passed 1417; skipped 1; failures 0; errors 0; duration 362.65s; reconciled true**.
+- current: **discovered 1418 = testsRun 1418; passed 1417; skipped 1; failures 0; errors 0; duration 189.39s; reconciled true**.
 - only skip: `test_attachment_tool.AttachmentToolCase.test_symlink_rejected` (`WinError 1314`, no symlink privilege). Junction path runs.
 - B11 baseline profile expands missing-Chrome class skip into 25 concrete IDs; no single misleading skip.
 - Historical `m4-review-fixes-targeted.log` remains stale and is superseded; current index separates stale/current.
@@ -66,7 +66,7 @@ New `cli/tools/ooxml_tool.py`, stdlib `zipfile` + `ElementTree` only:
 - Limits: 10 MiB input; 256 ZIP entries; 8 MiB per entry; 32 MiB total; 500:1 ratio; DOCX table/paragraph caps; XLSX 64 sheets/20k rows/256 cols.
 - Rejects traversal/absolute/backslash/duplicate entries, symlinks, encrypted entries, macros, external relationships, DTD/ENTITY/XXE, malformed UTF-8 XML.
 - Output is new-only, temp+fsync+atomic no-overwrite, self-checked by the reader; no incomplete output.
-- 21 synthetic tests: read/write/reopen, hashes, no-overwrite failure, containment proofs, output-parent junction, ZIP/XML attacks.
+- 21 synthetic tests: read/write/reopen, hashes, no-overwrite failure, containment proofs, real output-parent junction-after-resolve, ZIP/XML attacks.
 - Explicit non-support: OCR, scanned documents, complex formatting fidelity, formula recalculation, legacy `.doc/.xls`.
 
 ## 6. Queue E — offline capability matrix
@@ -90,17 +90,17 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 
 ## 9. Candidate provenance
 
-- Source: `1b50f13f22e60c672ebc51859f1ffc36b6228a97`
+- Source: `d9c07b61ee119e88f6ef30b816c1181d32dfc478`
 - Version: desktop **0.1.13** / CLI **0.1.10**
 - Build: `.venv\Scripts\python.exe scripts/build_desktop.py`
-- Time: 2026-12-09 13:29 +0800 (see log)
+- Time: 2026-12-09 15:14 +0800 (see log)
 - Artifact: `dist/installer/PersonalAgent-Setup-0.1.13.exe`
-- Size: **112,987,726 bytes**
-- SHA-256: `8865253ade0b81418c42d3f8905a124470f9feca7dbd4e61a57e80696c99c11d`
+- Size: **112,987,776 bytes**
+- SHA-256: `c8719482ada640ad824c04de5fd5ace0605dfc9ad79faa9d8a00c08d0b3ae7cf`
 - Authenticode: **NotSigned**
 - Frozen gate: passed (entry, metadata, websockets module, CDP helper, daemon.server)
 - Frozen health: passed, version 0.1.10
-- Build log: `review/overnight/logs/candidate-build-0.1.13-final3.log`
+- Build log: `review/overnight/logs/candidate-build-0.1.13-final4.log`
 - **Not installed, not signed, not pushed/tagged/released.**
 
 ## 10. Commits
@@ -112,6 +112,7 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 - `ec004c0` — retry lock release + OOXML no-overwrite/containment hardening
 - `9bfc82a` — fail-closed OOXML fallback + request/session-bound retry dedupe
 - `1b50f13` — output-parent containment + cross-session retry + OOXML classifier
+- `d9c07b6` — accepted receipt no longer unlocks retry; real junction recheck test
 - final docs commit for this report
 
 ## 11. Remaining / NO-GO
