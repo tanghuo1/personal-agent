@@ -1,14 +1,14 @@
 # Overnight 2026-12-08 Evidence Index
 
-Baseline HEAD: `4e1ca96`; candidate source: `ec004c0b9ea41835eba88d491be558c270313a6c`.
+Baseline HEAD: `4e1ca96`; candidate source: `9bfc82af63b7ba615c8a6815c6c3811b4d0011e7`.
 All paths/tests are local synthetic unless noted; no real model/network/MCP/account.
 
 ## Current (this run)
 
 | Area | Evidence | Result |
 |---|---|---|
-| CLI full | `review/overnight/summary-final-4.json`, `logs/summary-final-4.log` | discovered 1416 = testsRun 1416; passed 1415; skipped 1; failures/errors 0; 187.46s; reconciled true |
-| Skip | `summary-final-4.json` | `test_attachment_tool.AttachmentToolCase.test_symlink_rejected`; Windows `WinError 1314`; junction path tested |
+| CLI full | `review/overnight/summary-final-5.json`, `logs/summary-final-5.log` | discovered 1417 = testsRun 1417; passed 1416; skipped 1; failures/errors 0; 399.35s; reconciled true |
+| Skip | `summary-final-5.json` | `test_attachment_tool.AttachmentToolCase.test_symlink_rejected`; Windows `WinError 1314`; junction path tested |
 | B11 focused | `logs/b11-focused-baseline.log` | 29 tests OK |
 | B11 sanitized env | `logs/b11-focused-sanitized.log` | 29 tests OK, 3 fresh profiles |
 | B11 harness 3x | `logs/b11-harness-3x.log` | 3/3 exit 0; 5 tests each; pipe/origin/no-port/cleanup |
@@ -24,7 +24,7 @@ All paths/tests are local synthetic unless noted; no real model/network/MCP/acco
 | Test summary self-test | `cli/tests/test_test_summary.py` | 7/7 OK |
 | Clean install WS | `review/b00/logs/0.1.10-clean-venv.log` (historical, earlier source) | uvicorn 0.56/webockets 17.4; 2 handshake tests OK; not current candidate |
 | Candidate build | `logs/candidate-build-0.1.13-final.log` | HEAD before/after `bbe5518`; frozen gate passed; unsigned |
-| Frozen health | `logs/frozen-health-postreview.log` | `/api/health` version `0.1.10` |
+| Frozen health | `logs/frozen-health-final2.log` | `/api/health` version `0.1.10` |
 | Frozen archive | `logs/frozen-archive-list.txt` | `websockets`, `daemon.server`, `uvicorn.protocols.websockets.*` in PYZ; CDP helper on disk |
 | Offline local cases | `offline-matrix.json`, `logs/offline-matrix.stderr.log` | 9/9 local proxy cases pass; real services not measured |
 | Release checklist | `RELEASE-CHECKLIST.md` | lifecycle/signing/install explicitly NOT RUN |
@@ -41,9 +41,9 @@ All paths/tests are local synthetic unless noted; no real model/network/MCP/acco
 
 ## Candidate
 
-- Source: `ec004c0b9ea41835eba88d491be558c270313a6c`
+- Source: `9bfc82af63b7ba615c8a6815c6c3811b4d0011e7`
 - Installer: `dist/installer/PersonalAgent-Setup-0.1.13.exe`
-- Size: 112,987,595 bytes
-- SHA-256: `0dc3d57739b4fa618b1f2c9dd9dde995f4596591a5ef422ebcdc8e86121f0b51`
+- Size: 112,986,544 bytes
+- SHA-256: `610a33ebf689b8cde4409082931e3c303c2e5f064dfd1dfd05dfabc94a47b50c`
 - Authenticode: NotSigned
 - **Not installed, not signed, not pushed/tagged/released.**

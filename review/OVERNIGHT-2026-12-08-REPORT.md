@@ -1,7 +1,7 @@
 # Overnight 2026-12-08 Report
 
 Start HEAD: `4e1ca9651cad7d1b8932be1014d658e68a105613`
-Final candidate source: `ec004c0b9ea41835eba88d491be558c270313a6c`
+Final candidate source: `9bfc82af63b7ba615c8a6815c6c3811b4d0011e7`
 Candidate: desktop **0.1.13** / CLI **0.1.10**, unsigned
 Status: **M4/M5 local review gate; NO-GO install/release. B14/B15 not started.**
 
@@ -18,7 +18,7 @@ Status: **M4/M5 local review gate; NO-GO install/release. B14/B15 not started.**
 | A B11 Chrome/CDP stability | **done** | Root cause isolated; harness fixed; 29 B11 tests pass in sanitized local-browser env; 3× fresh profile |
 | B M4 security sweep | **done** | 144 focused tests; approval/token/patch/attachment/retry gaps covered; one real UI retry double-click bug fixed |
 | C test/count profile | **done** | `scripts/test_summary.py` JSON; 1415 discovered=run; individual skip IDs; B11 manifest expands 25 IDs |
-| D M5 Office subset | **done** | stdlib DOCX/XLSX read/write; 18 tests; strict ZIP/XML/workspace limits |
+| D M5 Office subset | **done** | stdlib DOCX/XLSX read/write; 20 tests; strict ZIP/XML/workspace limits |
 | E offline benchmark | **done (local proxy)** | `scripts/offline_cases.py` 9/9 local cases; real model/search/MCP/user success **not measured** |
 | F build/health/release gate | **done** | metadata refresh before PyInstaller; frozen archive gate; health 0.1.10; release checklist |
 | G UI health/status | **done (check-only)** | Existing connection/model/unknown-result/approval tests checked; no new health dashboard implemented |
@@ -50,12 +50,12 @@ New regressions include:
 
 `scripts/test_summary.py` emits JSON and a one-line summary without filtering:
 
-- current: **discovered 1416 = testsRun 1416; passed 1415; skipped 1; failures 0; errors 0; duration 187.46s; reconciled true**.
+- current: **discovered 1417 = testsRun 1417; passed 1416; skipped 1; failures 0; errors 0; duration 399.35s; reconciled true**.
 - only skip: `test_attachment_tool.AttachmentToolCase.test_symlink_rejected` (`WinError 1314`, no symlink privilege). Junction path runs.
 - B11 baseline profile expands missing-Chrome class skip into 25 concrete IDs; no single misleading skip.
 - Historical `m4-review-fixes-targeted.log` remains stale and is superseded; current index separates stale/current.
 
-Log: `review/overnight/summary-final-4.json`, `logs/summary-final-4.log`.
+Log: `review/overnight/summary-final-5.json`, `logs/summary-final-5.log`.
 
 ## 5. Queue D — M5 DOCX/XLSX
 
@@ -66,7 +66,7 @@ New `cli/tools/ooxml_tool.py`, stdlib `zipfile` + `ElementTree` only:
 - Limits: 10 MiB input; 256 ZIP entries; 8 MiB per entry; 32 MiB total; 500:1 ratio; DOCX table/paragraph caps; XLSX 64 sheets/20k rows/256 cols.
 - Rejects traversal/absolute/backslash/duplicate entries, symlinks, encrypted entries, macros, external relationships, DTD/ENTITY/XXE, malformed UTF-8 XML.
 - Output is new-only, temp+fsync+atomic no-overwrite, self-checked by the reader; no incomplete output.
-- 18 synthetic tests: read/write/reopen, hashes, no-overwrite, ZIP/XML attacks.
+- 20 synthetic tests: read/write/reopen, hashes, no-overwrite failure, containment proofs, ZIP/XML attacks.
 - Explicit non-support: OCR, scanned documents, complex formatting fidelity, formula recalculation, legacy `.doc/.xls`.
 
 ## 6. Queue E — offline capability matrix
@@ -81,7 +81,7 @@ Executable local proxy: `scripts/offline_cases.py` → **9/9 passed** (A04/A12, 
 - Post-build `verify_frozen_archive()` checks entry exe, frozen `PKG-INFO` version + `uvicorn[standard]`, websockets, CDP helper, daemon.server. It now inspects the PyInstaller archive for PYZ-packed modules instead of requiring on-disk directories.
 - Frozen `PKG-INFO`: `Version: 0.1.10`, `Requires-Dist: uvicorn[standard]`.
 - Frozen daemon `/api/health`: `version: 0.1.10`, protocol 1.
-- Post-review fixes: retry lock released when `sendPrompt` returns false; OOXML fallback uses O_EXCL placeholder; handle containment proof.
+- Post-review fixes: retry pending bound to session/requestId with bounded timeout; OOXML hard-link-unavailable fallback now fails closed without touching target; handle containment proof.
 - Archive inspection is explicitly **not installed E2E**.
 
 ## 8. Queue G — UI status
@@ -90,17 +90,17 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 
 ## 9. Candidate provenance
 
-- Source: `ec004c0b9ea41835eba88d491be558c270313a6c`
+- Source: `9bfc82af63b7ba615c8a6815c6c3811b4d0011e7`
 - Version: desktop **0.1.13** / CLI **0.1.10**
 - Build: `.venv\Scripts\python.exe scripts/build_desktop.py`
-- Time: 2026-12-08 23:33 +0800 (see log)
+- Time: 2026-12-09 11:09 +0800 (see log)
 - Artifact: `dist/installer/PersonalAgent-Setup-0.1.13.exe`
-- Size: **112,987,595 bytes**
-- SHA-256: `0dc3d57739b4fa618b1f2c9dd9dde995f4596591a5ef422ebcdc8e86121f0b51`
+- Size: **112,986,544 bytes**
+- SHA-256: `610a33ebf689b8cde4409082931e3c303c2e5f064dfd1dfd05dfabc94a47b50c`
 - Authenticode: **NotSigned**
 - Frozen gate: passed (entry, metadata, websockets module, CDP helper, daemon.server)
 - Frozen health: passed, version 0.1.10
-- Build log: `review/overnight/logs/candidate-build-0.1.13-postreview.log`
+- Build log: `review/overnight/logs/candidate-build-0.1.13-final2.log`
 - **Not installed, not signed, not pushed/tagged/released.**
 
 ## 10. Commits
@@ -110,6 +110,7 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 - `f711535` — 0.1.13/0.1.10 version
 - `bbe5518` — frozen archive PYZ gate + evidence
 - `ec004c0` — retry lock release + OOXML no-overwrite/containment hardening
+- `9bfc82a` — fail-closed OOXML fallback + request/session-bound retry dedupe
 - final docs commit for this report
 
 ## 11. Remaining / NO-GO
