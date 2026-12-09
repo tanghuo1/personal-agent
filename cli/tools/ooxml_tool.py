@@ -1563,32 +1563,15 @@ def _commit_no_overwrite(temp_path: Path, target: Path, display: str) -> None:
         raise _OfficeError(
             "output_exists", f"输出文件已存在，拒绝覆盖：{display}", path=display
         ) from exc
-    except OSError:
-        # 某些文件系统不支持硬链接：先用 O_EXCL 原子占位，确保不会覆盖
-        # 并发创建的目标；再用 os.replace 把已写满的临时文件换到占位名。
-        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
-        try:
-            placeholder = os.open(target, flags, 0o600)
-        except FileExistsError as exc:
-            raise _OfficeError(
-                "output_exists", f"输出文件已存在，拒绝覆盖：{display}", path=display
-            ) from exc
-        except OSError as exc:
-            raise _OfficeError(
-                "write_failed", f"创建输出占位文件失败：{exc}", path=display
-            ) from exc
-        else:
-            os.close(placeholder)
-        try:
-            os.replace(temp_path, target)
-        except OSError as exc:
-            try:
-                target.unlink()
-            except OSError:
-                pass
-            raise _OfficeError(
-                "write_failed", f"提交输出文件失败：{exc}", path=display
-            ) from exc
+    except OSError as exc:
+        # 没有硬链接就无法同时保证「原子」和「不覆盖」。不要用 os.replace
+        # 冒充 no-overwrite：replace 会覆盖占位后出现的竞争者文件，且按路径
+        # 清理可能删除竞争者。此处 fail-closed；临时文件由 _write_atomic 清理。
+        raise _OfficeError(
+            "write_failed",
+            f"当前文件系统不支持原子 no-replace 提交，未写入输出：{display}（{exc}）",
+            path=display,
+        ) from exc
 
 
 def _write_atomic(target: Path, display: str, payload: bytes) -> dict:

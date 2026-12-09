@@ -292,6 +292,26 @@ class DocxReadTests(OfficeToolCase):
         result = self.assert_result(self.read_path("sample.doc"), False)
         self.assertEqual(result["data"]["error_code"], "unsupported_type")
 
+    def test_containment_proofs_fail_closed(self) -> None:
+        self.write_fixture("sample.docx", docx_fixture())
+        cases = [
+            (False, None),
+            (None, False),
+            (None, None),
+        ]
+        for identity, inside in cases:
+            with (
+                mock.patch.object(
+                    ooxml_tool, "_same_file_identity", return_value=identity
+                ),
+                mock.patch.object(
+                    ooxml_tool, "_opened_path_inside_root", return_value=inside
+                ),
+            ):
+                result = self.assert_result(self.read_path("sample.docx"), False)
+            self.assertEqual(result["data"]["error_code"], "containment_unverified")
+            self.assertEqual(result["data"]["side_effect_state"], "none")
+
 
 class XlsxReadTests(OfficeToolCase):
     def test_reads_sheet_names_and_cell_values(self) -> None:
@@ -377,7 +397,7 @@ class WriteReadBackTests(OfficeToolCase):
                 ),
                 False,
             )
-        self.assertEqual(result["data"]["error_code"], "output_exists")
+        self.assertEqual(result["data"]["error_code"], "write_failed")
         self.assertEqual(target.read_text(encoding="utf-8"), "concurrent")
         self.assert_temp_files_absent()
 

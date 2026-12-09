@@ -391,6 +391,36 @@ describe("retryLastTurn side effects", () => {
     expect(prompts[0].requestId).not.toBe("req-1");
   });
 
+  it("keeps retry dedupe across unrelated errors and confirms by requestId", async () => {
+    await flushBackend();
+    await runReadOnlyToolTurn();
+    await receive({ type: "error", message: "stream closed after the read" });
+    await settle();
+
+    await clickRetry();
+    let prompts = socket.frames().filter((f) => f.type === "prompt");
+    expect(prompts).toHaveLength(1);
+    const retryRequestId = String(prompts[0].requestId);
+
+    // An unrelated global error must not release the pending-dedupe lock.
+    await receive({ type: "error", message: "another session failed" });
+    await settle();
+    await clickRetry();
+    prompts = socket.frames().filter((f) => f.type === "prompt");
+    expect(prompts).toHaveLength(1);
+
+    // The matching turn.start acknowledges the retry and releases the lock.
+    await receive(serverEvent(7, "turn.start", { text: PROMPT, requestId: retryRequestId }));
+    await receive(serverEvent(8, "assistant.done", { text: "retried" }));
+    await receive(serverEvent(9, "turn.end", { status: "done", reply: "retried" }));
+    await receive({ type: "error", message: "stream closed after retry" });
+    await settle();
+    await clickRetry();
+    prompts = socket.frames().filter((f) => f.type === "prompt");
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1].requestId).not.toBe(retryRequestId);
+  });
+
   it("SECURE EXPECTATION: retry must not replay an already-successful tool turn", async () => {
     await flushBackend();
     await runSuccessfulToolTurn();
