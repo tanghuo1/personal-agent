@@ -1,7 +1,7 @@
 # Unsigned Candidate Release Checklist
 
 Candidate: desktop 0.1.13 / CLI 0.1.10 (local unsigned)
-Status: **安装 E2E 未跑；未安装、未发布。**
+Status: **已安装 0.1.13（自用，per-user）；未发布（未 push/tag/release）。卸载 E2E 未跑。**
 
 | Gate | Status | Evidence / note |
 |---|---|---|
@@ -15,14 +15,14 @@ Status: **安装 E2E 未跑；未安装、未发布。**
 | WebSocket modules in frozen archive | PASS | PYZ archive inspection |
 | CDP helper in frozen archive | PASS | `_internal/tools/cdp_pipe_proxy.mjs` |
 | Frozen daemon `/api/health` | PASS | version 0.1.10 (frozen smoke) |
-| Installer lifecycle E2E | **NOT RUN** | portable only; NSIS install/uninstall not run (would overwrite the 0.1.5 HKCU key) |
-| Electron/daemon packaged lifecycle | **PARTIAL** | portable: Electron+daemon launch, /api/health 0.1.10, WS hello/subscribe, daemon crash self-restart PASS; graceful-quit cleanup code-reviewed only; see `install-e2e/REPORT.md` |
+| Installer lifecycle E2E | **PASS (install)** | `Setup-0.1.13.exe /S` exit 0 in 7s; uninstall key 0.1.5 -> 0.1.13; see `install-e2e/07-upgrade-verified.txt`. Uninstall still NOT RUN. |
+| Electron/daemon packaged lifecycle | **PASS** | installed build: 5 processes, health 0.1.10, WS hello/subscribe, real model reply `收到` done, real tools list_dir/run_shell ok; graceful-quit cleanup still code-reviewed only |
 | Code signing / owner acceptance | **PASS** | 所有者书面声明：自用、不签名（2026-12-10）；Authenticode=NotSigned（事实记录） |
 | SmartScreen/user warning | **NOT VERIFIED** | cannot claim |
-| Upgrade / rollback test | **NOT RUN** | no install |
-| Real model/search/MCP | **NOT RUN** | hard boundary |
+| Upgrade / rollback test | **PARTIAL** | upgrade 0.1.5 -> 0.1.13 PASS with `%APPDATA%` data preserved; rollback by backed-up `.e2e-backup/0.1.5` (not yet exercised) |
+| Real model | **PASS (single turn)** | Magpie 127.0.0.1:3425 live: reply `收到`, status done; tools list_dir/run_shell ok — `install-e2e/ws_live.py`, `ws_tool.py`. Search/MCP still NOT RUN. |
 | Real Office/user files | **NOT RUN** | hard boundary |
-| Isolated Windows profile install | **PARTIAL** | isolated APPDATA/LOCALAPPDATA portable run PASS (daily `%APPDATA%` unchanged); installer not run |
+| Isolated Windows profile install | **PASS** | portable isolated run PASS (daily data untouched); upgrade installed over the existing per-user 0.1.5 |
 
 ## Required before any install discussion
 

@@ -63,3 +63,15 @@ All paths/tests are local synthetic unless noted; no real model/network/MCP/acco
 | Isolation held | `install-e2e/REPORT.md` | daily `%APPDATA%\personal-agent` 7 entries unchanged |
 | NSIS install/uninstall | not run | would overwrite the 0.1.5 HKCU uninstall key |
 | 0.1.5 backup | `.e2e-backup/0.1.5` | 333 MB; Personal Agent.exe SHA matches source |
+
+## Upgrade to installed 0.1.13 (2026-12-10, main reviewer)
+
+| Item | Evidence | Result |
+|---|---|---|
+| Silent install | `install-e2e/05-install-result.txt` | `/S` exit 0, 7s |
+| Uninstall key version | `install-e2e/07-upgrade-verified.txt` | `Personal Agent 0.1.5` -> `0.1.13` |
+| Daily data preserved | `install-e2e/07-upgrade-verified.txt` | 7 entries, model config and 1 session unchanged |
+| Installed app health | same | `{"ok":true,"version":"0.1.10","protocol":1}` |
+| Real model turn | `install-e2e/ws_live.py` | reply `收到`, status `done` |
+| Real tools | `install-e2e/ws_tool.py` | `list_dir` ok, `run_shell` ok |
+| Baseline + rollback | `install-e2e/04-upgrade-baseline.txt`, `.e2e-backup/0.1.5` | 333 MB backup, exe SHA matches |

@@ -1,0 +1,51 @@
+=== 时间 ===
+2026-12-10T06:07:21Z
+=== 进程 ===
+=== 程序目录 ===
+total 238915633
+drwxrwxrwx 1 somebody somegroup      4096 Dec  5 11:14 .
+drwxrwxrwx 1 somebody somegroup      4096 Dec  9 09:27 ..
+-rwxrwxrwx 1 somebody somegroup      1096 Dec  5 11:13 LICENSE.electron.txt
+-rwxrwxrwx 1 somebody somegroup   9170910 Dec  5 11:13 LICENSES.chromium.html
+-rwxrwxrwx 1 somebody somegroup 188784128 Dec  5 11:13 Personal Agent.exe
+-rwxrwxrwx 1 somebody somegroup    158922 Dec  5 11:13 Uninstall Personal Agent.exe
+-rwxrwxrwx 1 somebody somegroup    151599 Dec  5 11:13 chrome_100_percent.pak
+-rwxrwxrwx 1 somebody somegroup    228644 Dec  5 11:13 chrome_200_percent.pak
+-rwxrwxrwx 1 somebody somegroup   4916728 Dec  5 11:13 d3dcompiler_47.dll
+-rwxrwxrwx 1 somebody somegroup   2927616 Dec  5 11:13 ffmpeg.dll
+-rwxrwxrwx 1 somebody somegroup  10468208 Dec  5 11:13 icudtl.dat
+-rwxrwxrwx 1 somebody somegroup    493056 Dec  5 11:13 libEGL.dll
+-rwxrwxrwx 1 somebody somegroup   8417792 Dec  5 11:13 libGLESv2.dll
+drwxrwxrwx 1 somebody somegroup         0 Dec  5 11:14 locales
+drwxrwxrwx 1 somebody somegroup         0 Dec  5 11:14 resources
+-rwxrwxrwx 1 somebody somegroup   5756465 Dec  5 11:13 resources.pak
+-rwxrwxrwx 1 somebody somegroup    316538 Dec  5 11:13 snapshot_blob.bin
+-rwxrwxrwx 1 somebody somegroup    687473 Dec  5 11:13 v8_context_snapshot.bin
+-rwxrwxrwx 1 somebody somegroup   5533184 Dec  5 11:13 vk_swiftshader.dll
+=== exe 版本 ===
+
+
+FileVersion    : 33.4.11
+ProductVersion : 33.4.11
+ProductName    : Electron
+
+
+
+=== HKCU 卸载键 ===
+18eca414-5fa0-54e3-84e8-8403ff14fc86 | Personal Agent 0.1.5 | 0.1.5 | "C:\Users\aaa\AppData\Local\Programs\PersonalAgent\Uninstall Personal Agent.exe" /currentuser
+=== 开始菜单快捷方式 ===
+-rwxrwxrwx 1 somebody somegroup  2441 Dec  5 11:14 Personal Agent.lnk
+=== 日常数据目录 ===
+total 636546
+drwxrwxrwx 1 somebody somegroup   4096 Dec 10 13:23 .
+drwxrwxrwx 1 somebody somegroup  65536 Dec 10 11:16 ..
+-rwxrwxrwx 1 somebody somegroup    560 Nov 30 17:55 .env
+-rwxrwxrwx 1 somebody somegroup 136598 Dec  4 09:07 agent.log
+-rwxrwxrwx 1 somebody somegroup     63 Dec  1 14:20 config.json
+drwxrwxrwx 1 somebody somegroup      0 Dec 10 13:23 daemon
+-rwxrwxrwx 1 somebody somegroup   3187 Dec  2 01:11 history.json
+drwxrwxrwx 1 somebody somegroup      0 Dec 10 13:23 sessions
+-rwxrwxrwx 1 somebody somegroup 426506 Dec 10 13:24 shell.log
+=== 文件计数/总大小 ===
+350
+333M	/c/Users/aaa/AppData/Local/Programs/PersonalAgent

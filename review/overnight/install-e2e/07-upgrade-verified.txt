@@ -1,0 +1,23 @@
+=== 升级后验证（安装版 0.1.13，真实日用链路）===
+时间：2026-12-10T06:10Z
+
+安装：dist/installer/PersonalAgent-Setup-0.1.13.exe /S -> EXIT=0, 7s
+卸载键：18eca414-...  Personal Agent 0.1.5 -> Personal Agent 0.1.13 (PASS)
+程序目录：Personal Agent.exe 188,784,128 bytes, LastWrite 2026-12-10 13:24
+resources/app.asar 2,279,189 bytes
+resources/daemon/personal-agent.exe 18,042,474 bytes
+
+日常数据（%APPDATA%\personal-agent）升级后：
+  .env / agent.log / config.json / daemon / history.json / sessions / shell.log  -> 全部保留
+  config.json: {"default_model":"opencode-zen/deepseek-v4.1-flash-free"}  未变
+  sessions: 1 个（s-mxh5pdpq-t7qnis, stateVersion 11）
+
+安装版启动：5 进程（4 Electron + 1 personal-agent），port=6423
+/api/health: {"ok":true,"pid":61632,"version":"0.1.10","protocol":1}
+/api/sessions: 历史会话完整返回
+
+真实模型链路（Magpie 127.0.0.1:3425, pid 12408 在线）：
+  ws_live.py:  receipt accepted -> turn.start -> delta -> REPLY '收到' -> status done  PASS
+  ws_tool.py:  list_dir(ok=True) + run_shell(ok=True) -> REPLY '文件数：0（顶层只有 2 个子目录，没有文件）。' -> done  PASS
+
+结论：安装版 0.1.13 在真实日用链路下可运行（打包/daemon/WS/真实模型/真实工具）。

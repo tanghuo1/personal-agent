@@ -1,0 +1,40 @@
+
+[39824:1210/140829.283:ERROR:node_bindings.cc(379)] Most NODE_OPTIONs are not supported in packaged apps. See documentation for more details.
+[39824:1210/140829.283:ERROR:node_bindings.cc(379)] Most NODE_OPTIONs are not supported in packaged apps. See documentation for more details.
+[2026-12-10T06:08:29.467Z] 工作区：C:\Users\aaa\Documents\Personal Agent（来源 packaged default）
+[2026-12-10T06:08:29.497Z] 守护进程已启动：pid=61632（C:\Users\aaa\AppData\Local\Programs\PersonalAgent\resources\daemon\personal-agent.exe serve）
+[2026-12-10T06:08:30.735Z] [daemon] INFO:     Started server process [61632]
+[2026-12-10T06:08:30.736Z] [daemon] INFO:     Waiting for application startup.
+[2026-12-10T06:08:30.737Z] [daemon] INFO:     Application startup complete.
+[2026-12-10T06:08:30.945Z] [daemon] INFO:     127.0.0.1:6426 - "GET / HTTP/1.1" 200 OK
+[2026-12-10T06:08:30.962Z] [daemon] INFO:     127.0.0.1:6426 - "GET /assets/index-CPWkWAqA.js HTTP/1.1" 200 OK
+[2026-12-10T06:08:30.966Z] [daemon] INFO:     127.0.0.1:6427 - "GET /assets/index-dTjLlocz.css HTTP/1.1" 200 OK
+[2026-12-10T06:08:30.975Z] 已加载 http://127.0.0.1:6423/
+[2026-12-10T06:08:31.002Z] [daemon] INFO:     127.0.0.1:6428 - "GET /api/health HTTP/1.1" 200 OK
+[2026-12-10T06:08:31.007Z] 守护进程健康：连续健康 60 秒后才重置自动重启配额
+[2026-12-10T06:08:31.007Z] 守护进程健康检查通过（pid=61632 version=0.1.10 protocol=1）
+[2026-12-10T06:08:31.010Z] [daemon] INFO:     127.0.0.1:6429 - "WebSocket /ws" [accepted]
+[2026-12-10T06:08:31.010Z] [daemon] INFO:     connection open
+[2026-12-10T06:08:31.042Z] [daemon] INFO:     127.0.0.1:6430 - "WebSocket /ws" [accepted]
+[2026-12-10T06:08:31.043Z] [daemon] INFO:     connection open
+[2026-12-10T06:08:31.047Z] [daemon] INFO:     127.0.0.1:6427 - "GET /api/sessions HTTP/1.1" 200 OK
+[2026-12-10T06:08:31.704Z] [daemon] INFO:     127.0.0.1:6427 - "GET /api/sessions HTTP/1.1" 200 OK
+[2026-12-10T06:08:31.726Z] [daemon] INFO:     127.0.0.1:6426 - "GET /api/models HTTP/1.1" 200 OK
+[2026-12-10T06:08:39.076Z] 自动更新已启用：version=0.1.13 allowPrerelease=false
+[2026-12-10T06:08:39.076Z] [updater/info] Checking for update
+[2026-12-10T06:08:39.077Z] 更新检查：开始
+[2026-12-10T06:08:41.694Z] [updater/info] Update for version 0.1.13 is not available (latest version: 0.1.5, downgrade is disallowed).
+[2026-12-10T06:08:41.695Z] 更新检查：已是最新版本
+[2026-12-10T06:08:53.306Z] [daemon] INFO:     127.0.0.1:6469 - "DELETE /api/sessions/s-mx9s6jg1-6n1lmh HTTP/1.1" 200 OK
+[2026-12-10T06:08:53.321Z] [daemon] INFO:     127.0.0.1:6469 - "GET /api/sessions HTTP/1.1" 200 OK
+[2026-12-10T06:09:01.695Z] [daemon] INFO:     127.0.0.1:6473 - "GET /api/sessions HTTP/1.1" 200 OK
+[2026-12-10T06:09:02.530Z] [daemon] INFO:     127.0.0.1:6474 - "GET /api/health HTTP/1.1" 200 OK
+[2026-12-10T06:09:02.596Z] [daemon] INFO:     127.0.0.1:6475 - "GET /api/sessions HTTP/1.1" 200 OK
+[2026-12-10T06:09:31.012Z] 守护进程已连续健康 60 秒：自动重启配额已重置
+[2026-12-10T06:09:40.125Z] [daemon] INFO:     127.0.0.1:6529 - "WebSocket /ws" [accepted]
+[2026-12-10T06:09:40.126Z] [daemon] INFO:     connection open
+[2026-12-10T06:10:12.838Z] [daemon] INFO:     127.0.0.1:6568 - "WebSocket /ws" [accepted]
+[2026-12-10T06:10:12.838Z] [daemon] INFO:     connection open
+[2026-12-10T06:10:17.562Z] [daemon] INFO:     127.0.0.1:6578 - "GET /api/sessions HTTP/1.1" 200 OK
+[2026-12-10T06:10:21.749Z] [daemon] INFO:     127.0.0.1:6578 - "GET /api/sessions HTTP/1.1" 200 OK
+[2026-12-10T06:10:25.162Z] [daemon] INFO:     127.0.0.1:6578 - "GET /api/sessions HTTP/1.1" 200 OK
