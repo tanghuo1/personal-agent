@@ -154,19 +154,25 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 ## 13. Fixed: idle-snapshot flicker and cross-turn turn.start claim
 
 - Idle-snapshot cause: `daemon/server.py` `ensure_subscription` (line 593) subscribes before `runtime.prompt`; `subscribe()` sends a snapshot first (line 565). For a new session that snapshot has `isStreaming=false`, so the old client turned the optimistic `streaming=true` false until `turn.start`. Round 7 P1 keeps streaming true for a never-started optimistic block; it clears `activeRequestId`/`abortSentFor` only when the session already has a claimed/aborted turn. Reset (`lastSeq` backwards) behavior is unchanged.
+- Round 8 correction: the idle-snapshot optimistic test now excludes rejected blocks. A rejected optimistic prompt stays idle through re-subscribe snapshots; accepted or un-receipted optimistic prompts remain streaming until turn.start. Retry and the sidebar “生成中” now use `hasLiveTurn` (streaming + activeRequestId + not aborted), so an orphan `isStreaming=true` without activeRequestId cannot permanently disable retry or show a fake generation label.
 - Idle-snapshot side effect: only the rejected prompt’s own optimistic block is marked rejected; other turns’ blocks are not mis-marked because the match is by requestId (state.ts:400-410). Probe: R1(req-1)+idle snapshot+R2(req-2) Busy reject leaves `[{req-1, rejected:false}, {req-2, rejected:true}]`; a later `turn.start(req-1)` leaves R1 `rejected:false`. An earlier sentence overstated this and is corrected per the probe.
 - P8 probe (old claim logic): R1(req-1) was claimed by t1 and ended; the user sent the same text as R2(req-2); a late `turn.start(req-1, t1)` claimed R2’s optimistic block by text. Round 7 P0 now claims by requestId first; text fallback runs only when `turn.start` has no requestId at all, and same-turnId replay is deduped. P8 now leaves R2 unclaimed for its own turn.
 - P9 probe (old claim logic): R2(req-2) optimistic; an unknown `turn.start(req-9, t9)` with the same text claimed R2, so the real `turn.start(req-2)` later pushed a duplicate. Fixed code creates/reuses only a t9 block for the unknown request; req-2 stays unclaimed and its real turn.start claims it.
 - Verification: state 49/49 and B00 26/26; mutations of the old unconditional text fallback, disabled fallback, disabled same-turnId dedupe, and old always-idle-false behavior all fail.
 
-## 14. Round 7 residuals (not fixed)
+## 14. Round 8 retry-gate risk
+
+- Allowing retry when `isStreaming=true` but `activeRequestId` is absent is deliberate recovery behavior. The client sends a normal prompt; a truly running server turn answers Busy, and a reused requestId is rejected as a conflict. There is no local replay guarantee, only the server’s existing Busy/idempotency checks.
+- Same-turnId dedupe and requestId-first claim remain in force; this gate change does not touch block claiming.
+
+## 15. Round 7 residuals (not fixed)
 
 - turn.start cross-turn claim is fixed for protocol-v1 daemons that include `requestId`: a turn with a requestId that matches no unclaimed block cannot text-claim another request’s block. Residual compatibility case: an old daemon omitting `requestId` can still text-claim the last unclaimed same-text block; two same-text concurrent turns from such a daemon remain ambiguous. This tradeoff is retained only for old-daemon compatibility and is covered by the text-fallback test.
 - `_verify_output_parent` (OOXML) rechecks immediately before `_commit_no_overwrite`, but the check and the final `os.link`/hardlink commit are not one atomic operation. Consequence: a parent swapped in that last window could redirect the final hardlink outside the workspace; tested junction swaps happen before the check. Not fixed because portable Python cannot combine no-replace create with a directory-handle-relative link on Windows; a fix needs Windows-specific handle APIs and a wider rewrite.
 - `_write_atomic` cleans its temp file by path (`temp_path.unlink()`), so a path swapped after creation could delete another file; it also does not fsync the parent directory after commit. Consequence: a crash after commit can lose the directory entry; a malicious same-directory swap could delete an unrelated file during cleanup. Not fixed because cleanup uses the random temp path and parent-dir fsync needs platform-specific handles; changing it would widen the write path without a crash test.
 - `write_file` rechecks the parent after `mkdir` and via lstat before `open()`, but `open()` follows the path. Consequence: a swap in the final lstat/open gap can escape; the junction-after-verify test covers replacement immediately before the recheck. Not fixed because portable `open()` has no `openat`/directory-handle equivalent on Windows; the lstat recheck narrows, not closes, the window.
 
-## 15. Remaining / NO-GO
+## 16. Remaining / NO-GO
 
 - Installer/Electron lifecycle E2E: **NOT RUN**.
 - Real model/search/MCP/external websites/accounts: **NOT RUN**.
