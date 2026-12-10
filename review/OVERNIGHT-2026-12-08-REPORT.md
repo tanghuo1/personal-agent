@@ -50,12 +50,12 @@ New regressions include:
 
 `scripts/test_summary.py` emits JSON and a one-line summary without filtering:
 
-- current: **discovered 1424 = testsRun 1424; passed 1423; skipped 1; failures 0; errors 0; duration 215.51s; reconciled true**.
+- current: **discovered 1425 = testsRun 1425; passed 1424; skipped 1; failures 0; errors 0; duration 624.64s; reconciled true**.
 - only skip: `test_attachment_tool.AttachmentToolCase.test_symlink_rejected` (`WinError 1314`, no symlink privilege). Junction path runs.
 - B11 baseline profile expands missing-Chrome class skip into 25 concrete IDs; no single misleading skip.
 - Historical `m4-review-fixes-targeted.log` remains stale and is superseded; current index separates stale/current.
 
-Log: `review/overnight/summary-final-8.json`, `logs/summary-final-8.log`.
+Log: `review/overnight/summary-final-9.json`, `logs/summary-final-9.log`.
 
 ## 5. Queue D — M5 DOCX/XLSX
 
@@ -84,6 +84,7 @@ Executable local proxy: `scripts/offline_cases.py` → **9/9 passed** (A04/A12, 
 - Frozen daemon `/api/health`: `version: 0.1.10`, protocol 1.
 - Post-review fixes: retry pending bound to session/requestId with bounded timeout; OOXML hard-link-unavailable commit now fails closed without touching target; handle containment proof.
 - Round 4: rejected receipts carry `sessionId` and only clear the matching session/request; `write_file` rechecks its parent after resolve; receipts trimmed on `turn.end` and capped at 100.
+- Round 5: `abort-intent` keeps `activeRequestId` and records `abortSentFor`; rejected only clears a never-started optimistic prompt or the live non-aborted request. Rejected optimistic user blocks render “未发送（被拒）”. A second stop cannot send another abort.
 - Archive inspection is explicitly **not installed E2E**.
 
 ## 8. Queue G — UI status
@@ -92,17 +93,17 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 
 ## 9. Candidate provenance
 
-- Source: `08a7466e610a9f9a5d6dd3272b1d6c8b4354776c`
+- Source: `8cd26f6fd70cd6e82109b305006af19668be7462`
 - Version: desktop **0.1.13** / CLI **0.1.10**
 - Build: `.venv\Scripts\python.exe scripts/build_desktop.py`
-- Time: 2026-12-10 11:16 +0800 (see log)
+- Time: 2026-12-10 11:37 +0800 (see log)
 - Artifact: `dist/installer/PersonalAgent-Setup-0.1.13.exe`
-- Size: **112,989,488 bytes**
-- SHA-256: `e03c6257b89d9c13632436674e74cfa5a723c18d73d0b58c101ab4d4613acdbe`
+- Size: **112,989,402 bytes**
+- SHA-256: `0575f2ffd588c8f7d58788d7eb34b941c699075ae617a6550e7c6f7d2084c862`
 - Authenticode: **NotSigned**
 - Frozen gate: passed (entry, metadata, websockets module, CDP helper, daemon.server, ooxmlSafety)
 - Frozen health: passed, version 0.1.10
-- Build log: `review/overnight/logs/candidate-build-0.1.13-final6.log`
+- Build log: `review/overnight/logs/candidate-build-0.1.13-final7.log`
 - **Not installed, not signed, not pushed/tagged/released.**
 
 ## 10. Commits
@@ -118,7 +119,10 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 - `fa4c114` — rejected receipt scoped by sessionId/requestId; P0 reducer+App regressions
 - `6eacedf` — B00 cross-session/timeout/receipt/send/OOXML coverage; no os.replace source assertion
 - `34036fb` — write_file parent TOCTOU + shared link check; build web rebuild + ooxml gate; receipts lifecycle
-- `08a7466` — test-only ES2021 compatibility fix (.at removed); candidate source
+- `08a7466` — test-only ES2021 compatibility fix (.at removed)
+- `0c775d8` — abort-intent keeps activeRequestId/abortSentFor; rejected scope and rejected user block
+- `b0853c0` — repeated-abort UI regression
+- `8cd26f6` — write_file pre-open lstat recheck; candidate source
 - final docs commit for this report
 
 ## 11. Round 4 residuals (not fixed)
@@ -130,7 +134,13 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 - `write_file` now rechecks the parent after `mkdir`, but `open()` follows the path; the same final non-atomic check/open window remains for the text writer. The junction-after-resolve regression covers the intended boundary, not every interleaving.
 - Installer is unsigned; installation and lifecycle E2E remain unverified.
 
-## 12. Remaining / NO-GO
+## 12. Round 5 abort residual
+
+- Before R1's `turn.end`, a rejected receipt for a *different* request cannot clear R1: `abortSentFor === activeRequestId`, so `matchesLiveTurn` is false; `neverStarted` is false because activeRequestId exists. A rejected for the *same* request is also blocked by `abortSentFor === requestId`; only R1's `turn.end`/`error` clears it. The old code made this reachable by clearing `activeRequestId` on abort-intent; that hole is closed.
+- Residual compatibility case: a pre-Round-4 daemon that omits `receipt.sessionId` falls back to the active session. Even then, the abort marker blocks the aborted request; a different request does not match. No normal client path clears an aborted R1 before its own terminal event.
+- State reset/reconnect can drop local `abortSentFor`; a rejected receipt still cannot match `activeRequestId` unless the same requestId is reused, which the daemon rejects as a conflict. This is documented rather than treated as a new safety proof.
+
+## 13. Remaining / NO-GO
 
 - Installer/Electron lifecycle E2E: **NOT RUN**.
 - Real model/search/MCP/external websites/accounts: **NOT RUN**.
