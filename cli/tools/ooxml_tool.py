@@ -1564,8 +1564,8 @@ def _commit_no_overwrite(temp_path: Path, target: Path, display: str) -> None:
             "output_exists", f"输出文件已存在，拒绝覆盖：{display}", path=display
         ) from exc
     except OSError as exc:
-        # 没有硬链接就无法同时保证「原子」和「不覆盖」。不要用 os.replace
-        # 冒充 no-overwrite：replace 会覆盖占位后出现的竞争者文件，且按路径
+        # 没有硬链接就无法同时保证「原子」和「不覆盖」。不要用路径替换
+        # 冒充 no-overwrite：替换会覆盖占位后出现的竞争者文件，且按路径
         # 清理可能删除竞争者。此处 fail-closed；临时文件由 _write_atomic 清理。
         raise _OfficeError(
             "write_failed",

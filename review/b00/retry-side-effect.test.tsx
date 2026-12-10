@@ -48,12 +48,17 @@ class FakeWebSocket {
 
 const PROMPT = "deploy production and clean the build directory";
 
-function serverEvent(seq: number, name: string, data: Record<string, unknown> = {}) {
+function serverEvent(
+  seq: number,
+  name: string,
+  data: Record<string, unknown> = {},
+  sessionId = "s1",
+) {
   return {
     type: "event",
     seq,
-    turnId: "turn-1",
-    sessionId: "s1",
+    turnId: sessionId === "s1" ? "turn-1" : `turn-${sessionId}`,
+    sessionId,
     name,
     ts: 0,
     data,
@@ -77,7 +82,12 @@ describe("retryLastTurn side effects", () => {
         json: async () =>
           String(url).includes("/api/models")
             ? { models: [{ id: "test/model", name: "Test" }], source: "test" }
-            : { sessions: [{ id: "s1", title: "Session" }] },
+            : {
+                sessions: [
+                  { id: "s1", title: "Session" },
+                  { id: "s2", title: "B" },
+                ],
+              },
       })),
     );
 
@@ -92,7 +102,11 @@ describe("retryLastTurn side effects", () => {
   });
 
   afterEach(async () => {
-    await act(async () => root.unmount());
+    try {
+      await act(async () => root.unmount());
+    } catch {
+      // A test may unmount explicitly to assert timer cleanup.
+    }
     container.remove();
     vi.unstubAllGlobals();
     delete injectedWindow.__PA_CONNECTION__;
@@ -190,6 +204,19 @@ describe("retryLastTurn side effects", () => {
       (button as HTMLButtonElement).click();
     });
   };
+
+  const switchTo = async (title: string) => {
+    const button = Array.from(document.querySelectorAll("button.session-main")).find((b) =>
+      (b.textContent ?? "").includes(title),
+    ) as HTMLButtonElement | undefined;
+    expect(button, `session ${title} must be visible`).toBeDefined();
+    await act(async () => {
+      button!.click();
+    });
+    await settle();
+  };
+
+  const prompts = () => socket.frames().filter((f) => f.type === "prompt");
 
   it("does not resend the last prompt when a side-effecting tool already succeeded", async () => {
     await flushBackend();
@@ -475,6 +502,156 @@ describe("retryLastTurn side effects", () => {
     ) as HTMLButtonElement | undefined;
     expect(retry).toBeDefined();
     expect(retry!.disabled).toBe(true);
+  });
+
+  it("confirms a retry from A in the background and leaves B unblocked", async () => {
+    await flushBackend();
+    await runReadOnlyToolTurn();
+    await receive({ type: "error", message: "stream closed on A" });
+    await settle();
+    await clickRetry();
+    expect(prompts()).toHaveLength(1);
+    const retryA = String(prompts()[0].requestId);
+
+    // Switch to B (subscribes it), then give it its own retryable failed turn.
+    await switchTo("B");
+    await receive(serverEvent(1, "turn.start", { text: "B prompt", requestId: "req-b1" }, "s2"));
+    await receive(serverEvent(2, "tool.start", { name: "read_file", callId: "call-b" }, "s2"));
+    await receive(
+      serverEvent(3, "tool.end", { name: "read_file", callId: "call-b", ok: true, result: "b" }, "s2"),
+    );
+    await receive(serverEvent(4, "assistant.done", { text: "b failed" }, "s2"));
+    await receive(serverEvent(5, "turn.end", { status: "error", reply: "b failed" }, "s2"));
+    await receive({ type: "error", message: "stream closed on B" });
+    await settle();
+    await clickRetry();
+    expect(Array.from(prompts(), (f) => f.sessionId)).toEqual(["s1", "s2"]);
+
+    // A's retry is confirmed by a background turn.start while B is active.
+    await receive(serverEvent(7, "turn.start", { text: PROMPT, requestId: retryA }));
+    await settle();
+    await switchTo("Session");
+    await receive(serverEvent(8, "turn.end", { status: "done", reply: "retried" }));
+    await receive({ type: "error", message: "stream closed again on A" });
+    await settle();
+    await clickRetry();
+    expect(prompts()).toHaveLength(3);
+  });
+
+  it("times out an unconfirmed retry, clears only that pending, and keeps the lock until expiry", async () => {
+    await flushBackend();
+    await runReadOnlyToolTurn();
+    await receive({ type: "error", message: "stream closed" });
+    await settle();
+
+    vi.useFakeTimers();
+    await clickRetry();
+    expect(prompts()).toHaveLength(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(29_999);
+    });
+    await clickRetry();
+    expect(prompts()).toHaveLength(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(document.body.textContent).toContain("重试请求尚未确认");
+
+    await clickRetry();
+    expect(prompts()).toHaveLength(2);
+    vi.useRealTimers();
+  });
+
+  it("clears the retry timer on unmount", async () => {
+    await flushBackend();
+    await runReadOnlyToolTurn();
+    await receive({ type: "error", message: "stream closed" });
+    await settle();
+
+    vi.useFakeTimers();
+    await clickRetry();
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    await act(async () => root.unmount());
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+  });
+
+  it("only clears a pending retry on a rejected receipt for its requestId", async () => {
+    await flushBackend();
+    await runReadOnlyToolTurn();
+    await receive({ type: "error", message: "stream closed" });
+    await settle();
+    await clickRetry();
+    const retryRequestId = String(prompts()[0].requestId);
+
+    await receive({
+      type: "receipt",
+      requestId: "someone-else",
+      status: "rejected",
+      sessionId: "s1",
+      message: "unrelated rejection",
+    });
+    await settle();
+    await clickRetry();
+    expect(prompts()).toHaveLength(1);
+
+    await receive({
+      type: "receipt",
+      requestId: retryRequestId,
+      status: "rejected",
+      sessionId: "s1",
+      message: "retry rejected",
+    });
+    await settle();
+    expect(document.body.textContent).toContain("重试请求未被服务端接受");
+    await clickRetry();
+    expect(prompts()).toHaveLength(2);
+  });
+
+  it("releases the retry lock immediately when sendPrompt cannot enqueue", async () => {
+    await flushBackend();
+    await runReadOnlyToolTurn();
+    await receive({ type: "error", message: "stream closed" });
+    await settle();
+
+    const previous = socket.readyState;
+    socket.readyState = FakeWebSocket.CONNECTING;
+    await clickRetry();
+    expect(prompts()).toHaveLength(0);
+
+    socket.readyState = previous;
+    await clickRetry();
+    expect(prompts()).toHaveLength(1);
+  });
+
+  it("blocks retry after a successful write_office_document", async () => {
+    await flushBackend();
+    await receive(serverEvent(1, "turn.start", { text: PROMPT, requestId: "req-1" }));
+    await receive(
+      serverEvent(2, "tool.start", {
+        name: "write_office_document",
+        callId: "call-doc",
+        params: { path: "out.docx" },
+      }),
+    );
+    await receive(
+      serverEvent(3, "tool.end", {
+        name: "write_office_document",
+        callId: "call-doc",
+        ok: true,
+        result: { ok: true, data: { path: "out.docx" } },
+      }),
+    );
+    await receive(serverEvent(4, "assistant.done", { text: "written" }));
+    await receive(serverEvent(5, "turn.end", { status: "done", reply: "written" }));
+    await receive({ type: "error", message: "stream closed after the write" });
+    await settle();
+
+    await clickRetry();
+    expect(prompts()).toHaveLength(0);
+    expect(document.body.textContent).toContain("已成功执行会改变系统的工具");
   });
 
   it("SECURE EXPECTATION: retry must not replay an already-successful tool turn", async () => {

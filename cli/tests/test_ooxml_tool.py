@@ -689,5 +689,11 @@ class MaliciousZipTests(OfficeToolCase):
         )
 
 
+class OoxmlSourceTest(unittest.TestCase):
+    def test_source_contains_no_os_replace_call(self) -> None:
+        source = Path(ooxml_tool.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("os.replace", source)
+
+
 if __name__ == "__main__":
     unittest.main()
