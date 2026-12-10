@@ -19,3 +19,8 @@ dist/
 
 node_modules/
 review/b00/.vite/
+
+# 本地 E2E 临时目录（隔离 profile 与备份，不入库）
+.e2e-backup/
+.e2e-profile/
+.e2e-install/

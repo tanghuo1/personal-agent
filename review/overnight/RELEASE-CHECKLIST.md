@@ -15,14 +15,14 @@ Status: **安装 E2E 未跑；未安装、未发布。**
 | WebSocket modules in frozen archive | PASS | PYZ archive inspection |
 | CDP helper in frozen archive | PASS | `_internal/tools/cdp_pipe_proxy.mjs` |
 | Frozen daemon `/api/health` | PASS | version 0.1.10 (frozen smoke) |
-| Installer lifecycle E2E | **NOT RUN** | no install |
-| Electron/daemon packaged lifecycle | **NOT RUN** | no install |
+| Installer lifecycle E2E | **NOT RUN** | portable only; NSIS install/uninstall not run (would overwrite the 0.1.5 HKCU key) |
+| Electron/daemon packaged lifecycle | **PARTIAL** | portable: Electron+daemon launch, /api/health 0.1.10, WS hello/subscribe, daemon crash self-restart PASS; graceful-quit cleanup code-reviewed only; see `install-e2e/REPORT.md` |
 | Code signing / owner acceptance | **PASS** | 所有者书面声明：自用、不签名（2026-12-10）；Authenticode=NotSigned（事实记录） |
 | SmartScreen/user warning | **NOT VERIFIED** | cannot claim |
 | Upgrade / rollback test | **NOT RUN** | no install |
 | Real model/search/MCP | **NOT RUN** | hard boundary |
 | Real Office/user files | **NOT RUN** | hard boundary |
-| Isolated Windows profile install | **NOT RUN** | requires explicit user approval |
+| Isolated Windows profile install | **PARTIAL** | isolated APPDATA/LOCALAPPDATA portable run PASS (daily `%APPDATA%` unchanged); installer not run |
 
 ## Required before any install discussion
 

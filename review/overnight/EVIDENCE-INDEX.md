@@ -51,3 +51,15 @@ All paths/tests are local synthetic unless noted; no real model/network/MCP/acco
 - SHA-256: `82be7a0748c4b70c4e9546e200b69d3db9c0ca022d1b927ec86f6198e6d39300`
 - Authenticode: NotSigned
 - **Not installed, not signed, not pushed/tagged/released.**
+
+## Isolated portable lifecycle E2E (2026-12-10, main reviewer)
+
+| Item | Evidence | Result |
+|---|---|---|
+| Portable launch + daemon | `install-e2e/REPORT.md`, `install-e2e/portable2.log` | Electron+daemon up; 1 portable wrapper + 4 Electron + 1 `personal-agent` |
+| `/api/health` | `install-e2e/REPORT.md` | `{"ok":true,"version":"0.1.10","protocol":1}` |
+| WS hello/subscribe | `install-e2e/ws_probe.py`, `install-e2e/ws_probe2.py` | `welcome` protocol 1; snapshot `isStreaming:false` |
+| daemon crash self-restart | `install-e2e/REPORT.md` | killed 40316 -> new daemon 64148, new port 4247 |
+| Isolation held | `install-e2e/REPORT.md` | daily `%APPDATA%\personal-agent` 7 entries unchanged |
+| NSIS install/uninstall | not run | would overwrite the 0.1.5 HKCU uninstall key |
+| 0.1.5 backup | `.e2e-backup/0.1.5` | 333 MB; Personal Agent.exe SHA matches source |
