@@ -93,6 +93,8 @@ export interface ReceiptMessage {
   type: "receipt";
   requestId: string;
   status: "accepted" | "rejected";
+  /** 回执所属会话；旧 daemon 缺省时按 active session 兼容。 */
+  sessionId?: string;
   message?: string;
 }
 

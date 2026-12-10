@@ -446,6 +446,37 @@ describe("retryLastTurn side effects", () => {
     expect(prompts[1].requestId).not.toBe(retryRequestId);
   });
 
+  it("does not let a busy rejection end the turn that is still streaming", async () => {
+    await flushBackend();
+    // R1 is genuinely running: turn.start bound it, assistant text is streaming.
+    await receive(serverEvent(1, "turn.start", { text: PROMPT, requestId: "req-1" }));
+    await receive(serverEvent(2, "assistant.delta", { text: "still working" }));
+    await settle();
+
+    // The daemon rejects R2 with Busy; it carries its own sessionId/requestId.
+    await receive({
+      type: "receipt",
+      requestId: "req-2",
+      status: "rejected",
+      sessionId: "s1",
+      message: "Session already has an active turn",
+    });
+    await settle();
+
+    // R1 must remain abortable and its assistant block still streaming. The old
+    // reducer cleared both, which also re-enabled retry/send mid-turn.
+    const stop = Array.from(document.querySelectorAll("button.stop"))[0] as
+      | HTMLButtonElement
+      | undefined;
+    expect(stop, "the running R1 must still expose 停止").toBeDefined();
+    expect(document.body.textContent).toContain("生成中");
+    const retry = Array.from(document.querySelectorAll("button")).find((b) =>
+      (b.textContent ?? "").includes("重试上一条"),
+    ) as HTMLButtonElement | undefined;
+    expect(retry).toBeDefined();
+    expect(retry!.disabled).toBe(true);
+  });
+
   it("SECURE EXPECTATION: retry must not replay an already-successful tool turn", async () => {
     await flushBackend();
     await runSuccessfulToolTurn();

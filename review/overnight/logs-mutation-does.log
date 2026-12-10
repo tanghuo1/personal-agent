@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t does not kill the running turn
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (29 tests | 1 failed | 28 skipped) 9ms
+   × rejected receipt scope > does not kill the running turn when a new prompt is rejected as busy 8ms
+     → expected false to be true // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > rejected receipt scope > does not kill the running turn when a new prompt is rejected as busy
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ src/state.test.ts:603:28
+    601| 
+    602|     const s1 = state.sessions.find((s) => s.info.id === "s1")!;
+    603|     expect(s1.isStreaming).toBe(true);
+       |                            ^
+    604|     expect(s1.activeRequestId).toBe("req-1");
+    605|     expect(streamingBlock(state, "s1")).toBe(true);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 28 skipped (29)
+   Start at  10:56:22
+   Duration  2.24s (transform 83ms, setup 0ms, collect 98ms, tests 9ms, environment 995ms, prepare 102ms)
+

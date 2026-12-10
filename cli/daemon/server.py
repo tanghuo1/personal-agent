@@ -671,13 +671,28 @@ class Connection:
             try:
                 session_id = _checked_session_id(message["sessionId"])
             except protocol.ProtocolError as exc:
-                self.send(protocol.receipt(request_id, protocol.RECEIPT_REJECTED, message=str(exc)))
+                raw_session_id = message.get("sessionId")
+                self.send(
+                    protocol.receipt(
+                        request_id,
+                        protocol.RECEIPT_REJECTED,
+                        message=str(exc),
+                        session_id=raw_session_id if isinstance(raw_session_id, str) else None,
+                    )
+                )
                 self.send(protocol.error(exc.code, str(exc), request_id=request_id))
                 return
             try:
                 self.ensure_subscription(session_id)
             except protocol.ProtocolError as exc:
-                self.send(protocol.receipt(request_id, protocol.RECEIPT_REJECTED, message=str(exc)))
+                self.send(
+                    protocol.receipt(
+                        request_id,
+                        protocol.RECEIPT_REJECTED,
+                        message=str(exc),
+                        session_id=session_id,
+                    )
+                )
                 self.send(protocol.error(exc.code, str(exc), request_id=request_id))
                 return
             try:
@@ -701,6 +716,7 @@ class Connection:
                             "requestId was already used with a different "
                             "request; send a new requestId"
                         ),
+                        session_id=session_id,
                     )
                 )
                 self.send(
@@ -710,15 +726,29 @@ class Connection:
             except BusyError:
                 self.send(
                     protocol.receipt(
-                        request_id, protocol.RECEIPT_REJECTED, message="Session already has an active turn"
+                        request_id,
+                        protocol.RECEIPT_REJECTED,
+                        message="Session already has an active turn",
+                        session_id=session_id,
                     )
                 )
                 self.send(protocol.error(protocol.ERROR_BUSY, "Session is busy", request_id=request_id))
                 return
             except ValueError as exc:
-                self.send(protocol.receipt(request_id, protocol.RECEIPT_REJECTED, message=str(exc)))
+                self.send(
+                    protocol.receipt(
+                        request_id,
+                        protocol.RECEIPT_REJECTED,
+                        message=str(exc),
+                        session_id=session_id,
+                    )
+                )
                 return
-            self.send(protocol.receipt(request_id, protocol.RECEIPT_ACCEPTED))
+            self.send(
+                protocol.receipt(
+                    request_id, protocol.RECEIPT_ACCEPTED, session_id=session_id
+                )
+            )
             # Include the turn id without changing the frozen receipt contract by
             # relying on turn.start, which is published by the worker immediately.
             _ = turn
@@ -729,6 +759,7 @@ class Connection:
                     message["requestId"],
                     protocol.RECEIPT_ACCEPTED if accepted else protocol.RECEIPT_REJECTED,
                     message=None if accepted else "No matching active turn",
+                    session_id=message["sessionId"],
                 )
             )
         elif kind == protocol.CLIENT_APPROVAL_RESPOND:
@@ -750,7 +781,11 @@ class Connection:
             session_id = _checked_session_id(message["sessionId"])
             self.unsubscribe(session_id)
             request_id = message.get("requestId") or session_id
-            self.send(protocol.receipt(request_id, protocol.RECEIPT_ACCEPTED))
+            self.send(
+                protocol.receipt(
+                    request_id, protocol.RECEIPT_ACCEPTED, session_id=session_id
+                )
+            )
         else:
             raise protocol.ProtocolError("hello must be the first and only handshake")
 

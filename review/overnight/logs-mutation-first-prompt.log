@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t clears streaming when the first prompt
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (29 tests | 1 failed | 28 skipped) 7ms
+   × rejected receipt scope > clears streaming when the first prompt is rejected before turn.start 6ms
+     → expected true to be false // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > rejected receipt scope > clears streaming when the first prompt is rejected before turn.start
+AssertionError: expected true to be false // Object.is equality
+
+- Expected
++ Received
+
+- false
++ true
+
+ ❯ src/state.test.ts:614:28
+    612| 
+    613|     const s1 = state.sessions.find((s) => s.info.id === "s1")!;
+    614|     expect(s1.isStreaming).toBe(false);
+       |                            ^
+    615|     expect(s1.activeRequestId).toBeUndefined();
+    616|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 28 skipped (29)
+   Start at  10:56:38
+   Duration  2.08s (transform 66ms, setup 0ms, collect 74ms, tests 7ms, environment 773ms, prepare 113ms)
+

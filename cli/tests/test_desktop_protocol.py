@@ -88,6 +88,17 @@ class ServerFixtureTest(unittest.TestCase):
         with self.assertRaises(p.ProtocolError):
             p.validate_server_message(message)
 
+    def test_receipt_carries_optional_session_id(self) -> None:
+        message = p.receipt("r1", p.RECEIPT_REJECTED, session_id="s1", message="busy")
+        self.assertEqual(message["sessionId"], "s1")
+        self.assertIs(p.validate_server_message(message), message)
+
+    def test_receipt_rejects_non_string_session_id(self) -> None:
+        message = p.receipt("r1", p.RECEIPT_ACCEPTED)
+        message["sessionId"] = 7
+        with self.assertRaises(p.ProtocolError):
+            p.validate_server_message(message)
+
 
 class RoundTripTest(unittest.TestCase):
     def test_dumps_loads(self) -> None:

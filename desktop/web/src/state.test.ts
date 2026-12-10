@@ -537,3 +537,95 @@ describe("context event", () => {
     });
   });
 });
+
+describe("rejected receipt scope", () => {
+  const sessionEvent = (
+    sessionId: string,
+    seq: number,
+    name: EventName,
+    data: Record<string, unknown> = {},
+  ) => ({
+    type: "event" as const,
+    sessionId,
+    msg: {
+      type: "event" as const,
+      seq,
+      turnId: `t-${sessionId}`,
+      sessionId,
+      name,
+      ts: 0,
+      data,
+    },
+  });
+
+  const running = (sessionId: string, requestId: string): AppState => {
+    let state = reducer(initialState(), snap(sessionId, 0));
+    state = reducer(state, { type: "local-user", sessionId, text: "prompt" });
+    state = reducer(
+      state,
+      sessionEvent(sessionId, 1, "turn.start", { text: "prompt", requestId }),
+    );
+    state = reducer(state, sessionEvent(sessionId, 2, "assistant.delta", { text: "working" }));
+    return state;
+  };
+
+  const rejected = (sessionId: string | undefined, requestId: string) => ({
+    type: "receipt" as const,
+    msg: {
+      type: "receipt" as const,
+      requestId,
+      status: "rejected" as const,
+      sessionId,
+      message: "rejected",
+    },
+  });
+
+  const streamingBlock = (state: AppState, sessionId: string) => {
+    const block = state.sessions.find((s) => s.info.id === sessionId)?.blocks.at(-1);
+    return block?.kind === "assistant" ? block.streaming : undefined;
+  };
+
+  it("keeps an unrelated rejected receipt from clearing an active turn", () => {
+    let state = running("s1", "req-1");
+    state = reducer(state, rejected("s1", "req-other"));
+
+    const s1 = state.sessions.find((s) => s.info.id === "s1")!;
+    expect(s1.isStreaming).toBe(true);
+    expect(s1.activeRequestId).toBe("req-1");
+    expect(streamingBlock(state, "s1")).toBe(true);
+  });
+
+  it("does not kill the running turn when a new prompt is rejected as busy", () => {
+    let state = running("s1", "req-1");
+    state = reducer(state, rejected("s1", "req-2"));
+
+    const s1 = state.sessions.find((s) => s.info.id === "s1")!;
+    expect(s1.isStreaming).toBe(true);
+    expect(s1.activeRequestId).toBe("req-1");
+    expect(streamingBlock(state, "s1")).toBe(true);
+  });
+
+  it("clears streaming when the first prompt is rejected before turn.start", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, { type: "local-user", sessionId: "s1", text: "prompt" });
+    state = reducer(state, rejected("s1", "req-1"));
+
+    const s1 = state.sessions.find((s) => s.info.id === "s1")!;
+    expect(s1.isStreaming).toBe(false);
+    expect(s1.activeRequestId).toBeUndefined();
+  });
+
+  it("keeps session A untouched when it receives session B's rejection", () => {
+    let state = running("s1", "req-1");
+    state = reducer(state, snap("s2", 0));
+    // 同一个 requestId 也可能出现在另一个会话；路由必须靠 sessionId。
+    state = reducer(state, rejected("s2", "req-1"));
+
+    const s1 = state.sessions.find((s) => s.info.id === "s1")!;
+    const s2 = state.sessions.find((s) => s.info.id === "s2")!;
+    expect(s1.isStreaming).toBe(true);
+    expect(s1.activeRequestId).toBe("req-1");
+    expect(streamingBlock(state, "s1")).toBe(true);
+    expect(s2.isStreaming).toBe(false);
+  });
+});

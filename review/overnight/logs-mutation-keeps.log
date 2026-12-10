@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t keeps an unrelated rejected
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (29 tests | 1 failed | 28 skipped) 7ms
+   × rejected receipt scope > keeps an unrelated rejected receipt from clearing an active turn 6ms
+     → expected false to be true // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > rejected receipt scope > keeps an unrelated rejected receipt from clearing an active turn
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ src/state.test.ts:593:28
+    591| 
+    592|     const s1 = state.sessions.find((s) => s.info.id === "s1")!;
+    593|     expect(s1.isStreaming).toBe(true);
+       |                            ^
+    594|     expect(s1.activeRequestId).toBe("req-1");
+    595|     expect(streamingBlock(state, "s1")).toBe(true);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 28 skipped (29)
+   Start at  10:56:19
+   Duration  2.08s (transform 66ms, setup 0ms, collect 75ms, tests 7ms, environment 769ms, prepare 109ms)
+

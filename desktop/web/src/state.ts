@@ -365,8 +365,13 @@ export function reducer(state: AppState, action: Action): AppState {
           receipts,
           lastError: action.msg.message ?? state.lastError,
         };
-        const s = next.sessions.find((x) => x.info.id === next.activeId);
-        if (s) {
+        // 回执只作用于它所属的会话；旧 daemon 没有 sessionId 时回退 activeId。
+        const targetId = action.msg.sessionId ?? next.activeId;
+        const s = targetId ? next.sessions.find((x) => x.info.id === targetId) : undefined;
+        // 首个被拒 prompt 没有 activeRequestId，必须清掉乐观 streaming。
+        // 但 Busy 拒绝第二个请求时，正在跑的回合仍绑定另一个 requestId，
+        // 不能因此结束它的流式状态或抹掉 abort 关联键。
+        if (s && (!s.activeRequestId || s.activeRequestId === action.msg.requestId)) {
           s.isStreaming = false;
           s.activeRequestId = undefined;
           const last = s.blocks[s.blocks.length - 1];

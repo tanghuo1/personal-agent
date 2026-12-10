@@ -218,10 +218,18 @@ def approval_response(approval_id: str, decision: str) -> dict[str, Any]:
     return {"type": CLIENT_APPROVAL_RESPOND, "id": approval_id, "decision": decision}
 
 
-def receipt(request_id: str, status: str, *, message: str | None = None) -> dict[str, Any]:
+def receipt(
+    request_id: str,
+    status: str,
+    *,
+    message: str | None = None,
+    session_id: str | None = None,
+) -> dict[str, Any]:
     payload: dict[str, Any] = {"type": SERVER_RECEIPT, "requestId": request_id, "status": status}
     if message:
         payload["message"] = message
+    if session_id:
+        payload["sessionId"] = session_id
     return payload
 
 
@@ -389,6 +397,9 @@ def validate_server_message(message: dict[str, Any]) -> dict[str, Any]:
         status = _require(message, "status", str)
         if status not in RECEIPT_VALUES:
             raise ProtocolError(f"非法回执状态：{status!r}")
+        session_id = message.get("sessionId")
+        if session_id is not None and not isinstance(session_id, str):
+            raise ProtocolError("receipt.sessionId 必须是字符串")
     elif mtype == SERVER_EVENT:
         seq = _require(message, "seq", int)
         if seq < 1:

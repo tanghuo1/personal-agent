@@ -1,0 +1,14 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t keeps session A untouched
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ✓ src/state.test.ts (29 tests | 28 skipped) 2ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed | 28 skipped (29)
+   Start at  10:57:06
+   Duration  2.37s (transform 77ms, setup 0ms, collect 84ms, tests 2ms, environment 909ms, prepare 127ms)
+

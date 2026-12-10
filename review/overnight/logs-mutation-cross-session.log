@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t keeps session A untouched
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (29 tests | 1 failed | 28 skipped) 8ms
+   × rejected receipt scope > keeps session A untouched when it receives session B's rejection 7ms
+     → expected false to be true // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > rejected receipt scope > keeps session A untouched when it receives session B's rejection
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ src/state.test.ts:626:28
+    624|     const s1 = state.sessions.find((s) => s.info.id === "s1")!;
+    625|     const s2 = state.sessions.find((s) => s.info.id === "s2")!;
+    626|     expect(s1.isStreaming).toBe(true);
+       |                            ^
+    627|     expect(s1.activeRequestId).toBe("req-1");
+    628|     expect(streamingBlock(state, "s1")).toBe(true);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 28 skipped (29)
+   Start at  10:57:10
+   Duration  2.36s (transform 81ms, setup 0ms, collect 94ms, tests 8ms, environment 932ms, prepare 130ms)
+

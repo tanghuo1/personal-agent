@@ -116,6 +116,7 @@ class DaemonServerTest(unittest.TestCase):
             socket.send_json(protocol.prompt("r1", "s1", "hello", permission="readonly"))
             receipt = self.until(socket, protocol.SERVER_RECEIPT)
             self.assertEqual(receipt["status"], protocol.RECEIPT_ACCEPTED)
+            self.assertEqual(receipt["sessionId"], "s1")
             expected = [
                 protocol.EVENT_TURN_START,
                 protocol.EVENT_REASONING_DELTA,
