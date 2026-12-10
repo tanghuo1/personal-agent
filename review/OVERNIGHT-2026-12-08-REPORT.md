@@ -50,12 +50,12 @@ New regressions include:
 
 `scripts/test_summary.py` emits JSON and a one-line summary without filtering:
 
-- current: **discovered 1425 = testsRun 1425; passed 1424; skipped 1; failures 0; errors 0; duration 227.12s; reconciled true**.
+- current: **discovered 1425 = testsRun 1425; passed 1424; skipped 1; failures 0; errors 0; duration 186.45s; reconciled true**.
 - only skip: `test_attachment_tool.AttachmentToolCase.test_symlink_rejected` (`WinError 1314`, no symlink privilege). Junction path runs.
 - B11 baseline profile expands missing-Chrome class skip into 25 concrete IDs; no single misleading skip.
 - Historical `m4-review-fixes-targeted.log` remains stale and is superseded; current index separates stale/current.
 
-Log: `review/overnight/summary-final-10.json`, `logs/summary-final-10.log`.
+Log: `review/overnight/summary-final-11.json`, `logs/summary-final-11.log`.
 
 ## 5. Queue D — M5 DOCX/XLSX
 
@@ -86,6 +86,7 @@ Executable local proxy: `scripts/offline_cases.py` → **9/9 passed** (A04/A12, 
 - Round 4: rejected receipts carry `sessionId` and only clear the matching session/request; `write_file` rechecks its parent after resolve; receipts trimmed on `turn.end` and capped at 100.
 - Round 5: `abort-intent` keeps `activeRequestId` and records `abortSentFor`; rejected only clears a never-started optimistic prompt or the live non-aborted request. Rejected optimistic user blocks render “未发送（被拒）”. A second stop cannot send another abort.
 - Round 6: snapshot `lastSeq` reset and idle snapshots clear `activeRequestId` and `abortSentFor` together; `turn.start` replaces `activeRequestId` unconditionally. This removes the stale-marker “生成中” deadlock. Three-state audit found no other one-sided product cleanup.
+- Round 7: idle snapshots no longer clear a never-started optimistic turn; `turn.start` claims by requestId first, uses text only for requestId-less old daemons, and dedupes by turnId.
 - Archive inspection is explicitly **not installed E2E**.
 
 ## 8. Queue G — UI status
@@ -94,17 +95,17 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 
 ## 9. Candidate provenance
 
-- Source: `ebbbc9514fa1e72ad86494de15cdf0354fa1571d`
+- Source: `5120dbce20d146d5461f9f0dc5dc5f52d426c665`
 - Version: desktop **0.1.13** / CLI **0.1.10**
 - Build: `.venv\Scripts\python.exe scripts/build_desktop.py`
-- Time: 2026-12-10 12:01 +0800 (see log)
+- Time: 2026-12-10 12:17 +0800 (see log)
 - Artifact: `dist/installer/PersonalAgent-Setup-0.1.13.exe`
-- Size: **112,989,879 bytes**
-- SHA-256: `e43390cf0e8e35afe684dcc5daca78034822b1f366a2c09d3665d37e05a7178c`
+- Size: **112,988,739 bytes**
+- SHA-256: `363af22edabf6ac45cb92048df4a95694f9008fc18175813cca29876c61382b0`
 - Authenticode: **NotSigned**
 - Frozen gate: passed (entry, metadata, websockets module, CDP helper, daemon.server, ooxmlSafety)
 - Frozen health: passed, version 0.1.10
-- Build log: `review/overnight/logs/candidate-build-0.1.13-final8.log`
+- Build log: `review/overnight/logs/candidate-build-0.1.13-final9.log`
 - **Not installed, not signed, not pushed/tagged/released.**
 
 ## 10. Commits
@@ -126,7 +127,12 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 - `8cd26f6` — write_file pre-open lstat recheck
 - `2969e3b` — snapshot reset/idle clears activeRequestId+abortSentFor; reset deadlock tests
 - `dfcc433` — turn.start unconditionally replaces activeRequestId
-- `ebbbc95` — docs residual direction + B14/B15 gates; candidate source (build HEAD)
+- `ebbbc95` — docs residual direction + B14/B15 gates
+- `21b2081` — correct idle-snapshot Side effect 2 per probe
+- `2e7db50` — requestId-first turn.start claim + turnId dedupe
+- `fcc372b` — idle snapshot keeps optimistic turn streaming
+- `ed4c2bc` — text fallback only for requestId-less turn.start
+- `5120dbc` — docs P8/P9 claim evidence; candidate source (build HEAD)
 - final docs commit for this report
 
 ## 11. Round 4 residuals (not fixed)
