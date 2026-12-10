@@ -174,11 +174,43 @@ _RESEARCH_CITATION_PROMPT = (
 )
 
 
+# 权限模式段落：模型必须知道本轮是哪一档，否则会凭猜测回答「我不确定当前模式」，
+# 或把 ask 的行为当成 auto 去直接改文件。文案与 config.PERMISSION_MODE_* 一致。
+_PERMISSION_MODE_PROMPTS: dict[str, str] = {
+    "readonly": (
+        "当前权限模式：只读（readonly）。"
+        "文件写入与命令执行一律被拒绝；需要改动时告知用户切换权限模式，不要重试写操作。"
+    ),
+    "ask": (
+        "当前权限模式：询问（ask）。"
+        "写文件与执行命令会先返回 data.needs_confirmation=true，"
+        "由用户在界面/终端批准后才真正执行；不要自行补 confirm。"
+    ),
+    "auto": (
+        "当前权限模式：自动（auto）。"
+        "写文件与执行命令直接执行，不需要逐次确认；"
+        "仍需遵守路径边界与覆盖保护规则，并在改动后如实报告结果。"
+    ),
+}
+
+
+def _permission_prompt(permission_mode: str | None) -> str | None:
+    """返回当前权限模式的系统提示段落；未知取值回退全局配置。"""
+    resolved = permission_mode
+    if resolved not in _PERMISSION_MODE_PROMPTS:
+        try:
+            resolved = config.get_permission_mode()
+        except Exception:  # noqa: BLE001 - 配置不可用时不下发模式段落
+            return None
+    return _PERMISSION_MODE_PROMPTS.get(str(resolved).strip().lower())
+
+
 def _build_system_prompt(
     preferences: dict[str, Any],
     todos: list[dict[str, Any]],
     facts: list[dict[str, Any]] | None = None,
     mode: str | None = None,
+    permission_mode: str | None = None,
 ) -> str:
     """组装系统提示（规格 CLI v2 5.5 / v4 P0 #6）。
 
@@ -224,6 +256,11 @@ def _build_system_prompt(
         "用户拒绝或未作出决定时放弃该操作。"
         "readonly 模式下写操作一律被拒绝，应告知用户切换权限模式，而不是重试。"
     )
+
+    # 必须显式告知本轮权限模式：模型无法从工具结果推断，之前因此答「不确定」。
+    permission_prompt = _permission_prompt(permission_mode)
+    if permission_prompt:
+        lines.append(permission_prompt)
 
     if _is_plan_mode(mode):
         lines.append(_PLAN_MODE_PROMPT)
@@ -285,7 +322,11 @@ def _build_messages(state: AgentState) -> list[dict[str, Any]]:
         {
             "role": "system",
             "content": _build_system_prompt(
-                preferences, todos, facts, mode=state.get("mode")
+                preferences,
+                todos,
+                facts,
+                mode=state.get("mode"),
+                permission_mode=getattr(state.get("context"), "permission_mode", None),
             ),
         }
     ]
