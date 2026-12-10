@@ -1,0 +1,29 @@
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+
+ RUN  v2.1.9 D:/私人agent/review/b00
+
+ ❯ retry-side-effect.test.tsx (23 tests | 1 failed | 22 skipped) 57ms
+   × retryLastTurn side effects > does not send a second abort after abort-intent 56ms
+     → Cannot read properties of null (reading 'click')
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  retry-side-effect.test.tsx > retryLastTurn side effects > does not send a second abort after abort-intent
+TypeError: Cannot read properties of null (reading 'click')
+ ❯ retry-side-effect.test.tsx:735:33
+    733| 
+    734|     const stop = document.querySelector("button.stop") as HTMLButtonEl…
+    735|     await act(async () => stop!.click());
+       |                                 ^
+    736|     await settle();
+    737|     // The UI must not expose 停止 again; if it did, clicking must not…
+ ❯ Proxy.act ../../desktop/web/node_modules/react/cjs/react.development.js:2512:16
+ ❯ retry-side-effect.test.tsx:735:11
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 22 skipped (23)
+   Start at  11:30:57
+   Duration  1.76s (transform 159ms, setup 0ms, collect 229ms, tests 57ms, environment 599ms, prepare 71ms)
+

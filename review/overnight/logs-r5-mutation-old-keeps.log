@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t keeps R1 streaming when Busy rejects R2 after abort-intent
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (36 tests | 1 failed | 35 skipped) 6ms
+   × rejected receipt scope > keeps R1 streaming when Busy rejects R2 after abort-intent 6ms
+     → expected undefined to be 'req-1' // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > rejected receipt scope > keeps R1 streaming when Busy rejects R2 after abort-intent
+AssertionError: expected undefined to be 'req-1' // Object.is equality
+
+- Expected: 
+"req-1"
+
++ Received: 
+undefined
+
+ ❯ src/state.test.ts:641:47
+    639|     let state = running("s1", "req-1");
+    640|     state = reducer(state, { type: "abort-intent", sessionId: "s1" });
+    641|     expect(state.sessions[0].activeRequestId).toBe("req-1");
+       |                                               ^
+    642|     expect(state.sessions[0].abortSentFor).toBe("req-1");
+    643| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 35 skipped (36)
+   Start at  11:29:56
+   Duration  1.87s (transform 70ms, setup 0ms, collect 80ms, tests 6ms, environment 749ms, prepare 94ms)
+

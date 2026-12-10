@@ -218,6 +218,27 @@ describe("retryLastTurn side effects", () => {
 
   const prompts = () => socket.frames().filter((f) => f.type === "prompt");
 
+  const typeAndSend = async (text: string) => {
+    const textarea = document.querySelector("textarea") as HTMLTextAreaElement;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )!.set!;
+    await act(async () => {
+      setter.call(textarea, text);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const send = Array.from(document.querySelectorAll("button.send")).find((b) =>
+      (b.textContent ?? "").includes("发送"),
+    ) as HTMLButtonElement | undefined;
+    expect(send, "send button must be visible").toBeDefined();
+    expect(send!.disabled).toBe(false);
+    await act(async () => {
+      send!.click();
+    });
+    await settle();
+  };
+
   it("does not resend the last prompt when a side-effecting tool already succeeded", async () => {
     await flushBackend();
     await runSuccessfulToolTurn();
@@ -652,6 +673,57 @@ describe("retryLastTurn side effects", () => {
     await clickRetry();
     expect(prompts()).toHaveLength(0);
     expect(document.body.textContent).toContain("已成功执行会改变系统的工具");
+  });
+
+  it("keeps an aborted R1 streaming when Busy rejects the next prompt", async () => {
+    await flushBackend();
+    await receive(serverEvent(1, "turn.start", { text: PROMPT, requestId: "req-1" }));
+    await receive(serverEvent(2, "assistant.delta", { text: "R1 working" }));
+    await settle();
+
+    const stop = document.querySelector("button.stop") as HTMLButtonElement | undefined;
+    expect(stop).toBeDefined();
+    await act(async () => stop!.click());
+    await settle();
+    expect(socket.frames().filter((f) => f.type === "abort")).toHaveLength(1);
+    expect(document.querySelector("button.stop")).toBeNull();
+
+    await typeAndSend("R2 prompt");
+    const sent = prompts();
+    expect(sent).toHaveLength(1);
+    const requestId = String(sent[0].requestId);
+    await receive({
+      type: "receipt",
+      requestId,
+      status: "rejected",
+      sessionId: "s1",
+      message: "Session already has an active turn",
+    });
+    await settle();
+
+    // R1 is still running; the failed R2 is shown as rejected, not as sent.
+    expect(document.body.textContent).toContain("生成中");
+    expect(document.querySelector(".msg.user.rejected")).not.toBeNull();
+    expect(document.body.textContent).toContain("未发送（被拒）");
+  });
+
+  it("shows a rejected first prompt as never sent", async () => {
+    await flushBackend();
+    await typeAndSend("first prompt");
+    const sent = prompts();
+    expect(sent).toHaveLength(1);
+    await receive({
+      type: "receipt",
+      requestId: String(sent[0].requestId),
+      status: "rejected",
+      sessionId: "s1",
+      message: "invalid request",
+    });
+    await settle();
+
+    expect(document.querySelector(".msg.user.rejected")).not.toBeNull();
+    expect(document.body.textContent).toContain("未发送（被拒）");
+    expect(document.body.textContent).not.toContain("生成中");
   });
 
   it("SECURE EXPECTATION: retry must not replay an already-successful tool turn", async () => {

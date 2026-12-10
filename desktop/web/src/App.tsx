@@ -356,9 +356,10 @@ function areBlocksEqual(prev: { block: Block }, next: { block: Block }): boolean
   const a = prev.block;
   const b = next.block;
   if (a.kind !== b.kind) return false;
-  if (a.kind === "user" || b.kind === "user") {
-    return a.kind === b.kind && a.text === b.text;
+  if (a.kind === "user" && b.kind === "user") {
+    return a.text === b.text && a.rejected === b.rejected;
   }
+  if (a.kind === "user" || b.kind === "user") return false;
   if (a.text !== b.text || a.reasoning !== b.reasoning || a.streaming !== b.streaming) return false;
   if (a.turnError !== b.turnError || a.usage !== b.usage) return false;
   if (a.tools.length !== b.tools.length) return false;
@@ -370,7 +371,12 @@ function areBlocksEqual(prev: { block: Block }, next: { block: Block }): boolean
 
 const BlockView = memo(function BlockView({ block }: { block: Block }) {
   if (block.kind === "user") {
-    return <div className="msg user">{redactSecrets(block.text)}</div>;
+    return (
+      <div className={`msg user${block.rejected ? " rejected" : ""}`}>
+        {redactSecrets(block.text)}
+        {block.rejected && <span className="rejected-label">未发送（被拒）</span>}
+      </div>
+    );
   }
   const html = block.text.length > 0 ? renderMarkdown(block.text) : "";
   return (
@@ -465,7 +471,11 @@ export default function App() {
   const promptHistoryRef = useRef<HistoryNavigation>(idleNavigation([]));
 
   const active = state.sessions.find((s) => s.info.id === state.activeId) ?? null;
-  const canStop = Boolean(active?.isStreaming && active.activeRequestId);
+  const canStop = Boolean(
+    active?.isStreaming &&
+      active.activeRequestId &&
+      active.abortSentFor !== active.activeRequestId,
+  );
 
   /** 侧栏：归档默认隐藏、搜索按标题/id、按 updatedAt 倒序。 */
   const visibleSessions = useMemo(() => {
@@ -667,7 +677,7 @@ export default function App() {
     if (!state.sessions.some((s) => s.info.id === sessionId)) {
       dispatch({ type: "new-session", sessionId });
     }
-    dispatch({ type: "local-user", sessionId, text });
+    dispatch({ type: "local-user", sessionId, text, requestId });
     // sendPrompt 内部登记订阅（daemon 在 prompt 路径自动订阅），无需额外帧。
     ws.sendPrompt(requestId, sessionId, text, planMode ? "plan" : "normal", permission, model);
     promptHistoryRef.current = idleNavigation(appendHistory(promptHistoryRef.current.entries, text));
@@ -676,6 +686,7 @@ export default function App() {
 
   const stop = () => {
     if (!active?.activeRequestId) return;
+    if (active.abortSentFor === active.activeRequestId) return;
     const requestId = active.activeRequestId;
     ws.sendAbort(requestId, active.info.id);
     dispatch({ type: "abort-intent", sessionId: active.info.id });

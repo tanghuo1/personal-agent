@@ -560,7 +560,7 @@ describe("rejected receipt scope", () => {
 
   const running = (sessionId: string, requestId: string): AppState => {
     let state = reducer(initialState(), snap(sessionId, 0));
-    state = reducer(state, { type: "local-user", sessionId, text: "prompt" });
+    state = reducer(state, { type: "local-user", sessionId, text: "prompt", requestId });
     state = reducer(
       state,
       sessionEvent(sessionId, 1, "turn.start", { text: "prompt", requestId }),
@@ -608,7 +608,12 @@ describe("rejected receipt scope", () => {
 
   it("clears streaming when the first prompt is rejected before turn.start", () => {
     let state = reducer(initialState(), snap("s1", 0));
-    state = reducer(state, { type: "local-user", sessionId: "s1", text: "prompt" });
+    state = reducer(state, {
+      type: "local-user",
+      sessionId: "s1",
+      text: "prompt",
+      requestId: "req-1",
+    });
     state = reducer(state, rejected("s1", "req-1"));
 
     const s1 = state.sessions.find((s) => s.info.id === "s1")!;
@@ -628,6 +633,89 @@ describe("rejected receipt scope", () => {
     expect(s1.activeRequestId).toBe("req-1");
     expect(streamingBlock(state, "s1")).toBe(true);
     expect(s2.isStreaming).toBe(false);
+  });
+
+  it("keeps R1 streaming when Busy rejects R2 after abort-intent", () => {
+    let state = running("s1", "req-1");
+    state = reducer(state, { type: "abort-intent", sessionId: "s1" });
+    expect(state.sessions[0].activeRequestId).toBe("req-1");
+    expect(state.sessions[0].abortSentFor).toBe("req-1");
+
+    state = reducer(state, rejected("s1", "req-2"));
+
+    const s1 = state.sessions[0];
+    expect(s1.isStreaming).toBe(true);
+    expect(s1.activeRequestId).toBe("req-1");
+    expect(s1.abortSentFor).toBe("req-1");
+    expect(streamingBlock(state, "s1")).toBe(true);
+  });
+
+  it("closes an aborted R1 only on its turn.end", () => {
+    let state = running("s1", "req-1");
+    state = reducer(state, { type: "abort-intent", sessionId: "s1" });
+    state = reducer(state, rejected("s1", "req-2"));
+    expect(state.sessions[0].isStreaming).toBe(true);
+
+    state = reducer(state, sessionEvent("s1", 3, "turn.end", { status: "cancelled" }));
+    const s1 = state.sessions[0];
+    expect(s1.isStreaming).toBe(false);
+    expect(s1.activeRequestId).toBeUndefined();
+    expect(s1.abortSentFor).toBeUndefined();
+  });
+
+  it("does not clear an aborted R1 on R2 rejection and clears on R1 error", () => {
+    let state = running("s1", "req-1");
+    state = reducer(state, { type: "abort-intent", sessionId: "s1" });
+    state = reducer(state, rejected("s1", "req-2"));
+    expect(state.sessions[0].isStreaming).toBe(true);
+
+    state = reducer(state, sessionEvent("s1", 3, "error", { message: "R1 ended with error" }));
+    const s1 = state.sessions[0];
+    expect(s1.isStreaming).toBe(false);
+    expect(s1.activeRequestId).toBeUndefined();
+    expect(s1.abortSentFor).toBeUndefined();
+  });
+
+  it("isolates aborted sessions from another session's rejection", () => {
+    let state = running("s1", "req-1");
+    state = reducer(state, snap("s2", 0));
+    state = reducer(state, { type: "local-user", sessionId: "s2", text: "b", requestId: "req-2" });
+    state = reducer(state, sessionEvent("s2", 1, "turn.start", { text: "b", requestId: "req-2" }));
+    state = reducer(state, sessionEvent("s2", 2, "assistant.delta", { text: "b working" }));
+    state = reducer(state, { type: "abort-intent", sessionId: "s1" });
+    state = reducer(state, rejected("s2", "req-2"));
+
+    const s1 = state.sessions.find((s) => s.info.id === "s1")!;
+    const s2 = state.sessions.find((s) => s.info.id === "s2")!;
+    expect(s1.isStreaming).toBe(true);
+    expect(s1.abortSentFor).toBe("req-1");
+    // B itself has no abort for req-2; its own live match may close normally.
+    expect(s2.isStreaming).toBe(false);
+
+    // Opposite direction: start B again, abort B, then reject A's requestId.
+    state = reducer(state, sessionEvent("s2", 3, "turn.start", { text: "b2", requestId: "req-2b" }));
+    state = reducer(state, { type: "abort-intent", sessionId: "s2" });
+    state = reducer(state, rejected("s1", "req-1"));
+    const b = state.sessions.find((s) => s.info.id === "s2")!;
+    expect(b.isStreaming).toBe(true);
+    expect(b.abortSentFor).toBe("req-2b");
+  });
+
+  it("marks the rejected optimistic user block as never sent", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, {
+      type: "local-user",
+      sessionId: "s1",
+      text: "first prompt",
+      requestId: "req-1",
+    });
+    state = reducer(state, rejected("s1", "req-1"));
+
+    const user = state.sessions[0].blocks.find((b) => b.kind === "user");
+    expect(user?.kind).toBe("user");
+    expect(user?.kind === "user" ? user.rejected : false).toBe(true);
+    expect(user?.kind === "user" ? user.turnId : undefined).toBeUndefined();
+    expect(state.sessions[0].isStreaming).toBe(false);
   });
 });
 

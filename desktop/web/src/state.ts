@@ -51,7 +51,15 @@ export interface UsageInfo {
 }
 
 export type Block =
-  | { kind: "user"; text: string; turnId?: string }
+  | {
+      kind: "user";
+      text: string;
+      turnId?: string;
+      /** 本地乐观消息对应的 requestId；daemon 拒绝后用于精确标记。 */
+      requestId?: string;
+      /** 已被服务端拒绝，模型从未看到这条消息。 */
+      rejected?: boolean;
+    }
   | {
       kind: "assistant";
       text: string;
@@ -87,6 +95,8 @@ export interface SessionState {
   isStreaming: boolean;
   /** 当前回合的 requestId（来自 turn.start），停止按钮据此发 abort。 */
   activeRequestId?: string;
+  /** 已发出 abort 的 requestId；与 activeRequestId 区分「正在停止」和「无回合」。 */
+  abortSentFor?: string;
   pendingApprovals: ApprovalItem[];
   /** 已解决的审批；随事件重放重建，按 id 去重。 */
   approvalHistory: ApprovalHistoryItem[];
@@ -144,7 +154,7 @@ export type Action =
   | { type: "event"; sessionId: string; msg: EventMessage }
   | { type: "approval"; sessionId: string; payload: ApprovalPayload }
   | { type: "approval-decided"; sessionId: string; id: string; decision: string }
-  | { type: "local-user"; sessionId: string; text: string }
+  | { type: "local-user"; sessionId: string; text: string; requestId?: string }
   | { type: "abort-intent"; sessionId: string }
   | { type: "new-session"; sessionId: string }
   | { type: "switch"; sessionId: string }
@@ -384,14 +394,40 @@ export function reducer(state: AppState, action: Action): AppState {
         // 回执只作用于它所属的会话；旧 daemon 没有 sessionId 时回退 activeId。
         const targetId = action.msg.sessionId ?? next.activeId;
         const s = targetId ? next.sessions.find((x) => x.info.id === targetId) : undefined;
-        // 首个被拒 prompt 没有 activeRequestId，必须清掉乐观 streaming。
-        // 但 Busy 拒绝第二个请求时，正在跑的回合仍绑定另一个 requestId，
-        // 不能因此结束它的流式状态或抹掉 abort 关联键。
-        if (s && (!s.activeRequestId || s.activeRequestId === action.msg.requestId)) {
-          s.isStreaming = false;
-          s.activeRequestId = undefined;
-          const last = s.blocks[s.blocks.length - 1];
-          if (last?.kind === "assistant") last.streaming = false;
+        if (s) {
+          // 精确标记尚未被 turn.start 认领的乐观消息；abort 回执不会误标
+          // 已经真正开始的 R1（它的 user block 已有 turnId）。
+          for (let index = s.blocks.length - 1; index >= 0; index -= 1) {
+            const block = s.blocks[index];
+            if (
+              block.kind === "user" &&
+              block.requestId === action.msg.requestId &&
+              !block.turnId
+            ) {
+              block.rejected = true;
+              break;
+            }
+          }
+          // 从未开始：有对应乐观消息、没有 activeRequestId、也没有 abort 记录。
+          // 已 abort：activeRequestId 保留且 abortSentFor 记录在案，不能当成无主。
+          const neverStarted = Boolean(
+            s.blocks.some(
+              (block) =>
+                block.kind === "user" &&
+                block.requestId === action.msg.requestId &&
+                !block.turnId,
+            ) && !s.activeRequestId && !s.abortSentFor,
+          );
+          const matchesLiveTurn =
+            s.activeRequestId === action.msg.requestId &&
+            s.abortSentFor !== action.msg.requestId;
+          if (neverStarted || matchesLiveTurn) {
+            s.isStreaming = false;
+            s.activeRequestId = undefined;
+            s.abortSentFor = undefined;
+            const last = s.blocks[s.blocks.length - 1];
+            if (last?.kind === "assistant") last.streaming = false;
+          }
         }
         return next;
       }
@@ -402,7 +438,12 @@ export function reducer(state: AppState, action: Action): AppState {
       // 必须克隆：StrictMode 会双调用 reducer，就地 push 会重复插入。
       const next = { ...state, sessions: state.sessions.map(cloneSession) };
       const s = upsertSession(next, action.sessionId);
-      s.blocks.push({ kind: "user", text: action.text });
+      s.blocks.push({
+        kind: "user",
+        text: action.text,
+        requestId: action.requestId,
+        rejected: false,
+      });
       s.isStreaming = true;
       s.info.updatedAt = Date.now() / 1000;
       next.activeId = s.info.id;
@@ -412,9 +453,10 @@ export function reducer(state: AppState, action: Action): AppState {
     case "abort-intent": {
       const next = { ...state, sessions: state.sessions.map(cloneSession) };
       const s = findSession(next, action.sessionId);
-      if (!s) return state;
-      // requestId 已发出 abort；等服务端 turn.end 前不再重复允许停止。
-      s.activeRequestId = undefined;
+      if (!s || !s.activeRequestId) return state;
+      // 保留 activeRequestId：回合仍在跑，只是已请求取消。abortSentFor
+      // 让停止按钮去重，也让后续 Busy rejected 能识别「已 abort」状态。
+      s.abortSentFor = s.activeRequestId;
       return next;
     }
 
@@ -594,6 +636,7 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
     case "turn.start": {
       s.isStreaming = true;
       s.local = false; // daemon 在 start_turn 里已 upsert 该会话。
+      s.abortSentFor = undefined;
       s.turnError = undefined;
       // turn.start.data.requestId 由 runtime 下发，是 abort 的关联键。
       if (typeof data.requestId === "string") s.activeRequestId = data.requestId;
@@ -604,6 +647,7 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
         if (lastUser.turnId === turnId) break; // 重放去重。
         if (lastUser.text === text && !lastUser.turnId) {
           lastUser.turnId = turnId; // 认领乐观插入的用户消息。
+          lastUser.rejected = false;
           break;
         }
       }
@@ -793,6 +837,7 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
       a.streaming = false;
       s.isStreaming = false;
       s.activeRequestId = undefined;
+      s.abortSentFor = undefined;
       next.lastError = message;
       break;
     }
@@ -802,6 +847,7 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
       const finishedRequestId = s.activeRequestId;
       s.isStreaming = false;
       s.activeRequestId = undefined;
+      s.abortSentFor = undefined;
       a.streaming = false;
       if (finishedRequestId && next.receipts[finishedRequestId]) {
         const receipts = { ...next.receipts };

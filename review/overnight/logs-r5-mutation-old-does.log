@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t does not clear an aborted R1 on R2 rejection
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (36 tests | 1 failed | 35 skipped) 6ms
+   × rejected receipt scope > does not clear an aborted R1 on R2 rejection and clears on R1 error 5ms
+     → expected false to be true // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > rejected receipt scope > does not clear an aborted R1 on R2 rejection and clears on R1 error
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ src/state.test.ts:670:43
+    668|     state = reducer(state, { type: "abort-intent", sessionId: "s1" });
+    669|     state = reducer(state, rejected("s1", "req-2"));
+    670|     expect(state.sessions[0].isStreaming).toBe(true);
+       |                                           ^
+    671| 
+    672|     state = reducer(state, sessionEvent("s1", 3, "error", { message: "…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 35 skipped (36)
+   Start at  11:29:59
+   Duration  1.53s (transform 64ms, setup 0ms, collect 72ms, tests 6ms, environment 584ms, prepare 81ms)
+

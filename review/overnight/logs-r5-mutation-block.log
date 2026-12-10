@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t marks the rejected optimistic user block
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (36 tests | 1 failed | 35 skipped) 6ms
+   × rejected receipt scope > marks the rejected optimistic user block as never sent 5ms
+     → expected false to be true // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > rejected receipt scope > marks the rejected optimistic user block as never sent
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ src/state.test.ts:716:59
+    714|     const user = state.sessions[0].blocks.find((b) => b.kind === "user…
+    715|     expect(user?.kind).toBe("user");
+    716|     expect(user?.kind === "user" ? user.rejected : false).toBe(true);
+       |                                                           ^
+    717|     expect(user?.kind === "user" ? user.turnId : undefined).toBeUndefi…
+    718|     expect(state.sessions[0].isStreaming).toBe(false);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 35 skipped (36)
+   Start at  11:30:20
+   Duration  1.55s (transform 65ms, setup 0ms, collect 78ms, tests 6ms, environment 606ms, prepare 67ms)
+

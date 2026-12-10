@@ -1,0 +1,35 @@
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+
+ RUN  v2.1.9 D:/私人agent/review/b00
+
+ ❯ retry-side-effect.test.tsx (23 tests | 1 failed | 22 skipped) 93ms
+   × retryLastTurn side effects > keeps an aborted R1 streaming when Busy rejects the next prompt 93ms
+     → expected '个人助理运行实例 runtime-1运维已连接＋ 新建会话显示归档Sess…' to contain '生成中'
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  retry-side-effect.test.tsx > retryLastTurn side effects > keeps an aborted R1 streaming when Busy rejects the next prompt
+AssertionError: expected '个人助理运行实例 runtime-1运维已连接＋ 新建会话显示归档Sess…' to contain '生成中'
+
+- Expected
++ Received
+
+- 生成中
++ 个人助理运行实例 runtime-1运维已连接＋ 新建会话显示归档Session12/10 11:30⋯B⋯deploy production and clean the build directoryR1 working
++ R2 prompt未发送（被拒）Session already has an active turn重试上一条workbuddy/deepseek-v4.1-flashtest/model↻权限：只读权限：询问权限：自动计划模式发送已就绪 · 权限：询问 · workbuddy/deepseek-v4.1-flash
+
+ ❯ retry-side-effect.test.tsx:705:39
+    703| 
+    704|     // R1 is still running; the failed R2 is shown as rejected, not as…
+    705|     expect(document.body.textContent).toContain("生成中");
+       |                                       ^
+    706|     expect(document.querySelector(".msg.user.rejected")).not.toBeNull(…
+    707|     expect(document.body.textContent).toContain("未发送（被拒）");
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 22 skipped (23)
+   Start at  11:30:33
+   Duration  1.90s (transform 159ms, setup 0ms, collect 226ms, tests 93ms, environment 623ms, prepare 77ms)
+

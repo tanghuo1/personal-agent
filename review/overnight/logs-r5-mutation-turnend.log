@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t closes an aborted R1 only on its turn.end
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (36 tests | 1 failed | 35 skipped) 5ms
+   × rejected receipt scope > closes an aborted R1 only on its turn.end 5ms
+     → expected 'req-1' to be undefined
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > rejected receipt scope > closes an aborted R1 only on its turn.end
+AssertionError: expected 'req-1' to be undefined
+
+- Expected: 
+undefined
+
++ Received: 
+"req-1"
+
+ ❯ src/state.test.ts:663:29
+    661|     expect(s1.isStreaming).toBe(false);
+    662|     expect(s1.activeRequestId).toBeUndefined();
+    663|     expect(s1.abortSentFor).toBeUndefined();
+       |                             ^
+    664|   });
+    665| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 35 skipped (36)
+   Start at  11:30:14
+   Duration  1.59s (transform 66ms, setup 0ms, collect 76ms, tests 5ms, environment 611ms, prepare 73ms)
+

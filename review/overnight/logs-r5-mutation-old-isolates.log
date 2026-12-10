@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t isolates aborted sessions
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (36 tests | 1 failed | 35 skipped) 5ms
+   × rejected receipt scope > isolates aborted sessions from another session's rejection 5ms
+     → expected undefined to be 'req-1' // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > rejected receipt scope > isolates aborted sessions from another session's rejection
+AssertionError: expected undefined to be 'req-1' // Object.is equality
+
+- Expected: 
+"req-1"
+
++ Received: 
+undefined
+
+ ❯ src/state.test.ts:691:29
+    689|     const s2 = state.sessions.find((s) => s.info.id === "s2")!;
+    690|     expect(s1.isStreaming).toBe(true);
+    691|     expect(s1.abortSentFor).toBe("req-1");
+       |                             ^
+    692|     // B itself has no abort for req-2; its own live match may close n…
+    693|     expect(s2.isStreaming).toBe(false);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 35 skipped (36)
+   Start at  11:30:02
+   Duration  1.57s (transform 60ms, setup 0ms, collect 72ms, tests 5ms, environment 584ms, prepare 71ms)
+

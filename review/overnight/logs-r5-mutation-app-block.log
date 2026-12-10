@@ -1,0 +1,27 @@
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+
+ RUN  v2.1.9 D:/私人agent/review/b00
+
+ ❯ retry-side-effect.test.tsx (23 tests | 1 failed | 22 skipped) 61ms
+   × retryLastTurn side effects > shows a rejected first prompt as never sent 61ms
+     → expected null not to be null
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  retry-side-effect.test.tsx > retryLastTurn side effects > shows a rejected first prompt as never sent
+AssertionError: expected null not to be null
+ ❯ retry-side-effect.test.tsx:724:62
+    722|     await settle();
+    723| 
+    724|     expect(document.querySelector(".msg.user.rejected")).not.toBeNull(…
+       |                                                              ^
+    725|     expect(document.body.textContent).toContain("未发送（被拒）");
+    726|     expect(document.body.textContent).not.toContain("生成中");
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 22 skipped (23)
+   Start at  11:30:36
+   Duration  1.72s (transform 159ms, setup 0ms, collect 221ms, tests 61ms, environment 589ms, prepare 73ms)
+
