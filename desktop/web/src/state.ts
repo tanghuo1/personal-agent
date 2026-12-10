@@ -107,6 +107,17 @@ export interface SessionState {
   pendingTitle?: string;
 }
 
+/** 是否有可停止的活跃回合：streaming 且已绑定 requestId 且未 abort。 */
+export function hasLiveTurn(
+  session: Pick<SessionState, "isStreaming" | "activeRequestId" | "abortSentFor"> | null | undefined,
+): boolean {
+  return Boolean(
+    session?.isStreaming &&
+      session.activeRequestId &&
+      session.abortSentFor !== session.activeRequestId,
+  );
+}
+
 export interface ContextSnapshot {
   estimated: boolean;
   totalEstimated: number;

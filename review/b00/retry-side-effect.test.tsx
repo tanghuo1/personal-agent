@@ -702,7 +702,8 @@ describe("retryLastTurn side effects", () => {
     await settle();
 
     // R1 is still running; the failed R2 is shown as rejected, not as sent.
-    expect(document.body.textContent).toContain("生成中");
+    // The sidebar only labels a live (not aborted) turn, so no fake 生成中.
+    expect(document.body.textContent).not.toContain("生成中");
     expect(document.querySelector(".msg.user.rejected")).not.toBeNull();
     expect(document.body.textContent).toContain("未发送（被拒）");
   });
@@ -834,7 +835,8 @@ describe("retryLastTurn side effects", () => {
       pendingApprovals: [],
     });
     await settle();
-    expect(document.body.textContent).toContain("生成中");
+    // No activeRequestId yet, so the sidebar must not claim a live generation.
+    expect(document.body.textContent).not.toContain("生成中");
     expect(document.querySelector("button.stop")).toBeNull();
 
     await receive(serverEvent(1, "turn.start", { text: "first prompt", requestId }));
@@ -869,6 +871,24 @@ describe("retryLastTurn side effects", () => {
     // Old abortSentFor must not block the new turn's stop control.
     expect(document.querySelector("button.stop")).not.toBeNull();
     expect(document.body.textContent).toContain("生成中");
+  });
+
+  it("keeps retry usable when streaming is true but no active turn is bound", async () => {
+    await flushBackend();
+    await typeAndSend("orphan prompt");
+    // No turn.start: isStreaming=true, activeRequestId undefined.
+    await receive({ type: "error", message: "stream state without active turn" });
+    await settle();
+
+    expect(document.body.textContent).not.toContain("生成中");
+    const retry = Array.from(document.querySelectorAll("button")).find((b) =>
+      (b.textContent ?? "").includes("重试上一条"),
+    ) as HTMLButtonElement | undefined;
+    expect(retry).toBeDefined();
+    expect(retry!.disabled).toBe(false);
+    await act(async () => retry!.click());
+    await settle();
+    expect(prompts()).toHaveLength(2);
   });
 
   it("SECURE EXPECTATION: retry must not replay an already-successful tool turn", async () => {

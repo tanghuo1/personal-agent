@@ -2,6 +2,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
+  hasLiveTurn,
   initialState,
   isArchived,
   reducer,
@@ -471,11 +472,7 @@ export default function App() {
   const promptHistoryRef = useRef<HistoryNavigation>(idleNavigation([]));
 
   const active = state.sessions.find((s) => s.info.id === state.activeId) ?? null;
-  const canStop = Boolean(
-    active?.isStreaming &&
-      active.activeRequestId &&
-      active.abortSentFor !== active.activeRequestId,
-  );
+  const canStop = hasLiveTurn(active);
 
   /** 侧栏：归档默认隐藏、搜索按标题/id、按 updatedAt 倒序。 */
   const visibleSessions = useMemo(() => {
@@ -694,7 +691,7 @@ export default function App() {
 
   /** 错误横幅的重试：重发当前会话最后一条用户消息，不伪造工具调用结果。 */
   const retryLastTurn = () => {
-    if (!active || active.isStreaming || !ws.ready) return;
+    if (!active || hasLiveTurn(active) || !ws.ready) return;
     if (retryPendingRef.current.has(active.info.id)) return;
     const lastUser = active.blocks
       .slice()
@@ -927,7 +924,7 @@ export default function App() {
         {state.lastError && (
           <div className="error-banner" role="alert">
             <span>{state.lastError}</span>
-            <button type="button" onClick={retryLastTurn} disabled={!active || active.isStreaming || !ws.ready}>
+            <button type="button" onClick={retryLastTurn} disabled={!active || hasLiveTurn(active) || !ws.ready}>
               重试上一条
             </button>
           </div>
@@ -1094,7 +1091,7 @@ function SessionItem({
   const time = formatTime(session.info.updatedAt);
   if (time) metaParts.push(time);
   if (isArchived(session)) metaParts.push("已归档");
-  if (session.isStreaming) metaParts.push("生成中");
+  if (hasLiveTurn(session)) metaParts.push("生成中");
   if (session.pendingApprovals.length > 0) metaParts.push("待批准");
 
   const startRename = () => {

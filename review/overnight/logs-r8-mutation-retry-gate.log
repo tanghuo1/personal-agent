@@ -1,0 +1,31 @@
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+
+ RUN  v2.1.9 D:/私人agent/review/b00
+
+ ❯ retry-side-effect.test.tsx (28 tests | 1 failed | 27 skipped) 68ms
+   × retryLastTurn side effects > keeps retry usable when streaming is true but no active turn is bound 67ms
+     → expected '个人助理运行实例 runtime-1运维已连接＋ 新建会话显示归档Sess…' not to contain '生成中'
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  retry-side-effect.test.tsx > retryLastTurn side effects > keeps retry usable when streaming is true but no active turn is bound
+AssertionError: expected '个人助理运行实例 runtime-1运维已连接＋ 新建会话显示归档Sess…' not to contain '生成中'
+
+Expected: "生成中"
+Received: "个人助理运行实例 runtime-1运维已连接＋ 新建会话显示归档Session12/10 12:28 · 生成中⋯B⋯orphan promptstream state without active turn重试上一条workbuddy/deepseek-v4.1-flashtest/model↻权限：只读权限：询问权限：自动计划模式发送已就绪 · 权限：询问 · workbuddy/deepseek-v4.1-flash"
+
+ ❯ retry-side-effect.test.tsx:883:43
+    881|     await settle();
+    882| 
+    883|     expect(document.body.textContent).not.toContain("生成中");
+       |                                           ^
+    884|     const retry = Array.from(document.querySelectorAll("button")).find…
+    885|       (b.textContent ?? "").includes("重试上一条"),
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 27 skipped (28)
+   Start at  12:28:33
+   Duration  1.79s (transform 170ms, setup 0ms, collect 236ms, tests 68ms, environment 595ms, prepare 75ms)
+
