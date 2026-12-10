@@ -26,6 +26,7 @@ from pathlib import Path
 from agent import config as _config
 
 from . import fail, ok, validate_params
+from .path_safety import is_link_like
 
 # 目录树递归的最大深度（list_dir 的 depth 参数上限）。
 MAX_TREE_DEPTH = 3
@@ -98,6 +99,36 @@ def _inside_root(path: Path) -> bool:
         return path.resolve().is_relative_to(root)
     except (OSError, RuntimeError, ValueError):
         return False
+
+
+def _verify_write_parent(target: Path) -> str | None:
+    """在写盘前复核目标父目录仍在工作区内且不含链接。
+
+    与 :mod:`tools.ooxml_tool` 的 ``_verify_output_parent`` 同口径：
+    逐级检查父目录组件，再解析父目录并确认仍在根内。调用方必须在
+    ``_resolve_in_root`` 之后、``open`` 之前执行，以缩小父目录被替换为
+    junction 的时间窗。
+    """
+    root = _workspace_root()
+    parent = target.parent
+    try:
+        relative = parent.relative_to(root)
+    except ValueError:
+        return "父目录不在项目根目录内，拒绝写入"
+    cursor = root
+    for part in relative.parts:
+        cursor = cursor / part
+        if is_link_like(cursor):
+            return "父目录包含符号链接或联接点（symlink/junction），拒绝写入"
+    try:
+        resolved = parent.resolve()
+        if not resolved.is_relative_to(root):
+            return "父目录解析后超出项目根目录，拒绝写入"
+    except (OSError, RuntimeError, ValueError):
+        return "父目录无法安全解析，拒绝写入"
+    if not parent.is_dir():
+        return "父目录不是目录，拒绝写入"
+    return None
 
 
 def _relative(path: Path) -> str:
@@ -250,6 +281,9 @@ def write_file(params: dict) -> dict:
         if not target.parent.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             parent_created = True
+        parent_error = _verify_write_parent(target)
+        if parent_error:
+            return fail(parent_error)
         # 用 newline="" 保持内容原样（不自动转换换行符）
         with open(target, "w", encoding="utf-8", newline="") as handle:
             handle.write(content)

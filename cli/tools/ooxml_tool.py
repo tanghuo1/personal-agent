@@ -47,6 +47,7 @@ from xml.etree import ElementTree as ET
 from agent import config as _config
 
 from . import fail, ok, validate_params
+from .path_safety import is_link_like as _is_link_like
 
 # ---------------------------------------------------------------------------
 # 硬上限：先看大小再看内容，任何一步超限都直接失败。
@@ -149,17 +150,6 @@ def _workspace_root() -> Path:
     return Path.cwd().resolve()
 
 
-def _is_link_like(path: Path) -> bool:
-    """判断路径是否为符号链接或 Windows 重解析点（junction）。"""
-    try:
-        info = os.lstat(path)
-    except OSError:
-        return False
-    if stat.S_ISLNK(info.st_mode):
-        return True
-    attributes = getattr(info, "st_file_attributes", 0)
-    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-    return bool(attributes & reparse_flag)
 
 
 def _relative(path: Path) -> str:

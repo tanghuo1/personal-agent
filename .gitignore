@@ -16,3 +16,6 @@ dist/
 *.manifest
 *.pdb
 *.ilk
+
+node_modules/
+review/b00/.vite/

@@ -246,6 +246,19 @@ function clonePreview(preview?: ApprovalPayload["preview"]): ApprovalPayload["pr
   return { ...preview, files: preview.files.map((file) => ({ ...file })) };
 }
 
+const MAX_RECEIPTS = 100;
+
+/** 回执只用于确认当前/最近请求；保留最近 N 条，避免长会话无限增长。 */
+function trimReceipts(
+  receipts: Record<string, "accepted" | "rejected">,
+): Record<string, "accepted" | "rejected"> {
+  const keys = Object.keys(receipts);
+  if (keys.length <= MAX_RECEIPTS) return receipts;
+  const kept: Record<string, "accepted" | "rejected"> = {};
+  for (const key of keys.slice(-MAX_RECEIPTS)) kept[key] = receipts[key];
+  return kept;
+}
+
 function cloneSession(s: SessionState): SessionState {
   return {
     ...s,
@@ -357,7 +370,10 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, runtimeId: action.msg.runtimeId };
 
     case "receipt": {
-      const receipts = { ...state.receipts, [action.msg.requestId]: action.msg.status };
+      const receipts = trimReceipts({
+        ...state.receipts,
+        [action.msg.requestId]: action.msg.status,
+      });
       if (action.msg.status === "rejected") {
         const next = {
           ...state,
@@ -783,9 +799,15 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
 
     case "turn.end": {
       const a = currentAssistant(s);
+      const finishedRequestId = s.activeRequestId;
       s.isStreaming = false;
       s.activeRequestId = undefined;
       a.streaming = false;
+      if (finishedRequestId && next.receipts[finishedRequestId]) {
+        const receipts = { ...next.receipts };
+        delete receipts[finishedRequestId];
+        next.receipts = receipts;
+      }
       break;
     }
 

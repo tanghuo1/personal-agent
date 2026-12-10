@@ -17,6 +17,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -109,6 +110,36 @@ class WriteFileTests(FileToolCase):
         self.assertIs(result["data"]["overwritten"], False)
         self.assertIs(result["data"]["parent_created"], True)
         self.assertEqual(result["data"]["path"], "docs/note.txt")
+
+    def test_parent_junction_created_after_resolve_is_rejected(self) -> None:
+        """_resolve_in_root 之后父目录被换成 junction 时，写盘前复核必须拒绝。"""
+        outside = Path(tempfile.mkdtemp(prefix="agent-i-b-outside-"))
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        parent = self.root / "race"
+        self.addCleanup(lambda: parent.exists() and os.rmdir(parent))
+        original = self.file_tools._resolve_in_root
+        created = {"value": False}
+
+        def resolve_then_link(raw: str):
+            target, error = original(raw)
+            if error is None and target.parent == parent:
+                completed = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(parent), str(outside)],
+                    capture_output=True,
+                    check=False,
+                )
+                created["value"] = completed.returncode == 0
+            return target, error
+
+        with patch.object(self.file_tools, "_resolve_in_root", side_effect=resolve_then_link):
+            result = self.file_tools.write_file(
+                {"path": "race/out.txt", "content": "must not escape"}
+            )
+        if not created["value"]:
+            self.skipTest("当前环境无法创建 junction")
+        refused = self.assert_tool_result(result, False)
+        self.assertIn("联接点", refused["message"])
+        self.assertFalse((outside / "out.txt").exists())
 
     def test_existing_file_requires_overwrite_flag(self) -> None:
         """P0 #4：目标已存在且未指定 overwrite 时拒绝写入，原内容保持不变。"""

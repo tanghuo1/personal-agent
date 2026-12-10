@@ -424,7 +424,7 @@ class WriteReadBackTests(OfficeToolCase):
         self.assertFalse(outside_file.exists())
         self.assert_temp_files_absent()
 
-    def test_link_fallback_never_overwrites_concurrent_target(self) -> None:
+    def test_hardlink_commit_never_overwrites_concurrent_target(self) -> None:
         target = self.root / "race.docx"
 
         def unavailable_link(_src: object, dst: object, *args: object, **kwargs: object) -> None:

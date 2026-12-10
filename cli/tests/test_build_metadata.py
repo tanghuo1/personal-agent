@@ -78,6 +78,11 @@ def _write_archive(root: Path, *, version: str, requirement: str = "uvicorn[stan
     (internal / "websockets" / "__init__.pyc").write_bytes(b"websockets")
     (internal / "tools").mkdir()
     (internal / "tools" / "cdp_pipe_proxy.mjs").write_text("// cdp helper\n", encoding="utf-8")
+    (internal / "tools" / "ooxml_tool.pyc").write_bytes(
+        "_verify_output_parent link_rejected 输出父目录包含符号链接/联接点，拒绝写入".encode(
+            "utf-8"
+        )
+    )
     (internal / "daemon").mkdir()
     (internal / "daemon" / "server.pyc").write_bytes(b"daemon server")
     return root
@@ -182,6 +187,12 @@ class MetadataRefreshOrderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             exe = Path(temp) / "personal-agent.exe"
             exe.write_bytes(b"fake")
+            calls: list[tuple[list[str], Path]] = []
+
+            def fake_run(command: list[str], cwd: Path, *, env=None) -> int:
+                calls.append((list(command), cwd))
+                return 0
+
             with ExitStack() as stack:
                 stack.enter_context(mock.patch.object(build_desktop, "DAEMON_EXE", exe))
                 stack.enter_context(
@@ -195,6 +206,9 @@ class MetadataRefreshOrderTests(unittest.TestCase):
                     )
                 )
                 stack.enter_context(
+                    mock.patch.object(build_desktop, "_run", side_effect=fake_run)
+                )
+                stack.enter_context(
                     mock.patch.object(build_desktop, "_copy_tree", return_value=0)
                 )
                 stack.enter_context(redirect_stdout(io.StringIO()))
@@ -202,6 +216,8 @@ class MetadataRefreshOrderTests(unittest.TestCase):
                 code = build_desktop.main(["--skip-exe", "--skip-npm"])
 
         self.assertEqual(code, 0)
+        self.assertEqual(calls[0][1], build_desktop.WEB_DIR)
+        self.assertIn("build", calls[0][0])
 
     def test_install_only_main_never_reaches_refresh(self) -> None:
         with ExitStack() as stack:
@@ -300,6 +316,28 @@ class FrozenArchiveVerificationTests(unittest.TestCase):
             )
         self.assertFalse(report["ok"])
         self.assertFalse(report["checks"]["cdpHelper"]["ok"])
+
+    def test_missing_ooxml_module_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            archive = _write_archive(Path(temp) / "personal-agent", version="1.2.3")
+            (archive / "_internal" / "tools" / "ooxml_tool.pyc").unlink()
+            report = build_desktop.verify_frozen_archive(
+                archive, expected_version="1.2.3"
+            )
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["checks"]["ooxmlSafety"]["ok"])
+
+    def test_missing_ooxml_symbol_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            archive = _write_archive(Path(temp) / "personal-agent", version="1.2.3")
+            (archive / "_internal" / "tools" / "ooxml_tool.pyc").write_bytes(
+                b"_verify_output_parent link_rejected"
+            )
+            report = build_desktop.verify_frozen_archive(
+                archive, expected_version="1.2.3"
+            )
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["checks"]["ooxmlSafety"]["ok"])
 
     def test_missing_websockets_package_is_reported(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

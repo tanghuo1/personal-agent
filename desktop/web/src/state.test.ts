@@ -629,3 +629,34 @@ describe("rejected receipt scope", () => {
     expect(s2.isStreaming).toBe(false);
   });
 });
+
+describe("receipt lifecycle", () => {
+  it("drops the completed request receipt on turn.end", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, {
+      type: "receipt",
+      msg: { type: "receipt", requestId: "req-1", status: "accepted", sessionId: "s1" },
+    });
+    state = reducer(state, event(1, "turn.start", { text: "hi", requestId: "req-1" }));
+    state = reducer(state, event(2, "turn.end", { status: "done" }));
+    expect(state.receipts["req-1"]).toBeUndefined();
+  });
+
+  it("caps retained receipts while preserving the newest", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    for (let index = 0; index < 105; index += 1) {
+      state = reducer(state, {
+        type: "receipt",
+        msg: {
+          type: "receipt",
+          requestId: `req-${index}`,
+          status: "accepted",
+          sessionId: "s1",
+        },
+      });
+    }
+    expect(Object.keys(state.receipts)).toHaveLength(100);
+    expect(state.receipts["req-104"]).toBe("accepted");
+    expect(state.receipts["req-4"]).toBeUndefined();
+  });
+});

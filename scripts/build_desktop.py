@@ -31,7 +31,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
+import types
 from email.parser import Parser
 from pathlib import Path
 from typing import Any, Callable
@@ -40,7 +42,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CLI_ROOT = PROJECT_ROOT / "cli"
 APP_DIR = PROJECT_ROOT / "desktop" / "app"
 SCRIPTS_DIR = PROJECT_ROOT / "scripts"
-WEB_SRC = PROJECT_ROOT / "desktop" / "web" / "dist"
+WEB_DIR = PROJECT_ROOT / "desktop" / "web"
+WEB_SRC = WEB_DIR / "dist"
 DIST_ROOT = PROJECT_ROOT / "dist"
 RELEASE_DIR = APP_DIR / "release"
 
@@ -259,6 +262,50 @@ def _frozen_archive_modules(exe: Path) -> set[str] | None:
     return names
 
 
+def _frozen_module_symbols(exe: Path, module: str) -> set[str] | None:
+    """返回冻结 PYZ 中某模块的 co_names 与字符串常量；无法读取时返回 None。"""
+    try:
+        from PyInstaller.archive.readers import CArchiveReader, ZlibArchiveReader
+    except Exception:  # noqa: BLE001 - 自检降级为文件级检查
+        return None
+    temp_name: str | None = None
+    try:
+        archive = CArchiveReader(str(exe))
+        pyz_names = [name for name in archive.toc if name.endswith(".pyz")]
+        if not pyz_names:
+            return None
+        payload = archive.extract(pyz_names[0])
+        with tempfile.NamedTemporaryFile(suffix=".pyz", delete=False) as handle:
+            handle.write(payload)
+            temp_name = handle.name
+        pyz = ZlibArchiveReader(temp_name, check_pymagic=True)
+        if module not in pyz.toc:
+            return set()
+        code = pyz.extract(module)
+        symbols: set[str] = set()
+
+        def walk(item: object) -> None:
+            if not isinstance(item, types.CodeType):
+                return
+            symbols.update(item.co_names)
+            for value in item.co_consts:
+                if isinstance(value, str):
+                    symbols.add(value)
+                else:
+                    walk(value)
+
+        walk(code)
+        return symbols
+    except Exception:  # noqa: BLE001 - 产物损坏/版本差异由模块检查兜底
+        return None
+    finally:
+        if temp_name is not None:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+
+
 def verify_frozen_archive(
     install_dir: Path, *, expected_version: str | None = None
 ) -> dict[str, Any]:
@@ -271,7 +318,9 @@ def verify_frozen_archive(
       且声明 ``uvicorn[standard]``（否则冻结包会缺 WebSocket 传输依赖）；
     - ``_internal/websockets`` 包被收集；
     - ``_internal/tools/cdp_pipe_proxy.mjs``（B11 CDP helper）随包分发；
-    - ``_internal/daemon/server`` 模块与 exe 一起存在（daemon 入口）。
+    - ``_internal/daemon/server`` 模块与 exe 一起存在（daemon 入口）；
+    - ``tools.ooxml_tool`` 模块与 ``_verify_output_parent``/``link_rejected``
+      及 fail-closed 错误文案在冻结 PYZ 中存在。
 
     **这不是已安装 E2E**：只证明产物里有这些文件，不启动 daemon、不连接
     端口、不验证运行期导入。返回值可直接序列化为 JSON。
@@ -369,6 +418,49 @@ def verify_frozen_archive(
         + "（daemon 只在 serve 分支延迟导入）",
     )
 
+    ooxml_dir = internal / "tools"
+    ooxml_files = [
+        item
+        for item in ooxml_dir.glob("ooxml_tool.*")
+        if item.suffix in {".py", ".pyc"} and item.is_file()
+    ] if ooxml_dir.is_dir() else []
+    ooxml_module_ok = bool(ooxml_files) or (
+        archive_modules is not None and "tools.ooxml_tool" in archive_modules
+    )
+    required_symbols = {
+        "_verify_output_parent",
+        "link_rejected",
+        "输出父目录包含符号链接/联接点，拒绝写入",
+    }
+    symbols = _frozen_module_symbols(exe, "tools.ooxml_tool") if exe.is_file() else None
+    if symbols is None and ooxml_files:
+        raw = b"".join(item.read_bytes() for item in ooxml_files)
+        symbols = {
+            needle
+            for needle in required_symbols
+            if needle.encode("utf-8") in raw
+        }
+    missing = sorted(required_symbols - (symbols or set()))
+    ooxml_ok = ooxml_module_ok and not missing
+    record(
+        "ooxmlSafety",
+        ooxml_ok,
+        (
+            f"{ooxml_dir}/ooxml_tool.{{py,pyc}} "
+            f"{'存在' if ooxml_files else '缺失'}"
+            + (
+                "；archive 模块 tools.ooxml_tool 存在"
+                if archive_modules is not None and "tools.ooxml_tool" in archive_modules
+                else ""
+            )
+            + (
+                "；缺少符号：" + ", ".join(missing)
+                if missing
+                else "；_verify_output_parent/link_rejected/错误文案均存在"
+            )
+        ),
+    )
+
     return {
         "installDir": str(install),
         "expectedVersion": expected,
@@ -440,7 +532,7 @@ def plan(argv: list[str] | None = None) -> list[str]:
             f"   跳过（--skip-exe，复用 {DAEMON_EXE}；不刷新包元数据）"
         )
         web_plan = (
-            f"   复制 {WEB_SRC} → {WEB_DEST}"
+            f"   构建 {WEB_DIR}（npm run build）并复制 {WEB_SRC} → {WEB_DEST}"
             if has_web
             else f"   跳过（{WEB_SRC} 不存在；daemon 将返回占位页）"
         )
@@ -457,7 +549,7 @@ def plan(argv: list[str] | None = None) -> list[str]:
             f"   构建 → {DAEMON_EXE}（onedir，含 skills/ prompts/）"
         )
         web_plan = (
-            f"   复制 {WEB_SRC} → {WEB_DEST}"
+            f"   构建 {WEB_DIR}（npm run build）并复制 {WEB_SRC} → {WEB_DEST}"
             if has_web
             else f"   跳过（{WEB_SRC} 不存在；daemon 将返回占位页）"
         )
@@ -659,8 +751,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"冻结产物自检失败：{issue}", file=sys.stderr)
             return 1
 
-    # 2. Web UI → daemon 静态目录
+    # 2. Web UI → daemon 静态目录。先强制重建，避免把旧 dist 打进安装包。
     print("== 步骤 2：Web UI ==")
+    if _run(_npm("run", "build"), WEB_DIR) != 0:
+        print("Web UI 构建失败（npm run build）", file=sys.stderr)
+        return 1
     copied = _copy_tree(WEB_SRC, WEB_DEST)
     print(
         f"复制 {copied} 个文件 → {WEB_DEST}"
