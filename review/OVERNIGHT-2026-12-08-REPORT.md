@@ -50,12 +50,12 @@ New regressions include:
 
 `scripts/test_summary.py` emits JSON and a one-line summary without filtering:
 
-- current: **discovered 1425 = testsRun 1425; passed 1424; skipped 1; failures 0; errors 0; duration 624.64s; reconciled true**.
+- current: **discovered 1425 = testsRun 1425; passed 1424; skipped 1; failures 0; errors 0; duration 227.12s; reconciled true**.
 - only skip: `test_attachment_tool.AttachmentToolCase.test_symlink_rejected` (`WinError 1314`, no symlink privilege). Junction path runs.
 - B11 baseline profile expands missing-Chrome class skip into 25 concrete IDs; no single misleading skip.
 - Historical `m4-review-fixes-targeted.log` remains stale and is superseded; current index separates stale/current.
 
-Log: `review/overnight/summary-final-9.json`, `logs/summary-final-9.log`.
+Log: `review/overnight/summary-final-10.json`, `logs/summary-final-10.log`.
 
 ## 5. Queue D — M5 DOCX/XLSX
 
@@ -85,6 +85,7 @@ Executable local proxy: `scripts/offline_cases.py` → **9/9 passed** (A04/A12, 
 - Post-review fixes: retry pending bound to session/requestId with bounded timeout; OOXML hard-link-unavailable commit now fails closed without touching target; handle containment proof.
 - Round 4: rejected receipts carry `sessionId` and only clear the matching session/request; `write_file` rechecks its parent after resolve; receipts trimmed on `turn.end` and capped at 100.
 - Round 5: `abort-intent` keeps `activeRequestId` and records `abortSentFor`; rejected only clears a never-started optimistic prompt or the live non-aborted request. Rejected optimistic user blocks render “未发送（被拒）”. A second stop cannot send another abort.
+- Round 6: snapshot `lastSeq` reset and idle snapshots clear `activeRequestId` and `abortSentFor` together; `turn.start` replaces `activeRequestId` unconditionally. This removes the stale-marker “生成中” deadlock. Three-state audit found no other one-sided product cleanup.
 - Archive inspection is explicitly **not installed E2E**.
 
 ## 8. Queue G — UI status
@@ -93,17 +94,17 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 
 ## 9. Candidate provenance
 
-- Source: `8cd26f6fd70cd6e82109b305006af19668be7462`
+- Source: `ebbbc9514fa1e72ad86494de15cdf0354fa1571d`
 - Version: desktop **0.1.13** / CLI **0.1.10**
 - Build: `.venv\Scripts\python.exe scripts/build_desktop.py`
-- Time: 2026-12-10 11:37 +0800 (see log)
+- Time: 2026-12-10 12:01 +0800 (see log)
 - Artifact: `dist/installer/PersonalAgent-Setup-0.1.13.exe`
-- Size: **112,989,402 bytes**
-- SHA-256: `0575f2ffd588c8f7d58788d7eb34b941c699075ae617a6550e7c6f7d2084c862`
+- Size: **112,989,879 bytes**
+- SHA-256: `e43390cf0e8e35afe684dcc5daca78034822b1f366a2c09d3665d37e05a7178c`
 - Authenticode: **NotSigned**
 - Frozen gate: passed (entry, metadata, websockets module, CDP helper, daemon.server, ooxmlSafety)
 - Frozen health: passed, version 0.1.10
-- Build log: `review/overnight/logs/candidate-build-0.1.13-final7.log`
+- Build log: `review/overnight/logs/candidate-build-0.1.13-final8.log`
 - **Not installed, not signed, not pushed/tagged/released.**
 
 ## 10. Commits
@@ -122,7 +123,10 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 - `08a7466` — test-only ES2021 compatibility fix (.at removed)
 - `0c775d8` — abort-intent keeps activeRequestId/abortSentFor; rejected scope and rejected user block
 - `b0853c0` — repeated-abort UI regression
-- `8cd26f6` — write_file pre-open lstat recheck; candidate source
+- `8cd26f6` — write_file pre-open lstat recheck
+- `2969e3b` — snapshot reset/idle clears activeRequestId+abortSentFor; reset deadlock tests
+- `dfcc433` — turn.start unconditionally replaces activeRequestId
+- `ebbbc95` — docs residual direction + B14/B15 gates; candidate source (build HEAD)
 - final docs commit for this report
 
 ## 11. Round 4 residuals (not fixed)
@@ -141,7 +145,15 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 - Round 5 report direction was wrong: the observed failure was **`abortSentFor` surviving a server reset**, not being lost. Probe: after abort, reset snapshot left `{active:undefined, abort:"req-1", stream:false}`; a subsequent rejected new prompt kept `stream:true`, while `canStop` stayed false, so the UI stuck in “生成中” with neither stop nor resend. Round 6 fixes it by clearing `activeRequestId` and `abortSentFor` together on `lastSeq` reset and on an idle snapshot; `turn.start` also replaces `activeRequestId` unconditionally.
 - After that fix, the reset path cannot retain an old abort marker: a reset/idle snapshot clears both, and a new prompt has no stale `abortSentFor` to block `neverStarted`. The only remaining theoretical window is a daemon that lies about `isStreaming`/`lastSeq` while the local marker is already cleared; the normal protocol path is covered by the reset and App tests.
 
-## 13. Remaining / NO-GO
+## 13. Existing idle-snapshot flicker (pre-Round 6; Round 7 candidate)
+
+- Cause: `daemon/server.py` `ensure_subscription` (line 593) subscribes before `runtime.prompt`; `subscribe()` sends a snapshot first (line 565). For a new session that snapshot has `isStreaming=false`, so the client’s optimistic `streaming=true` becomes false, then `turn.start` sets it true.
+- Self-healing evidence: B00/state tests observe the same frames; no deadlock. `turn.start` follows and restores streaming and `activeRequestId`.
+- Side effect 1: for that frame the stop control is unavailable because `canStop` is false.
+- Side effect 2: if the user sends a second prompt during that frame, the daemon Busy rejected can mark R1’s local user block rejected briefly; the later `turn.start` clears `rejected` when it claims the block.
+- Not changed this round by instruction; Round 7 will clear active/abort on `isStreaming=false` only for claimed/aborted turns, not for a never-started optimistic turn. The state line remains `s.isStreaming = msg.isStreaming` (state.ts:593).
+
+## 14. Remaining / NO-GO
 
 - Installer/Electron lifecycle E2E: **NOT RUN**.
 - Real model/search/MCP/external websites/accounts: **NOT RUN**.

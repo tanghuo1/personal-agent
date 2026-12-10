@@ -1,34 +1,34 @@
 # Overnight 2026-12-08 Evidence Index
 
-Baseline HEAD: `4e1ca96`; candidate source: `8cd26f6fd70cd6e82109b305006af19668be7462`.
+Baseline HEAD: `4e1ca96`; candidate source: `ebbbc9514fa1e72ad86494de15cdf0354fa1571d`.
 All paths/tests are local synthetic unless noted; no real model/network/MCP/account.
 
 ## Current (this run)
 
 | Area | Evidence | Result |
 |---|---|---|
-| CLI full | `review/overnight/summary-final-9.json`, `logs/summary-final-9.log` | discovered 1425 = testsRun 1425; passed 1424; skipped 1; failures/errors 0; 624.64s; reconciled true |
-| Skip | `summary-final-9.json` | `test_attachment_tool.AttachmentToolCase.test_symlink_rejected`; Windows `WinError 1314`; junction path tested |
+| CLI full | `review/overnight/summary-final-10.json`, `logs/summary-final-10.log` | discovered 1425 = testsRun 1425; passed 1424; skipped 1; failures/errors 0; 227.12s; reconciled true |
+| Skip | `summary-final-10.json` | `test_attachment_tool.AttachmentToolCase.test_symlink_rejected`; Windows `WinError 1314`; junction path tested |
 | B11 focused | `logs/b11-focused-baseline.log` | 29 tests OK |
 | B11 sanitized env | `logs/b11-focused-sanitized.log` | 29 tests OK, 3 fresh profiles |
 | B11 harness 3x | `logs/b11-harness-3x.log` | 3/3 exit 0; 5 tests each; pipe/origin/no-port/cleanup |
 | B11 root-cause repro | `logs/b11-diagnosis.log`, `b11-synthetic-userprofile-repro.json` | Chrome 158 rejects synthetic USERPROFILE; `classification=userprofile_mismatch` |
 | B11 missing Chrome manifest | `logs/b11-programfiles-removed.log`, `b11-manifest.json` | 27 run, 25 individual skip IDs (post-fix); no single class skip |
 | M4 focused | `logs-focused-integration.log` | 144 tests OK, 2 skips at that point; later full includes additional tests |
-| Web | `logs-web-r5.log` | 153/153 |
-| Electron | `logs-electron-r5.log` | 38/38, package 0.1.13 |
-| Web build | `logs-web-build-r5.log` | exit 0 |
-| B00 retry | `logs-b00-r5-final.log` | 23 passed (Round-5 abort/Busy, rejected UI, repeated-abort, Round-4 coverage) |
+| Web | `logs-web-r6.log` | 157/157 |
+| Electron | `logs-electron-r6.log` | 38/38, package 0.1.13 |
+| Web build | `logs-web-build-r6.log` | exit 0 |
+| B00 retry | `logs-b00-r6-final.log` | 25 passed (reset deadlock, fresh turn, Round 4/5 coverage) |
 | Round-5 mutations | `logs-r5-mutation-*.log` | reducer/App mutations fail as expected; repeated-abort mutation fails only with guard+canStop reverted |
 | write_file lstat | `logs-write-lstat-r5.log` | 19 file-tool tests OK; junction-after-verify rejected |
 | P0 mutations | `logs-mutation-*.log` | 4/4 mutated tests failed as expected |
 | write_file junction | `logs-write-junction.log` | 18 file-tool tests OK; real junction-after-resolve rejected |
-| M5 OOXML | `logs-ooxml-r5.log` | 22/22 OK; synthetic DOCX/XLSX read/write/reopen/security; no os.replace text assertion |
+| M5 OOXML | `logs-ooxml-r6.log` | 22/22 OK; synthetic DOCX/XLSX read/write/reopen/security; no os.replace text assertion |
 | Build metadata | `cli/tests/test_build_metadata.py`; `logs-build-gate.log` | 20 tests OK; web rebuild order and ooxml gate covered |
 | Test summary self-test | `cli/tests/test_test_summary.py` | 7/7 OK |
 | Clean install WS | `review/b00/logs/0.1.10-clean-venv.log` (historical, earlier source) | uvicorn 0.56/webockets 17.4; 2 handshake tests OK; not current candidate |
-| Candidate build | `logs/candidate-build-0.1.13-final7.log` | HEAD before/after `8cd26f6`; frozen gate passed incl. ooxmlSafety; unsigned |
-| Frozen health | `logs/frozen-health-final6.log` | `/api/health` version `0.1.10` |
+| Candidate build | `logs/candidate-build-0.1.13-final8.log` | HEAD before/after `ebbbc951`; frozen gate passed incl. ooxmlSafety; unsigned |
+| Frozen health | `logs/frozen-health-final7.log` | `/api/health` version `0.1.10` |
 | Frozen archive | `logs/frozen-archive-list.txt` | `websockets`, `daemon.server`, `uvicorn.protocols.websockets.*` in PYZ; CDP helper on disk |
 | Offline local cases | `offline-matrix.json`, `logs/offline-matrix.stderr.log` | 9/9 local proxy cases pass; real services not measured |
 | Release checklist | `RELEASE-CHECKLIST.md` | lifecycle/signing/install explicitly NOT RUN |
@@ -45,9 +45,9 @@ All paths/tests are local synthetic unless noted; no real model/network/MCP/acco
 
 ## Candidate
 
-- Source: `8cd26f6fd70cd6e82109b305006af19668be7462`
+- Source: `ebbbc9514fa1e72ad86494de15cdf0354fa1571d`
 - Installer: `dist/installer/PersonalAgent-Setup-0.1.13.exe`
-- Size: 112,989,402 bytes
-- SHA-256: `0575f2ffd588c8f7d58788d7eb34b941c699075ae617a6550e7c6f7d2084c862`
+- Size: 112,989,879 bytes
+- SHA-256: `e43390cf0e8e35afe684dcc5daca78034822b1f366a2c09d3665d37e05a7178c`
 - Authenticode: NotSigned
 - **Not installed, not signed, not pushed/tagged/released.**

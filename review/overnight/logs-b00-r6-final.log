@@ -1,0 +1,11 @@
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+
+ RUN  v2.1.9 D:/私人agent/review/b00
+
+ ✓ retry-side-effect.test.tsx (25 tests) 1426ms
+
+ Test Files  1 passed (1)
+      Tests  25 passed (25)
+   Start at  12:02:39
+   Duration  3.12s (transform 152ms, setup 0ms, collect 214ms, tests 1.43s, environment 579ms, prepare 73ms)
+
