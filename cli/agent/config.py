@@ -396,9 +396,12 @@ def workspace_root() -> Path:
 
 
 def _configured_or_cwd_root() -> Path:
-    """解析环境变量/当前目录给出的基础目录（不含全盘模式处理）。"""
+    """解析环境变量/当前目录给出的基础目录（不含全盘模式处理）。
+
+    通配值（``*`` 等）表示全盘模式，不是一个目录，必须跳过。
+    """
     configured = os.environ.get(WORKSPACE_ENV, "").strip()
-    if configured:
+    if configured and configured.lower() not in WORKSPACE_UNRESTRICTED_VALUES:
         try:
             return Path(configured).expanduser().resolve()
         except (OSError, RuntimeError):
