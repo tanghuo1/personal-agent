@@ -804,3 +804,44 @@ describe("receipt lifecycle", () => {
     expect(state.receipts["req-4"]).toBeUndefined();
   });
 });
+
+describe("three-state pairing audit", () => {
+  it("does not retain a previous activeRequestId on a turn.start without requestId", () => {
+    const eventNoRequest = (seq: number) => ({
+      type: "event" as const,
+      sessionId: "s1",
+      msg: {
+        type: "event" as const,
+        seq,
+        turnId: "t1",
+        sessionId: "s1",
+        name: "turn.start" as const,
+        ts: 0,
+        data: { text: "no id" },
+      },
+    });
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, { type: "local-user", sessionId: "s1", text: "one", requestId: "req-1" });
+    state = reducer(state, {
+      type: "event",
+      sessionId: "s1",
+      msg: {
+        type: "event",
+        seq: 1,
+        turnId: "t1",
+        sessionId: "s1",
+        name: "turn.start",
+        ts: 0,
+        data: { text: "one", requestId: "req-1" },
+      },
+    });
+    state = reducer(state, { type: "abort-intent", sessionId: "s1" });
+    expect(state.sessions[0].abortSentFor).toBe("req-1");
+
+    state = reducer(state, eventNoRequest(2));
+    const s1 = state.sessions[0];
+    expect(s1.isStreaming).toBe(true);
+    expect(s1.activeRequestId).toBeUndefined();
+    expect(s1.abortSentFor).toBeUndefined();
+  });
+});

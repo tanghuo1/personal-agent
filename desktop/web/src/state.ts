@@ -646,7 +646,9 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
       s.abortSentFor = undefined;
       s.turnError = undefined;
       // turn.start.data.requestId 由 runtime 下发，是 abort 的关联键。
-      if (typeof data.requestId === "string") s.activeRequestId = data.requestId;
+      // 新回合没有 requestId 时也不能沿用上一回合的关联键。
+      s.activeRequestId =
+        typeof data.requestId === "string" ? data.requestId : undefined;
       const text = typeof data.text === "string" ? data.text : "";
       const turnId = msg.turnId;
       const lastUser = [...s.blocks].reverse().find((b) => b.kind === "user");
