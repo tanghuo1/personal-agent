@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t does not revive a rejected prompt
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (51 tests | 1 failed | 50 skipped) 8ms
+   × rejected optimistic idle snapshot > does not revive a rejected prompt on an idle snapshot 7ms
+     → expected true to be false // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > rejected optimistic idle snapshot > does not revive a rejected prompt on an idle snapshot
+AssertionError: expected true to be false // Object.is equality
+
+- Expected
++ Received
+
+- false
++ true
+
+ ❯ src/state.test.ts:1046:43
+    1044| 
+    1045|     state = reducer(state, snap("s1", 0));
+    1046|     expect(state.sessions[0].isStreaming).toBe(false);
+       |                                           ^
+    1047|   });
+    1048| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 50 skipped (51)
+   Start at  12:27:07
+   Duration  1.67s (transform 71ms, setup 0ms, collect 90ms, tests 8ms, environment 656ms, prepare 70ms)
+

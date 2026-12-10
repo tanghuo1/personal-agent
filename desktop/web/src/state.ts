@@ -604,7 +604,8 @@ function applySnapshot(state: AppState, msg: SnapshotMessage): AppState {
       (block) =>
         block.kind === "user" &&
         Boolean(block.requestId) &&
-        !block.turnId,
+        !block.turnId &&
+        !block.rejected,
     );
     s.isStreaming = hasOptimistic;
   }

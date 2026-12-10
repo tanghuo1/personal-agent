@@ -781,6 +781,42 @@ describe("retryLastTurn side effects", () => {
     expect(document.querySelector("button.stop")).toBeNull();
   });
 
+  it("does not revive a rejected prompt on an idle snapshot and retry stays usable", async () => {
+    await flushBackend();
+    await typeAndSend("rejected prompt");
+    const sent = prompts();
+    const requestId = String(sent[0].requestId);
+    await receive({
+      type: "receipt",
+      requestId,
+      status: "rejected",
+      sessionId: "s1",
+      message: "rejected",
+    });
+    await settle();
+    await receive({
+      type: "snapshot",
+      sessionId: "s1",
+      stateVersion: 1,
+      lastSeq: 0,
+      isStreaming: false,
+      pendingApprovals: [],
+    });
+    await settle();
+
+    expect(document.body.textContent).not.toContain("生成中");
+    await receive({ type: "error", message: "retry after rejected" });
+    await settle();
+    const retry = Array.from(document.querySelectorAll("button")).find((b) =>
+      (b.textContent ?? "").includes("重试上一条"),
+    ) as HTMLButtonElement | undefined;
+    expect(retry).toBeDefined();
+    expect(retry!.disabled).toBe(false);
+    await act(async () => retry!.click());
+    await settle();
+    expect(prompts()).toHaveLength(2);
+  });
+
   it("does not flicker a new optimistic prompt on the auto-subscribe idle snapshot", async () => {
     await flushBackend();
     await typeAndSend("first prompt");

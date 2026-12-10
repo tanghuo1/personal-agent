@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t keeps an unclaimed optimistic prompt
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (51 tests | 1 failed | 50 skipped) 6ms
+   × idle snapshot flicker > keeps an unclaimed optimistic prompt streaming through an idle snapshot 5ms
+     → expected false to be true // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > idle snapshot flicker > keeps an unclaimed optimistic prompt streaming through an idle snapshot
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ src/state.test.ts:1006:28
+    1004|     state = reducer(state, snap("s1", 0));
+    1005|     const s1 = state.sessions[0];
+    1006|     expect(s1.isStreaming).toBe(true);
+       |                            ^
+    1007|     expect(s1.activeRequestId).toBeUndefined();
+    1008| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 50 skipped (51)
+   Start at  12:27:20
+   Duration  1.60s (transform 71ms, setup 0ms, collect 85ms, tests 6ms, environment 597ms, prepare 70ms)
+

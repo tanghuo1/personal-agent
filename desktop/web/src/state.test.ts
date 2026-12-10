@@ -1026,3 +1026,40 @@ describe("idle snapshot flicker", () => {
     expect(state.sessions[0].isStreaming).toBe(false);
   });
 });
+
+describe("rejected optimistic idle snapshot", () => {
+  it("does not revive a rejected prompt on an idle snapshot", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, {
+      type: "local-user",
+      sessionId: "s1",
+      text: "rejected",
+      requestId: "req-1",
+    });
+    state = reducer(state, {
+      type: "receipt",
+      msg: { type: "receipt", requestId: "req-1", status: "rejected", sessionId: "s1" },
+    });
+    expect(state.sessions[0].isStreaming).toBe(false);
+
+    state = reducer(state, snap("s1", 0));
+    expect(state.sessions[0].isStreaming).toBe(false);
+  });
+
+  it("keeps an accepted but unclaimed prompt streaming on an idle snapshot", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, {
+      type: "local-user",
+      sessionId: "s1",
+      text: "accepted",
+      requestId: "req-1",
+    });
+    state = reducer(state, {
+      type: "receipt",
+      msg: { type: "receipt", requestId: "req-1", status: "accepted", sessionId: "s1" },
+    });
+    state = reducer(state, snap("s1", 0));
+    expect(state.sessions[0].isStreaming).toBe(true);
+    expect(state.sessions[0].activeRequestId).toBeUndefined();
+  });
+});

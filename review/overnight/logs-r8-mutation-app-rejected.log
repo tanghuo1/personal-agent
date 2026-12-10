@@ -1,0 +1,31 @@
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+
+ RUN  v2.1.9 D:/私人agent/review/b00
+
+ ❯ retry-side-effect.test.tsx (27 tests | 1 failed | 26 skipped) 92ms
+   × retryLastTurn side effects > does not revive a rejected prompt on an idle snapshot and retry stays usable 91ms
+     → expected '个人助理运行实例 runtime-1运维已连接＋ 新建会话显示归档Sess…' not to contain '生成中'
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  retry-side-effect.test.tsx > retryLastTurn side effects > does not revive a rejected prompt on an idle snapshot and retry stays usable
+AssertionError: expected '个人助理运行实例 runtime-1运维已连接＋ 新建会话显示归档Sess…' not to contain '生成中'
+
+Expected: "生成中"
+Received: "个人助理运行实例 runtime-1运维已连接＋ 新建会话显示归档Session12/10 12:27 · 生成中⋯B⋯rejected prompt未发送（被拒）rejected重试上一条workbuddy/deepseek-v4.1-flashtest/model↻权限：只读权限：询问权限：自动计划模式发送已就绪 · 权限：询问 · workbuddy/deepseek-v4.1-flash"
+
+ ❯ retry-side-effect.test.tsx:807:43
+    805|     await settle();
+    806| 
+    807|     expect(document.body.textContent).not.toContain("生成中");
+       |                                           ^
+    808|     await receive({ type: "error", message: "retry after rejected" });
+    809|     await settle();
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 26 skipped (27)
+   Start at  12:27:09
+   Duration  1.81s (transform 161ms, setup 0ms, collect 226ms, tests 92ms, environment 583ms, prepare 72ms)
+
