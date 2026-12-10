@@ -1063,3 +1063,59 @@ describe("rejected optimistic idle snapshot", () => {
     expect(state.sessions[0].activeRequestId).toBeUndefined();
   });
 });
+
+describe("error before turn.start", () => {
+  const sessionEvent = (
+    sessionId: string,
+    seq: number,
+    name: EventName,
+    data: Record<string, unknown> = {},
+  ) => ({
+    type: "event" as const,
+    sessionId,
+    msg: {
+      type: "event" as const,
+      seq,
+      turnId: `t-${sessionId}`,
+      sessionId,
+      name,
+      ts: 0,
+      data,
+    },
+  });
+
+  it("marks pre-turn.start optimistic blocks rejected so idle snapshots do not revive them", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, {
+      type: "local-user",
+      sessionId: "s1",
+      text: "never accepted",
+      requestId: "req-1",
+    });
+    state = reducer(state, sessionEvent("s1", 1, "error", { message: "publish failed" }));
+    const user = state.sessions[0].blocks.find((b) => b.kind === "user");
+    expect(user?.kind === "user" ? user.rejected : false).toBe(true);
+    expect(state.sessions[0].isStreaming).toBe(false);
+
+    state = reducer(state, snap("s1", 0));
+    expect(state.sessions[0].isStreaming).toBe(false);
+  });
+
+  it("does not mark a claimed block rejected when error follows turn.start", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, {
+      type: "local-user",
+      sessionId: "s1",
+      text: "accepted",
+      requestId: "req-1",
+    });
+    state = reducer(
+      state,
+      sessionEvent("s1", 1, "turn.start", { text: "accepted", requestId: "req-1" }),
+    );
+    state = reducer(state, sessionEvent("s1", 2, "error", { message: "runtime error" }));
+    const user = state.sessions[0].blocks.find((b) => b.kind === "user");
+    expect(user?.kind === "user" ? user.rejected : true).toBe(false);
+    expect(state.sessions[0].isStreaming).toBe(false);
+  });
+});

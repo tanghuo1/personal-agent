@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t does not mark a claimed block rejected
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (53 tests | 1 failed | 52 skipped) 15ms
+   × error before turn.start > does not mark a claimed block rejected when error follows turn.start 13ms
+     → expected true to be false // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > error before turn.start > does not mark a claimed block rejected when error follows turn.start
+AssertionError: expected true to be false // Object.is equality
+
+- Expected
++ Received
+
+- false
++ true
+
+ ❯ src/state.test.ts:1118:58
+    1116|     state = reducer(state, sessionEvent("s1", 2, "error", { message: "…
+    1117|     const user = state.sessions[0].blocks.find((b) => b.kind === "user…
+    1118|     expect(user?.kind === "user" ? user.rejected : true).toBe(false);
+       |                                                          ^
+    1119|     expect(state.sessions[0].isStreaming).toBe(false);
+    1120|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 52 skipped (53)
+   Start at  13:20:04
+   Duration  2.93s (transform 137ms, setup 0ms, collect 148ms, tests 15ms, environment 1.35s, prepare 117ms)
+

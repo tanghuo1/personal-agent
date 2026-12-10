@@ -901,6 +901,10 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
       s.isStreaming = false;
       s.activeRequestId = undefined;
       s.abortSentFor = undefined;
+      // 未认领的乐观消息从未被服务端接受；error 后不能留在“待发送”。
+      for (const block of s.blocks) {
+        if (block.kind === "user" && !block.turnId) block.rejected = true;
+      }
       next.lastError = message;
       break;
     }

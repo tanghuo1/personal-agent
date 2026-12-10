@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t marks pre-turn.start optimistic
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (53 tests | 1 failed | 52 skipped) 12ms
+   × error before turn.start > marks pre-turn.start optimistic blocks rejected so idle snapshots do not revive them 11ms
+     → expected false to be true // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > error before turn.start > marks pre-turn.start optimistic blocks rejected so idle snapshots do not revive them
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ src/state.test.ts:1097:59
+    1095|     state = reducer(state, sessionEvent("s1", 1, "error", { message: "…
+    1096|     const user = state.sessions[0].blocks.find((b) => b.kind === "user…
+    1097|     expect(user?.kind === "user" ? user.rejected : false).toBe(true);
+       |                                                           ^
+    1098|     expect(state.sessions[0].isStreaming).toBe(false);
+    1099| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 52 skipped (53)
+   Start at  13:19:54
+   Duration  4.08s (transform 174ms, setup 0ms, collect 191ms, tests 12ms, environment 1.24s, prepare 182ms)
+

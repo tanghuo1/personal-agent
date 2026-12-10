@@ -1,0 +1,27 @@
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+
+ RUN  v2.1.9 D:/私人agent/review/b00
+
+ ❯ retry-side-effect.test.tsx (30 tests | 1 failed | 29 skipped) 93ms
+   × retryLastTurn side effects > marks a pre-turn.start optimistic block rejected on error 92ms
+     → expected null not to be null
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  retry-side-effect.test.tsx > retryLastTurn side effects > marks a pre-turn.start optimistic block rejected on error
+AssertionError: expected null not to be null
+ ❯ retry-side-effect.test.tsx:910:62
+    908| 
+    909|     expect(document.body.textContent).not.toContain("生成中");
+    910|     expect(document.querySelector(".msg.user.rejected")).not.toBeNull(…
+       |                                                              ^
+    911|     expect(document.body.textContent).toContain("未发送（被拒）");
+    912|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 29 skipped (30)
+   Start at  13:19:59
+   Duration  3.37s (transform 284ms, setup 0ms, collect 378ms, tests 93ms, environment 1.32s, prepare 187ms)
+

@@ -891,6 +891,39 @@ describe("retryLastTurn side effects", () => {
     expect(prompts()).toHaveLength(2);
   });
 
+  it("marks a pre-turn.start optimistic block rejected on error", async () => {
+    await flushBackend();
+    await typeAndSend("publish failed prompt");
+    await receive(serverEvent(1, "error", { message: "publish failed before turn.start" }));
+    await settle();
+    await receive({
+      type: "snapshot",
+      sessionId: "s1",
+      stateVersion: 1,
+      lastSeq: 1,
+      isStreaming: false,
+      pendingApprovals: [],
+    });
+    await settle();
+
+    expect(document.body.textContent).not.toContain("生成中");
+    expect(document.querySelector(".msg.user.rejected")).not.toBeNull();
+    expect(document.body.textContent).toContain("未发送（被拒）");
+  });
+
+  it("does not mark a claimed block rejected when error follows turn.start", async () => {
+    await flushBackend();
+    await typeAndSend("accepted prompt");
+    const requestId = String(prompts()[0].requestId);
+    await receive(serverEvent(1, "turn.start", { text: "accepted prompt", requestId }));
+    await receive(serverEvent(2, "error", { message: "runtime error after start" }));
+    await settle();
+
+    expect(document.body.textContent).not.toContain("生成中");
+    expect(document.querySelector(".msg.user.rejected")).toBeNull();
+    expect(document.body.textContent).not.toContain("未发送（被拒）");
+  });
+
   it("SECURE EXPECTATION: retry must not replay an already-successful tool turn", async () => {
     await flushBackend();
     await runSuccessfulToolTurn();
