@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t clears abortSentFor on server reset
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (39 tests | 1 failed | 38 skipped) 5ms
+   × rejected receipt scope > clears abortSentFor on server reset so a rejected new prompt does not stick 5ms
+     → expected 'req-1' to be undefined
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > rejected receipt scope > clears abortSentFor on server reset so a rejected new prompt does not stick
+AssertionError: expected 'req-1' to be undefined
+
+- Expected: 
+undefined
+
++ Received: 
+"req-1"
+
+ ❯ src/state.test.ts:730:29
+    728|     expect(s1.isStreaming).toBe(false);
+    729|     expect(s1.activeRequestId).toBeUndefined();
+    730|     expect(s1.abortSentFor).toBeUndefined();
+       |                             ^
+    731| 
+    732|     state = reducer(state, {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 38 skipped (39)
+   Start at  11:53:43
+   Duration  1.42s (transform 62ms, setup 0ms, collect 73ms, tests 5ms, environment 545ms, prepare 63ms)
+

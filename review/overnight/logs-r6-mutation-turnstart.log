@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t starts a fresh turn after server reset
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (39 tests | 1 failed | 38 skipped) 5ms
+   × rejected receipt scope > starts a fresh turn after server reset with a clean abort marker 5ms
+     → expected 'req-9' to be undefined
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > rejected receipt scope > starts a fresh turn after server reset with a clean abort marker
+AssertionError: expected 'req-9' to be undefined
+
+- Expected: 
+undefined
+
++ Received: 
+"req-9"
+
+ ❯ src/state.test.ts:760:29
+    758|     expect(s1.isStreaming).toBe(true);
+    759|     expect(s1.activeRequestId).toBe("req-9");
+    760|     expect(s1.abortSentFor).toBeUndefined();
+       |                             ^
+    761|     // 新回合可再次停止：active 存在且 abort 不匹配。
+    762|     expect(Boolean(s1.activeRequestId && s1.abortSentFor !== s1.active…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 38 skipped (39)
+   Start at  11:54:12
+   Duration  1.46s (transform 63ms, setup 0ms, collect 72ms, tests 5ms, environment 555ms, prepare 67ms)
+

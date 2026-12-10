@@ -743,6 +743,72 @@ describe("retryLastTurn side effects", () => {
     expect(socket.frames().filter((f) => f.type === "abort")).toHaveLength(1);
   });
 
+  it("does not stick after abort, server reset, and a rejected new prompt", async () => {
+    await flushBackend();
+    await receive(serverEvent(1, "turn.start", { text: PROMPT, requestId: "req-1" }));
+    await receive(serverEvent(2, "assistant.delta", { text: "R1 working" }));
+    await settle();
+    const stop = document.querySelector("button.stop") as HTMLButtonElement | undefined;
+    await act(async () => stop!.click());
+    await settle();
+
+    // Server reset: cursor goes backwards and the snapshot has no active turn.
+    await receive({
+      type: "snapshot",
+      sessionId: "s1",
+      stateVersion: 2,
+      lastSeq: 0,
+      isStreaming: false,
+      pendingApprovals: [],
+    });
+    await settle();
+    expect(document.body.textContent).not.toContain("生成中");
+
+    await typeAndSend("new prompt after reset");
+    const sent = prompts();
+    expect(sent).toHaveLength(1);
+    await receive({
+      type: "receipt",
+      requestId: String(sent[0].requestId),
+      status: "rejected",
+      sessionId: "s1",
+      message: "new prompt rejected",
+    });
+    await settle();
+
+    expect(document.body.textContent).not.toContain("生成中");
+    expect(document.querySelector(".msg.user.rejected")).not.toBeNull();
+    expect(document.querySelector("button.stop")).toBeNull();
+  });
+
+  it("starts a fresh turn after reset with stop available again", async () => {
+    await flushBackend();
+    await receive(serverEvent(1, "turn.start", { text: PROMPT, requestId: "req-1" }));
+    await settle();
+    const stop = document.querySelector("button.stop") as HTMLButtonElement | undefined;
+    await act(async () => stop!.click());
+    await settle();
+
+    await receive({
+      type: "snapshot",
+      sessionId: "s1",
+      stateVersion: 2,
+      lastSeq: 0,
+      isStreaming: false,
+      pendingApprovals: [],
+    });
+    await settle();
+    await typeAndSend("fresh turn");
+    const requestId = String(prompts()[0].requestId);
+
+    await receive(serverEvent(1, "turn.start", { text: "fresh turn", requestId }));
+    await settle();
+
+    // Old abortSentFor must not block the new turn's stop control.
+    expect(document.querySelector("button.stop")).not.toBeNull();
+    expect(document.body.textContent).toContain("生成中");
+  });
+
   it("SECURE EXPECTATION: retry must not replay an already-successful tool turn", async () => {
     await flushBackend();
     await runSuccessfulToolTurn();

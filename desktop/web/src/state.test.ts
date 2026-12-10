@@ -717,6 +717,61 @@ describe("rejected receipt scope", () => {
     expect(user?.kind === "user" ? user.turnId : undefined).toBeUndefined();
     expect(state.sessions[0].isStreaming).toBe(false);
   });
+
+  it("clears abortSentFor on server reset so a rejected new prompt does not stick", () => {
+    let state = running("s1", "req-1");
+    state = reducer(state, { type: "abort-intent", sessionId: "s1" });
+    expect(state.sessions[0].abortSentFor).toBe("req-1");
+
+    state = reducer(state, snap("s1", 0));
+    let s1 = state.sessions[0];
+    expect(s1.isStreaming).toBe(false);
+    expect(s1.activeRequestId).toBeUndefined();
+    expect(s1.abortSentFor).toBeUndefined();
+
+    state = reducer(state, {
+      type: "local-user",
+      sessionId: "s1",
+      text: "new prompt",
+      requestId: "req-9",
+    });
+    state = reducer(state, rejected("s1", "req-9"));
+    s1 = state.sessions[0];
+    expect(s1.isStreaming).toBe(false);
+    expect(s1.abortSentFor).toBeUndefined();
+    expect(s1.activeRequestId).toBeUndefined();
+  });
+
+  it("starts a fresh turn after server reset with a clean abort marker", () => {
+    let state = running("s1", "req-1");
+    state = reducer(state, { type: "abort-intent", sessionId: "s1" });
+    state = reducer(state, snap("s1", 0));
+    state = reducer(state, {
+      type: "local-user",
+      sessionId: "s1",
+      text: "new prompt",
+      requestId: "req-9",
+    });
+    state = reducer(state, sessionEvent("s1", 1, "turn.start", { text: "new prompt", requestId: "req-9" }));
+
+    const s1 = state.sessions[0];
+    expect(s1.isStreaming).toBe(true);
+    expect(s1.activeRequestId).toBe("req-9");
+    expect(s1.abortSentFor).toBeUndefined();
+    // 新回合可再次停止：active 存在且 abort 不匹配。
+    expect(Boolean(s1.activeRequestId && s1.abortSentFor !== s1.activeRequestId)).toBe(true);
+  });
+
+  it("clears requestId and abort marker on an idle snapshot as well", () => {
+    let state = running("s1", "req-1");
+    state = reducer(state, { type: "abort-intent", sessionId: "s1" });
+    // Same lastSeq (not a reset) but server says no active turn.
+    state = reducer(state, snap("s1", 2));
+    const s1 = state.sessions[0];
+    expect(s1.isStreaming).toBe(false);
+    expect(s1.activeRequestId).toBeUndefined();
+    expect(s1.abortSentFor).toBeUndefined();
+  });
 });
 
 describe("receipt lifecycle", () => {

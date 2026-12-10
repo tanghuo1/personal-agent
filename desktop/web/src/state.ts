@@ -583,12 +583,19 @@ function applySnapshot(state: AppState, msg: SnapshotMessage): AppState {
     s.lastSeq = msg.lastSeq;
     s.blocks = [];
     s.turnError = undefined;
+    // 服务端事件重置是回合级终止：activeRequestId 与 abortSentFor 必须成对清。
     s.activeRequestId = undefined;
+    s.abortSentFor = undefined;
     // 服务端事件被重置：审批也从头重建（快照只带 pending，历史来自重放）。
     s.pendingApprovals = [];
     s.approvalHistory = [];
   }
   s.isStreaming = msg.isStreaming;
+  if (!msg.isStreaming) {
+    // 快照声明无活跃回合时，requestId/abort 标记也属于上一回合，不能残留。
+    s.activeRequestId = undefined;
+    s.abortSentFor = undefined;
+  }
   // 按 id 合并：本地已发出/已解决的审批不能被快照重置回 pending。
   const local = new Map(s.pendingApprovals.map((a) => [a.id, a]));
   const merged: ApprovalItem[] = [];

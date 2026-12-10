@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t clears requestId and abort marker on an idle snapshot
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (39 tests | 1 failed | 38 skipped) 5ms
+   × rejected receipt scope > clears requestId and abort marker on an idle snapshot as well 4ms
+     → expected 'req-1' to be undefined
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > rejected receipt scope > clears requestId and abort marker on an idle snapshot as well
+AssertionError: expected 'req-1' to be undefined
+
+- Expected: 
+undefined
+
++ Received: 
+"req-1"
+
+ ❯ src/state.test.ts:772:32
+    770|     const s1 = state.sessions[0];
+    771|     expect(s1.isStreaming).toBe(false);
+    772|     expect(s1.activeRequestId).toBeUndefined();
+       |                                ^
+    773|     expect(s1.abortSentFor).toBeUndefined();
+    774|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 38 skipped (39)
+   Start at  11:53:54
+   Duration  1.42s (transform 59ms, setup 0ms, collect 72ms, tests 5ms, environment 553ms, prepare 65ms)
+
