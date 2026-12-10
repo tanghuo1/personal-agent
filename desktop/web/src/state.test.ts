@@ -581,7 +581,8 @@ describe("rejected receipt scope", () => {
   });
 
   const streamingBlock = (state: AppState, sessionId: string) => {
-    const block = state.sessions.find((s) => s.info.id === sessionId)?.blocks.at(-1);
+    const blocks = state.sessions.find((s) => s.info.id === sessionId)?.blocks;
+    const block = blocks?.[blocks.length - 1];
     return block?.kind === "assistant" ? block.streaming : undefined;
   };
 
