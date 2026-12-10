@@ -327,6 +327,9 @@ def _workspace_unrestricted_from_env() -> bool:
     raw = os.environ.get(WORKSPACE_ENV, "").strip().lower()
     if raw in WORKSPACE_UNRESTRICTED_VALUES:
         return True
+    if raw:
+        # 环境变量显式给出了具体目录：它就是最终工作区，config.json 不得覆盖。
+        return False
     if not is_frozen():
         return False
     value = _load_persisted_config(

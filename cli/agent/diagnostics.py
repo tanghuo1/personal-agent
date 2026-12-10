@@ -156,12 +156,20 @@ def _directory_check(directory: Path, check_id: str) -> dict[str, Any]:
 def _workspace_check() -> dict[str, Any]:
     """检查工具工作区（文件 / shell 工具的沙箱根）：路径、来源、可写性。"""
     workspace, source = _workspace_location()
+    # 全盘模式：报告的是盘符根，但可写性必须探真实工作目录（盘符根通常不可写）。
+    probe_target = (
+        agent_config.workspace_base()
+        if source == "unrestricted"
+        else workspace
+    )
     detail: dict[str, Any] = {
         "path": str(workspace),
         "source": source,
-        "exists": workspace.exists(),
+        "exists": probe_target.exists(),
         "writable": False,
     }
+    if probe_target != workspace:
+        detail["probePath"] = str(probe_target)
 
     if not detail["exists"]:
         return {
@@ -170,7 +178,7 @@ def _workspace_check() -> dict[str, Any]:
             "summary": "工作区不存在",
             "detail": detail,
         }
-    if not workspace.is_dir():
+    if not probe_target.is_dir():
         detail["error"] = "目标不是目录"
         return {
             "id": "workspace",
@@ -181,7 +189,7 @@ def _workspace_check() -> dict[str, Any]:
 
     try:
         fd, name = tempfile.mkstemp(
-            prefix=_PROBE_PREFIX, suffix=".tmp", dir=str(workspace)
+            prefix=_PROBE_PREFIX, suffix=".tmp", dir=str(probe_target)
         )
         os.close(fd)
         probe = Path(name)
@@ -487,11 +495,15 @@ def _workspace_location() -> tuple[Path, str]:
     打包态才是 ``PERSONAL_AGENT_WORKSPACE`` 覆盖 / ``AGENT_WORKSPACE``（桌面壳
     传入的默认「文档/Personal Agent」）/ ``cwd``。
     """
-    if not agent_config.is_frozen():
-        return agent_config.workspace_base(), "cwd"
     override = _env("PERSONAL_AGENT_WORKSPACE")
     if override:
+        # 桌面壳的显式目录覆盖优先于全盘模式。
         return _path_from_env(override), "PERSONAL_AGENT_WORKSPACE"
+    if agent_config.workspace_unrestricted():
+        # 全盘模式：报告盘符根 + 来源标记，避免把 "*" 当成相对路径拼出来。
+        return agent_config.workspace_root(), "unrestricted"
+    if not agent_config.is_frozen():
+        return agent_config.workspace_base(), "cwd"
     if _env(agent_config.WORKSPACE_ENV):
         return _path_from_env(_env(agent_config.WORKSPACE_ENV)), "packaged default"
     return agent_config.workspace_base(), "cwd"
