@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t falls back to text claiming
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (44 tests | 1 failed | 43 skipped) 7ms
+   × turn.start claiming > falls back to text claiming when the old daemon omits requestId 6ms
+     → expected [ { kind: 'user', …(3) }, …(1) ] to have a length of 1 but got 2
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > turn.start claiming > falls back to text claiming when the old daemon omits requestId
+AssertionError: expected [ { kind: 'user', …(3) }, …(1) ] to have a length of 1 but got 2
+
+- Expected
++ Received
+
+- 1
++ 2
+
+ ❯ src/state.test.ts:899:19
+    897| 
+    898|     const users = userBlocks(state);
+    899|     expect(users).toHaveLength(1);
+       |                   ^
+    900|     expect(users[0].kind === "user" ? users[0].turnId : undefined).toB…
+    901|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 43 skipped (44)
+   Start at  12:12:16
+   Duration  1.59s (transform 70ms, setup 0ms, collect 86ms, tests 7ms, environment 588ms, prepare 69ms)
+

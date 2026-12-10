@@ -651,16 +651,43 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
         typeof data.requestId === "string" ? data.requestId : undefined;
       const text = typeof data.text === "string" ? data.text : "";
       const turnId = msg.turnId;
-      const lastUser = [...s.blocks].reverse().find((b) => b.kind === "user");
-      if (lastUser && lastUser.kind === "user") {
-        if (lastUser.turnId === turnId) break; // 重放去重。
-        if (lastUser.text === text && !lastUser.turnId) {
-          lastUser.turnId = turnId; // 认领乐观插入的用户消息。
-          lastUser.rejected = false;
-          break;
-        }
+      const requestId =
+        typeof data.requestId === "string" ? data.requestId : undefined;
+      // 优先按 requestId 精确认领；同文本的另一个 requestId 不能被旧回合认领。
+      const byRequest = requestId
+        ? [...s.blocks]
+            .reverse()
+            .find(
+              (b) =>
+                b.kind === "user" &&
+                b.requestId === requestId &&
+                !b.turnId,
+            )
+        : undefined;
+      if (byRequest && byRequest.kind === "user") {
+        byRequest.turnId = turnId;
+        byRequest.rejected = false;
+        break;
       }
-      if (text) s.blocks.push({ kind: "user", text, turnId });
+      // 兼容没有 requestId 的旧 daemon：仍按最后一条同文本乐观消息认领。
+      const lastUser = [...s.blocks].reverse().find((b) => b.kind === "user");
+      if (
+        lastUser &&
+        lastUser.kind === "user" &&
+        lastUser.text === text &&
+        !lastUser.turnId
+      ) {
+        lastUser.turnId = turnId;
+        lastUser.rejected = false;
+        break;
+      }
+      // 重放/迟到 turn.start：同 turnId 的用户块已存在时不得重复插入。
+      if (
+        text &&
+        !s.blocks.some((b) => b.kind === "user" && b.turnId === turnId)
+      ) {
+        s.blocks.push({ kind: "user", text, turnId });
+      }
       break;
     }
 

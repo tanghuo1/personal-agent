@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t does not let a late old turn.start
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (44 tests | 1 failed | 43 skipped) 8ms
+   × turn.start claiming > does not let a late old turn.start duplicate or claim another request 7ms
+     → expected [ …(3) ] to have a length of 2 but got 3
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > turn.start claiming > does not let a late old turn.start duplicate or claim another request
+AssertionError: expected [ …(3) ] to have a length of 2 but got 3
+
+- Expected
++ Received
+
+- 2
++ 3
+
+ ❯ src/state.test.ts:876:19
+    874| 
+    875|     const users = userBlocks(state);
+    876|     expect(users).toHaveLength(2);
+       |                   ^
+    877|     expect(users[0].kind === "user" ? users[0].turnId : undefined).toB…
+    878|     expect(users[1].kind === "user" ? users[1].turnId : undefined).toB…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 43 skipped (44)
+   Start at  12:12:11
+   Duration  1.63s (transform 68ms, setup 0ms, collect 83ms, tests 8ms, environment 605ms, prepare 70ms)
+

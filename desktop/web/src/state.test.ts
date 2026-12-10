@@ -845,3 +845,67 @@ describe("three-state pairing audit", () => {
     expect(s1.abortSentFor).toBeUndefined();
   });
 });
+
+describe("turn.start claiming", () => {
+  const start = (seq: number, turnId: string, data: Record<string, unknown>) => ({
+    type: "event" as const,
+    sessionId: "s1",
+    msg: {
+      type: "event" as const,
+      seq,
+      turnId,
+      sessionId: "s1",
+      name: "turn.start" as const,
+      ts: 0,
+      data,
+    },
+  });
+  const userBlocks = (state: AppState) =>
+    state.sessions[0].blocks.filter((b) => b.kind === "user");
+
+  it("does not let a late old turn.start duplicate or claim another request", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, { type: "local-user", sessionId: "s1", text: "R1", requestId: "req-1" });
+    state = reducer(state, start(1, "t1", { text: "R1", requestId: "req-1" }));
+    state = reducer(state, { type: "local-user", sessionId: "s1", text: "R2", requestId: "req-2" });
+
+    // Late/replayed R1 turn.start arrives after R2 was optimistically inserted.
+    state = reducer(state, start(2, "t1", { text: "R1", requestId: "req-1" }));
+
+    const users = userBlocks(state);
+    expect(users).toHaveLength(2);
+    expect(users[0].kind === "user" ? users[0].turnId : undefined).toBe("t1");
+    expect(users[1].kind === "user" ? users[1].turnId : undefined).toBeUndefined();
+    expect(users[1].kind === "user" ? users[1].requestId : undefined).toBe("req-2");
+  });
+
+  it("claims the optimistic block by requestId without changing block count", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, { type: "local-user", sessionId: "s1", text: "hello", requestId: "req-1" });
+    state = reducer(state, start(1, "t1", { text: "hello", requestId: "req-1" }));
+
+    const users = userBlocks(state);
+    expect(users).toHaveLength(1);
+    expect(users[0].kind === "user" ? users[0].turnId : undefined).toBe("t1");
+    expect(users[0].kind === "user" ? users[0].rejected : undefined).toBe(false);
+  });
+
+  it("falls back to text claiming when the old daemon omits requestId", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, { type: "local-user", sessionId: "s1", text: "legacy", requestId: "req-1" });
+    state = reducer(state, start(1, "t1", { text: "legacy" }));
+
+    const users = userBlocks(state);
+    expect(users).toHaveLength(1);
+    expect(users[0].kind === "user" ? users[0].turnId : undefined).toBe("t1");
+  });
+
+  it("does not push a second block when the same turnId is replayed", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, { type: "local-user", sessionId: "s1", text: "hello", requestId: "req-1" });
+    state = reducer(state, start(1, "t1", { text: "hello", requestId: "req-1" }));
+    state = reducer(state, start(2, "t1", { text: "hello", requestId: "req-1" }));
+
+    expect(userBlocks(state)).toHaveLength(1);
+  });
+});

@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t claims the optimistic block by requestId
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (44 tests | 1 failed | 43 skipped) 7ms
+   × turn.start claiming > claims the optimistic block by requestId without changing block count 6ms
+     → expected [ { kind: 'user', …(3) }, …(1) ] to have a length of 1 but got 2
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > turn.start claiming > claims the optimistic block by requestId without changing block count
+AssertionError: expected [ { kind: 'user', …(3) }, …(1) ] to have a length of 1 but got 2
+
+- Expected
++ Received
+
+- 1
++ 2
+
+ ❯ src/state.test.ts:888:19
+    886| 
+    887|     const users = userBlocks(state);
+    888|     expect(users).toHaveLength(1);
+       |                   ^
+    889|     expect(users[0].kind === "user" ? users[0].turnId : undefined).toB…
+    890|     expect(users[0].kind === "user" ? users[0].rejected : undefined).t…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 43 skipped (44)
+   Start at  12:12:13
+   Duration  1.60s (transform 69ms, setup 0ms, collect 84ms, tests 7ms, environment 606ms, prepare 68ms)
+

@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t does not push a second block when the same turnId
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (44 tests | 1 failed | 43 skipped) 7ms
+   × turn.start claiming > does not push a second block when the same turnId is replayed 6ms
+     → expected [ { kind: 'user', …(4) }, …(1) ] to have a length of 1 but got 2
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > turn.start claiming > does not push a second block when the same turnId is replayed
+AssertionError: expected [ { kind: 'user', …(4) }, …(1) ] to have a length of 1 but got 2
+
+- Expected
++ Received
+
+- 1
++ 2
+
+ ❯ src/state.test.ts:909:31
+    907|     state = reducer(state, start(2, "t1", { text: "hello", requestId: …
+    908| 
+    909|     expect(userBlocks(state)).toHaveLength(1);
+       |                               ^
+    910|   });
+    911| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 43 skipped (44)
+   Start at  12:12:19
+   Duration  1.62s (transform 64ms, setup 0ms, collect 76ms, tests 7ms, environment 619ms, prepare 73ms)
+
