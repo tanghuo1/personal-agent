@@ -726,6 +726,23 @@ describe("retryLastTurn side effects", () => {
     expect(document.body.textContent).not.toContain("生成中");
   });
 
+  it("does not send a second abort after abort-intent", async () => {
+    await flushBackend();
+    await receive(serverEvent(1, "turn.start", { text: PROMPT, requestId: "req-1" }));
+    await settle();
+
+    const stop = document.querySelector("button.stop") as HTMLButtonElement | undefined;
+    await act(async () => stop!.click());
+    await settle();
+    // The UI must not expose 停止 again; if it did, clicking must not re-abort.
+    const again = document.querySelector("button.stop") as HTMLButtonElement | null;
+    if (again) {
+      await act(async () => again.click());
+      await settle();
+    }
+    expect(socket.frames().filter((f) => f.type === "abort")).toHaveLength(1);
+  });
+
   it("SECURE EXPECTATION: retry must not replay an already-successful tool turn", async () => {
     await flushBackend();
     await runSuccessfulToolTurn();
