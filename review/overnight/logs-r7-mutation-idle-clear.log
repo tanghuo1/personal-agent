@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t still clears an aborted turn on an idle snapshot
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (47 tests | 1 failed | 46 skipped) 6ms
+   × idle snapshot flicker > still clears an aborted turn on an idle snapshot 5ms
+     → expected 'req-1' to be undefined
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > idle snapshot flicker > still clears an aborted turn on an idle snapshot
+AssertionError: expected 'req-1' to be undefined
+
+- Expected: 
+undefined
+
++ Received: 
+"req-1"
+
+ ❯ src/state.test.ts:975:32
+    973|     const s1 = state.sessions[0];
+    974|     expect(s1.isStreaming).toBe(false);
+    975|     expect(s1.activeRequestId).toBeUndefined();
+       |                                ^
+    976|     expect(s1.abortSentFor).toBeUndefined();
+    977|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 46 skipped (47)
+   Start at  12:13:49
+   Duration  1.71s (transform 69ms, setup 0ms, collect 82ms, tests 6ms, environment 636ms, prepare 86ms)
+

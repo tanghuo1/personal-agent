@@ -590,11 +590,23 @@ function applySnapshot(state: AppState, msg: SnapshotMessage): AppState {
     s.pendingApprovals = [];
     s.approvalHistory = [];
   }
-  s.isStreaming = msg.isStreaming;
-  if (!msg.isStreaming) {
-    // 快照声明无活跃回合时，requestId/abort 标记也属于上一回合，不能残留。
+  if (msg.isStreaming) {
+    s.isStreaming = true;
+  } else if (s.activeRequestId || s.abortSentFor) {
+    // 已认领/已 abort 的回合：空闲快照是终止证据，成对清 requestId/abort。
+    s.isStreaming = false;
     s.activeRequestId = undefined;
     s.abortSentFor = undefined;
+  } else {
+    // 从未开始的乐观回合（有 requestId、未认领）不被空闲快照打断；
+    // 等 turn.start 到达再收口。没有乐观块时才接受 idle=false。
+    const hasOptimistic = s.blocks.some(
+      (block) =>
+        block.kind === "user" &&
+        Boolean(block.requestId) &&
+        !block.turnId,
+    );
+    s.isStreaming = hasOptimistic;
   }
   // 按 id 合并：本地已发出/已解决的审批不能被快照重置回 pending。
   const local = new Map(s.pendingApprovals.map((a) => [a.id, a]));

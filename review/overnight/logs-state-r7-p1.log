@@ -1,0 +1,14 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ✓ src/state.test.ts (47 tests) 12ms
+
+ Test Files  1 passed (1)
+      Tests  47 passed (47)
+   Start at  12:13:59
+   Duration  1.99s (transform 88ms, setup 0ms, collect 100ms, tests 12ms, environment 843ms, prepare 99ms)
+

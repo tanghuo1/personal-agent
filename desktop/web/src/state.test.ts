@@ -909,3 +909,75 @@ describe("turn.start claiming", () => {
     expect(userBlocks(state)).toHaveLength(1);
   });
 });
+
+describe("idle snapshot flicker", () => {
+  const sessionEvent = (
+    sessionId: string,
+    seq: number,
+    name: EventName,
+    data: Record<string, unknown> = {},
+  ) => ({
+    type: "event" as const,
+    sessionId,
+    msg: {
+      type: "event" as const,
+      seq,
+      turnId: `t-${sessionId}`,
+      sessionId,
+      name,
+      ts: 0,
+      data,
+    },
+  });
+
+  const running = (sessionId: string, requestId: string): AppState => {
+    let state = reducer(initialState(), snap(sessionId, 0));
+    state = reducer(state, {
+      type: "local-user",
+      sessionId,
+      text: "prompt",
+      requestId,
+    });
+    state = reducer(
+      state,
+      sessionEvent(sessionId, 1, "turn.start", { text: "prompt", requestId }),
+    );
+    state = reducer(state, sessionEvent(sessionId, 2, "assistant.delta", { text: "working" }));
+    return state;
+  };
+
+  it("keeps an unclaimed optimistic prompt streaming through an idle snapshot", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, {
+      type: "local-user",
+      sessionId: "s1",
+      text: "first prompt",
+      requestId: "req-1",
+    });
+
+    // Same lastSeq: this is the auto-subscribe idle snapshot, not a reset.
+    state = reducer(state, snap("s1", 0));
+    const s1 = state.sessions[0];
+    expect(s1.isStreaming).toBe(true);
+    expect(s1.activeRequestId).toBeUndefined();
+
+    state = reducer(state, sessionEvent("s1", 1, "turn.start", { text: "first prompt", requestId: "req-1" }));
+    expect(state.sessions[0].isStreaming).toBe(true);
+    expect(state.sessions[0].activeRequestId).toBe("req-1");
+  });
+
+  it("still clears an aborted turn on an idle snapshot", () => {
+    let state = running("s1", "req-1");
+    state = reducer(state, { type: "abort-intent", sessionId: "s1" });
+    state = reducer(state, snap("s1", 2));
+    const s1 = state.sessions[0];
+    expect(s1.isStreaming).toBe(false);
+    expect(s1.activeRequestId).toBeUndefined();
+    expect(s1.abortSentFor).toBeUndefined();
+  });
+
+  it("accepts idle=false when there is no optimistic block", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    expect(state.sessions[0].isStreaming).toBe(false);
+  });
+});

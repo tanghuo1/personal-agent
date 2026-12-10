@@ -1,0 +1,31 @@
+[33mThe CJS build of Vite's Node API is deprecated. See https://vite.dev/guide/troubleshooting.html#vite-cjs-node-api-deprecated for more details.[39m
+
+ RUN  v2.1.9 D:/私人agent/review/b00
+
+ ❯ retry-side-effect.test.tsx (26 tests | 1 failed | 25 skipped) 67ms
+   × retryLastTurn side effects > does not flicker a new optimistic prompt on the auto-subscribe idle snapshot 66ms
+     → expected '个人助理运行实例 runtime-1运维已连接＋ 新建会话显示归档Sess…' to contain '生成中'
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  retry-side-effect.test.tsx > retryLastTurn side effects > does not flicker a new optimistic prompt on the auto-subscribe idle snapshot
+AssertionError: expected '个人助理运行实例 runtime-1运维已连接＋ 新建会话显示归档Sess…' to contain '生成中'
+
+Expected: "生成中"
+Received: "个人助理运行实例 runtime-1运维已连接＋ 新建会话显示归档Session12/10 12:13⋯B⋯first promptworkbuddy/deepseek-v4.1-flashtest/model↻权限：只读权限：询问权限：自动计划模式发送已就绪 · 权限：询问 · workbuddy/deepseek-v4.1-flash"
+
+ ❯ retry-side-effect.test.tsx:801:39
+    799|     });
+    800|     await settle();
+    801|     expect(document.body.textContent).toContain("生成中");
+       |                                       ^
+    802|     expect(document.querySelector("button.stop")).toBeNull();
+    803| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 25 skipped (26)
+   Start at  12:13:46
+   Duration  1.94s (transform 174ms, setup 0ms, collect 242ms, tests 67ms, environment 617ms, prepare 88ms)
+

@@ -781,6 +781,32 @@ describe("retryLastTurn side effects", () => {
     expect(document.querySelector("button.stop")).toBeNull();
   });
 
+  it("does not flicker a new optimistic prompt on the auto-subscribe idle snapshot", async () => {
+    await flushBackend();
+    await typeAndSend("first prompt");
+    const sent = prompts();
+    expect(sent).toHaveLength(1);
+    const requestId = String(sent[0].requestId);
+
+    // Same lastSeq; this is the idle snapshot sent before runtime.prompt.
+    await receive({
+      type: "snapshot",
+      sessionId: "s1",
+      stateVersion: 1,
+      lastSeq: 0,
+      isStreaming: false,
+      pendingApprovals: [],
+    });
+    await settle();
+    expect(document.body.textContent).toContain("生成中");
+    expect(document.querySelector("button.stop")).toBeNull();
+
+    await receive(serverEvent(1, "turn.start", { text: "first prompt", requestId }));
+    await settle();
+    expect(document.body.textContent).toContain("生成中");
+    expect(document.querySelector("button.stop")).not.toBeNull();
+  });
+
   it("starts a fresh turn after reset with stop available again", async () => {
     await flushBackend();
     await receive(serverEvent(1, "turn.start", { text: PROMPT, requestId: "req-1" }));
