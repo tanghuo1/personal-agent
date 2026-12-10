@@ -50,12 +50,12 @@ New regressions include:
 
 `scripts/test_summary.py` emits JSON and a one-line summary without filtering:
 
-- current: **discovered 1418 = testsRun 1418; passed 1417; skipped 1; failures 0; errors 0; duration 189.39s; reconciled true**.
+- current: **discovered 1424 = testsRun 1424; passed 1423; skipped 1; failures 0; errors 0; duration 215.51s; reconciled true**.
 - only skip: `test_attachment_tool.AttachmentToolCase.test_symlink_rejected` (`WinError 1314`, no symlink privilege). Junction path runs.
 - B11 baseline profile expands missing-Chrome class skip into 25 concrete IDs; no single misleading skip.
 - Historical `m4-review-fixes-targeted.log` remains stale and is superseded; current index separates stale/current.
 
-Log: `review/overnight/summary-final-6.json`, `logs/summary-final-6.log`.
+Log: `review/overnight/summary-final-8.json`, `logs/summary-final-8.log`.
 
 ## 5. Queue D — M5 DOCX/XLSX
 
@@ -66,7 +66,7 @@ New `cli/tools/ooxml_tool.py`, stdlib `zipfile` + `ElementTree` only:
 - Limits: 10 MiB input; 256 ZIP entries; 8 MiB per entry; 32 MiB total; 500:1 ratio; DOCX table/paragraph caps; XLSX 64 sheets/20k rows/256 cols.
 - Rejects traversal/absolute/backslash/duplicate entries, symlinks, encrypted entries, macros, external relationships, DTD/ENTITY/XXE, malformed UTF-8 XML.
 - Output is new-only, temp+fsync+atomic no-overwrite, self-checked by the reader; no incomplete output.
-- 21 synthetic tests: read/write/reopen, hashes, no-overwrite failure, containment proofs, real output-parent junction-after-resolve, ZIP/XML attacks.
+- 22 synthetic tests: read/write/reopen, hashes, no-overwrite failure, containment proofs, real output-parent junction-after-resolve, ZIP/XML attacks; a source-text assertion checks no `os.replace` call. That assertion is not containment proof; containment is carried by the hardlink/junction tests.
 - Explicit non-support: OCR, scanned documents, complex formatting fidelity, formula recalculation, legacy `.doc/.xls`.
 
 ## 6. Queue E — offline capability matrix
@@ -78,10 +78,12 @@ Executable local proxy: `scripts/offline_cases.py` → **9/9 passed** (A04/A12, 
 ## 7. Queue F — build/health/release gate
 
 - `scripts/build_desktop.py` now refreshes editable package metadata before PyInstaller; pip failure aborts; `--skip-exe`/`--install-only` explicitly do not claim refresh.
-- Post-build `verify_frozen_archive()` checks entry exe, frozen `PKG-INFO` version + `uvicorn[standard]`, websockets, CDP helper, daemon.server. It now inspects the PyInstaller archive for PYZ-packed modules instead of requiring on-disk directories.
+- Web dist is rebuilt via `npm run build` in `desktop/web` before copying; a stale dist cannot silently enter the installer.
+- Post-build `verify_frozen_archive()` checks entry exe, frozen `PKG-INFO` version + `uvicorn[standard]`, websockets, CDP helper, daemon.server, and `tools.ooxml_tool` symbols (`_verify_output_parent`, `link_rejected`, fail-closed error text). It inspects the PyInstaller archive for PYZ-packed modules instead of requiring on-disk directories.
 - Frozen `PKG-INFO`: `Version: 0.1.10`, `Requires-Dist: uvicorn[standard]`.
 - Frozen daemon `/api/health`: `version: 0.1.10`, protocol 1.
-- Post-review fixes: retry pending bound to session/requestId with bounded timeout; OOXML hard-link-unavailable fallback now fails closed without touching target; handle containment proof.
+- Post-review fixes: retry pending bound to session/requestId with bounded timeout; OOXML hard-link-unavailable commit now fails closed without touching target; handle containment proof.
+- Round 4: rejected receipts carry `sessionId` and only clear the matching session/request; `write_file` rechecks its parent after resolve; receipts trimmed on `turn.end` and capped at 100.
 - Archive inspection is explicitly **not installed E2E**.
 
 ## 8. Queue G — UI status
@@ -90,17 +92,17 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 
 ## 9. Candidate provenance
 
-- Source: `d9c07b61ee119e88f6ef30b816c1181d32dfc478`
+- Source: `08a7466e610a9f9a5d6dd3272b1d6c8b4354776c`
 - Version: desktop **0.1.13** / CLI **0.1.10**
 - Build: `.venv\Scripts\python.exe scripts/build_desktop.py`
-- Time: 2026-12-09 15:14 +0800 (see log)
+- Time: 2026-12-10 11:16 +0800 (see log)
 - Artifact: `dist/installer/PersonalAgent-Setup-0.1.13.exe`
-- Size: **112,987,776 bytes**
-- SHA-256: `c8719482ada640ad824c04de5fd5ace0605dfc9ad79faa9d8a00c08d0b3ae7cf`
+- Size: **112,989,488 bytes**
+- SHA-256: `e03c6257b89d9c13632436674e74cfa5a723c18d73d0b58c101ab4d4613acdbe`
 - Authenticode: **NotSigned**
-- Frozen gate: passed (entry, metadata, websockets module, CDP helper, daemon.server)
+- Frozen gate: passed (entry, metadata, websockets module, CDP helper, daemon.server, ooxmlSafety)
 - Frozen health: passed, version 0.1.10
-- Build log: `review/overnight/logs/candidate-build-0.1.13-final4.log`
+- Build log: `review/overnight/logs/candidate-build-0.1.13-final6.log`
 - **Not installed, not signed, not pushed/tagged/released.**
 
 ## 10. Commits
@@ -113,9 +115,22 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 - `9bfc82a` — fail-closed OOXML fallback + request/session-bound retry dedupe
 - `1b50f13` — output-parent containment + cross-session retry + OOXML classifier
 - `d9c07b6` — accepted receipt no longer unlocks retry; real junction recheck test
+- `fa4c114` — rejected receipt scoped by sessionId/requestId; P0 reducer+App regressions
+- `6eacedf` — B00 cross-session/timeout/receipt/send/OOXML coverage; no os.replace source assertion
+- `34036fb` — write_file parent TOCTOU + shared link check; build web rebuild + ooxml gate; receipts lifecycle
+- `08a7466` — test-only ES2021 compatibility fix (.at removed); candidate source
 - final docs commit for this report
 
-## 11. Remaining / NO-GO
+## 11. Round 4 residuals (not fixed)
+
+- P0 test source initially used `Array.prototype.at(-1)`; with the project's ES2021 lib this made `npm run build` fail with TS2550. `08a7466` replaces it with index access (test-only; candidate source).
+
+- `_verify_output_parent` (OOXML) rechecks immediately before `_commit_no_overwrite`, but the check and the final `os.link`/hardlink commit are not one atomic operation. A racing parent swap in that last window remains possible. Contains are proven by the real junction-after-resolve tests, not by the source-text `os.replace` assertion.
+- `_write_atomic` cleans its temp file by path (`temp_path.unlink()`), so a path swapped after creation could delete another file; it also does not fsync the parent directory after commit. Neither is changed in this round.
+- `write_file` now rechecks the parent after `mkdir`, but `open()` follows the path; the same final non-atomic check/open window remains for the text writer. The junction-after-resolve regression covers the intended boundary, not every interleaving.
+- Installer is unsigned; installation and lifecycle E2E remain unverified.
+
+## 12. Remaining / NO-GO
 
 - Installer/Electron lifecycle E2E: **NOT RUN**.
 - Real model/search/MCP/external websites/accounts: **NOT RUN**.

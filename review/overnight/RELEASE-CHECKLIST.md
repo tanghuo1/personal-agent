@@ -5,9 +5,11 @@ Status: **NOT APPROVED for install or release.**
 
 | Gate | Status | Evidence / note |
 |---|---|---|
-| Source commit recorded | PASS | `d9c07b6` |
-| Build from clean HEAD | PASS | build log `review/overnight/logs/candidate-build-0.1.13-final4.log` |
+| Source commit recorded | PASS | `08a7466` |
+| Build from clean HEAD | PASS | build log `review/overnight/logs/candidate-build-0.1.13-final6.log` |
 | Frozen metadata version / uvicorn[standard] | PASS | frozen gate; PKG-INFO 0.1.10 |
+| OOXML fail-closed symbols | PASS | gate `ooxmlSafety`: `_verify_output_parent`, `link_rejected`, error text in PYZ |
+| Web dist freshness | PASS | `build_desktop.py` runs `npm run build` in `desktop/web` before copy |
 | WebSocket modules in frozen archive | PASS | PYZ archive inspection |
 | CDP helper in frozen archive | PASS | `_internal/tools/cdp_pipe_proxy.mjs` |
 | Frozen daemon `/api/health` | PASS | version 0.1.10 (frozen smoke) |
