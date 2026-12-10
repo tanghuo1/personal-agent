@@ -289,7 +289,15 @@ def _link_error(path: Path, root: Path) -> str | None:
     try:
         relative = path.relative_to(root)
     except ValueError:
-        return f"目标路径超出工作区根目录，拒绝操作：{path}"
+        if not _config.workspace_unrestricted():
+            return f"目标路径超出工作区根目录，拒绝操作：{path}"
+        # 全盘模式：从盘符根逐层检查链接。
+        anchor = Path(path.anchor) if path.anchor else Path(path.parts[0])
+        try:
+            relative = path.relative_to(anchor)
+        except ValueError:
+            return None
+        root = anchor
     current = root
     for part in relative.parts:
         current = current / part
@@ -346,10 +354,20 @@ def _normalise_header_path(raw: str, root: Path) -> tuple[str, Path]:
         # 绝对路径也要按用户写出的组件逐层查链接，不能只看 resolve 后的真实路径。
         try:
             lexical = candidate.relative_to(root)
+            lexical_base = root
         except ValueError:
             lexical = None
+            lexical_base = root
+        if lexical is None and _config.workspace_unrestricted():
+            # 全盘模式：绝对路径可能在工作区外，仍要按词法从盘符根逐级查链接。
+            anchor = Path(candidate.anchor) if candidate.anchor else Path(candidate.parts[0])
+            try:
+                lexical = candidate.relative_to(anchor)
+                lexical_base = anchor
+            except ValueError:
+                lexical = None
         if lexical is not None:
-            current = root
+            current = lexical_base
             for part in lexical.parts:
                 current = current / part
                 if _is_link(current):
@@ -365,7 +383,7 @@ def _normalise_header_path(raw: str, root: Path) -> tuple[str, Path]:
             inside = target.is_relative_to(root)
         except (OSError, RuntimeError, ValueError):
             inside = False
-        if not inside:
+        if not inside and not _config.workspace_unrestricted():
             raise _PatchError(f"目标路径超出工作区根目录，拒绝操作：{value}")
         link_error = _link_error(target, root)
     else:
@@ -385,7 +403,7 @@ def _normalise_header_path(raw: str, root: Path) -> tuple[str, Path]:
             inside = target.is_relative_to(root)
         except (OSError, RuntimeError, ValueError):
             inside = False
-        if not inside:
+        if not inside and not _config.workspace_unrestricted():
             raise _PatchError(f"目标路径超出工作区根目录，拒绝操作：{value}")
         link_error = _link_error(target, root)
 
@@ -400,7 +418,9 @@ def _normalise_header_path(raw: str, root: Path) -> tuple[str, Path]:
     try:
         relative = target.relative_to(root)
     except ValueError as exc:
-        raise _PatchError(f"目标路径超出工作区根目录，拒绝操作：{value}") from exc
+        if not _config.workspace_unrestricted():
+            raise _PatchError(f"目标路径超出工作区根目录，拒绝操作：{value}") from exc
+        return str(target), target
     return relative.as_posix(), target
 
 

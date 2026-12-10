@@ -80,13 +80,13 @@ def _call_approved(action: str) -> bool:
 
 
 def _workspace_root() -> Path:
-    """返回 shell 的工作目录与安全根：``config.workspace_root()``，不可用时回退 cwd。
+    """返回 shell 的工作目录：``config.workspace_base()``，不可用时回退 cwd。
 
-    开发态是源码仓库根，打包态默认是进程当前工作目录（可用 ``AGENT_WORKSPACE``
-    覆盖），因此 exe 从哪个目录启动就在那里执行命令。
+    注意不要用 ``workspace_root()``：全盘模式下它会放大到盘符根，只适合做
+    containment 检查；shell 的 cwd 必须是真实工作目录。
     """
     try:
-        root = _config.workspace_root()
+        root = _config.workspace_base()
         if isinstance(root, Path) and root.is_absolute():
             return root.resolve()
     except (AttributeError, OSError, RuntimeError):

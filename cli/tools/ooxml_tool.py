@@ -182,15 +182,24 @@ def _resolve_in_root(raw_path: object) -> tuple[Path, str]:
         except (OSError, ValueError) as exc:
             raise _OfficeError("invalid_path", f"路径解析失败：{exc}") from exc
 
-    try:
-        relative_parts = candidate.relative_to(root).parts
-    except ValueError as exc:
-        raise _OfficeError(
-            "outside_workspace", "目标路径超出工作区根目录，拒绝操作"
-        ) from exc
+    unrestricted = _config.workspace_unrestricted()
+    if unrestricted:
+        anchor = Path(candidate.anchor) if candidate.anchor else Path(candidate.parts[0])
+        try:
+            relative_parts = candidate.relative_to(anchor).parts
+        except ValueError:
+            relative_parts = candidate.parts
+        cursor = anchor
+    else:
+        try:
+            relative_parts = candidate.relative_to(root).parts
+        except ValueError as exc:
+            raise _OfficeError(
+                "outside_workspace", "目标路径超出工作区根目录，拒绝操作"
+            ) from exc
+        cursor = root
 
     # 逐级检查已存在的组件，拒绝符号链接/junction，即使它指向根内。
-    cursor = root
     for part in relative_parts:
         cursor = cursor / part
         if _is_link_like(cursor):
@@ -207,7 +216,7 @@ def _resolve_in_root(raw_path: object) -> tuple[Path, str]:
         inside = target.is_relative_to(root)
     except (OSError, RuntimeError, ValueError):
         inside = False
-    if not inside:
+    if not inside and not unrestricted:
         raise _OfficeError(
             "outside_workspace", "解析后的目标路径超出工作区根目录，拒绝操作"
         )
@@ -258,6 +267,8 @@ def _opened_path_inside_root(fd: int) -> bool | None:
     final_path = _opened_final_path(fd)
     if final_path is None:
         return None
+    if _config.workspace_unrestricted():
+        return True
     try:
         candidate = Path(final_path)
         return candidate.resolve().is_relative_to(_workspace_root())
@@ -1568,14 +1579,23 @@ def _verify_output_parent(target: Path, display: str) -> None:
     """在任何写盘节点前复核输出父目录仍在工作区内且非链接。"""
     root = _workspace_root()
     parent = target.parent
-    try:
-        relative = parent.relative_to(root)
-    except ValueError as exc:
-        raise _OfficeError(
-            "outside_workspace", "输出父目录不在工作区内，拒绝写入", path=display
-        ) from exc
-    current = root
-    for part in relative.parts:
+    unrestricted = _config.workspace_unrestricted()
+    if unrestricted:
+        anchor = Path(parent.anchor) if parent.anchor else Path(parent.parts[0])
+        try:
+            parts_to_walk = parent.relative_to(anchor).parts
+        except ValueError:
+            parts_to_walk = parent.parts
+        current = anchor
+    else:
+        try:
+            parts_to_walk = parent.relative_to(root).parts
+        except ValueError as exc:
+            raise _OfficeError(
+                "outside_workspace", "输出父目录不在工作区内，拒绝写入", path=display
+            ) from exc
+        current = root
+    for part in parts_to_walk:
         current = current / part
         if _is_link_like(current):
             raise _OfficeError(
@@ -1583,7 +1603,7 @@ def _verify_output_parent(target: Path, display: str) -> None:
             )
     try:
         resolved = parent.resolve()
-        if not resolved.is_relative_to(root):
+        if not unrestricted and not resolved.is_relative_to(root):
             raise _OfficeError(
                 "outside_workspace", "输出父目录解析后超出工作区，拒绝写入", path=display
             )

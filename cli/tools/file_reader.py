@@ -4,6 +4,7 @@ from pathlib import Path
 from agent import config as _config
 
 from . import fail, ok, validate_params
+from .path_safety import is_link_like as _is_link_like
 
 # 单次返回的最大字符数，超出部分截断并标注
 MAX_CHARS = 8000
@@ -47,11 +48,25 @@ def read_text_file(params: dict) -> dict:
         return fail("检测到路径穿越（..），拒绝读取")
 
     root = _workspace_root()
+    unrestricted = _config.workspace_unrestricted()
+    lexical = Path(raw_path) if Path(raw_path).is_absolute() else (root / raw_path)
+    if unrestricted:
+        # resolve() 会跟随 junction；先按词法逐级拒绝链接。
+        scan_from = Path(lexical.anchor) if lexical.anchor else root
+        try:
+            rel_parts = lexical.relative_to(scan_from).parts
+        except ValueError:
+            rel_parts = lexical.parts
+        cursor = scan_from
+        for part in rel_parts:
+            cursor = cursor / part
+            if _is_link_like(cursor):
+                return fail("路径包含符号链接或联接点（symlink/junction），拒绝读取")
     try:
-        target = (root / raw_path).resolve()
+        target = lexical.resolve()
     except (OSError, RuntimeError) as exc:
         return fail(f"路径解析失败：{exc}")
-    if not target.is_relative_to(root):
+    if not unrestricted and not target.is_relative_to(root):
         return fail("目标路径超出项目根目录，拒绝读取")
 
     if not target.exists():
@@ -71,8 +86,12 @@ def read_text_file(params: dict) -> dict:
     if truncated:
         shown += f"\n\n[内容已截断：仅显示前 {MAX_CHARS} 个字符，总计 {total} 个字符]"
 
+    try:
+        display_path = target.relative_to(root).as_posix()
+    except ValueError:
+        display_path = str(target)
     data = {
-        "path": target.relative_to(root).as_posix(),
+        "path": display_path,
         "content": shown,
         "truncated": truncated,
         "total_chars": total,

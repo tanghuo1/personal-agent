@@ -1076,7 +1076,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             files, warnings = await asyncio.to_thread(
-                _read_project_rules, agent_config.workspace_root()
+                _read_project_rules, agent_config.workspace_base()
             )
         except Exception as exc:  # noqa: BLE001 - unreadable workspace must not crash the app
             return JSONResponse({"error": str(exc)}, status_code=502)

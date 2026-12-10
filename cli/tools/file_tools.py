@@ -72,13 +72,29 @@ def _resolve_in_root(raw_path: str) -> tuple[Path | None, str | None]:
 
     root = _workspace_root()
     candidate = Path(raw_path)
+    unrestricted = _config.workspace_unrestricted()
     if candidate.is_absolute():
-        target = candidate.resolve()
+        scan_from = Path(candidate.anchor) if unrestricted and candidate.anchor else root
+        target_lexical = candidate
     else:
+        scan_from = root
         try:
-            target = (root / raw_path).resolve()
+            target_lexical = root / raw_path
         except (OSError, RuntimeError) as exc:
             return None, f"路径解析失败：{exc}"
+    if unrestricted:
+        # 全盘模式：resolve() 会跟随 junction 到任意位置，因此必须先按词法
+        # 逐级检查已存在的组件，拒绝穿过符号链接/联接点的写入。
+        scan_error = _lexical_link_error(target_lexical, scan_from)
+        if scan_error:
+            return None, scan_error
+    try:
+        target = target_lexical.resolve()
+    except (OSError, RuntimeError) as exc:
+        return None, f"路径解析失败：{exc}"
+    if unrestricted:
+        # 全盘模式：允许工作区外的绝对路径；``..`` 穿越已在上面拒绝。
+        return target, None
     try:
         inside = target.is_relative_to(root)
     except (OSError, RuntimeError):
@@ -88,12 +104,28 @@ def _resolve_in_root(raw_path: str) -> tuple[Path | None, str | None]:
     return target, None
 
 
+def _lexical_link_error(path: Path, scan_from: Path) -> str | None:
+    """按词法逐级检查 path 的已存在组件是否含符号链接/联接点。"""
+    try:
+        relative_parts = path.relative_to(scan_from).parts
+    except ValueError:
+        relative_parts = path.parts
+    cursor = scan_from
+    for part in relative_parts:
+        cursor = cursor / part
+        if is_link_like(cursor):
+            return "路径包含符号链接或联接点（symlink/junction），拒绝操作"
+    return None
+
+
 def _inside_root(path: Path) -> bool:
     """判断路径（解析软链后）是否仍位于项目根目录内。
 
     参数：path 为待判断的路径。
     返回：在根内返回 True，否则返回 False。
     """
+    if _config.workspace_unrestricted():
+        return True
     root = _workspace_root()
     try:
         return path.resolve().is_relative_to(root)
@@ -111,18 +143,27 @@ def _verify_write_parent(target: Path) -> str | None:
     """
     root = _workspace_root()
     parent = target.parent
-    try:
-        relative = parent.relative_to(root)
-    except ValueError:
-        return "父目录不在项目根目录内，拒绝写入"
-    cursor = root
-    for part in relative.parts:
+    unrestricted = _config.workspace_unrestricted()
+    if unrestricted:
+        # 全盘模式：不再要求父目录在根内，但仍逐级拒绝链接/联接点。
+        cursor = Path(parent.anchor) if parent.anchor else Path(parent.parts[0])
+        try:
+            relative_parts = parent.relative_to(cursor).parts
+        except ValueError:
+            relative_parts = parent.parts
+    else:
+        try:
+            relative_parts = parent.relative_to(root).parts
+        except ValueError:
+            return "父目录不在项目根目录内，拒绝写入"
+        cursor = root
+    for part in relative_parts:
         cursor = cursor / part
         if is_link_like(cursor):
             return "父目录包含符号链接或联接点（symlink/junction），拒绝写入"
     try:
         resolved = parent.resolve()
-        if not resolved.is_relative_to(root):
+        if not unrestricted and not resolved.is_relative_to(root):
             return "父目录解析后超出项目根目录，拒绝写入"
     except (OSError, RuntimeError, ValueError):
         return "父目录无法安全解析，拒绝写入"

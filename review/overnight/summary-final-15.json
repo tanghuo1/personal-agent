@@ -1,0 +1,51 @@
+{
+  "commit": "796a13dd88253c5e5264245c67ef428a1110faf9",
+  "python": "3.12.10",
+  "cwd": "D:\\私人agent\\cli",
+  "command": "D:\\私人agent\\.venv\\Scripts\\python.exe -m unittest discover -s D:\\私人agent\\cli\\tests",
+  "discovered": 1430,
+  "testsRun": 1430,
+  "passed": 1429,
+  "skipped": 1,
+  "skippedTestCases": 1,
+  "skippedClassTests": 0,
+  "failures": 0,
+  "errors": 0,
+  "expectedFailures": 0,
+  "unexpectedSuccesses": 0,
+  "skip_ids": [
+    "test_attachment_tool.AttachmentToolCase.test_symlink_rejected"
+  ],
+  "skippedClasses": [],
+  "duration": 192.02072,
+  "exit": 0,
+  "reconciled": true,
+  "reconciliation": {
+    "startedIdsMatchTestsRun": true,
+    "passedFormula": true,
+    "discoveredMatchesRunPlusClassSkips": true
+  },
+  "profile": {
+    "name": "local-browser",
+    "detected": "local-browser",
+    "platform": "win32",
+    "chrome": {
+      "available": true,
+      "path": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "source": "env:PROGRAMFILES"
+    },
+    "node": {
+      "available": true,
+      "path": "C:\\Program Files\\nodejs\\node.EXE"
+    },
+    "warnings": [],
+    "b11": {
+      "classSkipped": false,
+      "skippedClassCount": 0,
+      "skippedTestCount": 0,
+      "testIds": [],
+      "reason": null
+    }
+  },
+  "invokedCwd": "D:\\私人agent"
+}

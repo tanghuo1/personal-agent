@@ -1008,7 +1008,7 @@ def _workspace_root() -> Path:
     任何异常都回退 ``Path.cwd()``，保证界面不断。
     """
     try:
-        root = config.workspace_root()
+        root = config.workspace_base()
         return root if isinstance(root, Path) else Path(root)
     except Exception:  # noqa: BLE001 - 配置不可用时只影响显示目录
         return Path.cwd()

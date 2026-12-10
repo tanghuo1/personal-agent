@@ -414,5 +414,80 @@ class ListDirTests(FileToolCase):
         self.assertIn("超出项目根目录", absolute["message"])
 
 
+class UnrestrictedWorkspaceTests(FileToolCase):
+    """全盘模式（AGENT_WORKSPACE=*）：允许工作区外路径，但链接防护仍生效。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.outside = Path(tempfile.mkdtemp(prefix="agent-i-b-outside-"))
+        self.addCleanup(shutil.rmtree, str(self.outside), True)
+        env = patch.dict(os.environ, {"AGENT_WORKSPACE": "*"}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_reads_file_outside_workspace(self) -> None:
+        """全盘模式：工作区外的绝对路径可读。"""
+        target = self.outside / "outside.txt"
+        target.write_text("outside-content", encoding="utf-8")
+
+        result = self.assert_tool_result(
+            self.file_reader.read_text_file({"path": str(target)}), True
+        )
+        self.assertEqual(result["data"]["content"], "outside-content")
+        self.assertEqual(result["data"]["path"], str(target))
+
+    def test_writes_file_outside_workspace(self) -> None:
+        """全盘模式：工作区外的绝对路径可写。"""
+        target = self.outside / "created.txt"
+
+        result = self.assert_tool_result(
+            self.file_tools.write_file({"path": str(target), "content": "x"}), True
+        )
+        self.assertIs(result["data"]["created"], True)
+        self.assertEqual(target.read_text(encoding="utf-8"), "x")
+
+    def test_traversal_still_rejected(self) -> None:
+        """全盘模式也不放行 ``..`` 穿越。"""
+        result = self.assert_tool_result(
+            self.file_tools.write_file({"path": "../escape.txt", "content": "x"}), False
+        )
+        self.assertIn("穿越", result["message"])
+
+    @unittest.skipUnless(os.name == "nt", "junction 仅 Windows")
+    def test_junction_through_read_and_write_rejected(self) -> None:
+        """全盘模式仍拒绝穿过 junction：resolve 不能把链接折叠成外部真实路径。"""
+        link = self.root / "junc"
+        completed = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(self.outside)],
+            capture_output=True,
+            check=False,
+        )
+        if completed.returncode != 0:
+            self.skipTest("无法创建 junction（权限不足）")
+        self.addCleanup(lambda: link.exists() and os.rmdir(link))
+
+        write = self.assert_tool_result(
+            self.file_tools.write_file(
+                {"path": str(link / "evil.txt"), "content": "x"}
+            ),
+            False,
+        )
+        self.assertIn("符号链接", write["message"])
+        self.assertFalse((self.outside / "evil.txt").exists(), "junction 写入逃逸到外部")
+
+        read = self.file_reader.read_text_file({"path": str(link / "outside.txt")})
+        self.assertFalse(read["ok"])
+        self.assertIn("符号链接", read["message"])
+
+    def test_default_mode_still_rejects_outside(self) -> None:
+        """去掉全盘模式后，同样的路径重新被拒绝（开关是唯一放行条件）。"""
+        target = self.outside / "reachable.txt"
+        target.write_text("data", encoding="utf-8")
+        with patch.dict(os.environ, {"AGENT_WORKSPACE": ""}, clear=False):
+            result = self.file_reader.read_text_file({"path": str(target)})
+        self.assertFalse(result["ok"])
+        self.assertIn("超出项目根目录", result["message"])
+
+
 if __name__ == "__main__":
     unittest.main()

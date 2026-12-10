@@ -183,13 +183,22 @@ def _resolve_attachment_path(raw_path: str) -> tuple[Path | None, str | None, st
     else:
         candidate = Path(os.path.normpath(str(candidate)))
 
+    unrestricted = _config.workspace_unrestricted()
     try:
         relative_parts = candidate.relative_to(root).parts
+        scan_from = root
     except ValueError:
-        return None, "目标路径超出工作区根目录，拒绝读取", "outside_workspace"
+        if not unrestricted:
+            return None, "目标路径超出工作区根目录，拒绝读取", "outside_workspace"
+        anchor = Path(candidate.anchor) if candidate.anchor else Path(candidate.parts[0])
+        try:
+            relative_parts = candidate.relative_to(anchor).parts
+        except ValueError:
+            relative_parts = candidate.parts
+        scan_from = anchor
 
     # 逐级检查已存在的路径组件，拒绝符号链接/junction，即使它指向根内。
-    cursor = root
+    cursor = scan_from
     for part in relative_parts:
         cursor = cursor / part
         if _is_link_like(cursor):
@@ -208,7 +217,7 @@ def _resolve_attachment_path(raw_path: str) -> tuple[Path | None, str | None, st
         inside = target.is_relative_to(root)
     except (OSError, RuntimeError) as exc:
         return None, f"路径解析失败：{exc}", "invalid_path"
-    if not inside:
+    if not inside and not _config.workspace_unrestricted():
         return None, "解析后的目标路径超出工作区根目录，拒绝读取", "outside_workspace"
     return target, None, None
 
@@ -276,6 +285,8 @@ def _opened_path_inside_root(fd: int) -> bool | None:
     final_path = _opened_final_path(fd)
     if final_path is None:
         return None
+    if _config.workspace_unrestricted():
+        return True
     try:
         candidate = Path(final_path)
         if not candidate.is_absolute():

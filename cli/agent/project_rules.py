@@ -22,11 +22,14 @@ def load_project_rules(
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """读取工作区根目录的固定规则文件。
 
-    参数：root 为工作区根；省略时用 :func:`agent.config.workspace_root`。
+    参数：root 为工作区根；省略时用 :func:`agent.config.workspace_base`。
     返回：``(files, warnings)``；files 项为 ``{name,path,content}``。
     安全：只打开白名单文件名；符号链接解析到工作区外时跳过。
+
+    这里用 ``workspace_base`` 而不是 ``workspace_root``：全盘模式下 root 会
+    放大到盘符根，规则文件仍应从真实工作目录读取。
     """
-    base_raw = root if root is not None else config.workspace_root()
+    base_raw = root if root is not None else config.workspace_base()
     try:
         base = Path(base_raw).resolve()
     except (OSError, RuntimeError) as exc:

@@ -96,6 +96,23 @@ let logBytes = -1; // 首次写入时再取文件大小。
 // 只有显式设置 PERSONAL_AGENT_WORKSPACE 时才把它作为 AGENT_WORKSPACE 传入。
 let workspace = null;
 
+/**
+ * 读取 `config.json` 里的全盘模式声明（`workspace: "*"` 或同义词）。
+ *
+ * 打包态必须由这里读取：daemon 拿到的 AGENT_WORKSPACE 由本文件决定，
+ * daemon 自己读 config.json 的结果会被这里覆盖。读失败一律按受限模式处理。
+ */
+function unrestrictedWorkspaceDeclared() {
+  try {
+    const raw = readFileSync(path.join(DATA_DIR, "config.json"), "utf8");
+    const value = JSON.parse(raw)?.workspace;
+    if (typeof value !== "string") return false;
+    return ["*", "unrestricted", "any", "all"].includes(value.trim().toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 function resolvePackagedWorkspace() {
   if (workspace) return workspace;
   let documents = "";
@@ -314,7 +331,11 @@ class DaemonProcess {
         DATA_DIR,
         PERSONAL_AGENT_DATA_DIR: DATA_DIR,
         ...(isPackaged
-          ? { AGENT_WORKSPACE: resolvePackagedWorkspace().path }
+          ? {
+              AGENT_WORKSPACE: unrestrictedWorkspaceDeclared()
+                ? "*"
+                : resolvePackagedWorkspace().path,
+            }
           : process.env.PERSONAL_AGENT_WORKSPACE?.trim()
             ? {
                 AGENT_WORKSPACE: path.resolve(

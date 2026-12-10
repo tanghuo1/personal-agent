@@ -488,13 +488,13 @@ def _workspace_location() -> tuple[Path, str]:
     传入的默认「文档/Personal Agent」）/ ``cwd``。
     """
     if not agent_config.is_frozen():
-        return agent_config.workspace_root(), "cwd"
+        return agent_config.workspace_base(), "cwd"
     override = _env("PERSONAL_AGENT_WORKSPACE")
     if override:
         return _path_from_env(override), "PERSONAL_AGENT_WORKSPACE"
     if _env(agent_config.WORKSPACE_ENV):
         return _path_from_env(_env(agent_config.WORKSPACE_ENV)), "packaged default"
-    return agent_config.workspace_root(), "cwd"
+    return agent_config.workspace_base(), "cwd"
 
 
 def _path_from_env(value: str) -> Path:

@@ -310,6 +310,65 @@ PROJECT_ROOT = (
 # 为空时用进程当前工作目录（用户从哪个目录启动 exe 就在哪操作）。
 WORKSPACE_ENV = "AGENT_WORKSPACE"
 
+# 全盘模式的显式取值（环境变量或 config.json 的 ``workspace`` 字段）。
+# 设为该值表示「不限制在单一工作区内」，允许访问整机文件；
+# symlink/junction 防护与权限模式闸门仍然生效。
+WORKSPACE_UNRESTRICTED_VALUES = frozenset({"*", "unrestricted", "any", "all"})
+PERSISTED_WORKSPACE_KEY = "workspace"
+
+
+def _workspace_unrestricted_from_env() -> bool:
+    """环境变量或（仅打包态）config.json 是否要求全盘模式。
+
+    环境变量在任何形态下都生效；``config.json`` 只在打包态读取，且只读
+    当前数据目录下的那一份——不回落到 ``%APPDATA%``，否则开发态/测试会被
+    用户机器上的真实配置污染。
+    """
+    raw = os.environ.get(WORKSPACE_ENV, "").strip().lower()
+    if raw in WORKSPACE_UNRESTRICTED_VALUES:
+        return True
+    if not is_frozen():
+        return False
+    value = _load_persisted_config(
+        persisted_config_file(get_settings().data_dir)
+    ).get(PERSISTED_WORKSPACE_KEY)
+    if isinstance(value, str) and value.strip().lower() in WORKSPACE_UNRESTRICTED_VALUES:
+        return True
+    return False
+
+
+def workspace_unrestricted() -> bool:
+    """文件/shell 工具是否处于「全盘模式」（不限制在单一工作区内）。"""
+    return _workspace_unrestricted_from_env()
+
+
+def _filesystem_root(anchor: Path) -> Path:
+    """返回 anchor 所在盘的根目录；取不到时退回 anchor。"""
+    try:
+        return Path(anchor.anchor) if anchor.anchor else anchor
+    except (OSError, RuntimeError, ValueError):
+        return anchor
+
+
+def workspace_base() -> Path:
+    """返回「真实」工作目录（shell cwd、界面显示、git 探测用它）。
+
+    与 :func:`workspace_root` 的区别：全盘模式下 root 会放大到盘符根（仅供
+    containment 检查），但 shell 的工作目录与界面显示必须仍是真实目录。
+
+    判定顺序：开发态 ``PROJECT_ROOT``；打包态
+    ``AGENT_WORKSPACE``（非通配值）→ 当前目录 → ``install_root()``。
+
+    参数：无。
+    返回：绝对路径形式的工作目录；任何异常都退回一个可用目录，不抛错。
+    """
+    if not _workspace_unrestricted_from_env():
+        # 受限模式：与 workspace_root 完全一致，保持既有调用方/测试语义。
+        return workspace_root()
+    if not is_frozen():
+        return PROJECT_ROOT
+    return _configured_or_cwd_root()
+
 
 def workspace_root() -> Path:
     """返回文件/shell 工具的沙箱根（可读写范围）。
@@ -318,12 +377,23 @@ def workspace_root() -> Path:
     - 开发态：固定为 ``PROJECT_ROOT``（源码仓库根），不随 cwd 漂移；
     - 打包态：环境变量 ``AGENT_WORKSPACE`` > 当前工作目录 > ``install_root()``。
       即默认「用户从哪个目录启动 exe 就在哪操作」，安装目录只读也不影响使用。
+    - 全盘模式（``AGENT_WORKSPACE=*`` 或 ``config.json`` 的 ``workspace: "*"``）：
+      返回工作区所在的盘符根，使 containment 检查覆盖整机。
 
     参数：无。
     返回：绝对路径形式的沙箱根；任何异常都退回一个可用目录，不抛错。
     """
+    if _workspace_unrestricted_from_env():
+        base = _configured_or_cwd_root()
+        return _filesystem_root(base)
     if not is_frozen():
         return PROJECT_ROOT
+    configured = _configured_or_cwd_root()
+    return configured
+
+
+def _configured_or_cwd_root() -> Path:
+    """解析环境变量/当前目录给出的基础目录（不含全盘模式处理）。"""
     configured = os.environ.get(WORKSPACE_ENV, "").strip()
     if configured:
         try:

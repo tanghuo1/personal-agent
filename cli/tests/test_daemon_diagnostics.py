@@ -334,7 +334,7 @@ class CollectDiagnosticsTest(unittest.TestCase):
 
     def test_workspace_defaults_to_repository_root(self) -> None:
         with mock.patch(
-            "agent.diagnostics.agent_config.workspace_root",
+            "agent.diagnostics.agent_config.workspace_base",
             return_value=self.data_dir,
         ):
             report = collect_diagnostics(
