@@ -150,7 +150,7 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 - Cause: `daemon/server.py` `ensure_subscription` (line 593) subscribes before `runtime.prompt`; `subscribe()` sends a snapshot first (line 565). For a new session that snapshot has `isStreaming=false`, so the client’s optimistic `streaming=true` becomes false, then `turn.start` sets it true.
 - Self-healing evidence: B00/state tests observe the same frames; no deadlock. `turn.start` follows and restores streaming and `activeRequestId`.
 - Side effect 1: for that frame the stop control is unavailable because `canStop` is false.
-- Side effect 2: if the user sends a second prompt during that frame, the daemon Busy rejected can mark R1’s local user block rejected briefly; the later `turn.start` clears `rejected` when it claims the block.
+- Side effect 2: only the rejected prompt’s own optimistic block is marked rejected; other turns’ blocks are not mis-marked, because the mark matches requestId exactly (state.ts:400-410). Probe: R1(req-1)+idle snapshot+R2(req-2) Busy reject leaves `[{req-1, rejected:false}, {req-2, rejected:true}]`; the later `turn.start(req-1)` leaves R1 `rejected:false`. This sentence previously overstated the effect and is corrected per the probe.
 - Not changed this round by instruction; Round 7 will clear active/abort on `isStreaming=false` only for claimed/aborted turns, not for a never-started optimistic turn. The state line remains `s.isStreaming = msg.isStreaming` (state.ts:593).
 
 ## 14. Remaining / NO-GO
