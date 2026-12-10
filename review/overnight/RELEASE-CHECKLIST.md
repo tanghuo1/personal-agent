@@ -33,3 +33,18 @@ Status: **NOT APPROVED for install or release.**
 5. Keep candidate unsigned and local until release process approved.
 
 This checklist is not a release approval and does not imply the installer was run.
+
+
+## B14/B15 start criteria (status: NOT STARTED)
+
+These are gates only; they do not authorize or start B14/B15.
+
+| Criterion | PASS definition | FAIL definition | Status |
+|---|---|---|---|
+| Fresh whole-branch review | Reviewer records 0 Critical and 0 Important findings against the exact candidate source SHA. | Any Critical/Important, or review against another SHA. | NOT MET |
+| Signing or owner acceptance | Authenticode verifies on the candidate, OR owner records written acceptance of an unsigned candidate by SHA. | Unsigned with no written acceptance, or signature invalid. | NOT MET (NotSigned) |
+| Isolated Windows profile lifecycle E2E | From the exact candidate: install succeeds; daemon starts; WS auth/connect succeeds; `/api/health` reports 0.1.10; empty workspace write/read works; mock approval round-trip works; uninstall/cleanup leaves the test profile without app processes or files. | Any step fails, or the run uses the daily profile. | NOT RUN |
+| Controlled real model/search/MCP | Each approved service returns a known-good result in a controlled test workspace; no unauthorized network destination; logs show request/response correlation. | Any service unverified, any unapproved destination, or no audit trail. | NOT RUN |
+| Owner trigger | Written owner authorization names B14/B15, the candidate SHA, and the allowed environment. | Verbal/ambiguous approval, or SHA mismatch. | NOT PRESENT |
+
+B14/B15 remain **NOT STARTED**. A future pass of every row still requires the owner trigger; this checklist is not a release approval.
