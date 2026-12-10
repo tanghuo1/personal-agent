@@ -5,12 +5,12 @@ Status: **NOT APPROVED for install or release.**
 
 | Gate | Status | Evidence / note |
 |---|---|---|
-| Source commit recorded | PASS | `5120dbce` |
-| Build from clean HEAD | PASS | build log `review/overnight/logs/candidate-build-0.1.13-final9.log` |
+| Source commit recorded | PASS | `79039e1` |
+| Build from clean HEAD | PASS | build log `review/overnight/logs/candidate-build-0.1.13-final10.log` |
 | Frozen metadata version / uvicorn[standard] | PASS | frozen gate; PKG-INFO 0.1.10 |
 | OOXML fail-closed symbols | PASS | gate `ooxmlSafety`: `_verify_output_parent`, `link_rejected`, error text in PYZ |
 | Web dist freshness | PASS | `build_desktop.py` runs `npm run build` in `desktop/web` before copy |
-| Abort/Busy/reset/claim scope | PASS | state 49/49, B00 26/26; idle snapshot keeps optimistic turn, requestId-first claim |
+| Abort/Busy/reset/claim/retry scope | PASS | state 51/51, B00 28/28; rejected optimistic stays idle, retry uses live-turn gate |
 | write_file pre-open lstat | PASS | real junction-after-verify test; 19 file-tool tests |
 | WebSocket modules in frozen archive | PASS | PYZ archive inspection |
 | CDP helper in frozen archive | PASS | `_internal/tools/cdp_pipe_proxy.mjs` |

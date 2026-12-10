@@ -50,12 +50,12 @@ New regressions include:
 
 `scripts/test_summary.py` emits JSON and a one-line summary without filtering:
 
-- current: **discovered 1425 = testsRun 1425; passed 1424; skipped 1; failures 0; errors 0; duration 186.45s; reconciled true**.
+- current: **discovered 1425 = testsRun 1425; passed 1424; skipped 1; failures 0; errors 0; duration 185.60s; reconciled true**.
 - only skip: `test_attachment_tool.AttachmentToolCase.test_symlink_rejected` (`WinError 1314`, no symlink privilege). Junction path runs.
 - B11 baseline profile expands missing-Chrome class skip into 25 concrete IDs; no single misleading skip.
 - Historical `m4-review-fixes-targeted.log` remains stale and is superseded; current index separates stale/current.
 
-Log: `review/overnight/summary-final-11.json`, `logs/summary-final-11.log`.
+Log: `review/overnight/summary-final-12.json`, `logs/summary-final-12.log`.
 
 ## 5. Queue D — M5 DOCX/XLSX
 
@@ -95,17 +95,17 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 
 ## 9. Candidate provenance
 
-- Source: `5120dbce20d146d5461f9f0dc5dc5f52d426c665`
+- Source: `79039e1df5c2da1aa094d880d998f38f401baf76`
 - Version: desktop **0.1.13** / CLI **0.1.10**
 - Build: `.venv\Scripts\python.exe scripts/build_desktop.py`
-- Time: 2026-12-10 12:17 +0800 (see log)
+- Time: 2026-12-10 12:30 +0800 (see log)
 - Artifact: `dist/installer/PersonalAgent-Setup-0.1.13.exe`
-- Size: **112,988,739 bytes**
-- SHA-256: `363af22edabf6ac45cb92048df4a95694f9008fc18175813cca29876c61382b0`
+- Size: **112,988,486 bytes**
+- SHA-256: `d2819327c4a49c78e63f00b4aabe2e1b8a239b483ae6b09f5531a9e68861bbb2`
 - Authenticode: **NotSigned**
 - Frozen gate: passed (entry, metadata, websockets module, CDP helper, daemon.server, ooxmlSafety)
 - Frozen health: passed, version 0.1.10
-- Build log: `review/overnight/logs/candidate-build-0.1.13-final9.log`
+- Build log: `review/overnight/logs/candidate-build-0.1.13-final10.log`
 - **Not installed, not signed, not pushed/tagged/released.**
 
 ## 10. Commits
@@ -132,7 +132,10 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 - `2e7db50` — requestId-first turn.start claim + turnId dedupe
 - `fcc372b` — idle snapshot keeps optimistic turn streaming
 - `ed4c2bc` — text fallback only for requestId-less turn.start
-- `5120dbc` — docs P8/P9 claim evidence; candidate source (build HEAD)
+- `5120dbc` — docs P8/P9 claim evidence
+- `93f1a4b` — reject-idle optimistic exclusion
+- `a5634ae` — live-turn predicate for retry and 生成中
+- `79039e1` — docs retry-gate risk; candidate source (build HEAD)
 - final docs commit for this report
 
 ## 11. Round 4 residuals (not fixed)
