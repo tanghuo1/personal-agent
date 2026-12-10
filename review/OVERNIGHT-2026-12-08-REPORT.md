@@ -50,12 +50,12 @@ New regressions include:
 
 `scripts/test_summary.py` emits JSON and a one-line summary without filtering:
 
-- current: **discovered 1425 = testsRun 1425; passed 1424; skipped 1; failures 0; errors 0; duration 185.60s; reconciled true**.
+- current: **discovered 1425 = testsRun 1425; passed 1424; skipped 1; failures 0; errors 0; duration 358.59s; reconciled true**.
 - only skip: `test_attachment_tool.AttachmentToolCase.test_symlink_rejected` (`WinError 1314`, no symlink privilege). Junction path runs.
 - B11 baseline profile expands missing-Chrome class skip into 25 concrete IDs; no single misleading skip.
 - Historical `m4-review-fixes-targeted.log` remains stale and is superseded; current index separates stale/current.
 
-Log: `review/overnight/summary-final-12.json`, `logs/summary-final-12.log`.
+Log: `review/overnight/summary-final-13.json`, `logs/summary-final-13.log`.
 
 ## 5. Queue D — M5 DOCX/XLSX
 
@@ -87,6 +87,7 @@ Executable local proxy: `scripts/offline_cases.py` → **9/9 passed** (A04/A12, 
 - Round 5: `abort-intent` keeps `activeRequestId` and records `abortSentFor`; rejected only clears a never-started optimistic prompt or the live non-aborted request. Rejected optimistic user blocks render “未发送（被拒）”. A second stop cannot send another abort.
 - Round 6: snapshot `lastSeq` reset and idle snapshots clear `activeRequestId` and `abortSentFor` together; `turn.start` replaces `activeRequestId` unconditionally. This removes the stale-marker “生成中” deadlock. Three-state audit found no other one-sided product cleanup.
 - Round 7: idle snapshots no longer clear a never-started optimistic turn; `turn.start` claims by requestId first, uses text only for requestId-less old daemons, and dedupes by turnId.
+- Round 9: a pre-turn.start error marks every unclaimed optimistic user block rejected; idle snapshots no longer revive it. Claimed blocks are untouched.
 - Archive inspection is explicitly **not installed E2E**.
 
 ## 8. Queue G — UI status
@@ -95,17 +96,17 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 
 ## 9. Candidate provenance
 
-- Source: `79039e1df5c2da1aa094d880d998f38f401baf76`
+- Source: `5f0911cf86aa17d4f04e7382e1e78510476db929`
 - Version: desktop **0.1.13** / CLI **0.1.10**
 - Build: `.venv\Scripts\python.exe scripts/build_desktop.py`
-- Time: 2026-12-10 12:30 +0800 (see log)
+- Time: 2026-12-10 13:24 +0800 (see log)
 - Artifact: `dist/installer/PersonalAgent-Setup-0.1.13.exe`
-- Size: **112,988,486 bytes**
-- SHA-256: `d2819327c4a49c78e63f00b4aabe2e1b8a239b483ae6b09f5531a9e68861bbb2`
+- Size: **112,990,023 bytes**
+- SHA-256: `82be7a0748c4b70c4e9546e200b69d3db9c0ca022d1b927ec86f6198e6d39300`
 - Authenticode: **NotSigned**
 - Frozen gate: passed (entry, metadata, websockets module, CDP helper, daemon.server, ooxmlSafety)
 - Frozen health: passed, version 0.1.10
-- Build log: `review/overnight/logs/candidate-build-0.1.13-final10.log`
+- Build log: `review/overnight/logs/candidate-build-0.1.13-final11.log`
 - **Not installed, not signed, not pushed/tagged/released.**
 
 ## 10. Commits
@@ -135,7 +136,8 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 - `5120dbc` — docs P8/P9 claim evidence
 - `93f1a4b` — reject-idle optimistic exclusion
 - `a5634ae` — live-turn predicate for retry and 生成中
-- `79039e1` — docs retry-gate risk; candidate source (build HEAD)
+- `79039e1` — docs retry-gate risk
+- `5f0911c` — pre-turn.start error marks optimistic blocks rejected; candidate source (build HEAD)
 - final docs commit for this report
 
 ## 11. Round 4 residuals (not fixed)
@@ -157,6 +159,7 @@ Existing `ws.test.tsx`, `App.test.tsx`, `OpsDrawer.test.tsx` and B00 approval/re
 ## 13. Fixed: idle-snapshot flicker and cross-turn turn.start claim
 
 - Idle-snapshot cause: `daemon/server.py` `ensure_subscription` (line 593) subscribes before `runtime.prompt`; `subscribe()` sends a snapshot first (line 565). For a new session that snapshot has `isStreaming=false`, so the old client turned the optimistic `streaming=true` false until `turn.start`. Round 7 P1 keeps streaming true for a never-started optimistic block; it clears `activeRequestId`/`abortSentFor` only when the session already has a claimed/aborted turn. Reset (`lastSeq` backwards) behavior is unchanged.
+- Round 9 correction: a pre-turn.start error marks all unclaimed optimistic blocks rejected, so an idle snapshot cannot revive “生成中”; claimed blocks are untouched. This is the low-probability path where `turn.start` publish itself fails.
 - Round 8 correction: the idle-snapshot optimistic test now excludes rejected blocks. A rejected optimistic prompt stays idle through re-subscribe snapshots; accepted or un-receipted optimistic prompts remain streaming until turn.start. Retry and the sidebar “生成中” now use `hasLiveTurn` (streaming + activeRequestId + not aborted), so an orphan `isStreaming=true` without activeRequestId cannot permanently disable retry or show a fake generation label.
 - Idle-snapshot side effect: only the rejected prompt’s own optimistic block is marked rejected; other turns’ blocks are not mis-marked because the match is by requestId (state.ts:400-410). Probe: R1(req-1)+idle snapshot+R2(req-2) Busy reject leaves `[{req-1, rejected:false}, {req-2, rejected:true}]`; a later `turn.start(req-1)` leaves R1 `rejected:false`. An earlier sentence overstated this and is corrected per the probe.
 - P8 probe (old claim logic): R1(req-1) was claimed by t1 and ended; the user sent the same text as R2(req-2); a late `turn.start(req-1, t1)` claimed R2’s optimistic block by text. Round 7 P0 now claims by requestId first; text fallback runs only when `turn.start` has no requestId at all, and same-turnId replay is deduped. P8 now leaves R2 unclaimed for its own turn.

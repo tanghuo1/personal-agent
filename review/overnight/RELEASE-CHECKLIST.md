@@ -1,23 +1,23 @@
 # Unsigned Candidate Release Checklist
 
 Candidate: desktop 0.1.13 / CLI 0.1.10 (local unsigned)
-Status: **NOT APPROVED for install or release.**
+Status: **安装 E2E 未跑；未安装、未发布。**
 
 | Gate | Status | Evidence / note |
 |---|---|---|
-| Source commit recorded | PASS | `79039e1` |
-| Build from clean HEAD | PASS | build log `review/overnight/logs/candidate-build-0.1.13-final10.log` |
+| Source commit recorded | PASS | `5f0911c` |
+| Build from clean HEAD | PASS | build log `review/overnight/logs/candidate-build-0.1.13-final11.log` |
 | Frozen metadata version / uvicorn[standard] | PASS | frozen gate; PKG-INFO 0.1.10 |
 | OOXML fail-closed symbols | PASS | gate `ooxmlSafety`: `_verify_output_parent`, `link_rejected`, error text in PYZ |
 | Web dist freshness | PASS | `build_desktop.py` runs `npm run build` in `desktop/web` before copy |
-| Abort/Busy/reset/claim/retry scope | PASS | state 51/51, B00 28/28; rejected optimistic stays idle, retry uses live-turn gate |
+| Abort/Busy/reset/claim/retry/error scope | PASS | state 53/53, B00 30/30; pre-turn.start error marks optimistic rejected, retry live-turn gate |
 | write_file pre-open lstat | PASS | real junction-after-verify test; 19 file-tool tests |
 | WebSocket modules in frozen archive | PASS | PYZ archive inspection |
 | CDP helper in frozen archive | PASS | `_internal/tools/cdp_pipe_proxy.mjs` |
 | Frozen daemon `/api/health` | PASS | version 0.1.10 (frozen smoke) |
 | Installer lifecycle E2E | **NOT RUN** | no install |
 | Electron/daemon packaged lifecycle | **NOT RUN** | no install |
-| Code signing | **NOT RUN / NOT AVAILABLE** | Authenticode NotSigned |
+| Code signing / owner acceptance | **PASS** | 所有者书面声明：自用、不签名（2026-12-10）；Authenticode=NotSigned（事实记录） |
 | SmartScreen/user warning | **NOT VERIFIED** | cannot claim |
 | Upgrade / rollback test | **NOT RUN** | no install |
 | Real model/search/MCP | **NOT RUN** | hard boundary |
@@ -42,7 +42,7 @@ These are gates only; they do not authorize or start B14/B15.
 | Criterion | PASS definition | FAIL definition | Status |
 |---|---|---|---|
 | Fresh whole-branch review | Reviewer records 0 Critical and 0 Important findings against the exact candidate source SHA. | Any Critical/Important, or review against another SHA. | NOT MET |
-| Signing or owner acceptance | Authenticode verifies on the candidate, OR owner records written acceptance of an unsigned candidate by SHA. | Unsigned with no written acceptance, or signature invalid. | NOT MET (NotSigned) |
+| Signing or owner acceptance | Authenticode verifies on the candidate, OR owner records written acceptance of an unsigned candidate by SHA. | Unsigned with no written acceptance, or signature invalid. | MET (owner declaration 2026-12-10; NotSigned) |
 | Isolated Windows profile lifecycle E2E | From the exact candidate: install succeeds; daemon starts; WS auth/connect succeeds; `/api/health` reports 0.1.10; empty workspace write/read works; mock approval round-trip works; uninstall/cleanup leaves the test profile without app processes or files. | Any step fails, or the run uses the daily profile. | NOT RUN |
 | Controlled real model/search/MCP | Each approved service returns a known-good result in a controlled test workspace; no unauthorized network destination; logs show request/response correlation. | Any service unverified, any unapproved destination, or no audit trail. | NOT RUN |
 | Owner trigger | Written owner authorization names B14/B15, the candidate SHA, and the allowed environment. | Verbal/ambiguous approval, or SHA mismatch. | NOT PRESENT |

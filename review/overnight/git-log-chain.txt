@@ -1,0 +1,24 @@
+5f0911c fix: reject unclaimed optimistic blocks on pre-turn.start error
+25fc2bf docs: record round-8 rejected-idle and retry-gate final10
+79039e1 docs: record rejected-idle fix and live-turn retry gate
+a5634ae fix: gate retry and 生成中 on the live-turn predicate
+93f1a4b fix: do not revive rejected prompts on idle snapshots
+5b13b4a docs: record round-7 claim fix and final9 candidate evidence
+5120dbc docs: rewrite idle-snapshot and turn.start claim evidence
+ed4c2bc fix: restrict text fallback to turn.start without requestId
+fcc372b fix: keep optimistic prompts streaming through idle snapshots
+2e7db50 fix: claim turn.start user block by requestId before text
+21b2081 docs: correct idle-snapshot side effect 2 per probe
+ae7c05a docs: record round-6 reset fix, idle-snapshot flicker and final8
+ebbbc95 docs: correct reset residual direction and define B14/B15 gates
+dfcc433 fix: replace activeRequestId on every new turn.start
+2969e3b fix: clear abortSentFor when a snapshot resets or ends the turn
+eac9568 docs: record round-5 abort fix and final7 candidate evidence
+8cd26f6 fix: lstat-check write_file parent immediately before open
+b0853c0 test: assert abort-intent cannot send a second abort
+0c775d8 fix: keep aborted turns streaming through Busy receipts
+8afd68a docs: record round-4 fixes, frozen gate and final5 candidate evidence
+08a7466 fix: keep state tests compatible with ES2021 lib
+34036fb fix: close write_file parent TOCTOU and audit build/runtime boundaries
+6eacedf test: cover cross-session retry, timeout, receipts, send failure and OOXML
+fa4c114 fix: scope rejected receipts to session and active request
