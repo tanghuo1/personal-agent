@@ -116,3 +116,9 @@ fa4c114 fix: scope rejected receipts to session and active request
 ---
 
 本文件不是发布声明；安装、签名（已由所有者接受）、真实服务验证均以 RELEASE-CHECKLIST 为准。
+
+## 7. 交付记录
+
+- 代码修复提交：`5f0911c`（R9 error 标记）；本轮完整代码链见第 2 节 git log。
+- 证据提交：`2313e2cdc0`（报告、证据索引、RELEASE-CHECKLIST、final11 日志）。
+- 本报告文件随后的 docs 提交；候选产物仍对应构建 HEAD `5f0911c`，不因 docs 提交改变。
