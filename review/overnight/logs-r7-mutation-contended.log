@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t does not let a contended turn.start
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (49 tests | 1 failed | 48 skipped) 6ms
+   × turn.start claiming > does not let a contended turn.start text-claim a same-text new turn 5ms
+     → expected 't1' to be undefined
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > turn.start claiming > does not let a contended turn.start text-claim a same-text new turn
+AssertionError: expected 't1' to be undefined
+
+- Expected: 
+undefined
+
++ Received: 
+"t1"
+
+ ❯ src/state.test.ts:906:68
+    904|     expect(users).toHaveLength(2);
+    905|     expect(users[1].kind === "user" ? users[1].requestId : undefined).…
+    906|     expect(users[1].kind === "user" ? users[1].turnId : undefined).toB…
+       |                                                                    ^
+    907|   });
+    908| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 48 skipped (49)
+   Start at  12:15:14
+   Duration  1.62s (transform 67ms, setup 0ms, collect 82ms, tests 6ms, environment 619ms, prepare 72ms)
+

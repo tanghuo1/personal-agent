@@ -879,6 +879,51 @@ describe("turn.start claiming", () => {
     expect(users[1].kind === "user" ? users[1].requestId : undefined).toBe("req-2");
   });
 
+  it("does not let a contended turn.start text-claim a same-text new turn", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, { type: "local-user", sessionId: "s1", text: "hi", requestId: "req-1" });
+    state = reducer(state, start(1, "t1", { text: "hi", requestId: "req-1" }));
+    state = reducer(state, {
+      type: "event",
+      sessionId: "s1",
+      msg: {
+        type: "event",
+        seq: 2,
+        turnId: "t1",
+        sessionId: "s1",
+        name: "turn.end",
+        ts: 0,
+        data: { status: "done" },
+      },
+    });
+    state = reducer(state, { type: "local-user", sessionId: "s1", text: "hi", requestId: "req-2" });
+    // Late old turn.start with requestId req-1 and turnId t1 must not claim req-2.
+    state = reducer(state, start(3, "t1", { text: "hi", requestId: "req-1" }));
+
+    const users = userBlocks(state);
+    expect(users).toHaveLength(2);
+    expect(users[1].kind === "user" ? users[1].requestId : undefined).toBe("req-2");
+    expect(users[1].kind === "user" ? users[1].turnId : undefined).toBeUndefined();
+  });
+
+  it("does not let an unknown requestId claim another request's block", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, { type: "local-user", sessionId: "s1", text: "hi", requestId: "req-2" });
+    state = reducer(state, start(1, "t9", { text: "hi", requestId: "req-9" }));
+
+    const users = userBlocks(state);
+    // A real unknown turn gets its own block; req-2 remains unclaimed for its own turn.start.
+    expect(users).toHaveLength(2);
+    expect(users[0].kind === "user" ? users[0].requestId : undefined).toBe("req-2");
+    expect(users[0].kind === "user" ? users[0].turnId : undefined).toBeUndefined();
+    expect(users[1].kind === "user" ? users[1].turnId : undefined).toBe("t9");
+
+    state = reducer(state, start(2, "t2", { text: "hi", requestId: "req-2" }));
+    const after = userBlocks(state);
+    expect(after).toHaveLength(2);
+    expect(after[0].kind === "user" ? after[0].turnId : undefined).toBe("t2");
+  });
+
   it("claims the optimistic block by requestId without changing block count", () => {
     let state = reducer(initialState(), snap("s1", 0));
     state = reducer(state, { type: "local-user", sessionId: "s1", text: "hello", requestId: "req-1" });

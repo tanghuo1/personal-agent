@@ -1,0 +1,37 @@
+
+> personal-agent-desktop@0.1.0 test
+> vitest run --run src/state.test.ts -t does not let an unknown requestId
+
+
+ RUN  v2.1.9 D:/私人agent/desktop/web
+
+ ❯ src/state.test.ts (49 tests | 1 failed | 48 skipped) 7ms
+   × turn.start claiming > does not let an unknown requestId claim another request's block 6ms
+     → expected [ { kind: 'user', text: 'hi', …(3) } ] to have a length of 2 but got 1
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/state.test.ts > turn.start claiming > does not let an unknown requestId claim another request's block
+AssertionError: expected [ { kind: 'user', text: 'hi', …(3) } ] to have a length of 2 but got 1
+
+- Expected
++ Received
+
+- 2
++ 1
+
+ ❯ src/state.test.ts:916:19
+    914|     const users = userBlocks(state);
+    915|     // A real unknown turn gets its own block; req-2 remains unclaimed…
+    916|     expect(users).toHaveLength(2);
+       |                   ^
+    917|     expect(users[0].kind === "user" ? users[0].requestId : undefined).…
+    918|     expect(users[0].kind === "user" ? users[0].turnId : undefined).toB…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 48 skipped (49)
+   Start at  12:15:24
+   Duration  1.62s (transform 66ms, setup 0ms, collect 79ms, tests 7ms, environment 608ms, prepare 71ms)
+

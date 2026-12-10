@@ -681,17 +681,20 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
         byRequest.rejected = false;
         break;
       }
-      // 兼容没有 requestId 的旧 daemon：仍按最后一条同文本乐观消息认领。
-      const lastUser = [...s.blocks].reverse().find((b) => b.kind === "user");
-      if (
-        lastUser &&
-        lastUser.kind === "user" &&
-        lastUser.text === text &&
-        !lastUser.turnId
-      ) {
-        lastUser.turnId = turnId;
-        lastUser.rejected = false;
-        break;
+      // 只有 turn.start 完全没有 requestId（旧 daemon 兼容）才允许文本回退。
+      // 带 requestId 但未匹配时必须视为另一回合，不能抢走别的乐观块。
+      if (!requestId) {
+        const lastUser = [...s.blocks].reverse().find((b) => b.kind === "user");
+        if (
+          lastUser &&
+          lastUser.kind === "user" &&
+          lastUser.text === text &&
+          !lastUser.turnId
+        ) {
+          lastUser.turnId = turnId;
+          lastUser.rejected = false;
+          break;
+        }
       }
       // 重放/迟到 turn.start：同 turnId 的用户块已存在时不得重复插入。
       if (
