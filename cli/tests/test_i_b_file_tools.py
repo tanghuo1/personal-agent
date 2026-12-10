@@ -489,5 +489,38 @@ class UnrestrictedWorkspaceTests(FileToolCase):
         self.assertIn("超出项目根目录", result["message"])
 
 
+class ToolSchemaScopeTests(unittest.TestCase):
+    """工具说明必须与真实边界一致：模型会照说明自我设限。"""
+
+    def _schemas(self) -> dict[str, dict]:
+        from tools import registry
+
+        return {item["function"]["name"]: item["function"] for item in registry.get_tool_schemas()}
+
+    def test_unrestricted_descriptions_drop_project_root_wording(self) -> None:
+        env = patch.dict(os.environ, {"AGENT_WORKSPACE": "*"}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+
+        schemas = self._schemas()
+        for name in ("read_text_file", "write_file", "list_dir"):
+            description = schemas[name]["description"]
+            self.assertIn("全盘模式", description, f"{name} 未标注全盘模式")
+            self.assertNotIn("项目工作目录内", description, f"{name} 仍写着项目工作目录")
+            path_hint = schemas[name]["parameters"]["properties"]["path"]["description"]
+            self.assertNotIn("项目根目录内", path_hint, f"{name}.path 仍写着项目根")
+            self.assertIn("本机路径", path_hint)
+
+    def test_restricted_descriptions_keep_workspace_wording(self) -> None:
+        env = patch.dict(os.environ, {"AGENT_WORKSPACE": ""}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+
+        schemas = self._schemas()
+        self.assertIn("项目工作目录内", schemas["read_text_file"]["description"])
+        path_hint = schemas["read_text_file"]["parameters"]["properties"]["path"]["description"]
+        self.assertIn("项目根目录内", path_hint)
+
+
 if __name__ == "__main__":
     unittest.main()

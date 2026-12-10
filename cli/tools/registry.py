@@ -988,6 +988,76 @@ def validate_params(name: str, params: Any) -> list[str]:
     return errors
 
 
+# 全盘模式下的工具说明覆盖：默认文案把范围写成「项目根/工作区」，模型读了
+# 会自我设限（实测：它能读 D:/E: 却回答「只能读 C 盘」）。这里按实际模式改写，
+# 让模型看到的范围与运行时一致。
+_UNRESTRICTED_DESCRIPTIONS: dict[str, str] = {
+    "read_text_file": (
+        "读取本机任意位置的 UTF-8 文本文件（全盘模式：不限于工作区；"
+        "仍拒绝 ../ 越界与符号链接/联接点），超长内容自动截断。"
+        "当用户要求查看本地文件内容时使用。绝对路径可直接传入。"
+    ),
+    "write_file": (
+        "在本机任意位置新建或覆盖 UTF-8 文本文件（全盘模式：不限于工作区；"
+        "仍拒绝 ../ 越界与符号链接/联接点）。"
+        "写操作受权限模式约束：readonly 一律拒绝；ask（默认）由真实用户审批后执行，"
+        "工具结果会带 needs_confirmation，等待用户决定即可，不要自行补 confirm；"
+        "auto 无需确认。"
+        "目标已存在且未指定 overwrite=true 时拒绝写入，需改用 edit_file 或显式要求覆盖。"
+        "当用户要求创建文件、写入内容、覆盖保存文档时使用。绝对路径可直接传入。"
+    ),
+    "edit_file": (
+        "对本机任意位置的文本文件做精确字符串替换（全盘模式：不限于工作区；"
+        "仍拒绝 ../ 越界与符号链接/联接点）。"
+        "old 必须唯一命中，0 次或多次都拒绝并说明，不做猜测。"
+    ),
+    "list_dir": (
+        "列出本机任意目录的目录树（全盘模式：不限于工作区；仍拒绝 ../ 越界），"
+        "包含每个条目的类型、字节大小与文本行数（二进制文件行数显示为 -），"
+        "最多递归 3 层，并排除 .git/.venv/__pycache__。"
+        "当用户需要查看有哪些文件、目录结构长什么样时使用。绝对路径可直接传入。"
+    ),
+}
+
+_UNRESTRICTED_PARAM_HINTS: dict[str, str] = {
+    "path": "本机路径（绝对路径或相对当前工作目录的路径），不允许 ../ 越界",
+}
+
+
+def _effective_description(spec: ToolSpec) -> str:
+    """按当前工作区模式返回工具说明（全盘模式改写范围措辞）。"""
+    try:
+        from agent import config as _config
+
+        if _config.workspace_unrestricted():
+            override = _UNRESTRICTED_DESCRIPTIONS.get(spec.name)
+            if override:
+                return override
+    except Exception:  # noqa: BLE001 - 配置不可用时用默认文案
+        pass
+    return spec.description
+
+
+def _effective_parameters(spec: ToolSpec) -> dict[str, Any]:
+    """按当前工作区模式返回参数 schema（全盘模式改写 path 提示）。"""
+    params = copy.deepcopy(spec.parameters)
+    try:
+        from agent import config as _config
+
+        if not _config.workspace_unrestricted():
+            return params
+    except Exception:  # noqa: BLE001
+        return params
+    if spec.name not in _UNRESTRICTED_DESCRIPTIONS:
+        return params
+    properties = params.get("properties")
+    if isinstance(properties, dict):
+        path_schema = properties.get("path")
+        if isinstance(path_schema, dict):
+            path_schema["description"] = _UNRESTRICTED_PARAM_HINTS["path"]
+    return params
+
+
 def get_tool_schemas(
     mode: str | None = None,
     allowed: Iterable[str] | None = None,
@@ -1010,8 +1080,8 @@ def get_tool_schemas(
             "type": "function",
             "function": {
                 "name": spec.name,
-                "description": spec.description,
-                "parameters": copy.deepcopy(spec.parameters),
+                "description": _effective_description(spec),
+                "parameters": _effective_parameters(spec),
             },
         }
         for spec in TOOL_REGISTRY.values()
