@@ -111,6 +111,49 @@ class WriteFileTests(FileToolCase):
         self.assertIs(result["data"]["parent_created"], True)
         self.assertEqual(result["data"]["path"], "docs/note.txt")
 
+    def test_parent_junction_created_after_verify_is_rejected_by_lstat(self) -> None:
+        """_verify_write_parent 通过后父目录被换成 junction，open 前 lstat 必须拒绝。"""
+        outside = Path(tempfile.mkdtemp(prefix="agent-i-b-outside-verify-"))
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        parent = self.root / "race-verify"
+
+        def cleanup_parent() -> None:
+            if not parent.exists():
+                return
+            try:
+                os.rmdir(parent)
+            except OSError:
+                shutil.rmtree(parent, ignore_errors=True)
+
+        self.addCleanup(cleanup_parent)
+        original = self.file_tools._verify_write_parent
+        created = {"value": False}
+
+        def verify_then_link(target: Path) -> str | None:
+            error = original(target)
+            if error is None and target.parent == parent:
+                if parent.exists():
+                    os.rmdir(parent)
+                completed = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(parent), str(outside)],
+                    capture_output=True,
+                    check=False,
+                )
+                created["value"] = completed.returncode == 0
+            return error
+
+        with patch.object(
+            self.file_tools, "_verify_write_parent", side_effect=verify_then_link
+        ):
+            result = self.file_tools.write_file(
+                {"path": "race-verify/out.txt", "content": "must not escape"}
+            )
+        if not created["value"]:
+            self.skipTest("当前环境无法创建 junction")
+        refused = self.assert_tool_result(result, False)
+        self.assertIn("写入前被替换", refused["message"])
+        self.assertFalse((outside / "out.txt").exists())
+
     def test_parent_junction_created_after_resolve_is_rejected(self) -> None:
         """_resolve_in_root 之后父目录被换成 junction 时，写盘前复核必须拒绝。"""
         outside = Path(tempfile.mkdtemp(prefix="agent-i-b-outside-"))

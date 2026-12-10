@@ -1,0 +1,16 @@
+======================================================================
+FAIL: test_parent_junction_created_after_verify_is_rejected_by_lstat (tests.test_i_b_file_tools.WriteFileTests.test_parent_junction_created_after_verify_is_rejected_by_lstat)
+_verify_write_parent 通过后父目录被换成 junction，open 前 lstat 必须拒绝。
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "D:\私人agent\cli\tests\test_i_b_file_tools.py", line 153, in test_parent_junction_created_after_verify_is_rejected_by_lstat
+    refused = self.assert_tool_result(result, False)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\私人agent\cli\tests\test_i_b_file_tools.py", line 76, in assert_tool_result
+    self.assertEqual(result["ok"], expected_ok)
+AssertionError: True != False
+
+----------------------------------------------------------------------
+Ran 1 test in 0.042s
+
+FAILED (failures=1)

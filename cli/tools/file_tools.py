@@ -284,6 +284,10 @@ def write_file(params: dict) -> dict:
         parent_error = _verify_write_parent(target)
         if parent_error:
             return fail(parent_error)
+        # 复查与 open 仍不是原子操作；这里把父目录被替换的窗口再收窄到
+        # 一次 lstat 与 open 之间。路径级原子提交不在本工具能力范围内。
+        if is_link_like(target.parent):
+            return fail("父目录在写入前被替换为符号链接或联接点（symlink/junction），拒绝写入")
         # 用 newline="" 保持内容原样（不自动转换换行符）
         with open(target, "w", encoding="utf-8", newline="") as handle:
             handle.write(content)
