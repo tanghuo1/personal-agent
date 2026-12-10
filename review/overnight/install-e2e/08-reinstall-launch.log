@@ -1,0 +1,34 @@
+
+[8020:1210/141456.234:ERROR:node_bindings.cc(379)] Most NODE_OPTIONs are not supported in packaged apps. See documentation for more details.
+[8020:1210/141456.234:ERROR:node_bindings.cc(379)] Most NODE_OPTIONs are not supported in packaged apps. See documentation for more details.
+[2026-12-10T06:14:56.440Z] 工作区：C:\Users\aaa\Documents\Personal Agent（来源 packaged default）
+[2026-12-10T06:14:56.465Z] 守护进程已启动：pid=50868（C:\Users\aaa\AppData\Local\Programs\Personal Agent\resources\daemon\personal-agent.exe serve）
+[2026-12-10T06:14:57.808Z] [daemon] INFO:     Started server process [50868]
+[2026-12-10T06:14:57.808Z] [daemon] INFO:     Waiting for application startup.
+[2026-12-10T06:14:57.809Z] [daemon] INFO:     Application startup complete.
+[2026-12-10T06:14:58.105Z] [daemon] INFO:     127.0.0.1:6117 - "GET / HTTP/1.1" 200 OK
+[2026-12-10T06:14:58.117Z] [daemon] INFO:     127.0.0.1:6117 - "GET /assets/index-CPWkWAqA.js HTTP/1.1" 200 OK
+[2026-12-10T06:14:58.117Z] [daemon] INFO:     127.0.0.1:6118 - "GET /assets/index-dTjLlocz.css HTTP/1.1" 200 OK
+[2026-12-10T06:14:58.130Z] 已加载 http://127.0.0.1:6114/
+[2026-12-10T06:14:58.157Z] [daemon] INFO:     127.0.0.1:6119 - "GET /api/health HTTP/1.1" 200 OK
+[2026-12-10T06:14:58.162Z] 守护进程健康：连续健康 60 秒后才重置自动重启配额
+[2026-12-10T06:14:58.162Z] 守护进程健康检查通过（pid=50868 version=0.1.10 protocol=1）
+[2026-12-10T06:14:58.165Z] [daemon] INFO:     127.0.0.1:6120 - "WebSocket /ws" [accepted]
+[2026-12-10T06:14:58.167Z] [daemon] INFO:     connection open
+[2026-12-10T06:14:58.202Z] [daemon] INFO:     127.0.0.1:6121 - "WebSocket /ws" [accepted]
+[2026-12-10T06:14:58.202Z] [daemon] INFO:     connection open
+[2026-12-10T06:14:58.207Z] [daemon] INFO:     127.0.0.1:6117 - "GET /api/sessions HTTP/1.1" 200 OK
+[2026-12-10T06:14:58.639Z] [daemon] INFO:     127.0.0.1:6117 - "GET /api/sessions HTTP/1.1" 200 OK
+[2026-12-10T06:14:58.871Z] [daemon] INFO:     127.0.0.1:6118 - "GET /api/models HTTP/1.1" 200 OK
+[2026-12-10T06:15:06.248Z] 自动更新已启用：version=0.1.13 allowPrerelease=false
+[2026-12-10T06:15:06.249Z] [updater/info] Checking for update
+[2026-12-10T06:15:06.249Z] 更新检查：开始
+[2026-12-10T06:15:17.127Z] [daemon] INFO:     127.0.0.1:6137 - "GET /api/health HTTP/1.1" 200 OK
+[2026-12-10T06:15:17.155Z] [daemon] INFO:     127.0.0.1:6138 - "GET /api/sessions HTTP/1.1" 200 OK
+[2026-12-10T06:15:17.358Z] [daemon] INFO:     127.0.0.1:6141 - "WebSocket /ws" [accepted]
+[2026-12-10T06:15:17.358Z] [daemon] INFO:     connection open
+[2026-12-10T06:15:26.206Z] [updater/error] Error: Error: net::ERR_CONNECTION_RESET
+    at SimpleURLLoaderWrapper.<anonymous> (node:electron/js2c/browser_init:2:118398)
+    at SimpleURLLoaderWrapper.emit (node:events:518:28)
+[2026-12-10T06:15:26.207Z] 更新失败：net::ERR_CONNECTION_RESET
+[2026-12-10T06:15:26.207Z] 更新检查失败：net::ERR_CONNECTION_RESET

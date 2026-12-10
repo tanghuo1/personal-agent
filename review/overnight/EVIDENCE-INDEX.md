@@ -75,3 +75,6 @@ All paths/tests are local synthetic unless noted; no real model/network/MCP/acco
 | Real model turn | `install-e2e/ws_live.py` | reply `收到`, status `done` |
 | Real tools | `install-e2e/ws_tool.py` | `list_dir` ok, `run_shell` ok |
 | Baseline + rollback | `install-e2e/04-upgrade-baseline.txt`, `.e2e-backup/0.1.5` | 333 MB backup, exe SHA matches |
+| Uninstall cleanup | `install-e2e/09-uninstall-reinstall.txt` | program files, HKCU key, shortcut removed; `%APPDATA%` kept |
+| Reinstall | same | exit 0, 5s; new default path `Programs\Personal Agent`; health 0.1.10; history sessions present; live reply `收到` |
+| Data backups | `.e2e-backup/appdata` (11 files), `.e2e-backup/0.1.5` (333 MB) | restore material present |

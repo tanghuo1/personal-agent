@@ -1,0 +1,33 @@
+=== 卸载 + 重装 E2E ===
+时间：2026-12-10T06:14Z
+
+数据备份：.e2e-backup/appdata（11 文件，899K）；.e2e-backup/0.1.5（333M 程序目录）
+
+--- 卸载 ---
+命令：Uninstall Personal Agent.exe /currentuser /S
+EXIT=0，elapsed=0s（异步完成）
+卸载后状态：
+  程序目录 C:\...\Programs\PersonalAgent\  -> 内容清空（仅剩 8KB 空目录）
+  HKCU 卸载键 18eca414-...               -> REMOVED
+  开始菜单 Personal Agent.lnk             -> REMOVED
+  %APPDATA%\personal-agent               -> 7 项全部保留（deleteAppDataOnUninstall 未设置，NSIS 默认不删）
+判定：PASS（清理干净且不误删用户数据）
+
+--- 重装 ---
+命令：PersonalAgent-Setup-0.1.13.exe /S
+EXIT=0，elapsed=5s
+注意（非产品缺陷，是本 E2E 操作的副作用）：
+  卸载后残留空目录被 rmdir 清除，NSIS 回退到默认安装路径
+  C:\Users\aaa\AppData\Local\Programs\Personal Agent\（带空格）
+  与首装路径 PersonalAgent 不同。若不做 rmdir，NSIS 会沿用旧路径。
+重装后状态：
+  程序目录 Personal Agent\   -> 完整（Personal Agent.exe 188,784,128 + resources/daemon/personal-agent.exe 18,042,474）
+  HKCU 卸载键                -> Personal Agent 0.1.13 (0.1.13)
+  开始菜单快捷方式            -> 恢复，TargetPath 指向新路径
+  %APPDATA%\personal-agent   -> 7 项保留，会话与模型配置完好
+
+--- 重装后运行验证 ---
+进程：5（4 Electron + 1 personal-agent），port=6114
+/api/health: {"ok":true,"pid":50868,"version":"0.1.10","protocol":1}
+/api/sessions: 历史会话 s-mxh5pdpq-t7qnis 与 tool-check-1 均在
+真实模型：ws_live.py -> REPLY '收到', STATUS done   PASS
