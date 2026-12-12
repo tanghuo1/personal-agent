@@ -21,6 +21,7 @@ import difflib
 import hashlib
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -260,6 +261,7 @@ class ProposePatchTests(PatchToolCase):
         self.assertIn("超出工作区", escaped["message"])
         self.assertEqual(sha256_bytes(outside_file.read_bytes()), outside_hash)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only: 符号链接/目录联接点")
     def test_rejects_symlink_or_junction(self) -> None:
         outside_dir = Path(self.temp.name) / "outside-dir"
         outside_dir.mkdir()

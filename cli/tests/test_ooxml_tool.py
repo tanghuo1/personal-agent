@@ -22,6 +22,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import warnings
@@ -384,6 +385,7 @@ class WriteReadBackTests(OfficeToolCase):
         self.assertEqual(output_hash, sha256_file(output))
         self.assert_temp_files_absent()
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only: mklink 目录 junction")
     def test_real_junction_after_resolve_is_rejected_by_verify(self) -> None:
         parent = self.root / "race-real"
         outside_file = self.outside / "out.docx"
@@ -527,6 +529,7 @@ class PathSecurityTests(OfficeToolCase):
         self.assertEqual(write_result["data"]["error_code"], "path_traversal")
         self.assertFalse((self.outside / "escape.docx").exists())
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only: 创建符号链接验证拒绝路径")
     def test_rejects_symlink_input(self) -> None:
         real = self.write_fixture("real.docx", docx_fixture())
         link = self.root / "link.docx"

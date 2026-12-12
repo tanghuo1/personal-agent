@@ -354,6 +354,7 @@ class NotifyCase(_TempDataMixin):
             ):
                 self.assertFalse(notify.notify("标题", "正文"))
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only: 断言默认走 notify_windows 分支")
     def test_success_path_uses_platform(self) -> None:
         with patch.dict(os.environ, {"NOTIFY_DESKTOP": "1"}):
             with patch.object(notify, "notify_windows", return_value=True) as win:
@@ -361,6 +362,7 @@ class NotifyCase(_TempDataMixin):
         win.assert_called_once()
         self.assertEqual(win.call_args[0][0], "标题")
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only: 断言 notify_windows 失败后回退 bell")
     def test_bell_fallback(self) -> None:
         buffer = io.StringIO()
         with patch.dict(os.environ, {"NOTIFY_DESKTOP": "1"}):

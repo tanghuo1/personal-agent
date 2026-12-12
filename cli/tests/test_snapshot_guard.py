@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 import threading
 import unittest
@@ -263,6 +264,7 @@ class DaemonAutoSnapshotTests(unittest.TestCase):
             self.assertEqual(socket.receive_json()["type"], protocol.SERVER_SNAPSHOT)
             yield socket
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only: cmd /c del 真实执行")
     def test_run_shell_delete_snapshots_before_execution(self) -> None:
         command = "cmd /c del " + " ".join(f'"{path}"' for path in self.files)
         call = {

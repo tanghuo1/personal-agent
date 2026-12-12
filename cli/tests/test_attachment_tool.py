@@ -25,6 +25,7 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import tracemalloc
 import unittest
@@ -363,6 +364,7 @@ class AttachmentToolCase(unittest.TestCase):
         self.assertEqual(data["bytes"], attachment_tool.MAX_FILE_BYTES + 1)
         self.assertEqual(data["side_effect_state"], "none")
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only: os.symlink/os.link 路径替换")
     def test_toctou_swap_between_validate_and_open(self) -> None:
         """验证后把路径换成根外链接/硬链接，打开内容必须被拒绝。"""
         safe_content = b"safe,value\n1,2\n"
@@ -401,6 +403,7 @@ class AttachmentToolCase(unittest.TestCase):
         self.assertNotIn("TOPSECRET", dumped)
         self.assertNotIn("secret,token", dumped)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only: 符号链接/junction 父目录替换")
     def test_unverifiable_containment_fails_closed(self) -> None:
         """身份与最终路径都不可得且父目录被换成根外联接：必须失败且不返回内容。"""
         outside = self.root.parent / f"{self.root.name}-outside-parent"
@@ -465,6 +468,7 @@ class AttachmentToolCase(unittest.TestCase):
         self.assertNotIn("TOPSECRET", dumped)
         self.assertNotIn("secret,token", dumped)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only: 目录符号链接/junction 替换")
     def test_parent_swap_caught_by_identity_proof(self) -> None:
         """父目录被换成根外链接时，身份证明单独可用也必须拒绝。"""
         outside = self.root.parent / f"{self.root.name}-identity-outside"
@@ -501,6 +505,7 @@ class AttachmentToolCase(unittest.TestCase):
         self.assertNotIn("TOPSECRET", dumped)
         self.assertNotIn("secret,token", dumped)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only: 目录符号链接/junction 替换")
     def test_parent_swap_caught_by_final_path_proof(self) -> None:
         """父目录被换成根外链接时，最终路径证明单独可用也必须拒绝。"""
         outside = self.root.parent / f"{self.root.name}-path-outside"
@@ -619,6 +624,7 @@ class AttachmentToolCase(unittest.TestCase):
         )
         self.assertEqual(absolute["data"]["path"], "inside.csv")
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only: 创建符号链接验证拒绝路径")
     def test_symlink_rejected(self) -> None:
         """指向根内/根外的符号链接都拒绝；系统不允许创建时跳过。"""
         target = self.write_text("real.csv", "a,b\n1,2\n")

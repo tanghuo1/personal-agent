@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -119,6 +120,7 @@ class WriteFileTests(FileToolCase):
         self.assertTrue(reported.is_file(), "返回的绝对路径应指向真实创建的文件")
         self.assertEqual(result["data"]["relativePath"], "docs/note.txt")
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only: mklink 目录 junction")
     def test_parent_junction_created_after_verify_is_rejected_by_lstat(self) -> None:
         """_verify_write_parent 通过后父目录被换成 junction，open 前 lstat 必须拒绝。"""
         outside = Path(tempfile.mkdtemp(prefix="agent-i-b-outside-verify-"))
@@ -162,6 +164,7 @@ class WriteFileTests(FileToolCase):
         self.assertIn("写入前被替换", refused["message"])
         self.assertFalse((outside / "out.txt").exists())
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only: mklink 目录 junction")
     def test_parent_junction_created_after_resolve_is_rejected(self) -> None:
         """_resolve_in_root 之后父目录被换成 junction 时，写盘前复核必须拒绝。"""
         outside = Path(tempfile.mkdtemp(prefix="agent-i-b-outside-"))
