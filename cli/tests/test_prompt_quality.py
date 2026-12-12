@@ -50,6 +50,33 @@ class PromptQualityTests(unittest.TestCase):
             prompt.index("如果一件事需要 4 步以上"), prompt.index("执行原则")
         )
 
+    def test_large_tasks_require_scale_assessment_and_batches(self) -> None:
+        """B4：大任务先自评规模、声明分批方案，并按批给出阶段结论。"""
+        prompt = graph._build_system_prompt({}, [], [])
+        self.assertIn("任务规模自评", prompt)
+        self.assertIn("超过 8 步", prompt)
+        self.assertIn("超过 5 个文件", prompt)
+        self.assertIn("超过 2 万字符", prompt)
+        self.assertIn("先声明拆解方案再动手", prompt)
+        self.assertIn("我分 3 批", prompt)
+        self.assertIn("分批收敛", prompt)
+        self.assertIn("每一批做完必须给一句阶段结论", prompt)
+        self.assertIn("信息已经足够写报告", prompt)
+        self.assertIn("就停止继续读，直接产出", prompt)
+        self.assertIn("子代理的正确用法", prompt)
+        self.assertIn("只读的、可以并行的小调研", prompt)
+        self.assertIn("必须自己抽查一遍再采用", prompt)
+        self.assertIn("不能直接汇总", prompt)
+        self.assertIn("每批最多 5-6 个文件", prompt)
+        self.assertIn("禁止一次读取超过 5 个文件", prompt)
+        self.assertIn("最多 3 批", prompt)
+        self.assertIn("第 3 批结束必须写报告", prompt)
+        self.assertIn("禁止无限追加读取", prompt)
+        self.assertIn("立即停止读取并写文件", prompt)
+        # 位置：任务处理要求之后、执行原则之前。
+        self.assertLess(prompt.index("任务处理要求"), prompt.index("任务规模自评"))
+        self.assertLess(prompt.index("任务规模自评"), prompt.index("执行原则"))
+
     def test_pending_todos_require_in_order_completion(self) -> None:
         """B3：已有待办时按待办顺序执行，并逐条 complete_todo。"""
         prompt = graph._build_system_prompt(
