@@ -86,12 +86,14 @@ def read_text_file(params: dict) -> dict:
     if truncated:
         shown += f"\n\n[内容已截断：仅显示前 {MAX_CHARS} 个字符，总计 {total} 个字符]"
 
+    # P0-1：回绝对路径；相对路径另存一份兼容字段。
     try:
-        display_path = target.relative_to(root).as_posix()
+        relative_path = target.relative_to(root).as_posix()
     except ValueError:
-        display_path = str(target)
+        relative_path = str(target)
     data = {
-        "path": display_path,
+        "path": str(target),
+        "relativePath": relative_path,
         "content": shown,
         "truncated": truncated,
         "total_chars": total,

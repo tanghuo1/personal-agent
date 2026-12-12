@@ -21,6 +21,11 @@
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import inspect
+import os
+import threading
 from pathlib import Path
 
 from agent import config as _config
@@ -39,6 +44,105 @@ EXCLUDED_DIRS = frozenset({".git", ".venv", "__pycache__"})
 # 写操作的动作名，会写进 needs_confirmation 结果供上层提示用户。
 ACTION_WRITE_FILE = "write_file"
 ACTION_EDIT_FILE = "edit_file"
+
+# ---------------------------------------------------------------------------
+# 本会话写过的路径（write_file 覆盖判定）
+# ---------------------------------------------------------------------------
+# 目标语义：同一次会话里本工具写过的文件，可以直接覆盖；只有覆盖「会话外
+# 已存在、本会话没写过」的文件才要求 overwrite=true。会话键按以下顺序解析：
+# 1. 显式作用域（write_session_scope，嵌入/测试用）；
+# 2. 调用栈上的 TurnContext.session_id（daemon 的 tool_node(state) 持有）；
+# 3. CLI 的 HISTORY_FILE（多会话切换时每个会话一个历史文件）；
+# 4. 进程级默认键。
+_WRITE_SESSION_OVERRIDE: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "file_write_session_override", default=None
+)
+_WRITE_SESSIONS: dict[str, set[str]] = {}
+_WRITE_LOCK = threading.Lock()
+#: 单个会话最多记住多少条写过的路径（防止长期进程无限增长）。
+_MAX_WRITE_PATHS_PER_SESSION = 500
+_DEFAULT_WRITE_SESSION = "default"
+
+
+@contextlib.contextmanager
+def write_session_scope(session_id: str | None):
+    """把文件写归属绑定到指定会话（嵌入/测试的显式入口）。
+
+    daemon 正常运行时不需要调用：``_current_write_session()`` 会从
+    ``tool_node(state)`` 的 ``TurnContext.session_id`` 自动取到会话键。
+    """
+    value = str(session_id).strip() if isinstance(session_id, str) and session_id.strip() else None
+    token = _WRITE_SESSION_OVERRIDE.set(value)
+    try:
+        yield
+    finally:
+        _WRITE_SESSION_OVERRIDE.reset(token)
+
+
+def clear_session_writes(session_id: str | None = None) -> None:
+    """清空某个会话（或全部会话）的「写过的路径」记录。"""
+    with _WRITE_LOCK:
+        if session_id is None:
+            _WRITE_SESSIONS.clear()
+        else:
+            _WRITE_SESSIONS.pop(str(session_id), None)
+
+
+def _session_from_call_stack() -> str | None:
+    """从调用栈上的 ``tool_node(state)`` 读取本轮 TurnContext.session_id。
+
+    这是不改 graph/runtime 的前提下，工具层拿到 daemon 会话 id 的最小方式；
+    CLI（context=None）与直接调用（没有 state 帧）会返回 None。
+    """
+    frame = inspect.currentframe()
+    try:
+        while frame is not None:
+            state = frame.f_locals.get("state")
+            if isinstance(state, dict):
+                context = state.get("context")
+                session_id = getattr(context, "session_id", None)
+                if isinstance(session_id, str) and session_id.strip():
+                    return session_id.strip()
+            frame = frame.f_back
+    finally:
+        del frame
+    return None
+
+
+def _current_write_session() -> str:
+    """解析当前文件写操作所属的会话键（见上方优先级说明）。"""
+    override = _WRITE_SESSION_OVERRIDE.get()
+    if override:
+        return override
+    stack_session = _session_from_call_stack()
+    if stack_session:
+        return stack_session
+    try:
+        history = _config.get_session_history_file()
+    except Exception:  # noqa: BLE001 - 配置不可用时回落到默认会话
+        history = None
+    if history is not None:
+        return f"history:{os.path.normcase(str(history))}"
+    return _DEFAULT_WRITE_SESSION
+
+
+def _write_path_token(target: Path) -> str:
+    """路径去重键：Windows 下大小写不敏感，避免同一文件换大小写绕过归属。"""
+    return os.path.normcase(str(target))
+
+
+def _session_wrote_path(session_key: str, target: Path) -> bool:
+    token = _write_path_token(target)
+    with _WRITE_LOCK:
+        return token in _WRITE_SESSIONS.get(session_key, set())
+
+
+def _mark_path_written(session_key: str, target: Path) -> None:
+    token = _write_path_token(target)
+    with _WRITE_LOCK:
+        paths = _WRITE_SESSIONS.setdefault(session_key, set())
+        if len(paths) < _MAX_WRITE_PATHS_PER_SESSION:
+            paths.add(token)
 
 
 def _workspace_root() -> Path:
@@ -309,13 +413,15 @@ def write_file(params: dict) -> dict:
     assert target is not None
 
     existed = target.exists()
-    if existed and not overwrite:
-        return fail(
-            f"文件已存在：{_relative(target)}；如需覆盖请把 overwrite 设为 true，"
-            "或改用 edit_file 做精确替换"
-        )
+    session_key = _current_write_session()
     if existed and target.is_dir():
         return fail(f"目标是目录，无法写入：{_relative(target)}")
+    if existed and not overwrite and not _session_wrote_path(session_key, target):
+        return fail(
+            f"文件已存在：{_relative(target)}。这是个已存在的文件（不是本次会话创建的）。"
+            "要覆盖它，请在参数里加 overwrite: true；"
+            "如果你只是想追加内容，用 edit_file。"
+        )
 
     parent_created = False
     try:
@@ -335,16 +441,23 @@ def write_file(params: dict) -> dict:
     except OSError as exc:
         return fail(f"写入文件失败：{exc}")
 
+    # 成功后登记归属：同一会话后续覆盖这个路径不再要求 overwrite。
+    _mark_path_written(session_key, target)
+
     written = len(content.encode("utf-8"))
+    # P0-1：必须回绝对路径。此前回相对路径，模型据此拼接出
+    # C:\Users\aaa\... 这种不存在的"完整路径"报给用户。
+    absolute = str(target)
     data = {
-        "path": _relative(target),
+        "path": absolute,
+        "relativePath": _relative(target),
         "bytes": written,
         "created": not existed,
         "overwritten": existed,
         "parent_created": parent_created,
     }
     verb = "覆盖" if existed else "写入"
-    return ok(data, f"已{verb}文件：{_relative(target)}（{written} 字节）")
+    return ok(data, f"已{verb}文件：{absolute}（{written} 字节）")
 
 
 def edit_file(params: dict) -> dict:
@@ -418,14 +531,17 @@ def edit_file(params: dict) -> dict:
     except OSError as exc:
         return fail(f"写入文件失败：{exc}")
 
+    # P0-1：同 write_file，回绝对路径。
+    absolute = str(target)
     data = {
-        "path": _relative(target),
+        "path": absolute,
+        "relativePath": _relative(target),
         "replacements": 1,
         "old_length": len(old),
         "new_length": len(new),
         "bytes": len(updated.encode("utf-8")),
     }
-    return ok(data, f"已替换 1 处内容：{_relative(target)}")
+    return ok(data, f"已替换 1 处内容：{absolute}")
 
 
 def list_dir(params: dict) -> dict:
@@ -511,4 +627,4 @@ def list_dir(params: dict) -> dict:
     return ok(data, f"已列出目录 {_relative(target)}：共 {len(entries)} 个条目{note}")
 
 
-__all__ = ["write_file", "edit_file", "list_dir"]
+__all__ = ["write_file", "edit_file", "list_dir", "write_session_scope", "clear_session_writes"]

@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 from . import fail, ok
 from .attachment_tool import read_attachment
+from .batch_tools import grep_files, read_many
 from .browser_tool import (
     DEFAULT_MAX_CHARS as BROWSER_DEFAULT_MAX_CHARS,
     MAX_TEXT_CHARS as BROWSER_MAX_TEXT_CHARS,
@@ -37,8 +38,7 @@ from .example_tool import echo_params
 from .file_reader import read_text_file
 from .file_tools import edit_file, list_dir, write_file
 from .ooxml_tool import read_office_document, write_office_document
-from .shell_tool import is_readonly_command, run_shell
-from .skill_tool import load_skill
+from .shell_tool import dangerous_command_reason, is_readonly_command, run_shell
 from .summarize import summarize_items
 from .todo_tools import add_todo, complete_todo, list_todos
 
@@ -299,6 +299,21 @@ def _run_in_background_handler(params: dict) -> dict:
     return _impl(params)
 
 
+def _load_skill_handler(params: dict) -> dict:
+    """load_skill 的注册表包装：延迟导入，避免 skills → graph → registry 导入环。
+
+    ``agent.skills`` 在导入时会安装系统提示钩子（进而导入 ``agent.graph``）；
+    如果注册表在模块顶部直接导入 ``tools.skill_tool``，先导入 registry 的进程
+    会在 registry 尚未定义完时被 graph 反向导入，导致 graph 判定注册表不可用、
+    整个进程的工具全部消失。这里改为调用时再导入。
+    """
+    try:
+        from .skill_tool import load_skill as _impl  # 延迟导入避免循环
+    except Exception as exc:  # noqa: BLE001 - 技能模块不可用时降级为可读错误
+        return fail(f"技能工具不可用：{exc}")
+    return _impl(params)
+
+
 # 全部工具在此集中登记；新增工具只需追加一个 ToolSpec
 _PROPOSE_PATCH_SPEC, _APPLY_PATCH_SPEC = _build_patch_tool_specs()
 TOOL_REGISTRY: dict[str, ToolSpec] = {
@@ -366,7 +381,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
     "read_text_file": ToolSpec(
         name="read_text_file",
         description=(
-            "读取项目工作目录内的 UTF-8 文本文件，拒绝 ../ 越界，超长内容自动截断。"
+            "读取工作目录内的 UTF-8 文本文件（当前工作目录的绝对路径见系统提示），拒绝 ../ 越界，超长内容自动截断。返回值含绝对路径。"
             "当用户要求查看本地文件内容时使用。"
         ),
         parameters=_object_schema(
@@ -374,7 +389,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
                 "path": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "项目根目录内的文件路径（相对路径或根内绝对路径），不允许 ../ 越界",
+                    "description": "文件路径（相对路径按当前工作目录解析，也接受绝对路径），不允许 ../ 越界",
                 }
             },
             ["path"],
@@ -455,11 +470,12 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
     "write_file": ToolSpec(
         name="write_file",
         description=(
-            "在项目工作目录内新建或覆盖 UTF-8 文本文件（路径不得超出项目根）。"
+            "在工作目录内新建或覆盖 UTF-8 文本文件（当前工作目录的绝对路径见系统提示；路径不得超出允许范围）。返回值含绝对路径，回答用户时用它。"
             "写操作受权限模式约束：readonly 一律拒绝；ask（默认）由真实用户审批后执行，"
             "工具结果会带 needs_confirmation，等待用户决定即可，不要自行补 confirm；"
             "auto 无需确认。"
             "目标已存在且未指定 overwrite=true 时拒绝写入，需改用 edit_file 或显式要求覆盖。"
+            "同一会话里本工具已经写过的文件可以直接覆盖，无需 overwrite。"
             "当用户要求创建文件、写入内容、覆盖保存文档时使用。"
         ),
         parameters=_object_schema(
@@ -475,7 +491,11 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
                 },
                 "overwrite": {
                     "type": "boolean",
-                    "description": "可选：目标已存在时是否允许覆盖，默认 false",
+                    "description": (
+                        "可选：目标已存在时是否允许覆盖，默认 false。"
+                        "同一会话里本工具已经写过的文件可直接覆盖，不需要该参数；"
+                        "只有覆盖会话外已存在的文件才需要设为 true"
+                    ),
                 },
             },
             ["path", "content"],
@@ -488,7 +508,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
     "edit_file": ToolSpec(
         name="edit_file",
         description=(
-            "对项目工作目录内的文本文件做精确字符串替换：old 必须唯一命中，"
+            "对工作目录内的文本文件做精确字符串替换（当前工作目录的绝对路径见系统提示；返回值含绝对路径）：old 必须唯一命中，"
             "命中 0 次或多次都直接报错（多次命中时需补充更长且唯一的上下文，不会猜测）。"
             "写操作受权限模式约束：readonly 一律拒绝；ask（默认）由真实用户审批后执行，"
             "工具结果会带 needs_confirmation，等待用户决定即可，不要自行补 confirm；"
@@ -522,7 +542,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
     "list_dir": ToolSpec(
         name="list_dir",
         description=(
-            "列出项目工作目录内的目录树，包含每个条目的类型、字节大小与文本行数"
+            "列出工作目录内的目录树（当前工作目录的绝对路径见系统提示），包含每个条目的类型、字节大小与文本行数"
             "（二进制文件行数显示为 -），最多递归 3 层，并排除 .git/.venv/__pycache__。"
             "当用户需要查看有哪些文件、目录结构长什么样时使用。"
         ),
@@ -530,7 +550,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             {
                 "path": {
                     "type": "string",
-                    "description": "可选：要列出的目录（默认为项目根 \".\"），不允许 ../ 越界",
+                    "description": "可选：要列出的目录（默认为当前工作目录 \".\"），不允许 ../ 越界",
                 },
                 "depth": {
                     "type": "integer",
@@ -542,6 +562,94 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             [],
         ),
         handler=list_dir,
+        mutating=False,
+    ),
+    "grep_files": ToolSpec(
+        name="grep_files",
+        description=(
+            "在允许的文件范围内按正则搜索文本内容，一次返回多个文件的命中（file/line/text）；"
+            "支持 glob 过滤（默认 \"**/*\"，例如 \"**/*.py\"）。"
+            "需要跨文件查找代码、关键词或审计多个文件时**优先用这个**，"
+            "不要一个一个调用 read_text_file。默认跳过 .git/.venv/__pycache__/node_modules "
+            "与二进制文件；max_results（默认 50）和 max_chars（默认 8000）双重限流，"
+            "超过任一上限会截断并标记 truncated=true，返回里的 notice 会提示缩小范围。"
+            "只读，不改动工作区。"
+        ),
+        parameters=_object_schema(
+            {
+                "pattern": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "要搜索的正则表达式，例如 \"def .*handler\"",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "可选：搜索根目录（默认当前工作目录 \".\"），不允许 ../ 越界",
+                },
+                "glob": {
+                    "type": "string",
+                    "description": "可选：文件过滤 glob，默认 \"**/*\"；只搜索 Python 文件用 \"**/*.py\"",
+                },
+                "max_results": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000,
+                    "description": "可选：最多返回多少条命中，默认 50",
+                },
+                "max_chars": {
+                    "type": "integer",
+                    "minimum": 500,
+                    "maximum": 50000,
+                    "description": "可选：本次返回内容的总字符上限，默认 8000",
+                },
+                "context_lines": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 20,
+                    "description": "可选：每条命中前后各附带几行上下文，默认 0",
+                },
+            },
+            ["pattern"],
+        ),
+        handler=grep_files,
+        mutating=False,
+    ),
+    "read_many": ToolSpec(
+        name="read_many",
+        description=(
+            "一次批量读取最多 20 个文本文件，每个内容截断到 max_chars_per_file（默认 2000），"
+            "整批返回内容总量受 max_total_chars（默认 20000）限制；"
+            "返回每个文件的 path/content/truncated/chars/returned_chars，"
+            "单个文件失败带 error 且不影响其他。达到总量上限时停止后续文件，"
+            "返回 partial=true、unread 列表与 notice。"
+            "需要查看多个文件（例如审计一批源码）时**优先用这个**，"
+            "不要一个一个调用 read_text_file。路径必须在允许范围内。只读，不改动工作区。"
+        ),
+        parameters=_object_schema(
+            {
+                "paths": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": {"type": "string", "minLength": 1},
+                    "description": "要读取的文件路径列表（最多 20 个，相对路径按当前工作目录解析）",
+                },
+                "max_chars_per_file": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20000,
+                    "description": "可选：每个文件返回的最大字符数，默认 2000",
+                },
+                "max_total_chars": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100000,
+                    "description": "可选：整批返回内容的总字符上限，默认 20000",
+                },
+            },
+            ["paths"],
+        ),
+        handler=read_many,
         mutating=False,
     ),
     "run_shell": ToolSpec(
@@ -814,7 +922,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
             },
             ["name"],
         ),
-        handler=load_skill,
+        handler=_load_skill_handler,
         mutating=False,
     ),
     "spawn_subagent": ToolSpec(
@@ -1003,7 +1111,8 @@ _UNRESTRICTED_DESCRIPTIONS: dict[str, str] = {
         "写操作受权限模式约束：readonly 一律拒绝；ask（默认）由真实用户审批后执行，"
         "工具结果会带 needs_confirmation，等待用户决定即可，不要自行补 confirm；"
         "auto 无需确认。"
-        "目标已存在且未指定 overwrite=true 时拒绝写入，需改用 edit_file 或显式要求覆盖。"
+        "目标已存在且未指定 overwrite=true 时拒绝写入，需改用 edit_file 或显式要求覆盖；"
+        "同一会话里本工具已经写过的文件可直接覆盖，无需 overwrite。"
         "当用户要求创建文件、写入内容、覆盖保存文档时使用。绝对路径可直接传入。"
     ),
     "edit_file": (
@@ -1155,7 +1264,9 @@ def check_tool_permission(
     - ``ask`` 权限 + ``confirm_required``：必须 ``approved=True``（由真实
       用户/UI 审批回调驱动）或 ``readonly_call`` 判定为只读；``params["confirm"]``
       是模型可编造的参数，永远不作为授权依据；
-    - ``auto``：不要求确认。
+    - ``auto``：不要求确认，但危险 shell 命令（rd /s、format、shutdown 等）
+      强制降级为需要确认（``permission_blocked="dangerous_command"``）；
+      真实用户/UI 审批通过（``approved=True``）后放行；
 
     参数：
         name 为工具名，params 为参数（非 dict 按空字典处理）。
@@ -1214,6 +1325,28 @@ def check_tool_permission(
             if isinstance(values.get("command"), str):
                 data["command"] = values["command"]
             return _denied(f"{name} {_NEEDS_CONFIRM_MESSAGE}", data)
+
+    # auto 模式不逐条确认，但危险 shell 命令必须强制降级为「需要确认」。
+    # approved=True 来自真实用户/UI 审批，审批过必须放行，不能再拦。
+    if mode == "auto" and name == "run_shell" and not approved:
+        command = values.get("command")
+        reason = dangerous_command_reason(
+            command if isinstance(command, str) else ""
+        )
+        if reason:
+            return _denied(
+                f"危险命令需要用户确认后才能执行（auto 模式已强制降级）：{reason}；"
+                f"命令：{command!r}。请先把命令和影响告知用户，"
+                "等待用户在终端/界面确认后再执行；不要自行补 confirm。",
+                {
+                    "needs_confirmation": True,
+                    "permission_blocked": "dangerous_command",
+                    "permission_mode": "auto",
+                    "tool": "run_shell",
+                    "command": command if isinstance(command, str) else "",
+                    "dangerous_reason": reason,
+                },
+            )
 
     return None
 
