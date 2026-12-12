@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
+from collections.abc import Sequence
 from contextlib import contextmanager
 import tempfile
 import threading
@@ -14,8 +16,58 @@ from pathlib import Path
 from typing import Any
 
 from agent.config import get_settings
+from agent.memory.history import read_history
 
 from . import protocol
+
+logger = logging.getLogger(__name__)
+
+#: 当前数据库结构的版本号，记录在 ``PRAGMA user_version`` 里。
+#: v1 = 现行结构（sessions/turns/events/approvals/session_checkpoints 全量列）。
+SCHEMA_VERSION = 1
+
+
+class SchemaMigrationError(RuntimeError):
+    """A schema migration step failed; ``step`` names the failing step."""
+
+    def __init__(self, step: str, cause: BaseException) -> None:
+        self.step = step
+        self.cause = cause
+        super().__init__(f"schema migration step {step!r} failed: {cause}")
+
+
+#: 列迁移步骤：``(步骤名, 表, 列, 列定义)``。表名/列名都来自本模块常量，
+#: 不接触用户输入；步骤名用于 ERROR 日志与降级警告里的「失败步骤」。
+_MIGRATION_STEPS: tuple[tuple[str, str, str, str], ...] = (
+    ("sessions.title", "sessions", "title", "TEXT"),
+    # P0-2：上一轮预算耗尽时的断点进度（JSON），供用户说「继续」时续做。
+    ("sessions.pending", "sessions", "pending", "TEXT"),
+    ("sessions.archived", "sessions", "archived", "INTEGER NOT NULL DEFAULT 0"),
+    # B06：工具预算记录。旧库的 turns 表没有这三列，升级时补齐；
+    # ``tool_budget`` 允许为空（旧轮次不知道当时的配置上限）。
+    ("turns.tool_calls", "turns", "tool_calls", "INTEGER NOT NULL DEFAULT 0"),
+    ("turns.tool_budget", "turns", "tool_budget", "INTEGER"),
+    ("turns.budget_exhausted", "turns", "budget_exhausted", "INTEGER NOT NULL DEFAULT 0"),
+    # B07：requestId 请求指纹。旧库/旧回合没有指纹（NULL），只能按
+    # requestId 幂等匹配，不能判断负载是否变化；见 runtime 的冲突检查。
+    ("turns.request_fingerprint", "turns", "request_fingerprint", "TEXT"),
+    # B08：checkpoint 同时快照每会话的模型历史（history.json）。
+    # 旧库的 checkpoint 没有快照，迁移后为 NULL（无法回滚历史），
+    # restore 会以 historyRestored=False + warning 明确告知。
+    ("session_checkpoints.history", "session_checkpoints", "history", "TEXT"),
+)
+
+
+def _add_column_if_missing(
+    connection: sqlite3.Connection, table: str, column: str, ddl: str
+) -> None:
+    """Add one column if the table lacks it (idempotent migration primitive)."""
+    columns = {
+        row["name"]
+        for row in connection.execute(f"PRAGMA table_info({table})").fetchall()
+    }
+    if column not in columns:
+        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
 
 class SessionNotFoundError(KeyError):
@@ -71,8 +123,24 @@ def _write_bytes_atomic(path: Path, payload: bytes) -> None:
 
 
 def _write_history_atomic(path: Path, text: str) -> None:
-    """Write a checkpoint's JSON history snapshot atomically."""
-    _write_bytes_atomic(path, text.encode("utf-8"))
+    """Write a checkpoint's history snapshot as JSONL atomically.
+
+    Checkpoints keep their history as a JSON array string (upper-layer
+    compatibility), while the on-disk ``history.json`` is JSONL. Corrupt or
+    non-array snapshots fall back to an empty file, matching the old
+    ``restore`` behaviour of not inventing history.
+    """
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        parsed = []
+    entries = parsed if isinstance(parsed, list) else []
+    payload = "".join(
+        json.dumps(item, ensure_ascii=False) + "\n"
+        for item in entries
+        if isinstance(item, dict)
+    )
+    _write_bytes_atomic(path, payload.encode("utf-8"))
 
 
 def _restore_history_file(path: Path, previous: bytes | None) -> None:
@@ -98,6 +166,8 @@ class Store:
         self._write_lock = threading.RLock()
         self._clock_lock = threading.Lock()
         self._last_stamp = 0.0
+        #: 迁移失败时不抛异常：daemon 以此字段向 /api/health 暴露可见警告。
+        self.migration_warning: str | None = None
         self.create_schema()
 
     def _now(self) -> float:
@@ -131,81 +201,154 @@ class Store:
             connection.close()
 
     def create_schema(self) -> None:
-        with self._write_lock, self._connection() as connection:
-            connection.execute("PRAGMA journal_mode = WAL")
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS sessions (
-                    id TEXT PRIMARY KEY,
-                    model TEXT,
-                    permission_mode TEXT,
-                    mode TEXT NOT NULL DEFAULT 'normal',
-                    title TEXT,
-                    archived INTEGER NOT NULL DEFAULT 0,
-                    state_version INTEGER NOT NULL DEFAULT 0,
-                    created_at REAL NOT NULL DEFAULT (0),
-                    updated_at REAL NOT NULL DEFAULT (0)
-                );
-                CREATE TABLE IF NOT EXISTS turns (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    request_id TEXT NOT NULL,
-                    request_fingerprint TEXT,
-                    status TEXT NOT NULL DEFAULT 'running',
-                    prompt TEXT NOT NULL,
-                    reply TEXT,
-                    error TEXT,
-                    started_at REAL NOT NULL DEFAULT (0),
-                    finished_at REAL,
-                    tool_calls INTEGER NOT NULL DEFAULT 0,
-                    tool_budget INTEGER,
-                    budget_exhausted INTEGER NOT NULL DEFAULT 0,
-                    UNIQUE(session_id, request_id),
-                    FOREIGN KEY(session_id) REFERENCES sessions(id)
-                );
-                CREATE INDEX IF NOT EXISTS turns_session_idx
-                    ON turns(session_id, started_at);
-                CREATE TABLE IF NOT EXISTS events (
-                    session_id TEXT NOT NULL,
-                    seq INTEGER NOT NULL,
-                    turn_id TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    ts REAL NOT NULL,
-                    data TEXT NOT NULL,
-                    PRIMARY KEY(session_id, seq),
-                    FOREIGN KEY(session_id) REFERENCES sessions(id)
-                );
-                CREATE TABLE IF NOT EXISTS approvals (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    turn_id TEXT,
-                    tool TEXT NOT NULL,
-                    params TEXT NOT NULL DEFAULT '{}',
-                    denial TEXT NOT NULL DEFAULT '{}',
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    decision TEXT,
-                    created_at REAL NOT NULL DEFAULT (0),
-                    resolved_at REAL,
-                    FOREIGN KEY(session_id) REFERENCES sessions(id)
-                );
-                CREATE INDEX IF NOT EXISTS approvals_session_idx
-                    ON approvals(session_id, status);
-                CREATE TABLE IF NOT EXISTS session_checkpoints (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    label TEXT NOT NULL DEFAULT '',
-                    last_seq INTEGER NOT NULL,
-                    state_version INTEGER NOT NULL,
-                    config TEXT NOT NULL DEFAULT '{}',
-                    history TEXT,
-                    created_at REAL NOT NULL,
-                    FOREIGN KEY(session_id) REFERENCES sessions(id)
-                );
-                CREATE INDEX IF NOT EXISTS session_checkpoints_session_idx
-                    ON session_checkpoints(session_id, created_at);
-                """
+        """Create the schema and migrate an existing database to v1.
+
+        - 新库：``executescript`` 一次建到当前结构，随后直接写
+          ``PRAGMA user_version = SCHEMA_VERSION``。
+        - 旧库（``user_version = 0``）：先补建缺失的表，再逐列执行带
+          ``PRAGMA table_info`` 守卫的迁移步骤；全部成功后写版本号。
+          版本号已是最新的库也会跑一遍守卫检查（自愈被外部删掉的列），
+          守卫保证不会重复加列、不会重建已有表。
+        - 迁移失败：记 ERROR 日志（含失败步骤），``migration_warning``
+          置为可读提示，daemon 仍继续启动（不静默、不阻塞）。
+        """
+        try:
+            with self._write_lock, self._connection() as connection:
+                self._apply_schema(connection)
+        except SchemaMigrationError as exc:
+            logger.error(
+                "数据库 schema 迁移失败（步骤：%s）：%s",
+                exc.step,
+                exc.cause,
+                exc_info=True,
             )
+            self.migration_warning = (
+                f"数据库迁移失败（步骤：{exc.step}），数据可能需要修复；"
+                "本次启动已降级运行，请检查日志并备份后处理。"
+            )
+        except Exception as exc:  # noqa: BLE001 - 建表失败也不能阻止 daemon 启动
+            logger.error("数据库 schema 初始化失败：%s", exc, exc_info=True)
+            self.migration_warning = (
+                f"数据库初始化失败（{exc}），数据可能需要修复；"
+                "本次启动已降级运行，请检查日志并备份后处理。"
+            )
+
+    def _apply_schema(self, connection: sqlite3.Connection) -> None:
+        """建表与迁移的实际执行体（异常由 :meth:`create_schema` 统一收口）。"""
+        connection.execute("PRAGMA journal_mode = WAL")
+        had_tables = self._has_any_app_table(connection)
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                model TEXT,
+                permission_mode TEXT,
+                mode TEXT NOT NULL DEFAULT 'normal',
+                title TEXT,
+                archived INTEGER NOT NULL DEFAULT 0,
+                state_version INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL DEFAULT (0),
+                updated_at REAL NOT NULL DEFAULT (0),
+                pending TEXT
+            );
+            CREATE TABLE IF NOT EXISTS turns (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                request_id TEXT NOT NULL,
+                request_fingerprint TEXT,
+                status TEXT NOT NULL DEFAULT 'running',
+                prompt TEXT NOT NULL,
+                reply TEXT,
+                error TEXT,
+                started_at REAL NOT NULL DEFAULT (0),
+                finished_at REAL,
+                tool_calls INTEGER NOT NULL DEFAULT 0,
+                tool_budget INTEGER,
+                budget_exhausted INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(session_id, request_id),
+                FOREIGN KEY(session_id) REFERENCES sessions(id)
+            );
+            CREATE INDEX IF NOT EXISTS turns_session_idx
+                ON turns(session_id, started_at);
+            CREATE TABLE IF NOT EXISTS events (
+                session_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                turn_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                ts REAL NOT NULL,
+                data TEXT NOT NULL,
+                PRIMARY KEY(session_id, seq),
+                FOREIGN KEY(session_id) REFERENCES sessions(id)
+            );
+            CREATE TABLE IF NOT EXISTS approvals (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                turn_id TEXT,
+                tool TEXT NOT NULL,
+                params TEXT NOT NULL DEFAULT '{}',
+                denial TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending',
+                decision TEXT,
+                created_at REAL NOT NULL DEFAULT (0),
+                resolved_at REAL,
+                FOREIGN KEY(session_id) REFERENCES sessions(id)
+            );
+            CREATE INDEX IF NOT EXISTS approvals_session_idx
+                ON approvals(session_id, status);
+            CREATE TABLE IF NOT EXISTS session_checkpoints (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                label TEXT NOT NULL DEFAULT '',
+                last_seq INTEGER NOT NULL,
+                state_version INTEGER NOT NULL,
+                config TEXT NOT NULL DEFAULT '{}',
+                history TEXT,
+                created_at REAL NOT NULL,
+                FOREIGN KEY(session_id) REFERENCES sessions(id)
+            );
+            CREATE INDEX IF NOT EXISTS session_checkpoints_session_idx
+                ON session_checkpoints(session_id, created_at);
+            """
+        )
+        if had_tables:
+            current = self._user_version(connection)
+            if current > SCHEMA_VERSION:
+                # 数据库来自更新版本的 daemon：不降级、不改写版本号。
+                logger.warning(
+                    "数据库 schema 版本 %d 高于当前支持的 %d，跳过迁移",
+                    current,
+                    SCHEMA_VERSION,
+                )
+                return
+            # 迁移步骤自带列守卫：旧库（含版本号仍是 0 的库）补齐缺列；
+            # 即使版本号已是最新，也做一次自愈式检查（例如列被外部工具
+            # 删掉时会被补回），守卫保证不会重复加列。
             self._migrate_schema(connection)
+        self._set_user_version(connection, SCHEMA_VERSION)
+
+    @staticmethod
+    def _has_any_app_table(connection: sqlite3.Connection) -> bool:
+        """库里是否已有本模块的表（用于区分「新库」与「旧库」）。"""
+        row = connection.execute(
+            """
+            SELECT 1 FROM sqlite_master
+            WHERE type = 'table'
+              AND name IN ('sessions', 'turns', 'events', 'approvals',
+                           'session_checkpoints')
+            LIMIT 1
+            """
+        ).fetchone()
+        return row is not None
+
+    @staticmethod
+    def _user_version(connection: sqlite3.Connection) -> int:
+        row = connection.execute("PRAGMA user_version").fetchone()
+        return int(row[0]) if row is not None else 0
+
+    @staticmethod
+    def _set_user_version(connection: sqlite3.Connection, version: int) -> None:
+        # PRAGMA 不支持参数绑定；版本号是本模块的整数常量。
+        connection.execute(f"PRAGMA user_version = {int(version)}")
 
     @staticmethod
     def _migrate_schema(connection: sqlite3.Connection) -> None:
@@ -213,55 +356,16 @@ class Store:
 
         ``CREATE TABLE IF NOT EXISTS`` never touches an existing table, so a
         database created by an older build keeps its old shape. Every column
-        added later is appended here with ``ALTER TABLE`` guarded by a
-        ``PRAGMA table_info`` check, which makes the migration safe to run on
-        every start.
+        added later is listed in :data:`_MIGRATION_STEPS` with
+        ``ALTER TABLE`` guarded by a ``PRAGMA table_info`` check, which makes
+        the migration safe to run on every start. The failing step is carried
+        by :class:`SchemaMigrationError` so the caller can log it.
         """
-        columns = {
-            row["name"]
-            for row in connection.execute("PRAGMA table_info(sessions)").fetchall()
-        }
-        if "title" not in columns:
-            connection.execute("ALTER TABLE sessions ADD COLUMN title TEXT")
-        if "archived" not in columns:
-            connection.execute(
-                "ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"
-            )
-        # B06：工具预算记录。旧库的 turns 表没有这三列，升级时补齐；
-        # ``tool_budget`` 允许为空（旧轮次不知道当时的配置上限）。
-        turn_columns = {
-            row["name"]
-            for row in connection.execute("PRAGMA table_info(turns)").fetchall()
-        }
-        if "tool_calls" not in turn_columns:
-            connection.execute(
-                "ALTER TABLE turns ADD COLUMN tool_calls INTEGER NOT NULL DEFAULT 0"
-            )
-        if "tool_budget" not in turn_columns:
-            connection.execute("ALTER TABLE turns ADD COLUMN tool_budget INTEGER")
-        if "budget_exhausted" not in turn_columns:
-            connection.execute(
-                "ALTER TABLE turns ADD COLUMN budget_exhausted INTEGER NOT NULL DEFAULT 0"
-            )
-        # B07：requestId 请求指纹。旧库/旧回合没有指纹（NULL），只能按
-        # requestId 幂等匹配，不能判断负载是否变化；见 runtime 的冲突检查。
-        if "request_fingerprint" not in turn_columns:
-            connection.execute(
-                "ALTER TABLE turns ADD COLUMN request_fingerprint TEXT"
-            )
-        # B08：checkpoint 同时快照每会话的模型历史（history.json）。
-        # 旧库的 checkpoint 没有快照，迁移后为 NULL（无法回滚历史），
-        # restore 会以 historyRestored=False + warning 明确告知。
-        checkpoint_columns = {
-            row["name"]
-            for row in connection.execute(
-                "PRAGMA table_info(session_checkpoints)"
-            ).fetchall()
-        }
-        if "history" not in checkpoint_columns:
-            connection.execute(
-                "ALTER TABLE session_checkpoints ADD COLUMN history TEXT"
-            )
+        for step, table, column, ddl in _MIGRATION_STEPS:
+            try:
+                _add_column_if_missing(connection, table, column, ddl)
+            except Exception as exc:  # noqa: BLE001 - 转成带步骤名的迁移错误
+                raise SchemaMigrationError(step, exc) from exc
 
     def upsert_session(
         self,
@@ -320,6 +424,36 @@ class Store:
                 "SELECT * FROM sessions WHERE id = ?", (session_id,)
             ).fetchone()
         return _session_dict(row) if row is not None else None
+
+    def set_session_pending(self, session_id: str, pending: dict[str, Any] | None) -> None:
+        """记录或清除某会话的断点进度（P0-2）。
+
+        预算耗尽时写入；正常完成时清除，error / aborted 则保留最后一次
+        已知断点，供用户说「继续」时接着做。存 JSON 文本，便于跨进程/
+        重启后仍能续做。
+        """
+        payload = None if pending is None else json.dumps(pending, ensure_ascii=False)
+        with self._write_lock, self._connection() as connection:
+            connection.execute(
+                "UPDATE sessions SET pending = ? WHERE id = ?", (payload, session_id)
+            )
+
+    def get_session_pending(self, session_id: str) -> dict[str, Any] | None:
+        """读取某会话的断点进度；没有或结构损坏时返回 None。"""
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT pending FROM sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        raw = row["pending"]
+        if not raw:
+            return None
+        try:
+            value = json.loads(raw)
+        except (ValueError, TypeError):
+            return None
+        return value if isinstance(value, dict) else None
 
     def update_session_config(
         self,
@@ -480,16 +614,36 @@ class Store:
         return _session_summary(row) if row is not None else None
 
     def list_events(
-        self, session_id: str, after_seq: int = 0
+        self,
+        session_id: str,
+        after_seq: int = 0,
+        *,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
-        with self._connection() as connection:
-            rows = connection.execute(
-                """
+        """List stored events after ``after_seq`` in ascending seq order.
+
+        ``limit`` is an optional cap. When given, the newest ``limit`` events
+        (largest seq) after ``after_seq`` are selected but still returned in
+        ascending order, so a bounded snapshot keeps the tail of the stream
+        instead of its oldest rows. ``limit=None`` keeps the legacy unbounded
+        behaviour.
+        """
+        if limit is None:
+            query = """
                 SELECT seq, turn_id, name, ts, data FROM events
                 WHERE session_id = ? AND seq > ? ORDER BY seq
-                """,
-                (session_id, int(after_seq)),
-            ).fetchall()
+            """
+            params: tuple[Any, ...] = (session_id, int(after_seq))
+        else:
+            query = """
+                SELECT seq, turn_id, name, ts, data FROM (
+                    SELECT seq, turn_id, name, ts, data FROM events
+                    WHERE session_id = ? AND seq > ? ORDER BY seq DESC LIMIT ?
+                ) ORDER BY seq
+            """
+            params = (session_id, int(after_seq), max(0, int(limit)))
+        with self._connection() as connection:
+            rows = connection.execute(query, params).fetchall()
         return [
             {
                 "type": "event",
@@ -502,6 +656,53 @@ class Store:
             }
             for row in rows
         ]
+
+    def list_tool_names_by_turns(
+        self, session_id: str, turn_ids: Sequence[str]
+    ) -> dict[str, list[str]]:
+        """Batch-read ``tool_start`` tool names per turn, in seq order.
+
+        One query per chunk of turn ids (never one query per turn): the chunk
+        size stays below SQLite's bound-parameter limit. Turn ids with no
+        matching events (old records, deleted events, unknown ids) map to an
+        empty list. Event rows with malformed JSON or a non-string ``name``
+        are skipped instead of failing the whole run list. Only tool names are
+        returned; ``params`` never leaves the store.
+        """
+        requested = [str(turn_id) for turn_id in turn_ids if isinstance(turn_id, str) and turn_id]
+        names: dict[str, list[str]] = {
+            turn_id: [] for turn_id in dict.fromkeys(requested)
+        }
+        if not names:
+            return names
+        ids = list(names)
+        chunk_size = 500
+        with self._connection() as connection:
+            for start in range(0, len(ids), chunk_size):
+                chunk = ids[start : start + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = connection.execute(
+                    f"""
+                    SELECT turn_id, data FROM events
+                    WHERE session_id = ?
+                      AND name IN ('tool.start', 'tool_start')
+                      AND turn_id IN ({placeholders})
+                    ORDER BY seq ASC
+                    """,
+                    (session_id, *chunk),
+                ).fetchall()
+                for row in rows:
+                    turn_id = str(row["turn_id"])
+                    try:
+                        payload = json.loads(row["data"])
+                    except (TypeError, ValueError):
+                        continue
+                    if not isinstance(payload, dict):
+                        continue
+                    name = payload.get("name")
+                    if isinstance(name, str) and name:
+                        names.setdefault(turn_id, []).append(name)
+        return names
 
     def last_seq(self, session_id: str) -> int:
         with self._connection() as connection:
@@ -778,6 +979,9 @@ class Store:
     def _history_snapshot(self, session_id: str) -> str:
         """Snapshot the model history of a session as JSON text.
 
+        The on-disk file is JSONL (or a legacy JSON array); ``read_history``
+        handles both. The checkpoint itself still stores a JSON array string
+        so restoring/old checkpoints keep the same upper-layer semantics.
         A missing/corrupt file is snapshotted as an empty list: that is exactly
         what ``load_history`` feeds the model in that state, so restoring the
         checkpoint must reproduce it instead of leaving post-checkpoint turns
@@ -787,18 +991,11 @@ class Store:
         if path is None:
             return "[]"
         try:
-            raw = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
+            entries = read_history(path)
+        except Exception:  # noqa: BLE001 - snapshot must never break a turn
+            logger.warning("读取会话历史快照失败（按空处理）：%s", path, exc_info=True)
             return "[]"
-        except OSError:
-            return "[]"
-        try:
-            parsed = json.loads(raw)
-        except ValueError:
-            return "[]"
-        if not isinstance(parsed, list):
-            return "[]"
-        return json.dumps(parsed, ensure_ascii=False)
+        return json.dumps(entries, ensure_ascii=False)
 
     def create_checkpoint(
         self, session_id: str, label: str = ""
@@ -1078,8 +1275,14 @@ def append_event(store: Store, session_id: str, event: dict[str, Any]) -> None:
     store.append_event(session_id, event)
 
 
-def list_events(store: Store, session_id: str, after_seq: int = 0) -> list[dict[str, Any]]:
-    return store.list_events(session_id, after_seq)
+def list_events(
+    store: Store,
+    session_id: str,
+    after_seq: int = 0,
+    *,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    return store.list_events(session_id, after_seq, limit=limit)
 
 
 def upsert_session(store: Store, session_id: str, **kwargs: Any) -> dict[str, Any]:

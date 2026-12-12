@@ -41,6 +41,7 @@ PROJECT_RULE_FILES = project_rules.PROJECT_RULE_FILES
 MAX_PROJECT_RULE_BYTES = project_rules.MAX_PROJECT_RULE_BYTES
 
 from . import protocol
+from . import mobile as mobile_ui
 from .approvals import ApprovalRegistry
 from .events import EventHub
 from .runtime import (
@@ -50,6 +51,8 @@ from .runtime import (
     validate_session_id,
 )
 from .store import HistoryRestoreError, Store
+from .schedule import ScheduleStore
+from . import transcribe
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +71,24 @@ DAEMON_VERSION = _package_version()
 # A single socket may watch this many sessions at most; beyond that the
 # connection is a misbehaving client and must not keep the daemon busy.
 MAX_SUBSCRIPTIONS_PER_CONNECTION = 64
+
+#: 单次订阅最多补发多少条历史事件。会话事件是追加式的，客户端每次启动都会从
+#: lastSeq=0 重新订阅；不设上限时，一个跑了一年的会话会把整条事件流一次性推给
+#: 浏览器。超出窗口时只补发「最近」的 MAX_REPLAY_EVENTS 条，并在 snapshot 里
+#: 用 ``truncatedBeforeSeq`` 告知前端更早的历史被省略。
+MAX_REPLAY_EVENTS = 2000
+
+#: 关键事件：sink 投递失败时不能静默丢弃，必须走兜底通道。
+#: - turn.end：丢了客户端会永远显示「生成中」；
+#: - approval.request：丢了用户只能干等审批超时；
+#: - error：丢了本轮失败对用户完全不可见。
+_CRITICAL_EVENT_NAMES = frozenset(
+    {
+        protocol.EVENT_TURN_END,
+        protocol.EVENT_APPROVAL_REQUEST,
+        protocol.EVENT_ERROR,
+    }
+)
 
 # A user-visible session title is a label, not a document: keep it short.
 MAX_SESSION_TITLE_LENGTH = 80
@@ -108,6 +129,7 @@ class DaemonConfig:
     web_dir: Path | None = None
     token: str | None = None
     approval_timeout: float = 60.0
+    schedule_tick_seconds: float = 30.0
 
 
 def _config(value: DaemonConfig | str | Path | dict[str, Any] | None) -> DaemonConfig:
@@ -255,11 +277,14 @@ def _task_payload(task: Any) -> dict[str, Any]:
     }
 
 
-def _run_payload(run: dict[str, Any]) -> dict[str, Any]:
+def _run_payload(
+    run: dict[str, Any], tools: list[str] | None = None
+) -> dict[str, Any]:
     """Map one persisted turn (run record) to the B06 wire shape.
 
     Only user-facing fields are exposed: the daemon token, headers, or any
-    other transport secret never enters a run record.
+    other transport secret never enters a run record. ``tools`` is the ordered
+    list of tool names from the turn's ``tool_start`` events (never params).
     """
     budget_limit = run.get("toolBudget")
     # ``fingerprintKnown=False`` marks a turn persisted before request
@@ -281,11 +306,143 @@ def _run_payload(run: dict[str, Any]) -> dict[str, Any]:
             else None
         ),
         "fingerprintKnown": fingerprint_known,
+        "tools": [str(name) for name in (tools or []) if isinstance(name, str)],
         "budget": {
             "limit": int(budget_limit) if budget_limit is not None else None,
             "used": int(run.get("toolCalls") or 0),
             "exhausted": bool(run.get("budgetExhausted")),
         },
+    }
+
+
+def _session_active_payloads(daemon: Any) -> dict[str, dict[str, Any]]:
+    """Per-session active-turn progress for ``GET /api/sessions``.
+
+    Sources: the runtime's read-only active snapshot (ids), the ``turns``
+    table (startedAt/status) and the ``events`` table (latest ``tool_start``
+    name + count, latest event timestamp). All active turns are queried in
+    batches on one connection, never one DB query per session. Missing turns
+    or events degrade to nulls/zero instead of failing the session list.
+    """
+    try:
+        snapshots = daemon.runtime.active_turn_snapshots()
+    except Exception as exc:  # noqa: BLE001 - progress must not break the list
+        logger.warning("读取运行中回合快照失败：%s", exc)
+        return {}
+
+    active: dict[str, dict[str, Any]] = {}
+    for item in snapshots:
+        if not isinstance(item, dict):
+            continue
+        session_id = item.get("sessionId")
+        turn_id = item.get("turnId")
+        if not isinstance(session_id, str) or not session_id:
+            continue
+        if not isinstance(turn_id, str) or not turn_id:
+            continue
+        request_id = item.get("requestId")
+        active[session_id] = {
+            "turnId": turn_id,
+            "requestId": request_id if isinstance(request_id, str) else "",
+        }
+    if not active:
+        return {}
+
+    turn_ids = list(dict.fromkeys(entry["turnId"] for entry in active.values()))
+    turn_by_id: dict[str, Any] = {}
+    tool_info: dict[str, dict[str, Any]] = {}
+    last_event_at: dict[str, float | None] = {}
+    try:
+        with daemon.store._connection() as connection:  # noqa: SLF001 - batch read
+            chunk_size = 500
+            for start in range(0, len(turn_ids), chunk_size):
+                chunk = turn_ids[start : start + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                for row in connection.execute(
+                    f"SELECT id, status, started_at FROM turns "
+                    f"WHERE id IN ({placeholders})",
+                    tuple(chunk),
+                ).fetchall():
+                    turn_by_id[str(row["id"])] = row
+                for row in connection.execute(
+                    f"""
+                    SELECT turn_id, data FROM events
+                    WHERE name IN ('tool.start', 'tool_start')
+                      AND turn_id IN ({placeholders})
+                    ORDER BY seq ASC
+                    """,
+                    tuple(chunk),
+                ).fetchall():
+                    turn_id = str(row["turn_id"])
+                    info = tool_info.setdefault(turn_id, {"count": 0, "current": None})
+                    info["count"] += 1
+                    try:
+                        payload = json.loads(row["data"])
+                    except (TypeError, ValueError):
+                        payload = None
+                    name = payload.get("name") if isinstance(payload, dict) else None
+                    info["current"] = name if isinstance(name, str) and name else None
+                for row in connection.execute(
+                    f"""
+                    SELECT turn_id, MAX(ts) AS last_ts FROM events
+                    WHERE turn_id IN ({placeholders})
+                    GROUP BY turn_id
+                    """,
+                    tuple(chunk),
+                ).fetchall():
+                    last_ts = row["last_ts"]
+                    last_event_at[str(row["turn_id"])] = (
+                        float(last_ts) if last_ts is not None else None
+                    )
+    except Exception as exc:  # noqa: BLE001 - degrade to ids-only progress
+        logger.warning("查询运行中回合进度失败：%s", exc)
+
+    now = time.time()
+    result: dict[str, dict[str, Any]] = {}
+    for session_id, entry in active.items():
+        turn_id = entry["turnId"]
+        turn = turn_by_id.get(turn_id)
+        started_at: float | None = None
+        status = "running"
+        if turn is not None:
+            status = str(turn["status"] or "running")
+            try:
+                value = float(turn["started_at"])
+                started_at = value if value > 0 else None
+            except (TypeError, ValueError):
+                started_at = None
+        elapsed_ms = (
+            max(0, int((now - started_at) * 1000))
+            if started_at is not None
+            else 0
+        )
+        info = tool_info.get(turn_id, {"count": 0, "current": None})
+        result[session_id] = {
+            "turnId": turn_id,
+            "requestId": entry["requestId"],
+            "startedAt": started_at,
+            "elapsedMs": elapsed_ms,
+            "status": status,
+            "currentTool": info["current"],
+            "toolCount": int(info["count"]),
+            "lastEventAt": last_event_at.get(turn_id),
+        }
+    return result
+
+
+def _schedule_payload(row: dict[str, Any]) -> dict[str, Any]:
+    """Map a schedule row to the API's camelCase shape."""
+    last_run = row.get("last_run_at")
+    next_run_at = row.get("next_run_at")
+    return {
+        "id": str(row.get("id", "")),
+        "sessionId": str(row.get("session_id", "")),
+        "prompt": str(row.get("prompt") or ""),
+        "cron": str(row.get("cron") or ""),
+        "enabled": bool(row.get("enabled")),
+        "createdAt": float(row.get("created_at") or 0.0),
+        "lastRunAt": float(last_run) if last_run is not None else None,
+        "nextRunAt": float(next_run_at) if next_run_at is not None else None,
     }
 
 
@@ -387,6 +544,7 @@ class Daemon:
         self.runtime_id = uuid.uuid4().hex
         self.epoch = int(time.time())
         self.store = Store(config.data_dir)
+        self.schedules = ScheduleStore(self.store.db_path)
         # Turns left "running" belong to a process that died: close them
         # before anything looks at the session, or the session looks busy
         # forever.
@@ -431,6 +589,95 @@ class Daemon:
             self._models_expires = now + 60.0
             return [dict(item) for item in models]
 
+    async def tick_schedules(self, now: float | None = None) -> int:
+        """Fire due schedules once; busy sessions are deferred, never queued."""
+        current = float(now if now is not None else time.time())
+        due = await asyncio.to_thread(self.schedules.due, current)
+        fired = 0
+        for item in due:
+            schedule_id = str(item["id"])
+            session_id = str(item["session_id"])
+            if self.runtime.is_streaming(session_id):
+                # 会话已有回合在跑：跳过本轮，推进到下一个 cron 时刻，
+                # 不等待、不排队，避免堆积。
+                await asyncio.to_thread(self.schedules.defer, schedule_id, current)
+                logger.info(
+                    "定时任务跳过（会话正在运行）：schedule=%s session=%s",
+                    schedule_id,
+                    session_id,
+                )
+                continue
+            request_id = f"sched-{schedule_id}-{int(current)}"
+            try:
+                turn = await asyncio.to_thread(
+                    self.runtime.start_turn,
+                    session_id,
+                    request_id,
+                    str(item["prompt"]),
+                )
+            except BusyError:
+                await asyncio.to_thread(self.schedules.defer, schedule_id, current)
+                logger.info(
+                    "定时任务跳过（start_turn 忙）：schedule=%s session=%s",
+                    schedule_id,
+                    session_id,
+                )
+                continue
+            except Exception as exc:  # noqa: BLE001 - scheduler must keep running
+                logger.warning(
+                    "定时任务触发失败（schedule=%s）：%s", schedule_id, exc
+                )
+                await asyncio.to_thread(self.schedules.defer, schedule_id, current)
+                continue
+
+            try:
+                await asyncio.to_thread(
+                    self.schedules.mark_fired, schedule_id, current
+                )
+            except Exception:  # noqa: BLE001 - bookkeeping must not stop the tick
+                logger.exception(
+                    "定时任务推进 next_run 失败（schedule=%s）", schedule_id
+                )
+
+            turn_id = str(turn.get("id") or turn.get("turnId") or "")
+            if turn_id:
+                try:
+                    self.events.publish(
+                        session_id,
+                        turn_id,
+                        protocol.EVENT_SCHEDULE_FIRED,
+                        {
+                            "scheduleId": schedule_id,
+                            "turnId": turn_id,
+                            "sessionId": session_id,
+                        },
+                    )
+                except Exception:  # noqa: BLE001 - event failure must not stop the tick
+                    logger.exception(
+                        "发布 schedule.fired 失败（schedule=%s）", schedule_id
+                    )
+            fired += 1
+        return fired
+
+    async def run_schedule_loop(self) -> None:
+        """Background loop started by the app lifespan; cancellable on shutdown."""
+        interval = max(
+            0.05, float(self.config.schedule_tick_seconds or 30.0)
+        )
+        # 先等一个间隔再扫：刚启动时不要和临时目录初始化/测试清理争用
+        # SQLite 文件句柄；之后每 interval 扫一次。
+        await asyncio.sleep(interval)
+        while True:
+            try:
+                fired = await self.tick_schedules()
+                if fired:
+                    logger.info("定时任务本轮触发 %d 条", fired)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - scheduler must survive a bad tick
+                logger.exception("定时任务 tick 失败（已忽略）")
+            await asyncio.sleep(interval)
+
     def close(self) -> None:
         self.runtime.close()
 
@@ -448,9 +695,16 @@ class _SessionStream:
     can be held across a delivery to keep the per-session order intact.
     """
 
-    def __init__(self, sink: Callable[[dict[str, Any]], None]) -> None:
+    def __init__(
+        self,
+        sink: Callable[[dict[str, Any]], None],
+        *,
+        fallback: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
         self._lock = threading.Lock()
         self._sink = sink
+        # 关键事件的兜底通道：sink 失败时由调用方直接写传输层队列。
+        self._fallback = fallback
         self._pending: list[dict[str, Any]] = []
         self._held = True
         self._closed = False
@@ -498,8 +752,36 @@ class _SessionStream:
     def _deliver(self, event: dict[str, Any]) -> None:
         try:
             self._sink(event)
-        except Exception:  # noqa: BLE001 - a dead client must not stop a turn
-            pass
+        except Exception as exc:  # noqa: BLE001 - a dead client must not stop a turn
+            name = event.get("name")
+            logger.warning(
+                "事件投递失败 session=%s seq=%s name=%s error=%r",
+                event.get("sessionId"),
+                event.get("seq"),
+                name,
+                exc,
+            )
+            if name not in _CRITICAL_EVENT_NAMES:
+                return
+            if self._fallback is None:
+                logger.error(
+                    "关键事件投递失败且无兜底通道 session=%s seq=%s name=%s",
+                    event.get("sessionId"),
+                    event.get("seq"),
+                    name,
+                )
+                return
+            try:
+                self._fallback(event)
+            except Exception:  # noqa: BLE001 - 兜底也失败时必须留下 error 日志
+                logger.error(
+                    "关键事件兜底投递失败 session=%s seq=%s name=%s；"
+                    "客户端可能收不到该事件",
+                    event.get("sessionId"),
+                    event.get("seq"),
+                    name,
+                    exc_info=True,
+                )
 
 
 class Connection:
@@ -518,7 +800,11 @@ class Connection:
         self.outgoing.put_nowait(message)
 
     def send_threadsafe(self, message: dict[str, Any]) -> None:
-        self.loop.call_soon_threadsafe(self.send, message)
+        # Validate on the calling thread so a malformed message raises in the
+        # sink and can trigger the critical-event fallback; validation inside
+        # a call_soon_threadsafe callback would only be logged by asyncio.
+        protocol.validate_server_message(message)
+        self.loop.call_soon_threadsafe(self.outgoing.put_nowait, message)
 
     async def writer(self) -> None:
         while (message := await self.outgoing.get()) is not None:
@@ -538,12 +824,95 @@ class Connection:
             self.send_threadsafe(request)
         self.send_threadsafe(event)
 
+    def _emit_critical_fallback(self, event: dict[str, Any]) -> None:
+        """Queue a minimal copy of a critical event on the writer queue.
+
+        Only called after :meth:`_emit_event` raised. It intentionally does
+        not touch ``_emit_event`` or ``send()`` again (either may be the
+        failing path); it builds the frame with the protocol constructors and
+        hands it straight to the connection's outgoing queue.
+        """
+        name = event.get("name")
+        session_id = event.get("sessionId")
+        if not isinstance(session_id, str) or not session_id:
+            raise ValueError("critical event without sessionId")
+        seq = event.get("seq")
+        seq = seq if isinstance(seq, int) and not isinstance(seq, bool) and seq >= 1 else 1
+        turn_id = event.get("turnId")
+        turn_id = turn_id if isinstance(turn_id, str) else ""
+        ts = event.get("ts")
+        ts = ts if isinstance(ts, (int, float)) and not isinstance(ts, bool) else None
+        data = event.get("data")
+        data = data if isinstance(data, dict) else {}
+
+        if name == protocol.EVENT_APPROVAL_REQUEST:
+            approval_id = data.get("id")
+            tool = data.get("tool")
+            if not isinstance(approval_id, str) or not approval_id or not isinstance(tool, str):
+                raise ValueError("approval.request data cannot be rebuilt")
+            params = data.get("params")
+            message = protocol.approval_request(
+                approval_id,
+                tool,
+                params if isinstance(params, dict) else {},
+                risk=data.get("risk") if isinstance(data.get("risk"), str) else None,
+                session_id=session_id,
+            )
+        elif name == protocol.EVENT_TURN_END:
+            status = data.get("status")
+            message = protocol.event(
+                seq,
+                turn_id,
+                name,
+                {"status": status if isinstance(status, str) else "error"},
+                ts=ts,
+                session_id=session_id,
+            )
+        elif name == protocol.EVENT_ERROR:
+            text = data.get("message")
+            message = protocol.event(
+                seq,
+                turn_id,
+                name,
+                {"message": text if isinstance(text, str) else "本轮执行失败"},
+                ts=ts,
+                session_id=session_id,
+            )
+        else:
+            return
+        # Bypass send(): the queue is the writer's only input, and the frame
+        # was built by protocol constructors so it is shape-valid already.
+        self.loop.call_soon_threadsafe(self.outgoing.put_nowait, message)
+
+    def _replay_backlog(
+        self, session_id: str, after_seq: int
+    ) -> tuple[list[dict[str, Any]], int | None]:
+        """Read the bounded replay window and report where it was cut.
+
+        ``store.list_events(limit=...)`` returns the *newest* ``limit`` events
+        after ``after_seq`` (ascending). ``truncatedBeforeSeq`` is the seq of
+        the first event actually replayed: every event with a smaller seq was
+        left out of this subscription. ``None`` means nothing was cut.
+        """
+        after = max(0, int(after_seq))
+        backlog = self.daemon.store.list_events(
+            session_id, after, limit=MAX_REPLAY_EVENTS
+        )
+        truncated_before: int | None = None
+        if len(backlog) >= MAX_REPLAY_EVENTS:
+            first_seq = int(backlog[0]["seq"])
+            if first_seq > after + 1:
+                truncated_before = first_seq
+        return backlog, truncated_before
+
     def subscribe(self, session_id: str, after_seq: int = 0) -> None:
         """Subscribe to a session: snapshot first, then the missing events.
 
         Idempotent: an already-subscribed session keeps its single live
         registration but still replays the requested window (clients drop
-        duplicates by ``(sessionId, seq)``).
+        duplicates by ``(sessionId, seq)``). The replay is bounded to
+        ``MAX_REPLAY_EVENTS``; the snapshot's ``truncatedBeforeSeq`` says
+        where the window starts when older history was omitted.
         """
         stream = self.subscriptions.get(session_id)
         if stream is None:
@@ -552,17 +921,28 @@ class Connection:
                     f"Too many subscriptions (max {MAX_SUBSCRIPTIONS_PER_CONNECTION})",
                     protocol.ERROR_BAD_MESSAGE,
                 )
-            stream = _SessionStream(self._emit_event)
+            stream = _SessionStream(
+                self._emit_event, fallback=self._emit_critical_fallback
+            )
             self.subscriptions[session_id] = stream
             stream.hold()
-            backlog, unsubscribe = self.daemon.events.subscribe_replay(
-                session_id, after_seq, stream.offer
+            # Register before reading the backlog: events published while the
+            # read runs are buffered by hold() and deduped by seq in release(),
+            # so a bounded read cannot lose live events.
+            self._unsubscribers[session_id] = self.daemon.events.subscribe(
+                session_id, stream.offer
             )
-            self._unsubscribers[session_id] = unsubscribe
+            try:
+                backlog, truncated_before = self._replay_backlog(session_id, after_seq)
+            except BaseException:
+                self.unsubscribe(session_id)
+                raise
         else:
             stream.hold()
-            backlog = self.daemon.events.replay(session_id, after_seq)
-        self.send(self.snapshot(session_id))
+            backlog, truncated_before = self._replay_backlog(session_id, after_seq)
+        self.send(
+            self.snapshot(session_id, truncated_before_seq=truncated_before)
+        )
         for event in backlog:
             self.send(event)
         last_seq = max((int(event["seq"]) for event in backlog), default=0)
@@ -601,16 +981,24 @@ class Connection:
             return
         self.subscribe(session_id, 0)
 
-    def snapshot(self, session_id: str) -> dict[str, Any]:
+    def snapshot(
+        self, session_id: str, *, truncated_before_seq: int | None = None
+    ) -> dict[str, Any]:
         session = self.daemon.store.get_session(session_id)
         state_version = int((session or {}).get("state_version", 0))
-        return protocol.snapshot(
+        message = protocol.snapshot(
             session_id,
             state_version=state_version,
             last_seq=self.daemon.events.last_seq(session_id),
             is_streaming=self.daemon.runtime.is_streaming(session_id),
             pending_approvals=self.daemon.approvals.pending(session_id),
         )
+        # Only present when this replay dropped older history: the first seq
+        # that was actually replayed. The field is omitted otherwise so the
+        # response body stays backward compatible.
+        if truncated_before_seq is not None:
+            message["truncatedBeforeSeq"] = int(truncated_before_seq)
+        return message
 
     async def run(self, first: dict[str, Any]) -> None:
         if not _token_matches(str(first["token"]), self.daemon.token):
@@ -811,32 +1199,45 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette):
-        yield
-        await asyncio.to_thread(daemon.close)
+        scheduler_task = asyncio.create_task(
+            daemon.run_schedule_loop(), name="daemon-schedule-loop"
+        )
+        try:
+            yield
+        finally:
+            scheduler_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await scheduler_task
+            await asyncio.to_thread(daemon.close)
 
     async def health_endpoint(request: Request) -> JSONResponse:
         """CLI-P0-02: 轻量、鉴权的存活探针。
 
         只读进程内常量，不访问模型、文件或网络；桌面端在每次连接/重启后
         用它判定 daemon 是否真正可用。响应不含 token 或任何密钥。
+        数据库迁移失败时额外带 ``migrations_warning``（可读提示），
+        成功启动的响应形状保持不变。
         """
         supplied = request.headers.get("x-pa-token", "")
         if not _token_matches(supplied, daemon.token):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
-        return JSONResponse(
-            {
-                "ok": True,
-                "pid": os.getpid(),
-                "version": DAEMON_VERSION,
-                "protocol": protocol.PROTOCOL_VERSION,
-            }
-        )
+        payload = {
+            "ok": True,
+            "pid": os.getpid(),
+            "version": DAEMON_VERSION,
+            "protocol": protocol.PROTOCOL_VERSION,
+        }
+        warning = getattr(daemon.store, "migration_warning", None)
+        if warning:
+            payload["migrations_warning"] = warning
+        return JSONResponse(payload)
 
     async def list_sessions_endpoint(request: Request) -> JSONResponse:
         supplied = request.headers.get("x-pa-token", "")
         if not _token_matches(supplied, daemon.token):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         include_archived = _include_archived(request)
+        active_by_session = _session_active_payloads(daemon)
         sessions = [
             {
                 "id": session["id"],
@@ -848,6 +1249,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
                 "stateVersion": session["state_version"],
                 "createdAt": session["created_at"],
                 "updatedAt": session["updated_at"],
+                "active": active_by_session.get(session["id"]),
             }
             for session in daemon.store.list_sessions(include_archived)
         ]
@@ -916,7 +1318,163 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             turns = await asyncio.to_thread(daemon.store.list_turns, session_id, limit)
         except Exception as exc:  # noqa: BLE001 - the store must not crash the app
             return JSONResponse({"error": str(exc)}, status_code=502)
-        return JSONResponse({"runs": [_run_payload(run) for run in turns]})
+        # Tool sequences are read in one batch (chunked inside the store);
+        # missing event history must degrade to [] instead of failing the list.
+        turn_ids = [str(run.get("id", "")) for run in turns]
+        try:
+            tool_names = await asyncio.to_thread(
+                daemon.store.list_tool_names_by_turns, session_id, turn_ids
+            )
+        except Exception as exc:  # noqa: BLE001 - run list must survive bad event data
+            logger.warning("读取运行工具序列失败，返回空序列：%s", exc)
+            tool_names = {}
+        return JSONResponse(
+            {
+                "runs": [
+                    _run_payload(
+                        run,
+                        tool_names.get(str(run.get("id", "")), []),
+                    )
+                    for run in turns
+                ]
+            }
+        )
+
+    async def list_schedules_endpoint(request: Request) -> JSONResponse:
+        """P4-3: all cron schedules (newest creation order from the store)."""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            rows = await asyncio.to_thread(daemon.schedules.list)
+        except Exception as exc:  # noqa: BLE001 - schedule DB must not crash the app
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"schedules": [_schedule_payload(row) for row in rows]})
+
+    async def create_schedule_endpoint(request: Request) -> JSONResponse:
+        """P4-3: create a schedule; malformed cron returns 400 with the field."""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 - malformed JSON is a client error
+            return JSONResponse({"error": "请求体不是合法的 JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "请求体必须是 JSON 对象"}, status_code=400)
+        session_id = body.get("sessionId")
+        prompt = body.get("prompt")
+        cron = body.get("cron")
+        if not isinstance(session_id, str) or not session_id.strip():
+            return JSONResponse({"error": "sessionId 不能为空"}, status_code=400)
+        try:
+            session_id = validate_session_id(session_id)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        if not isinstance(prompt, str) or not prompt.strip():
+            return JSONResponse({"error": "prompt 不能为空"}, status_code=400)
+        if not isinstance(cron, str) or not cron.strip():
+            return JSONResponse({"error": "cron 不能为空"}, status_code=400)
+        try:
+            row = await asyncio.to_thread(
+                daemon.schedules.create, session_id, prompt, cron
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except Exception as exc:  # noqa: BLE001 - store failure is a 502
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"schedule": _schedule_payload(row)}, status_code=201)
+
+    async def patch_schedule_endpoint(request: Request) -> JSONResponse:
+        """P4-3: update enabled/prompt/cron; cron validation happens in the store."""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        schedule_id = request.path_params["schedule_id"]
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 - malformed JSON is a client error
+            return JSONResponse({"error": "请求体不是合法的 JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "请求体必须是 JSON 对象"}, status_code=400)
+        if not any(key in body for key in ("enabled", "prompt", "cron")):
+            return JSONResponse({"error": "没有可更新字段"}, status_code=400)
+        enabled = body.get("enabled") if "enabled" in body else None
+        prompt = body.get("prompt") if "prompt" in body else None
+        cron = body.get("cron") if "cron" in body else None
+        if "enabled" in body and not isinstance(enabled, bool):
+            return JSONResponse({"error": "enabled 必须是布尔值"}, status_code=400)
+        if "prompt" in body and (
+            not isinstance(prompt, str) or not prompt.strip()
+        ):
+            return JSONResponse({"error": "prompt 不能为空"}, status_code=400)
+        if "cron" in body and (not isinstance(cron, str) or not cron.strip()):
+            return JSONResponse({"error": "cron 不能为空"}, status_code=400)
+        try:
+            row = await asyncio.to_thread(
+                daemon.schedules.update,
+                schedule_id,
+                enabled=enabled,
+                prompt=prompt,
+                cron=cron,
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except Exception as exc:  # noqa: BLE001 - store failure is a 502
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        if row is None:
+            return JSONResponse({"error": "schedule not found"}, status_code=404)
+        return JSONResponse({"schedule": _schedule_payload(row)})
+
+    async def delete_schedule_endpoint(request: Request) -> JSONResponse:
+        """P4-3: delete one schedule; unknown id is 404."""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        schedule_id = request.path_params["schedule_id"]
+        try:
+            deleted = await asyncio.to_thread(
+                daemon.schedules.delete, schedule_id
+            )
+        except Exception as exc:  # noqa: BLE001 - store failure is a 502
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        if not deleted:
+            return JSONResponse({"error": "schedule not found"}, status_code=404)
+        return JSONResponse({"deleted": schedule_id})
+
+    async def transcribe_endpoint(request: Request) -> JSONResponse:
+        """P4-5: raw audio -> text via the configured OpenAI-compatible upstream."""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        if not transcribe.is_configured():
+            return JSONResponse(
+                {"error": transcribe.NOT_CONFIGURED_MESSAGE}, status_code=503
+            )
+        try:
+            data = await request.body()
+        except Exception as exc:  # noqa: BLE001 - bad body is a client error
+            return JSONResponse(
+                {"error": f"读取音频失败：{exc}"}, status_code=400
+            )
+        content_type = request.headers.get("content-type", "")
+        language = request.query_params.get("language")
+        try:
+            text = await asyncio.to_thread(
+                transcribe.transcribe_audio,
+                data,
+                "",
+                content_type,
+                language,
+            )
+        except transcribe.TranscribeError as exc:
+            return JSONResponse({"error": exc.message}, status_code=exc.status_code)
+        except Exception as exc:  # noqa: BLE001 - unexpected bridge failure
+            logger.exception("语音转写失败")
+            return JSONResponse(
+                {"error": f"语音转写失败：{exc}"}, status_code=500
+            )
+        return JSONResponse({"text": text})
 
     async def mcp_status_endpoint(request: Request) -> JSONResponse:
         """P3-3: MCP server status (tools, prompts, errors)."""
@@ -948,6 +1506,110 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         except Exception as exc:  # noqa: BLE001 - a broken MCP bridge must not crash the app
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse(_mcp_payload(status))
+
+    async def mcp_servers_endpoint(request: Request) -> JSONResponse:
+        """P4-4: list MCP server declarations (``mcp.json``)."""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from daemon import mcp_admin
+
+        try:
+            servers = await asyncio.to_thread(
+                mcp_admin.list_servers, daemon.config.data_dir
+            )
+        except mcp_admin.McpAdminError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=exc.status)
+        except Exception as exc:  # noqa: BLE001 - a broken config must not crash the app
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"servers": servers})
+
+    async def create_mcp_server_endpoint(request: Request) -> JSONResponse:
+        """P4-4: add one MCP server declaration."""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from daemon import mcp_admin
+
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 - invalid JSON is a client error
+            return JSONResponse({"error": "请求体必须是合法 JSON"}, status_code=400)
+        try:
+            entry = await asyncio.to_thread(
+                mcp_admin.add_server, body, daemon.config.data_dir
+            )
+        except mcp_admin.McpAdminError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=exc.status)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"server": entry}, status_code=201)
+
+    async def update_mcp_server_endpoint(request: Request) -> JSONResponse:
+        """P4-4: update one MCP server declaration (no rename)."""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from daemon import mcp_admin
+
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"error": "请求体必须是合法 JSON"}, status_code=400)
+        name = request.path_params["name"]
+        try:
+            entry = await asyncio.to_thread(
+                mcp_admin.update_server, name, body, daemon.config.data_dir
+            )
+        except mcp_admin.McpAdminError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=exc.status)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"server": entry})
+
+    async def delete_mcp_server_endpoint(request: Request) -> JSONResponse:
+        """P4-4: delete one MCP server declaration."""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from daemon import mcp_admin
+
+        name = request.path_params["name"]
+        try:
+            removed = await asyncio.to_thread(
+                mcp_admin.delete_server, name, daemon.config.data_dir
+            )
+        except mcp_admin.McpAdminError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=exc.status)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"deleted": removed.get("name") or name})
+
+    async def test_mcp_server_endpoint(request: Request) -> JSONResponse:
+        """P4-4: connect exactly one configured server and report tools."""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from daemon import mcp_admin
+
+        name = request.path_params["name"]
+        try:
+            result = await asyncio.to_thread(
+                mcp_admin.test_server, name, daemon.config.data_dir
+            )
+        except mcp_admin.McpAdminError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=exc.status)
+        except Exception as exc:  # noqa: BLE001 - a failed probe is not a 500
+            return JSONResponse(
+                {
+                    "name": name,
+                    "status": "degraded",
+                    "tools": [],
+                    "toolCount": 0,
+                    "error": str(exc),
+                }
+            )
+        return JSONResponse(result)
 
     async def tools_endpoint(request: Request) -> JSONResponse:
         """阶段 3：工具 / 技能 / 提示词清单（仅摘要，不下发正文与 handler）。"""
@@ -1372,6 +2034,19 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         Route("/api/models", models_endpoint, methods=["GET"]),
         Route("/api/tasks", tasks_endpoint, methods=["GET"]),
         Route("/api/runs", runs_endpoint, methods=["GET"]),
+        Route("/api/schedules", list_schedules_endpoint, methods=["GET"]),
+        Route("/api/schedules", create_schedule_endpoint, methods=["POST"]),
+        Route(
+            "/api/schedules/{schedule_id}",
+            patch_schedule_endpoint,
+            methods=["PATCH"],
+        ),
+        Route(
+            "/api/schedules/{schedule_id}",
+            delete_schedule_endpoint,
+            methods=["DELETE"],
+        ),
+        Route("/api/transcribe", transcribe_endpoint, methods=["POST"]),
         Route("/api/tools", tools_endpoint, methods=["GET"]),
         Route("/api/diagnostics", diagnostics_endpoint, methods=["GET"]),
         Route("/api/memory", memory_endpoint, methods=["GET"]),
@@ -1383,6 +2058,23 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         Route("/api/project-rules", project_rules_endpoint, methods=["GET"]),
         Route("/api/mcp", mcp_status_endpoint, methods=["GET"]),
         Route("/api/mcp/reload", mcp_reload_endpoint, methods=["POST"]),
+        Route("/api/mcp/servers", mcp_servers_endpoint, methods=["GET"]),
+        Route("/api/mcp/servers", create_mcp_server_endpoint, methods=["POST"]),
+        Route(
+            "/api/mcp/servers/{name}",
+            update_mcp_server_endpoint,
+            methods=["PUT"],
+        ),
+        Route(
+            "/api/mcp/servers/{name}",
+            delete_mcp_server_endpoint,
+            methods=["DELETE"],
+        ),
+        Route(
+            "/api/mcp/servers/{name}/test",
+            test_mcp_server_endpoint,
+            methods=["POST"],
+        ),
         Route("/api/logs", logs_endpoint, methods=["GET"]),
         Route(
             "/api/sessions/{session_id}/checkpoints",
@@ -1432,32 +2124,140 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
     return app
 
 
+def install_skills_prompt_hook() -> bool:
+    """daemon 启动路径显式安装技能提示钩子。
+
+    daemon 不会导入 ``cli.commands``，而 ``agent.skills`` 的“导入即安装”
+    只在模块被导入时生效；这里显式调用，保证系统提示末尾带 ``[可用技能]``，
+    模型不再凭空编造技能名。返回钩子是否已安装；失败只记日志，不阻断启动。
+    """
+    try:
+        from agent import skills as agent_skills
+
+        agent_skills.install_system_prompt_hook()
+        return agent_skills.system_prompt_hook_installed()
+    except Exception as exc:  # noqa: BLE001 - 技能是增强项，失败不阻断 daemon
+        logger.warning("安装技能提示钩子失败（已忽略）：%s", exc)
+        return False
+
+
+def _lan_ip() -> str:
+    """取本机局域网 IP（UDP connect 8.8.8.8 的惯用法；不发包）。"""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("8.8.8.8", 80))
+        return str(sock.getsockname()[0])
+    except OSError:
+        return "0.0.0.0"
+    finally:
+        sock.close()
+
+
+def _mobile_enabled(cli_flag: bool) -> bool:
+    if cli_flag:
+        return True
+    raw = os.getenv("MOBILE_ENABLED", "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _mobile_port(cli_port: int | None) -> int:
+    if cli_port is not None:
+        return max(0, int(cli_port))
+    raw = os.getenv("MOBILE_PORT", "").strip()
+    if not raw:
+        return 8787
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 8787
+
+
 def serve(
     host: str = "127.0.0.1",
     port: int = 0,
     data_dir: str | Path | None = None,
     web_dir: str | Path | None = None,
     token: str | None = None,
+    schedule_tick_seconds: float | None = None,
+    mobile: bool = False,
+    mobile_port: int | None = None,
 ) -> None:
     if host != "127.0.0.1":
         raise ValueError("The daemon only binds to 127.0.0.1")
-    app = create_app(
-        {
-            "data_dir": data_dir or get_settings().data_dir,
-            "web_dir": Path(web_dir) if web_dir is not None else None,
-            "token": token,
-        }
-    )
+    hook_state = "true" if install_skills_prompt_hook() else "false"
+    logger.info("system prompt hook: installed=%s", hook_state)
+    # daemon 进程没有初始化根日志器（uvicorn 只配置自己的 logger），
+    # 直接输出一行，确保桌面端 shell.log 与终端能看到启动状态。
+    print(f"system prompt hook: installed={hook_state}", flush=True)
+    app_config: dict[str, Any] = {
+        "data_dir": data_dir or get_settings().data_dir,
+        "web_dir": Path(web_dir) if web_dir is not None else None,
+        "token": token,
+    }
+    if schedule_tick_seconds is not None:
+        app_config["schedule_tick_seconds"] = schedule_tick_seconds
+    app = create_app(app_config)
     daemon: Daemon = app.state.daemon
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info"))
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    mobile_server: uvicorn.Server | None = None
+    mobile_sock: socket.socket | None = None
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind((host, port))
         sock.listen(128)
         actual_port = int(sock.getsockname()[1])
         _atomic_write(daemon.daemon_dir / "port", str(actual_port) + "\n")
+        if _mobile_enabled(mobile):
+            try:
+                mobile_token = mobile_ui.load_or_create_mobile_token(
+                    daemon.daemon_dir, main_token=daemon.token
+                )
+                mobile_host = (
+                    os.getenv("MOBILE_HOST", "0.0.0.0").strip() or "0.0.0.0"
+                )
+                requested_port = _mobile_port(mobile_port)
+                mobile_app = mobile_ui.create_mobile_app(daemon, mobile_token)
+                mobile_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                mobile_sock.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_REUSEADDR, 1
+                )
+                mobile_sock.bind((mobile_host, requested_port))
+                mobile_sock.listen(128)
+                actual_mobile_port = int(mobile_sock.getsockname()[1])
+                mobile_server = uvicorn.Server(
+                    uvicorn.Config(
+                        mobile_app,
+                        host=mobile_host,
+                        port=actual_mobile_port,
+                        log_level="info",
+                    )
+                )
+                threading.Thread(
+                    target=mobile_server.run,
+                    kwargs={"sockets": [mobile_sock]},
+                    daemon=True,
+                    name="mobile-http",
+                ).start()
+                print(
+                    "手机只读端已启用："
+                    f"http://{_lan_ip()}:{actual_mobile_port}/?t={mobile_token}",
+                    flush=True,
+                )
+            except Exception as exc:  # noqa: BLE001 - 手机端失败不影响主 daemon
+                logger.warning("手机只读端启动失败（已忽略）：%s", exc)
+                print(f"手机只读端启动失败：{exc}", flush=True)
+                if mobile_sock is not None:
+                    with contextlib.suppress(OSError):
+                        mobile_sock.close()
+                    mobile_sock = None
+                mobile_server = None
         server.run(sockets=[sock])
     finally:
+        if mobile_server is not None:
+            mobile_server.should_exit = True
+        if mobile_sock is not None:
+            with contextlib.suppress(OSError):
+                mobile_sock.close()
         sock.close()
         daemon.close()

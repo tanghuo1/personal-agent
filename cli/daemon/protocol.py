@@ -61,6 +61,8 @@ SERVER_TYPES: Final = frozenset(
 # 事件名（``type == "event"`` 的 ``name`` 字段）
 # ---------------------------------------------------------------------------
 EVENT_TURN_START: Final = "turn.start"
+# 任务级续跑：单轮预算耗尽但任务额度未用完时，同一 turn 内自动开下一轮。
+EVENT_TURN_CONTINUING: Final = "turn.continuing"
 EVENT_ASSISTANT_DELTA: Final = "assistant.delta"
 EVENT_ASSISTANT_DONE: Final = "assistant.done"
 EVENT_REASONING_DELTA: Final = "reasoning.delta"
@@ -74,9 +76,11 @@ EVENT_CONTEXT: Final = "context"
 EVENT_ERROR: Final = "error"
 EVENT_TURN_END: Final = "turn.end"
 EVENT_SESSION_UPDATED: Final = "session.updated"
+EVENT_SCHEDULE_FIRED: Final = "schedule.fired"
 
 EVENT_NAMES: Final = (
     EVENT_TURN_START,
+    EVENT_TURN_CONTINUING,
     EVENT_ASSISTANT_DELTA,
     EVENT_ASSISTANT_DONE,
     EVENT_REASONING_DELTA,
@@ -90,6 +94,7 @@ EVENT_NAMES: Final = (
     EVENT_ERROR,
     EVENT_TURN_END,
     EVENT_SESSION_UPDATED,
+    EVENT_SCHEDULE_FIRED,
 )
 
 # ---------------------------------------------------------------------------

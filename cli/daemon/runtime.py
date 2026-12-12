@@ -14,16 +14,44 @@ from typing import Any
 
 from agent.config import get_settings
 from agent.context import TurnContext
-from agent.graph import run_agent
-from agent.llm import StreamCallbacks, get_last_usage
+from agent.graph import pop_last_empty_reply, run_agent
+from agent.llm import (
+    AUTH_ERROR_MESSAGE,
+    GATEWAY_ERROR_MESSAGE,
+    GENERIC_ERROR_MESSAGE,
+    TIMEOUT_ERROR_MESSAGE,
+    StreamCallbacks,
+    get_last_usage,
+)
 from tools import patch_tool
 
 from . import protocol
 from .approvals import ApprovalRegistry
 from .events import EventHub
+from .snapshot_guard import SnapshotDecision, SnapshotGuard
 from .store import STATUS_PAUSED_BUDGET, Store
 
 logger = logging.getLogger(__name__)
+
+# ``agent.llm`` 把连接/超时/鉴权异常都转成固定兜底文案返回（异常不会冒泡到
+# 调用方），所以 daemon 只能按这些文案识别“本轮其实失败了”，避免把错误
+# 回复当成正常 done 展示给用户。文案来自 agent.llm，不在此处另写字面量。
+_MODEL_ERROR_CODES: dict[str, str] = {
+    GENERIC_ERROR_MESSAGE: "model_unavailable",
+    GATEWAY_ERROR_MESSAGE: "model_unavailable",
+    AUTH_ERROR_MESSAGE: "model_unavailable",
+    TIMEOUT_ERROR_MESSAGE: "model_timeout",
+}
+
+
+def _model_error_code(reply: str) -> str | None:
+    """识别模型失败兜底文案并返回 error_code；正常回复返回 ``None``。"""
+    return _MODEL_ERROR_CODES.get((reply or "").strip())
+
+
+#: 终态：模型重试后仍没有输出任何内容（不是 done，也不是预算暂停）。
+STATUS_EMPTY_REPLY = "empty_reply"
+
 
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _RESERVED_SESSION_IDS = {
@@ -196,6 +224,23 @@ class Runtime:
         with self._state_lock:
             return session_id in self._active
 
+    def active_turn_snapshots(self) -> list[dict[str, str]]:
+        """Read-only snapshot of currently active turns (one entry per session).
+
+        Consumed by ``GET /api/sessions`` to expose parallel progress. It only
+        copies identifiers under the state lock; turn timestamps/status and
+        event progress are read separately in one batch by the server.
+        """
+        with self._state_lock:
+            return [
+                {
+                    "sessionId": active.session_id,
+                    "turnId": active.id,
+                    "requestId": active.request_id,
+                }
+                for active in self._active.values()
+            ]
+
     def start_turn(
         self,
         session_id: str,
@@ -293,6 +338,71 @@ class Runtime:
 
     submit = start_turn
 
+    # 「继续」意图识别：短句且语义明确才注入断点，避免把普通提问当成续做。
+    _RESUME_WORDS = (
+        "继续",
+        "接着",
+        "接着做",
+        "接着干",
+        "往下做",
+        "你刚才没做完",
+        "没做完",
+        "continue",
+        "go on",
+    )
+
+    def _is_resume_prompt(self, text: str) -> bool:
+        """判断用户这一句是不是「继续上一轮断点」。"""
+        stripped = (text or "").strip().lower()
+        if not stripped or len(stripped) > 40:
+            return False
+        return any(word in stripped for word in self._RESUME_WORDS)
+
+    @staticmethod
+    def _with_pending_context(text: str, pending: Any, *, header: str) -> str:
+        """把断点（completed / blockedAt）并入用户输入。"""
+        data = pending if isinstance(pending, dict) else {}
+        completed = data.get("completed") or []
+        blocked = data.get("blockedAt") or "未知步骤"
+        done_text = "、".join(str(item) for item in completed) or "（无）"
+        return (
+            f"{text}\n\n"
+            f"[{header}]\n"
+            f"- 已完成：{done_text}\n"
+            f"- 卡在：{blocked}\n"
+            "只执行尚未完成的部分；已完成的步骤不要重跑。"
+        )
+
+    def _apply_pending_resume(self, session_id: str, text: str) -> str:
+        """有断点且用户要求继续时，把断点上下文并入本轮用户输入。
+
+        返回改写后的输入；不满足条件时原样返回。断点不会在此时清除——
+        本轮若仍未做完，应保留原断点并更新它。
+        """
+        if not self._is_resume_prompt(text):
+            return text
+        try:
+            pending = self.store.get_session_pending(session_id)
+        except Exception:  # noqa: BLE001 - 读断点失败不得阻断本轮
+            logger.exception("Could not read session pending for %s", session_id)
+            return text
+        if not pending:
+            return text
+        return self._with_pending_context(
+            text,
+            pending,
+            header="上一轮中断点，请从这里接着做，不要从头重新规划",
+        )
+
+    def _save_pending(self, session_id: str, pending: Any) -> None:
+        """把预算耗尽时的断点写入会话；失败只记日志。"""
+        if not isinstance(pending, dict):
+            return
+        try:
+            self.store.set_session_pending(session_id, pending)
+        except Exception:  # noqa: BLE001 - bookkeeping 不得破坏结束
+            logger.exception("Could not persist session pending for %s", session_id)
+
     def abort(self, session_id: str, request_id: str | None = None) -> bool:
         with self._state_lock:
             active = self._active.get(session_id)
@@ -323,14 +433,24 @@ class Runtime:
         reply = ""
         status = "done"
         error_message: str | None = None
-        # B06：本轮工具预算。默认值保证即使 run_agent 被替换（测试/嵌入）
+        error_code: str | None = None
+        empty_reply: dict[str, Any] | None = None
+        settings = get_settings()
+        round_limit = max(0, int(settings.tool_call_limit))
+        task_budget = max(0, int(settings.task_tool_budget))
+        task_timeout = max(0.0, float(settings.task_timeout))
+        # B06：单轮工具预算。默认值保证即使 run_agent 被替换（测试/嵌入）
         # 也能在 run 记录里看到配置上限；真实运行由预算观察者回填。
         budget: dict[str, Any] = {
-            "limit": max(0, int(get_settings().tool_call_limit)),
+            "limit": round_limit,
             "used": 0,
             "exhausted": False,
         }
-        budget_observer = lambda info: budget.update(info)  # noqa: E731
+        task_used = 0
+        round_index = 0
+        last_pending: dict[str, Any] | None = None
+        # P2-2：整个任务（含自动续跑轮次）共用一个快照守卫，每轮最多建 1 个。
+        snapshot_guard = SnapshotGuard()
         callbacks = StreamCallbacks(
             on_chunk=lambda chunk: self._emit(
                 active, protocol.EVENT_ASSISTANT_DELTA, {"text": chunk}
@@ -344,49 +464,135 @@ class Runtime:
                 active, protocol.EVENT_CONTEXT, snapshot
             ),
         )
-        observer = lambda event, payload: self._tool_event(active, event, payload)  # noqa: E731
+        observer = lambda event, payload: self._tool_event(  # noqa: E731
+            active, event, payload, guard=snapshot_guard
+        )
         approval_handler = lambda name, params, denial: self._approval(  # noqa: E731
             active, name, params, denial
         )
         try:
-            self._emit(
-                active,
-                protocol.EVENT_TURN_START,
-                {
-                    "requestId": active.request_id,
-                    "sessionId": active.session_id,
-                    "text": text,
-                    "mode": mode,
-                    "toolBudget": budget["limit"],
-                },
-            )
             context = TurnContext(
                 session_id=active.session_id,
                 model=model,
                 history_file=history_file,
                 permission_mode=permission_mode,
             )
-            reply = run_agent(
-                text,
-                context=context,
-                callbacks=callbacks,
-                tool_observer=observer,
-                approval_handler=approval_handler,
-                mode=mode,
-                budget_observer=budget_observer,
-            )
-            self._check_cancel(active)
-            # 预算耗尽不是正常 done：模型还想调用工具，但本轮不再继续。
-            # 不自动重放；用户可换更大预算或缩小任务后重新发问。
-            if budget.get("exhausted"):
-                status = STATUS_PAUSED_BUDGET
-                logger.info(
-                    "Daemon turn paused on tool budget: session=%s turn=%s used=%s limit=%s",
-                    active.session_id,
-                    active.id,
-                    budget.get("used"),
-                    budget.get("limit"),
+            task_started = time.monotonic()
+            # P0-2 ③：用户手动「继续」时先注入历史断点；后续轮次的上下文
+            # 由上一轮真实的 pending 自动构造（见循环内）。
+            round_text = self._apply_pending_resume(active.session_id, text)
+            while True:
+                # 用户 abort 后必须立刻停，不允许再开下一轮。
+                self._check_cancel(active)
+                round_index += 1
+                budget = {"limit": round_limit, "used": 0, "exhausted": False}
+                budget_observer = lambda info, _budget=budget: _budget.update(info)  # noqa: E731
+                self._emit(
+                    active,
+                    protocol.EVENT_TURN_START,
+                    {
+                        "requestId": active.request_id,
+                        "sessionId": active.session_id,
+                        "text": round_text,
+                        "mode": mode,
+                        "toolBudget": round_limit,
+                        "subRound": round_index,
+                    },
                 )
+                reply = run_agent(
+                    round_text,
+                    context=context,
+                    callbacks=callbacks,
+                    tool_observer=observer,
+                    approval_handler=approval_handler,
+                    mode=mode,
+                    budget_observer=budget_observer,
+                )
+                self._check_cancel(active)
+                round_used = max(0, int(budget.get("used") or 0))
+                task_used += round_used
+                empty_reply = pop_last_empty_reply()
+                if budget.get("exhausted"):
+                    pending = budget.get("pending")
+                    if isinstance(pending, dict):
+                        last_pending = pending
+                    elapsed = time.monotonic() - task_started
+                    # 任务级额度：总工具调用量与总时长都没超时才自动续跑。
+                    can_continue = (
+                        round_used > 0
+                        and task_budget > 0
+                        and task_used < task_budget
+                        and (task_timeout <= 0 or elapsed < task_timeout)
+                    )
+                    if can_continue:
+                        logger.info(
+                            "Daemon turn continuing on task budget: session=%s "
+                            "turn=%s round=%s used=%s/%s",
+                            active.session_id,
+                            active.id,
+                            round_index + 1,
+                            task_used,
+                            task_budget,
+                        )
+                        # 同一 turnId 内续跑：客户端据 turn.continuing 更新进度提示。
+                        self._emit(
+                            active,
+                            protocol.EVENT_TURN_CONTINUING,
+                            {
+                                "round": round_index + 1,
+                                "used": task_used,
+                                "limit": task_budget,
+                            },
+                        )
+                        round_text = self._with_pending_context(
+                            text,
+                            last_pending,
+                            header=(
+                                "自动续跑：上一轮工具预算已用尽，"
+                                "请从这里接着做，不要从头重新规划"
+                            ),
+                        )
+                        continue
+                    status = STATUS_PAUSED_BUDGET
+                    logger.info(
+                        "Daemon turn paused on task tool budget: session=%s "
+                        "turn=%s rounds=%s used=%s/%s elapsed=%.1fs",
+                        active.session_id,
+                        active.id,
+                        round_index,
+                        task_used,
+                        task_budget,
+                        elapsed,
+                    )
+                    # P0-2：持久化断点，供用户手动说「继续」时续做。
+                    self._save_pending(active.session_id, last_pending)
+                    break
+                if empty_reply is not None:
+                    # 模型沉默且预算没用完：独立终态 empty_reply，绝不能配 done。
+                    status = STATUS_EMPTY_REPLY
+                    logger.warning(
+                        "Daemon turn ended with empty reply: session=%s turn=%s completed=%d",
+                        active.session_id,
+                        active.id,
+                        len(empty_reply.get("completed_steps") or []),
+                    )
+                    break
+                # 模型层失败（网关不可达 / 超时 / 鉴权失败）时 llm.chat 返回
+                # 可读兜底文案而不是抛异常；这里识别出来，turn.end 必须是 error。
+                detected_error = _model_error_code(reply)
+                if detected_error is not None:
+                    status = "error"
+                    error_code = detected_error
+                    error_message = reply
+                    logger.warning(
+                        "Daemon turn failed in model layer: session=%s turn=%s code=%s",
+                        active.session_id,
+                        active.id,
+                        error_code,
+                    )
+                    break
+                status = "done"
+                break
             self._emit(active, protocol.EVENT_ASSISTANT_DONE, {"text": reply})
             usage = get_last_usage()
             if usage is not None:
@@ -395,6 +601,7 @@ class Runtime:
             status = "aborted"
         except Exception as exc:  # noqa: BLE001 - transport must outlive a failed turn
             status = "error"
+            error_code = "internal"
             error_message = str(exc)
             logger.exception("Daemon turn failed: session=%s turn=%s", active.session_id, active.id)
             try:
@@ -408,17 +615,56 @@ class Runtime:
                 logger.exception("Could not persist daemon turn error")
         finally:
             # turn.end is terminal bookkeeping and is emitted even after abort.
+            # 单轮上限以最后一轮预算观察者回填值为准（真实运行等于配置值；
+            # 测试/嵌入可能显式报告不同值），累计调用量用任务级 task_used。
+            last_limit = int(budget.get("limit") or round_limit)
             data: dict[str, Any] = {
                 "status": status,
                 "reply": reply,
                 "budget": {
-                    "limit": int(budget.get("limit") or 0),
-                    "used": int(budget.get("used") or 0),
-                    "exhausted": bool(budget.get("exhausted")),
+                    "limit": last_limit,
+                    "used": task_used,
+                    "exhausted": status == STATUS_PAUSED_BUDGET,
                 },
             }
+            # P0-2：只有任务真正暂停时才附带结构化进度；自动续跑的中间轮
+            # 不对外暴露 pending（客户端看到的是同一个 turn，仍在进行中）。
+            pending_progress = (
+                last_pending if status == STATUS_PAUSED_BUDGET else None
+            )
+            if pending_progress:
+                data["pending"] = pending_progress
+            if empty_reply is not None:
+                # 空回复终态：带上真实完成步骤与可重试提示，客户端不必猜。
+                data["completed_steps"] = list(
+                    empty_reply.get("completed_steps") or []
+                )
+                data["hint"] = str(empty_reply.get("hint") or "")
+            if error_code:
+                data["error_code"] = error_code
             if error_message:
                 data["message"] = error_message
+            # 只有正常完成的轮次清断点；error / aborted 保留最后已知断点，
+            # 用户说「继续」时仍能接上。paused_budget 已在上面写入新断点。
+            if status == "done":
+                try:
+                    self.store.set_session_pending(active.session_id, None)
+                except Exception:  # noqa: BLE001 - bookkeeping 不得破坏结束
+                    logger.exception(
+                        "Could not clear session pending for %s", active.session_id
+                    )
+            released = False
+
+            def _settle() -> None:
+                """把会话从忙碌状态摘掉并放锁（幂等，可重复调用）。"""
+                nonlocal released
+                with self._state_lock:
+                    if self._active.get(active.session_id) is active:
+                        self._active.pop(active.session_id, None)
+                if not released:
+                    released = True
+                    lock.release()
+
             try:
                 # Persist the terminal status before announcing it so a client
                 # reacting to turn.end always sees a settled snapshot.
@@ -427,20 +673,21 @@ class Runtime:
                     status,
                     reply=reply,
                     error=error_message,
-                    tool_calls=int(budget.get("used") or 0),
-                    tool_budget=int(budget.get("limit") or 0),
-                    budget_exhausted=bool(budget.get("exhausted")),
+                    tool_calls=task_used,
+                    tool_budget=last_limit,
+                    budget_exhausted=status == STATUS_PAUSED_BUDGET,
                 )
+                # 先放锁、摘掉忙碌标记，再广播 turn.end：客户端收到 turn.end
+                # 立刻发「继续」时不能再撞上 BusyError（Session already has an
+                # active turn）。
+                _settle()
                 self.events.publish(active.session_id, active.id, protocol.EVENT_TURN_END, data)
                 # The session row changed (state version, updated_at, model,
                 # permission mode): tell the client so its session list is not
                 # stale.
                 self._publish_session_updated(active, mode, model, permission_mode)
             finally:
-                with self._state_lock:
-                    if self._active.get(active.session_id) is active:
-                        self._active.pop(active.session_id, None)
-                lock.release()
+                _settle()
 
     def clear_session_grants(self, session_id: str) -> None:
         """Drop persisted legacy ``allow_always`` grants for one session."""
@@ -480,18 +727,96 @@ class Runtime:
             self._emit(active, protocol.EVENT_TOOL_REQUESTED, {"name": name})
         # start/ok/error/end are emitted by the observer, which also has params/results.
 
-    def _tool_event(self, active: ActiveTurn, event: str, payload: dict[str, Any]) -> None:
+    def _tool_event(
+        self,
+        active: ActiveTurn,
+        event: str,
+        payload: dict[str, Any],
+        *,
+        guard: SnapshotGuard | None = None,
+    ) -> None:
         self._check_cancel(active)
         if event == "tool_start":
-            self._emit(active, protocol.EVENT_TOOL_START, dict(payload))
+            data = dict(payload)
+            # P2-2：工具真正执行前判定破坏性操作，命中即建自动检查点。
+            # 快照失败只记 warning，工具照常执行。
+            if guard is not None:
+                params = payload.get("params")
+                decision = guard.on_tool_start(
+                    str(payload.get("name") or ""),
+                    params if isinstance(params, dict) else {},
+                    payload.get("callId"),
+                )
+                if decision is not None:
+                    checkpoint = self._create_auto_checkpoint(active, decision)
+                    if checkpoint is not None:
+                        data["checkpoint"] = checkpoint
+                        guard.remember_checkpoint(
+                            payload.get("callId"), checkpoint
+                        )
+            self._emit(active, protocol.EVENT_TOOL_START, data)
         elif event == "tool_end":
             data = dict(payload)
-            result = payload.get("result") or {}
+            result = payload.get("result")
             ok = bool(result.get("ok")) if isinstance(result, dict) else False
             data["ok"] = ok
             if not ok and isinstance(result, dict):
                 data["error"] = str(result.get("message") or "")
+            # 把已建快照的提示写进真实工具结果：模型下一轮据此告诉用户
+            # 「已建快照 xxx，可回滚」。
+            if guard is not None:
+                checkpoint = guard.pop_checkpoint(payload.get("callId"))
+                if checkpoint is not None and isinstance(result, dict):
+                    self._attach_checkpoint_hint(result, checkpoint)
+                    data["checkpoint"] = checkpoint
             self._emit(active, protocol.EVENT_TOOL_END, data)
+
+    def _create_auto_checkpoint(
+        self, active: ActiveTurn, decision: SnapshotDecision
+    ) -> dict[str, Any] | None:
+        """创建自动检查点；任何失败都只记 warning，绝不阻断工具执行。"""
+        try:
+            checkpoint = self.store.create_checkpoint(
+                active.session_id, decision.label
+            )
+        except Exception:  # noqa: BLE001 - 快照失败不得变成阻断
+            logger.warning(
+                "自动快照创建失败（工具照常执行）：session=%s label=%s",
+                active.session_id,
+                decision.label,
+                exc_info=True,
+            )
+            return None
+        if not isinstance(checkpoint, dict) or not checkpoint.get("id"):
+            logger.warning(
+                "自动快照未返回有效检查点（工具照常执行）：session=%s label=%s",
+                active.session_id,
+                decision.label,
+            )
+            return None
+        return {
+            "id": str(checkpoint.get("id")),
+            "label": str(checkpoint.get("label") or decision.label),
+            "createdAt": checkpoint.get("createdAt"),
+            "reason": decision.reason,
+        }
+
+    @staticmethod
+    def _attach_checkpoint_hint(
+        result: dict[str, Any], checkpoint: dict[str, Any]
+    ) -> None:
+        """把快照摘要与可回滚提示写进工具结果（模型可见）。"""
+        notice = (
+            f"已自动创建快照「{checkpoint.get('label')}」"
+            f"（检查点 {checkpoint.get('id')}），如需回滚可恢复该检查点。"
+        )
+        data = result.get("data")
+        data = dict(data) if isinstance(data, dict) else {}
+        data["checkpoint"] = dict(checkpoint)
+        data["checkpoint_notice"] = notice
+        result["data"] = data
+        message = result.get("message")
+        result["message"] = f"{message}\n{notice}" if message else notice
 
     def _approval(
         self, active: ActiveTurn, name: str, params: dict[str, Any], denial: dict[str, Any]
