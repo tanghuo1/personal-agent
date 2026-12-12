@@ -1,8 +1,10 @@
 # 私人助理 Agent · 项目交接文档
 
+> 文档随代码公开，不含任何密钥（已全仓扫描确认）。
+
 - 交接日期：2026-12-03
 - 项目目录：`D:\私人agent`
-- GitHub（私有）：https://github.com/tanghuo1/personal-agent
+- GitHub（公开，有意公开）：https://github.com/tanghuo1/personal-agent
 - 当前 HEAD：`5454b23`（本地与远程一致）
 - 验收状态：**905 项单元测试全绿**（0 失败 / 0 skip），四个离线脚本 + 插件自检 + 打包 dry-run 通过
 
@@ -20,7 +22,7 @@
 
 | 项 | 说明 |
 |---|---|
-| GitHub 权限 | 私有仓库 `tanghuo1/personal-agent`，需要 owner 邀请为 collaborator |
+| GitHub 权限 | 公开仓库 `tanghuo1/personal-agent`，任何人可只读访问；写权限仍由 owner 控制（collaborator 或 PR） |
 | 模型入口 | 本机 Magpie 网关 `http://127.0.0.1:3425/v1`（不校验 Key，HTTP 明文）。没有 Magpie 时也可用任意 OpenAI 兼容地址：改 `.env` 的 `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `AGENT_MODEL` |
 | `.env` | **不在仓库里**。开发态在项目根 `.env`，打包态在 `%APPDATA%\personal-agent\.env`；至少填 `MAGPIE_BASE_URL` 或 `OPENAI_API_KEY` |
 | 本地数据 | `data/`（开发态）或 `%APPDATA%\personal-agent\`（exe）：`preferences.json`、`todos.json`、`history.json`、`memory.json`、`sessions/`、`agent.log`。**不入库、不外传** |
@@ -174,4 +176,4 @@ magpie personal-agent default       # 还原
 
 ## 11. 一句话交接
 
-> 代码在 `D:\私人agent`（GitHub 私有仓库），905 项测试是回归基线；`.env` 和数据不随仓库走；Magpie 网关、插件沙箱、数据目录两态、权限闸门是四个最容易踩的点。按第 4 节命令跑一遍，就知道它现在能干什么。
+> 代码在 `D:\私人agent`（GitHub 公开仓库，有意公开），905 项测试是回归基线；`.env` 和数据不随仓库走；Magpie 网关、插件沙箱、数据目录两态、权限闸门是四个最容易踩的点。按第 4 节命令跑一遍，就知道它现在能干什么。

@@ -10,14 +10,14 @@
 ## 桌面端
 
 1. 修改 `desktop/app/package.json` 的 `version`。
-2. 提交后打标签：`git tag desktop-v0.1.2 && git push origin desktop-v0.1.2`。
+2. 提交后打标签：`git tag desktop-v0.1.13 && git push origin desktop-v0.1.13`。
 3. CI 构建 Electron 安装包并创建 Release，上传 `latest.yml`、安装包与 blockmap。
 4. 已安装客户端靠 `latest.yml` 检查更新，只认**正式 Release**；预发布版本标签含 `-` 时会标为 prerelease。
 
 ## CLI
 
 1. 修改 `cli/pyproject.toml` 的 `version`。
-2. 提交后打标签：`git tag cli-v0.1.0 && git push origin cli-v0.1.0`。
+2. 提交后打标签：`git tag cli-v0.1.10 && git push origin cli-v0.1.10`。
 3. CI 跑 CLI 测试和 PyInstaller，上传 Windows onedir zip。
 4. CLI 不参与 electron-updater，也不会出现在桌面端的 `latest.yml` 里。
 
