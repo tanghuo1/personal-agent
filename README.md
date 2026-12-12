@@ -16,7 +16,7 @@ cli/                  # 命令行 Agent（Python）
 ├── tests/            # CLI 与 daemon 测试
 ├── skills/ prompts/  # 随包只读资源
 ├── main.py
-└── pyproject.toml    # CLI 版本与依赖（当前 0.1.0）
+└── pyproject.toml    # CLI 版本与依赖（当前 0.1.10）
 
 desktop/              # 桌面端（Electron + Web UI）
 ├── app/              # Electron 主进程 / 托盘 / 自动更新
@@ -27,10 +27,10 @@ scripts/              # 两个形态共用的构建/诊断脚本
 docs/                 # 验收与设计文档
 ```
 
-发布标签也按形态分开：
+发布标签也按形态分开，**两轨独立发布**（版本号互不绑定）：
 
-- 桌面端：`desktop-v<version>`，例如 `desktop-v0.1.2`。
-- CLI：`cli-v<version>`，例如 `cli-v0.1.0`。
+- 桌面端：`desktop-v<version>`；当前版本 `0.1.13`（见 `desktop/app/package.json`）。
+- CLI：`cli-v<version>`；当前版本 `0.1.10`（见 `cli/pyproject.toml`）。
 
 桌面端 Release 只放 Electron 安装包、便携版、`latest.yml` 和 blockmap；CLI Release 只放 CLI 的 Windows onedir zip。旧的 `v0.1.x` 标签保留为历史桌面端发布，不再用于新版本。详细规则见 [RELEASES.md](RELEASES.md)。
 
@@ -72,9 +72,9 @@ CLI 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先使
 | `MAGPIE_API_KEY` | 否 | `magpie-local-placeholder` | 本机网关占位 Key；不代表可提交真实密钥 |
 | `MAGPIE_CALLER_ID` | 否 | `personal-agent` | 调用方标识；随请求以 `Authorization: Bearer magpie-<id>` 发出，Magpie 用量页按它归类 |
 | `DEFAULT_MODEL` | 否 | 空 | CLI/provider 默认模型；为空时回退到 `AGENT_MODEL` |
-| `AGENT_MODEL` | 否 | `gpt-4o-mini` | 兼容保留的默认模型名 |
+| `AGENT_MODEL` | 否 | `group/never-stuck` | 兼容保留的默认模型名 |
 | `AGENT_TEMPERATURE` | 否 | `0.7` | 模型温度 |
-| `AGENT_MAX_TOKENS` | 否 | `1024` | 单次回复最大 token 数 |
+| `AGENT_MAX_TOKENS` | 否 | `8192` | 单次回复最大 token 数 |
 | `OPENAI_BASE_URL` | 否 | `https://api.openai.com/v1` | 旧版 OpenAI 兼容网关地址 |
 | `OPENAI_API_KEY` | 否 | 空 | 旧版 OpenAI 兼容密钥 |
 | `HISTORY_LIMIT` | 否 | `10` | 带入上下文的历史条数 |
@@ -207,7 +207,7 @@ Editor   固定底部（圆角框 + BufferControl + 补全菜单浮层）
 `W` 为终端宽度，`innerWidth = W - 2`，Header 总高固定 **12 行 = 顶边框 1 + 内容 10 + 底边框 1**；左右两列逐行拼接，列之间固定 ` │ `（左右各 1 空格，gap = 3 列）。
 
 ```text
-行 1      ╭─── 私人助理 v0.1.0 ────────────────────────────────  ← 顶边框 + 标题位
+行 1      ╭─── 私人助理 v0.1.10 ───────────────────────────────  ← 顶边框 + 标题位
 行 2–11   左列第 1–10 行 │ 右列第 1–10 行                       ← 列间固定 " │ "
 行 12     ╰─────────────── ─ × innerWidth ────────────────╯     ← 底边框
 ```
@@ -321,7 +321,7 @@ TTY 下输入框不是预打印的静态框，而是一个 prompt_toolkit 控件
 L2 起 Footer 固定在四段布局的第三段（`Window(height=D.exact(plan.footer_height))`，正常 3 行），内容由 `cli/app.py::_ScreenRepl.footer()` 提供：
 
 ```text
-🤖 私人助理 v0.1.0  main  ✓ done 6s  ≡ █░░░░░░░░░ 0.3% · 3.3k/1M      ⬆3.3k  ⬇57  $0.00051
+🤖 私人助理 v0.1.10  main  ✓ done 6s  ≡ █░░░░░░░░░ 0.3% · 3.3k/1M      ⬆3.3k  ⬇57  $0.00051
 ⌁ pdd/deepseek-v4.1-flash-1017
 运行模式 交互 · 权限 确认 · 源码
 ```

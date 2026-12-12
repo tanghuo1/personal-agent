@@ -24,7 +24,7 @@ DEFAULT_BASE_URL = "https://api.openai.com/v1"
 #   - 本常量 = AGENT_MODEL 的默认模型名；
 #   - 环境变量 DEFAULT_MODEL = 网关模型 id（写入 Settings.default_model）。
 # P3-9：配置命名统一为 DEFAULT_MODEL，不再保留 MAGPIE_DEFAULT_MODEL 别名。
-DEFAULT_MODEL = "gpt-4o-mini"
+DEFAULT_MODEL = "group/never-stuck"
 
 # Magpie 本地网关缺省配置（CLI v2 4.2）。
 DEFAULT_MAGPIE_BASE_URL = "http://127.0.0.1:3425/v1"
@@ -41,7 +41,7 @@ DEFAULT_HISTORY_TOKEN_BUDGET = 12000
 DEFAULT_HISTORY_KEEP_RECENT = 4
 DEFAULT_REQUEST_TIMEOUT = 30.0
 DEFAULT_TEMPERATURE = 0.7
-DEFAULT_MAX_TOKENS = 1024
+DEFAULT_MAX_TOKENS = 8192
 # 单轮工具调用预算（B06）。窗口 12 是试用值：够跑完一段 6+ 步的小任务，
 # 又能在失控循环时及时暂停。超过预算的调用会被丢弃，daemon 把该轮标成
 # ``paused_budget``，不会自动重放。可用 ``TOOL_CALL_LIMIT`` 覆盖。
