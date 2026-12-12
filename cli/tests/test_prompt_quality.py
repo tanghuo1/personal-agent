@@ -17,6 +17,22 @@ class PromptQualityTests(unittest.TestCase):
         prompt = graph._build_system_prompt({}, [], [])
         self.assertIn("简单问答保持简洁", prompt)
 
+    def test_prompt_finishes_instead_of_asking_by_default(self) -> None:
+        """任务大或遇岔路时默认自己决定并做完；只有三类情况才提问。"""
+        prompt = graph._build_system_prompt({}, [], [])
+        self.assertIn("执行原则", prompt)
+        self.assertIn("不要中途停下来征求意见", prompt)
+        self.assertIn("遇到岔路，自己选一个合理方案", prompt)
+        self.assertIn("不要问「你要 A 还是 B」", prompt)
+        self.assertIn("先做能做的部分", prompt)
+        self.assertIn("操作不可逆且有破坏性", prompt)
+        self.assertIn("缺少只有用户才知道的关键信息", prompt)
+        self.assertIn("两条路的后果差别很大且都不可逆", prompt)
+        # 位置：任务处理要求之后、工具/技能说明之前。
+        self.assertLess(prompt.index("任务处理要求"), prompt.index("执行原则"))
+        self.assertLess(prompt.index("执行原则"), prompt.index("工具名以本会话工具清单为准"))
+        self.assertLess(prompt.index("执行原则"), prompt.index("如果系统提示末尾列出了可用技能"))
+
     def test_prompt_requires_research_citations_and_fact_separation(self) -> None:
         """B09：联网调研必须引用实际抓取到的来源 URL，并区分事实与推断。"""
         prompt = graph._build_system_prompt({}, [], [])

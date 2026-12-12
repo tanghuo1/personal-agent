@@ -77,16 +77,32 @@ class GraphBudgetTest(unittest.TestCase):
         self.assertEqual(chat.call_count, 7)
 
     def test_exceeded_budget_sets_exhausted_signal(self) -> None:
-        """预算 2 时第三次工具请求被丢弃，图明确发出 budget_exhausted。"""
-        responses = [
+        """预算 2 时第三次工具请求被丢弃，图明确发出 budget_exhausted。
+
+        预算耗尽后内核会补一次**不带 tools** 的收尾调用：工具轮次仍是 3 次
+        （2 次执行 + 第 3 次被丢弃的请求），多出来的第 4 次是收尾调用。
+        """
+        tool_responses = [
             SimpleNamespace(content=None, tool_calls=[summarize_call(index)])
             for index in range(3)
         ]
+        summary_text = "预算用尽收尾：已完成 2 步，卡在第 3 步。"
+        tool_rounds: list[int] = []
+        summary_rounds: list[int] = []
+
+        def fake_chat(messages, *args, **kwargs):
+            """带 tools schema 的是工具轮；收尾调用不带 tools。"""
+            if kwargs.get("tools"):
+                tool_rounds.append(len(tool_rounds))
+                return tool_responses[len(tool_rounds) - 1]
+            summary_rounds.append(len(summary_rounds))
+            return SimpleNamespace(content=summary_text, tool_calls=None)
+
         with mock.patch.dict(
             os.environ,
             {"DATA_DIR": self.temp.name, "TOOL_CALL_LIMIT": "2"},
         ):
-            with mock.patch("agent.llm.chat", side_effect=responses) as chat:
+            with mock.patch("agent.llm.chat", side_effect=fake_chat) as chat:
                 result = build_graph().invoke(
                     initial_state("分三步处理"),
                     config={"recursion_limit": 40},
@@ -94,22 +110,45 @@ class GraphBudgetTest(unittest.TestCase):
 
         self.assertEqual(len(result["tool_results"]), 2)
         self.assertTrue(result["budget_exhausted"])
-        self.assertTrue(result["reply"])
-        self.assertEqual(chat.call_count, 3)
+        self.assertEqual(len(tool_rounds), 3, "工具请求轮次不应因收尾调用而变化")
+        self.assertEqual(len(summary_rounds), 1, "预算耗尽后应且只应有一次收尾调用")
+        self.assertEqual(chat.call_count, 4)
+        self.assertEqual(result["reply"], summary_text)
+        self.assertNotEqual(result["reply"], "工具已执行，但未能生成回复。")
+        pending = result["pending_progress"]
+        self.assertIsInstance(pending, dict)
+        self.assertEqual(
+            set(pending), {"completed", "blockedAt", "resumable", "limit", "used"}
+        )
+        self.assertTrue(pending.get("resumable"))
+        self.assertEqual(pending.get("used"), 2)
+        self.assertEqual(pending.get("limit"), 2)
 
     def test_default_budget_exhaustion_does_not_hit_recursion_limit(self) -> None:
         """默认预算 12 用满后第 13 次调用被丢弃，仍返回 paused 信号而非递归错误。"""
-        responses = [
+        tool_responses = [
             SimpleNamespace(content=None, tool_calls=[summarize_call(index)])
             for index in range(13)
         ]
+        summary_text = "预算用尽收尾：已完成 12 步，卡在第 13 步。"
+        tool_rounds: list[int] = []
+        summary_rounds: list[int] = []
+
+        def fake_chat(messages, *args, **kwargs):
+            """带 tools schema 的是工具轮；收尾调用不带 tools。"""
+            if kwargs.get("tools"):
+                tool_rounds.append(len(tool_rounds))
+                return tool_responses[len(tool_rounds) - 1]
+            summary_rounds.append(len(summary_rounds))
+            return SimpleNamespace(content=summary_text, tool_calls=None)
+
         budget_events: list[dict] = []
         with mock.patch.dict(
             os.environ,
             {"DATA_DIR": self.temp.name, "TOOL_CALL_LIMIT": ""},
         ):
             with (
-                mock.patch("agent.llm.chat", side_effect=responses) as chat,
+                mock.patch("agent.llm.chat", side_effect=fake_chat) as chat,
                 mock.patch("agent.graph._ensure_mcp_registered_once"),
             ):
                 reply = run_agent(
@@ -120,11 +159,25 @@ class GraphBudgetTest(unittest.TestCase):
                 )
 
         self.assertTrue(reply)
-        self.assertEqual(chat.call_count, 13)
+        self.assertEqual(len(tool_rounds), 13, "工具请求轮次不应因收尾调用而变化")
+        self.assertEqual(len(summary_rounds), 1, "预算耗尽后应且只应有一次收尾调用")
+        self.assertEqual(chat.call_count, 14)
+        self.assertEqual(reply, summary_text)
+        self.assertNotEqual(reply, "工具已执行，但未能生成回复。")
+        self.assertEqual(len(budget_events), 1)
+        event = budget_events[0]
+        self.assertEqual(set(event), {"limit", "used", "exhausted", "pending"})
+        self.assertEqual(event["limit"], 12)
+        self.assertEqual(event["used"], 12)
+        self.assertTrue(event["exhausted"])
+        pending = event["pending"]
+        self.assertIsInstance(pending, dict)
         self.assertEqual(
-            budget_events,
-            [{"limit": 12, "used": 12, "exhausted": True}],
+            set(pending), {"completed", "blockedAt", "resumable", "limit", "used"}
         )
+        self.assertTrue(pending.get("resumable"))
+        self.assertEqual(pending.get("used"), 12)
+        self.assertEqual(pending.get("limit"), 12)
 
 
 class DaemonRunsTest(unittest.TestCase):
@@ -205,6 +258,7 @@ class DaemonRunsTest(unittest.TestCase):
                 "startedAt",
                 "finishedAt",
                 "fingerprintKnown",
+                "tools",
                 "budget",
             },
         )
@@ -215,6 +269,7 @@ class DaemonRunsTest(unittest.TestCase):
         self.assertEqual(run["prompt"], "整理仓库")
         # create_turn() without a fingerprint is a legacy row.
         self.assertFalse(run["fingerprintKnown"])
+        self.assertEqual(run["tools"], [])
         self.assertEqual(run["reply"], "已达到单轮工具调用上限")
         self.assertIsNone(run["error"])
         self.assertIsInstance(run["startedAt"], float)
@@ -252,10 +307,14 @@ class DaemonRunsTest(unittest.TestCase):
             kwargs["budget_observer"]({"limit": 2, "used": 2, "exhausted": True})
             return "模型仍想继续调用工具。"
 
-        with mock.patch("daemon.runtime.run_agent", side_effect=fake_agent):
-            with self.open_socket("s1") as socket:
-                socket.send_json(protocol.prompt("r1", "s1", "做一个三步任务"))
-                end = self.until(socket, protocol.SERVER_EVENT, protocol.EVENT_TURN_END)
+        with mock.patch.dict(
+            os.environ,
+            {"DATA_DIR": self.temp.name, "TASK_TOOL_BUDGET": "2"},
+        ):
+            with mock.patch("daemon.runtime.run_agent", side_effect=fake_agent):
+                with self.open_socket("s1") as socket:
+                    socket.send_json(protocol.prompt("r1", "s1", "做一个三步任务"))
+                    end = self.until(socket, protocol.SERVER_EVENT, protocol.EVENT_TURN_END)
 
         self.assertEqual(end["data"]["status"], STATUS_PAUSED_BUDGET)
         self.assertEqual(end["data"]["budget"], {"limit": 2, "used": 2, "exhausted": True})
@@ -275,7 +334,12 @@ class DaemonRunsTest(unittest.TestCase):
         ]
         with mock.patch.dict(
             os.environ,
-            {"DATA_DIR": self.temp.name, "TOOL_CALL_LIMIT": "2"},
+            {
+                "DATA_DIR": self.temp.name,
+                "TOOL_CALL_LIMIT": "2",
+                # 任务级额度也钉在 2：本用例只验证单轮暂停落库。
+                "TASK_TOOL_BUDGET": "2",
+            },
         ):
             with (
                 mock.patch("agent.llm.chat", side_effect=responses),

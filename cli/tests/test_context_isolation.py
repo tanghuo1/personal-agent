@@ -74,7 +74,10 @@ class ReplyNodeHistoryTest(unittest.TestCase):
                         "context": TurnContext(history_file=history_file),
                     }
                 )
-            entries = json.loads(history_file.read_text(encoding="utf-8"))
+            # P2-3：历史文件已是 JSONL，用记忆层读取（兼容旧数组）。
+            from agent.memory.history import read_history
+
+            entries = read_history(history_file)
             self.assertEqual([item["role"] for item in entries], ["user", "assistant"])
             self.assertEqual([item["content"] for item in entries], ["hi", "yo"])
 

@@ -280,7 +280,14 @@ class AutoModeTests(PermissionCase):
 
         self.assertIs(result["ok"], True, f"auto 模式应直接成功：{result}")
         self.assertEqual(self.read("auto/auto.txt"), "直接写")
-        self.assertIn("auto/auto.txt", result["data"].get("path", ""))
+        reported = Path(result["data"].get("path", ""))
+        self.assertTrue(reported.is_absolute(), f"应返回绝对路径：{reported}")
+        self.assertTrue(
+            reported.as_posix().endswith("auto/auto.txt"),
+            f"绝对路径应以 auto/auto.txt 结尾：{reported}",
+        )
+        self.assertTrue(reported.is_file(), "返回的绝对路径应指向真实写入的文件")
+        self.assertEqual(result["data"].get("relativePath"), "auto/auto.txt")
 
     def test_edit_succeeds_without_confirm(self) -> None:
         """auto 模式编辑直接成功。"""

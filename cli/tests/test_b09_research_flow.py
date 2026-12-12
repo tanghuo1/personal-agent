@@ -370,10 +370,18 @@ class ResearchFlowTests(unittest.TestCase):
 
         self.assertEqual(
             budgets,
-            [{"limit": DEFAULT_BUDGET, "used": 5, "exhausted": False}],
-            "本轮不应触发工具预算暂停",
+            [
+                {
+                    "limit": DEFAULT_BUDGET,
+                    "used": 5,
+                    "exhausted": False,
+                    "pending": None,
+                }
+            ],
+            "本轮不应触发工具预算暂停，pending 也必须为空",
         )
         self.assertFalse(budgets[0]["exhausted"])
+        self.assertIsNone(budgets[0]["pending"])
         self.assertEqual(_ResearchHandler.hits.count("/sources/alpha.html"), 1)
         self.assertEqual(_ResearchHandler.hits.count("/sources/beta.html"), 1)
 

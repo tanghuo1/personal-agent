@@ -214,7 +214,11 @@ class PhaseERemediationTests(unittest.TestCase):
             with patch("pathlib.Path.cwd", return_value=Path(other_cwd)):
                 result = read_text_file({"path": "README.md"})
         self.assertTrue(result["ok"], result["message"])
-        self.assertEqual(result["data"]["path"], "README.md")
+        reported = Path(result["data"]["path"])
+        self.assertTrue(reported.is_absolute(), f"应返回绝对路径：{reported}")
+        self.assertTrue(reported.as_posix().endswith("README.md"))
+        self.assertTrue(reported.is_file(), "返回的绝对路径应指向真实存在的文件")
+        self.assertEqual(result["data"]["relativePath"], "README.md")
 
     def test_tool_node_truncates_a_batch_to_tool_call_limit(self) -> None:
         """覆盖 P2-6：单批 tool_calls 按上限裁剪执行。"""
@@ -256,7 +260,12 @@ class PhaseERemediationTests(unittest.TestCase):
                 append_history({"role": "user", "content": f"历史-{index}"})
             from agent.memory.paths import history_path
 
-            raw_history = json.loads(history_path().read_text(encoding="utf-8"))
+            # P2-3：历史文件是 JSONL（一行一条），不再是一个 JSON 数组。
+            raw_history = [
+                json.loads(line)
+                for line in history_path().read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
             retained = load_history(limit=10)
         self.assertEqual(len(raw_history), 3)
         self.assertEqual([row["content"] for row in retained], ["历史-2", "历史-3", "历史-4"])

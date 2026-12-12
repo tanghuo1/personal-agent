@@ -109,7 +109,15 @@ class WriteFileTests(FileToolCase):
         self.assertIs(result["data"]["created"], True)
         self.assertIs(result["data"]["overwritten"], False)
         self.assertIs(result["data"]["parent_created"], True)
-        self.assertEqual(result["data"]["path"], "docs/note.txt")
+        # P0-1：path 回绝对路径（不写死机器路径），relativePath 保留相对形式。
+        reported = Path(result["data"]["path"])
+        self.assertTrue(reported.is_absolute(), f"write_file 应返回绝对路径：{reported}")
+        self.assertTrue(
+            reported.as_posix().endswith("docs/note.txt"),
+            f"绝对路径应以 docs/note.txt 结尾：{reported}",
+        )
+        self.assertTrue(reported.is_file(), "返回的绝对路径应指向真实创建的文件")
+        self.assertEqual(result["data"]["relativePath"], "docs/note.txt")
 
     def test_parent_junction_created_after_verify_is_rejected_by_lstat(self) -> None:
         """_verify_write_parent 通过后父目录被换成 junction，open 前 lstat 必须拒绝。"""
@@ -517,9 +525,14 @@ class ToolSchemaScopeTests(unittest.TestCase):
         self.addCleanup(env.stop)
 
         schemas = self._schemas()
-        self.assertIn("项目工作目录内", schemas["read_text_file"]["description"])
+        description = schemas["read_text_file"]["description"]
+        self.assertIn("工作目录内", description)
+        # 受限模式不得出现全盘模式措辞（与全盘模式的用例互为反向断言）。
+        self.assertNotIn("全盘模式", description)
+        self.assertNotIn("本机任意位置", description)
         path_hint = schemas["read_text_file"]["parameters"]["properties"]["path"]["description"]
-        self.assertIn("项目根目录内", path_hint)
+        self.assertIn("当前工作目录", path_hint)
+        self.assertNotIn("本机路径", path_hint)
 
 
 if __name__ == "__main__":

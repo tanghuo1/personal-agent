@@ -27,14 +27,36 @@ class ContextAuditTests(unittest.TestCase):
         self.assertEqual(snapshot["categories"]["system"], 10)
         self.assertEqual(snapshot["categories"]["messages"], 3)
         self.assertGreater(snapshot["categories"]["tools"], 0)
+        self.assertEqual(snapshot["categories"]["skills"], 0)
         self.assertIsNone(snapshot["categories"]["free"])
+        # skills 已并入 system，不重复计入 total。
         self.assertEqual(
             snapshot["totalEstimated"],
             sum(
                 snapshot["categories"][key]
-                for key in ("system", "messages", "tools", "skills")
+                for key in ("system", "messages", "tools")
             ),
         )
+
+    def test_skills_section_is_estimated_without_double_counting(self) -> None:
+        system = "基础提示\n\n[可用技能]\n- pdf：读取 PDF\n- doc：生成文档"
+        snapshot = build_context_snapshot(
+            [{"role": "system", "content": system}], None
+        )
+        self.assertGreater(snapshot["categories"]["skills"], 0)
+        self.assertEqual(
+            snapshot["totalEstimated"],
+            snapshot["categories"]["system"]
+            + snapshot["categories"]["messages"]
+            + snapshot["categories"]["tools"],
+        )
+
+    def test_staged_skill_section_is_also_counted(self) -> None:
+        system = "基础提示\n\n[已加载技能 demo]\n正文内容"
+        snapshot = build_context_snapshot(
+            [{"role": "system", "content": system}], None
+        )
+        self.assertGreater(snapshot["categories"]["skills"], 0)
 
     def test_free_window_is_clamped(self) -> None:
         snapshot = build_context_snapshot(

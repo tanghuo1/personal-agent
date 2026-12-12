@@ -14,6 +14,7 @@ from unittest import mock
 
 from starlette.testclient import TestClient
 
+from agent.memory.history import read_history
 from daemon import protocol
 from daemon.server import MAX_CHECKPOINT_LABEL_LENGTH, create_app
 from daemon.store import HistoryRestoreError, Store
@@ -128,7 +129,8 @@ class CheckpointStoreTest(unittest.TestCase):
         assert result is not None
         self.assertTrue(result["historyRestored"])
         self.assertIsNone(result["historyWarning"])
-        self.assertEqual(json.loads(self._history_path().read_bytes()), before)
+        # P2-3：恢复后的历史文件是 JSONL；用记忆层读取校验语义。
+        self.assertEqual(read_history(self._history_path()), before)
 
     def test_checkpoint_without_history_file_restores_empty_history(self) -> None:
         self.store.upsert_session("s1")
@@ -139,7 +141,8 @@ class CheckpointStoreTest(unittest.TestCase):
 
         self.store.restore_checkpoint("s1", checkpoint["id"])
 
-        self.assertEqual(json.loads(self._history_path().read_bytes()), [])
+        # P2-3：空快照恢复为空的 JSONL 文件。
+        self.assertEqual(read_history(self._history_path()), [])
 
     def test_restore_legacy_checkpoint_reports_missing_history(self) -> None:
         self.store.upsert_session("s1")

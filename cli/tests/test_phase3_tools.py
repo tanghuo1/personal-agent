@@ -87,7 +87,11 @@ class Phase3ToolTests(unittest.TestCase):
 
         inside = read_text_file({"path": "README.md"})
         self.assert_tool_result(inside, True)
-        self.assertEqual(inside["data"]["path"], "README.md")
+        inside_path = Path(inside["data"]["path"])
+        self.assertTrue(inside_path.is_absolute(), f"应返回绝对路径：{inside_path}")
+        self.assertTrue(inside_path.as_posix().endswith("README.md"))
+        self.assertTrue(inside_path.is_file())
+        self.assertEqual(inside["data"]["relativePath"], "README.md")
         self.assertIn("私人助理 Agent", inside["data"]["content"])
 
         parent = read_text_file({"path": "../AGENT_SPEC.md"})
@@ -95,7 +99,12 @@ class Phase3ToolTests(unittest.TestCase):
 
         absolute_inside = read_text_file({"path": str((ROOT / "README.md").resolve())})
         self.assert_tool_result(absolute_inside, True)
-        self.assertEqual(absolute_inside["data"]["path"], "README.md")
+        self.assertEqual(
+            Path(absolute_inside["data"]["path"]).resolve(),
+            (ROOT / "README.md").resolve(),
+            "绝对路径入参应回同一个文件的绝对路径",
+        )
+        self.assertEqual(absolute_inside["data"]["relativePath"], "README.md")
 
         with tempfile.TemporaryDirectory(prefix="personal-agent-outside-") as outside:
             outside_file = Path(outside) / "outside.txt"

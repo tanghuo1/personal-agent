@@ -14,6 +14,7 @@ from websockets.sync.client import connect
 
 from daemon import protocol
 from daemon.server import create_app
+from tests.testing_ports import pick_free_port
 
 
 class WebSocketBackendTest(unittest.TestCase):
@@ -39,7 +40,7 @@ class WebSocketBackendTest(unittest.TestCase):
             config = uvicorn.Config(
                 app,
                 host="127.0.0.1",
-                port=0,
+                port=pick_free_port(),
                 ws="auto",
                 log_level="error",
                 lifespan="off",

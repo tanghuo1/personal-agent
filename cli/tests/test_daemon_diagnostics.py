@@ -29,6 +29,7 @@ CHECK_IDS = [
     "search",
     "outbound",
     "tools",
+    "skills-injected",
     "daemon",
 ]
 
