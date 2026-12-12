@@ -35,6 +35,10 @@ DEFAULT_MAGPIE_CALLER_ID = "personal-agent"
 # 始终可用；用户可在 .env 里改成别的模型 id，或用 /model 临时切换。
 DEFAULT_GATEWAY_MODEL = "group/never-stuck"
 DEFAULT_HISTORY_LIMIT = 10
+# P4-1：上下文压缩。按字符/4 估算的 token 预算；<=0 表示关闭压缩。
+DEFAULT_HISTORY_TOKEN_BUDGET = 12000
+# 压缩时保留最近多少条原文，更旧的折叠成抽取式摘要。
+DEFAULT_HISTORY_KEEP_RECENT = 4
 DEFAULT_REQUEST_TIMEOUT = 30.0
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_MAX_TOKENS = 1024
@@ -42,6 +46,10 @@ DEFAULT_MAX_TOKENS = 1024
 # 又能在失控循环时及时暂停。超过预算的调用会被丢弃，daemon 把该轮标成
 # ``paused_budget``，不会自动重放。可用 ``TOOL_CALL_LIMIT`` 覆盖。
 DEFAULT_TOOL_CALL_LIMIT = 12
+# 任务级工具预算：单个用户任务允许跨轮自动续跑的总工具调用量（默认 3 轮×12）
+# 与总时长（秒）。只在单轮预算耗尽时生效；两者任一超出即停下来等用户。
+DEFAULT_TASK_TOOL_BUDGET = 36
+DEFAULT_TASK_TIMEOUT = 600.0
 DEFAULT_LOG_LEVEL = "INFO"
 
 # ---------------------------------------------------------------------------
@@ -128,6 +136,15 @@ MIN_MCP_CALL_TIMEOUT = 1.0
 MAX_MCP_CALL_TIMEOUT = 600.0
 # MCP 开关的关闭关键字（环境变量 MCP_ENABLED）。
 MCP_DISABLED_VALUES = frozenset({"0", "false", "off", "no", "disable", "disabled"})
+
+# ---------------------------------------------------------------------------
+# P4-5：语音转写（OpenAI 兼容上游）
+# ---------------------------------------------------------------------------
+# TRANSCRIBE_BASE_URL 非空才算配置好（如 http://host:port/v1）；
+# 未配置时 daemon 的 /api/transcribe 明确返回 503，而不是假装可用。
+DEFAULT_TRANSCRIBE_MODEL = "whisper-1"
+DEFAULT_TRANSCRIBE_TIMEOUT = 60.0
+DEFAULT_TRANSCRIBE_MAX_BYTES = 25 * 1024 * 1024
 
 # ---------------------------------------------------------------------------
 # 阶段 III：轻量子代理（MASTER-PLAN P1 #13）
@@ -267,6 +284,9 @@ def default_env_content() -> str:
             "DEFAULT_MODEL=",
             "# 兜底模型（网关模型 id）：DEFAULT_MODEL 与 config.json 都没有时使用。",
             f"AGENT_MODEL={DEFAULT_GATEWAY_MODEL}",
+            "# 备用模型链（逗号分隔的网关模型 id）：主模型超时/5xx/429/404/空响应时依次尝试。",
+            "# 留空表示不启用 fallback；401/403 与 400 参数错误不会换模型。",
+            "MODEL_FALLBACKS=",
             "",
         ]
     )
@@ -487,6 +507,19 @@ def _env_float(name: str, default: float) -> float:
         return float(raw.strip())
     except ValueError:
         return default
+
+
+def _env_csv(name: str) -> tuple[str, ...]:
+    """读取逗号分隔的环境变量：去空白、去空项、去重（保留首次出现顺序）。"""
+    seen: set[str] = set()
+    values: list[str] = []
+    for part in (os.getenv(name) or "").split(","):
+        item = part.strip()
+        if not item or item in seen:
+            continue
+        seen.add(item)
+        values.append(item)
+    return tuple(values)
 
 
 def _env_optional_positive_int(name: str) -> int | None:
@@ -956,6 +989,20 @@ class Settings:
     notify_desktop: bool = DEFAULT_NOTIFY_DESKTOP
     # W4 阶段 V：历史文件覆盖（多会话）。``None`` = DATA_DIR/history.json。
     session_history_file: Path | None = None
+    # 任务级预算：单任务跨轮自动续跑允许的总工具调用量与总时长（秒）。
+    task_tool_budget: int = DEFAULT_TASK_TOOL_BUDGET
+    task_timeout: float = DEFAULT_TASK_TIMEOUT
+    # P3-3：候选模型链（MODEL_FALLBACKS，逗号分隔，去空去重；可为空）。
+    model_fallbacks: tuple[str, ...] = ()
+    # P4-1：历史压缩预算（估算 token；<=0 关闭）与保留最近原文条数。
+    history_token_budget: int = DEFAULT_HISTORY_TOKEN_BUDGET
+    history_keep_recent: int = DEFAULT_HISTORY_KEEP_RECENT
+    # P4-5：语音转写配置（OpenAI 兼容 /v1/audio/transcriptions 上游）。
+    transcribe_base_url: str = ""
+    transcribe_api_key: str = ""
+    transcribe_model: str = DEFAULT_TRANSCRIBE_MODEL
+    transcribe_timeout: float = DEFAULT_TRANSCRIBE_TIMEOUT
+    transcribe_max_bytes: int = DEFAULT_TRANSCRIBE_MAX_BYTES
 
     @property
     def persisted_config_file(self) -> Path:
@@ -1021,6 +1068,21 @@ def get_settings() -> Settings:
     ensure_app_files()
     data_dir = _resolve_data_dir(_env_str("DATA_DIR", str(default_data_dir())))
     default_model, model_source = _resolve_persisted_model(data_dir)
+    history_keep_recent = _env_int(
+        "HISTORY_KEEP_RECENT", DEFAULT_HISTORY_KEEP_RECENT
+    )
+    if history_keep_recent < 0:
+        history_keep_recent = DEFAULT_HISTORY_KEEP_RECENT
+    transcribe_max_bytes = _env_int(
+        "TRANSCRIBE_MAX_BYTES", DEFAULT_TRANSCRIBE_MAX_BYTES
+    )
+    if transcribe_max_bytes <= 0:
+        transcribe_max_bytes = DEFAULT_TRANSCRIBE_MAX_BYTES
+    transcribe_timeout = _env_float(
+        "TRANSCRIBE_TIMEOUT", DEFAULT_TRANSCRIBE_TIMEOUT
+    )
+    if transcribe_timeout <= 0:
+        transcribe_timeout = DEFAULT_TRANSCRIBE_TIMEOUT
     return Settings(
         api_key=_env_str("OPENAI_API_KEY", ""),
         base_url=_env_str("OPENAI_BASE_URL", DEFAULT_BASE_URL),
@@ -1028,6 +1090,10 @@ def get_settings() -> Settings:
         temperature=_env_float("AGENT_TEMPERATURE", DEFAULT_TEMPERATURE),
         max_tokens=_env_int("AGENT_MAX_TOKENS", DEFAULT_MAX_TOKENS),
         history_limit=_env_int("HISTORY_LIMIT", DEFAULT_HISTORY_LIMIT),
+        history_token_budget=_env_int(
+            "HISTORY_TOKEN_BUDGET", DEFAULT_HISTORY_TOKEN_BUDGET
+        ),
+        history_keep_recent=history_keep_recent,
         tool_call_limit=_env_int("TOOL_CALL_LIMIT", DEFAULT_TOOL_CALL_LIMIT),
         request_timeout=_env_float("REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT),
         log_level=_env_str("LOG_LEVEL", DEFAULT_LOG_LEVEL),
@@ -1048,6 +1114,17 @@ def get_settings() -> Settings:
         bg_timeout=get_bg_timeout(),
         notify_desktop=get_notify_desktop(),
         session_history_file=get_session_history_file(),
+        task_tool_budget=_env_int("TASK_TOOL_BUDGET", DEFAULT_TASK_TOOL_BUDGET),
+        task_timeout=_env_float("TASK_TIMEOUT", DEFAULT_TASK_TIMEOUT),
+        model_fallbacks=_env_csv("MODEL_FALLBACKS"),
+        transcribe_base_url=_env_str("TRANSCRIBE_BASE_URL", ""),
+        transcribe_api_key=_env_str("TRANSCRIBE_API_KEY", ""),
+        transcribe_model=_env_str(
+            "TRANSCRIBE_MODEL", DEFAULT_TRANSCRIBE_MODEL
+        )
+        or DEFAULT_TRANSCRIBE_MODEL,
+        transcribe_timeout=transcribe_timeout,
+        transcribe_max_bytes=transcribe_max_bytes,
     )
 
 

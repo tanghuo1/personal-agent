@@ -30,6 +30,7 @@ import contextvars
 import importlib
 import logging
 import math
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, cast
@@ -39,9 +40,12 @@ from openai import (  # pyright: ignore[reportMissingImports]
     APITimeoutError,
     AuthenticationError,
     BadRequestError,
+    InternalServerError,
+    NotFoundError,
     OpenAI,
     OpenAIError,
     PermissionDeniedError,
+    RateLimitError,
     UnprocessableEntityError,
 )
 
@@ -66,6 +70,10 @@ class ChatMessage:
     content: str
     role: str = "assistant"
     tool_calls: list[Any] | None = None
+    # P3-3：候选链全部失败时记录尝试过的模型与最后失败原因。``content``
+    # 仍保持原有错误常量值（daemon 靠常量判 error_code），补充信息放在这里。
+    attempted_models: list[str] = field(default_factory=list)
+    error_detail: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -799,42 +807,87 @@ def _consume_stream(
     )
 
 
-def chat(
+# ---------------------------------------------------------------------------
+# P3-3：候选模型链与“生效模型”进程内缓存
+# ---------------------------------------------------------------------------
+_EFFECTIVE_MODEL: str | None = None
+_EFFECTIVE_MODEL_LOCK = threading.Lock()
+
+
+def get_effective_model() -> str | None:
+    """返回本进程最近一次成功调用的模型名；从未成功过返回 None。"""
+    with _EFFECTIVE_MODEL_LOCK:
+        return _EFFECTIVE_MODEL
+
+
+def reset_effective_model() -> None:
+    """清空生效模型缓存（测试或配置切换时使用）。"""
+    global _EFFECTIVE_MODEL
+    with _EFFECTIVE_MODEL_LOCK:
+        _EFFECTIVE_MODEL = None
+
+
+def _remember_effective_model(model: str) -> None:
+    global _EFFECTIVE_MODEL
+    with _EFFECTIVE_MODEL_LOCK:
+        _EFFECTIVE_MODEL = str(model or "") or None
+
+
+def _clear_effective_model() -> None:
+    reset_effective_model()
+
+
+@dataclass
+class _AttemptFailure:
+    """单次模型调用的失败结果与可重试分类。"""
+
+    content: str
+    retryable: bool
+    reason: str
+
+
+def _candidate_models(
+    model: str | None, settings: config.Settings
+) -> tuple[list[str], str | None]:
+    """构造候选模型链：显式模型/缓存模型/解析模型 + MODEL_FALLBACKS（去重）。"""
+    explicit = str(model or "").strip()
+    primary_error: str | None = None
+    if explicit:
+        primary: str | None = explicit
+    else:
+        primary = get_effective_model()
+        if not primary:
+            primary, primary_error = _request_model(None)
+    candidates: list[str] = []
+    for item in ([primary] if primary else []) + list(
+        settings.model_fallbacks or ()
+    ):
+        name = str(item or "").strip()
+        if name and name not in candidates:
+            candidates.append(name)
+    return candidates, primary_error
+
+
+def _fallback_detail(attempted: list[str], failure: _AttemptFailure | None) -> str:
+    models = "、".join(attempted) or "（无）"
+    if failure is None:
+        return f"已尝试模型：{models}"
+    return f"已尝试模型：{models}；最后错误：{failure.reason}"
+
+
+def _chat_once(
+    use_model: str,
+    *,
+    settings: config.Settings,
     messages: list[dict[str, Any]],
-    model: str | None = None,
-    tools: list[dict[str, Any]] | None = None,
-    tool_choice: Any | None = None,
-    stream: bool = False,
-    callbacks: Any | None = None,
-) -> Any:
-    """调用 ``chat.completions.create`` 并返回原始 ``message`` 对象。
-
-    参数：
-        messages: OpenAI 消息列表。
-        model: 覆盖配置中的模型名；为 ``None`` 时使用 ``AGENT_MODEL``。
-        tools: 阶段 2 的 function calling 工具 schema 列表。
-        tool_choice: 透传给接口的工具选择策略。
-        stream: 是否走流式（默认 False，非流式路径与既有行为完全一致）。
-        callbacks: 流式回调集合；支持 :class:`StreamCallbacks`、字典
-            ``{"on_chunk", "on_first_content", "on_tool_state", "on_reasoning"}``
-            或带同名属性的对象。本函数只调用回调，不持有任何 UI 引用。
-
-    返回：
-        成功时为原始 ``message``（可读 ``content`` / ``tool_calls`` /
-            ``reasoning_content``）；
-        流式时为内容等价的 :class:`StreamMessage`（字段同构）；
-        失败时为 :class:`ChatMessage` 兜底对象，``content`` 为可读提示。
-    """
-    settings = config.get_settings()
-    base_url, token, is_local, caller_id = _connection_settings()
-    if not token:
-        return ChatMessage(content=AUTH_ERROR_MESSAGE)
-
-    # 未显式指定模型时按 provider 优先级解析（会话模型 → 默认模型）。
-    use_model, model_error = _request_model(model)
-    if model_error:
-        return ChatMessage(content=model_error)
-
+    tools: list[dict[str, Any]] | None,
+    tool_choice: Any | None,
+    stream: bool,
+    callbacks: Any | None,
+    is_local: bool,
+    caller_id: str,
+) -> tuple[Any, _AttemptFailure | None]:
+    """尝试一次模型调用：成功返回 ``(message, None)``，失败返回 ``(None, failure)``。"""
     kwargs: dict[str, Any] = {
         "model": use_model,
         "messages": messages,
@@ -865,15 +918,18 @@ def chat(
             chunks, full_response = _open_stream(client, kwargs)
             if full_response is not None:
                 # 网关不支持流式：整段兜底，TTFT 留空。
-                return _finalize_full_response(
-                    full_response, use_model, started, callback_set
+                return (
+                    _finalize_full_response(
+                        full_response, use_model, started, callback_set
+                    ),
+                    None,
                 )
-            return _consume_stream(chunks, use_model, started, callback_set)
+            return _consume_stream(chunks, use_model, started, callback_set), None
         response = client.chat.completions.create(**kwargs)
         elapsed = time.perf_counter() - started
         if not response.choices:
             logger.warning("模型返回空 choices duration=%.3fs", elapsed)
-            return ChatMessage(content=GENERIC_ERROR_MESSAGE)
+            return None, _AttemptFailure(GENERIC_ERROR_MESSAGE, True, "empty choices")
         choice = response.choices[0]
         message = choice.message
         # F4：记录 usage（不改变返回值），供 CLI 底部状态栏展示。
@@ -900,10 +956,12 @@ def chat(
             len(tool_calls),
             bool(reasoning),
         )
-        return message
+        return message, None
     except (AuthenticationError, PermissionDeniedError) as exc:
-        logger.warning("模型鉴权失败 duration=%.3fs：%s", time.perf_counter() - started, exc)
-        return ChatMessage(content=AUTH_ERROR_MESSAGE)
+        logger.warning(
+            "模型鉴权失败 duration=%.3fs：%s", time.perf_counter() - started, exc
+        )
+        return None, _AttemptFailure(AUTH_ERROR_MESSAGE, False, f"auth: {exc}")
     except (APITimeoutError, APIConnectionError, _httpx.HTTPError) as exc:
         logger.warning(
             "模型请求超时或网络异常 duration=%.3fs：%s",
@@ -911,17 +969,67 @@ def chat(
             exc,
         )
         # 本机网关不可达时给出针对性的可读提示。
-        return ChatMessage(
-            content=GATEWAY_ERROR_MESSAGE if is_local else TIMEOUT_ERROR_MESSAGE
+        return None, _AttemptFailure(
+            GATEWAY_ERROR_MESSAGE if is_local else TIMEOUT_ERROR_MESSAGE,
+            True,
+            f"timeout/network: {exc}",
         )
-    except OpenAIError as exc:
+    except NotFoundError as exc:
+        logger.warning(
+            "模型不存在（404） duration=%.3fs：%s",
+            time.perf_counter() - started,
+            exc,
+        )
+        return None, _AttemptFailure(
+            GENERIC_ERROR_MESSAGE, True, f"model not found (404): {exc}"
+        )
+    except RateLimitError as exc:
+        logger.warning(
+            "模型限流（429） duration=%.3fs：%s",
+            time.perf_counter() - started,
+            exc,
+        )
+        return None, _AttemptFailure(
+            GENERIC_ERROR_MESSAGE, True, f"rate limited (429): {exc}"
+        )
+    except InternalServerError as exc:
+        logger.warning(
+            "模型服务 5xx duration=%.3fs：%s",
+            time.perf_counter() - started,
+            exc,
+        )
+        return None, _AttemptFailure(
+            GENERIC_ERROR_MESSAGE, True, f"server error (5xx): {exc}"
+        )
+    except (BadRequestError, UnprocessableEntityError) as exc:
         logger.error(
-            "模型服务异常 duration=%.3fs：%s",
+            "模型请求参数错误（不可重试） duration=%.3fs：%s",
             time.perf_counter() - started,
             exc,
             exc_info=True,
         )
-        return ChatMessage(content=GENERIC_ERROR_MESSAGE)
+        return None, _AttemptFailure(
+            GENERIC_ERROR_MESSAGE, False, f"bad request: {exc}"
+        )
+    except OpenAIError as exc:
+        status = getattr(exc, "status_code", None)
+        retryable = bool(
+            status == 404
+            or status == 429
+            or (isinstance(status, int) and status >= 500)
+        )
+        logger.error(
+            "模型服务异常 duration=%.3fs status=%s：%s",
+            time.perf_counter() - started,
+            status,
+            exc,
+            exc_info=True,
+        )
+        return None, _AttemptFailure(
+            GENERIC_ERROR_MESSAGE,
+            retryable,
+            f"{type(exc).__name__} status={status}: {exc}",
+        )
     except Exception as exc:  # 兜底：任何意外异常都不得冒泡到主循环
         logger.error(
             "模型调用未知异常 duration=%.3fs：%s",
@@ -929,4 +1037,95 @@ def chat(
             exc,
             exc_info=True,
         )
-        return ChatMessage(content=GENERIC_ERROR_MESSAGE)
+        return None, _AttemptFailure(
+            GENERIC_ERROR_MESSAGE, True, f"{type(exc).__name__}: {exc}"
+        )
+
+
+def chat(
+    messages: list[dict[str, Any]],
+    model: str | None = None,
+    tools: list[dict[str, Any]] | None = None,
+    tool_choice: Any | None = None,
+    stream: bool = False,
+    callbacks: Any | None = None,
+) -> Any:
+    """调用 ``chat.completions.create`` 并返回原始 ``message`` 对象。
+
+    参数：
+        messages: OpenAI 消息列表。
+        model: 覆盖配置中的模型名；为 ``None`` 时优先复用本进程最近一次
+            成功的模型，其次按 ``DEFAULT_MODEL`` / ``config.json`` /
+            ``AGENT_MODEL`` 解析。
+        tools: 阶段 2 的 function calling 工具 schema 列表。
+        tool_choice: 透传给接口的工具选择策略。
+        stream: 是否走流式（默认 False，非流式路径与既有行为完全一致）。
+        callbacks: 流式回调集合；支持 :class:`StreamCallbacks`、字典
+            ``{"on_chunk", "on_first_content", "on_tool_state", "on_reasoning"}``
+            或带同名属性的对象。本函数只调用回调，不持有任何 UI 引用。
+
+    返回：
+        成功时为原始 ``message``（可读 ``content`` / ``tool_calls`` /
+            ``reasoning_content``）；
+        流式时为内容等价的 :class:`StreamMessage`（字段同构）；
+        失败时为 :class:`ChatMessage` 兜底对象，``content`` 为可读提示
+            （保持原有错误常量值），``attempted_models`` / ``error_detail``
+            记录候选链尝试过的模型与最后错误。
+
+    P3-3：主模型遇到超时/网络错误/5xx/429/404/空 choices/未知异常时，按
+    ``MODEL_FALLBACKS`` 顺序换下一个候选；401/403 与 400/422 参数错误不换模型。
+    """
+    settings = config.get_settings()
+    base_url, token, is_local, caller_id = _connection_settings()
+    if not token:
+        return ChatMessage(content=AUTH_ERROR_MESSAGE)
+
+    explicit = bool(str(model or "").strip())
+    candidates, primary_error = _candidate_models(model, settings)
+    if not candidates:
+        return ChatMessage(content=primary_error or GENERIC_ERROR_MESSAGE)
+
+    attempted: list[str] = []
+    last_failure: _AttemptFailure | None = None
+    for index, candidate in enumerate(candidates):
+        attempted.append(candidate)
+        result, failure = _chat_once(
+            candidate,
+            settings=settings,
+            messages=messages,
+            tools=tools,
+            tool_choice=tool_choice,
+            stream=stream,
+            callbacks=callbacks,
+            is_local=is_local,
+            caller_id=caller_id,
+        )
+        if failure is None:
+            # 只有调用方没显式指定 model 时才记住生效模型，避免覆盖显式选择。
+            if not explicit:
+                _remember_effective_model(candidate)
+            return result
+        last_failure = failure
+        if not failure.retryable:
+            _clear_effective_model()
+            return ChatMessage(
+                content=failure.content,
+                attempted_models=attempted,
+                error_detail=_fallback_detail(attempted, failure),
+            )
+        if index + 1 < len(candidates):
+            logger.warning(
+                "fallback: %s -> %s reason=%s",
+                candidate,
+                candidates[index + 1],
+                failure.reason,
+            )
+
+    _clear_effective_model()
+    detail = _fallback_detail(attempted, last_failure)
+    logger.warning("模型候选链全部失败：%s", detail)
+    return ChatMessage(
+        content=last_failure.content if last_failure else GENERIC_ERROR_MESSAGE,
+        attempted_models=attempted,
+        error_detail=detail,
+    )

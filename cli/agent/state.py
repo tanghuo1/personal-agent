@@ -50,6 +50,13 @@ class AgentState(TypedDict, total=False):
     daemon 据此把轮次结束状态标成 ``paused_budget``，不自动重放。
     """
 
+    pending_progress: dict[str, Any]
+    """预算耗尽时的结构化进度（completed / blockedAt / resumable）。
+
+    由 ``model_node`` 在丢弃后续工具调用时写入，``run_agent`` 透出给
+    daemon，用于 ``turn.end.data.pending`` 与下一轮「继续」的断点续做。
+    """
+
     reply: str
     """最终要展示给用户的回复文本。"""
 

@@ -13,7 +13,14 @@ from .facts import (
     list_facts,
     prompt_block as facts_prompt_block,
 )
-from .history import append_history, load_history
+from .compaction import CompactionResult, compact_history
+from .history import (
+    append_history,
+    count_history,
+    load_history,
+    read_history,
+    write_history,
+)
 from .paths import (
     data_dir,
     history_path,
@@ -57,6 +64,12 @@ __all__ = [
     # 历史
     "load_history",
     "append_history",
+    "read_history",
+    "write_history",
+    "count_history",
+    # 上下文压缩
+    "compact_history",
+    "CompactionResult",
     # 路径
     "data_dir",
     "preferences_path",

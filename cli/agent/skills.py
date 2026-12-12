@@ -20,9 +20,9 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 from . import config
 from .logging_setup import get_logger
@@ -54,6 +54,7 @@ __all__ = [
     "scan_skills",
     "skill_command_entries",
     "stage_skill",
+    "system_prompt_hook_installed",
     "uninstall_system_prompt_hook",
     "user_prompts_dir",
     "user_skills_dir",
@@ -418,6 +419,7 @@ class PromptTemplate:
     body: str
     path: Path
     source: str = "project"
+    conflicts_with_builtin: bool = False
 
     @property
     def source_label(self) -> str:
@@ -445,12 +447,24 @@ class PromptScan:
         return None
 
 
-def scan_prompts(roots: Sequence[tuple[str, Path]] | None = None) -> PromptScan:
+def scan_prompts(
+    roots: Sequence[tuple[str, Path]] | None = None,
+    *,
+    reserved_names: Iterable[str] | None = None,
+) -> PromptScan:
     """扫描 ``prompts/*.md``，项目目录优先，用户目录兜底。
 
     去重规则同 :func:`scan_skills`：两个根指向同一物理目录时只扫一次。
+    ``reserved_names`` 为内置命令名（大小写不敏感），命中的模板仍保留在
+    ``templates`` 中，但标记 ``conflicts_with_builtin=True`` 并追加一条 warning，
+    说明内置命令优先、该模板不会生效。
     """
     result = PromptScan()
+    reserved = {
+        str(name).strip().lower()
+        for name in (reserved_names or ())
+        if str(name).strip()
+    }
     seen: dict[str, PromptTemplate] = {}
     scanned_roots: set[Path] = set()
     for source, root in list(roots) if roots is not None else default_prompt_roots():
@@ -485,6 +499,14 @@ def scan_prompts(roots: Sequence[tuple[str, Path]] | None = None) -> PromptScan:
                 logger.warning(message)
                 result.warnings.append(message)
                 continue
+            if template.name in reserved:
+                template = replace(template, conflicts_with_builtin=True)
+                message = (
+                    f"提示词模板 {template.name} 与内置命令 /{template.name} 撞名，"
+                    f"内置命令优先，该模板不会生效（{template.path}）"
+                )
+                logger.warning(message)
+                result.warnings.append(message)
             seen[template.name] = template
             result.templates.append(template)
     return result
@@ -603,9 +625,13 @@ def clear_staged_skill() -> None:
 
 
 def _take_staged_skill() -> Skill | None:
-    """取出待注入技能并标记为“本轮已用”（下一行输入时才真正清空）。"""
+    """取出待注入技能并标记为“本轮已用”（下一行输入时才真正清空）。
+
+    同一轮里模型可能多次调用（工具循环），只有第一次返回技能正文；之后
+    只返回 ``None``，避免同一份正文被重复拼进每次重建的系统提示。
+    """
     skill = _STAGED.get("skill")
-    if not isinstance(skill, Skill):
+    if not isinstance(skill, Skill) or _STAGED.get("used"):
         return None
     _STAGED["used"] = True
     return skill
@@ -646,6 +672,11 @@ def prompt_additions() -> str:
         lines.append(
             "需要某个技能的详细步骤时，调用 load_skill 工具（name=<技能名>）获取正文；"
             "用户也可以 /skill:<名称> 手动加载（一次性生效）。"
+        )
+        # 技能幻觉护栏：只允许使用本段列出的技能，避免模型在回复里补造能力。
+        lines.append(
+            "只列上面出现的技能；不要补充、猜测或编造任何未列出的技能名或能力。"
+            "没有匹配的技能时，直接说没有合适的技能，并按普通工具完成任务。"
         )
         blocks.append("\n".join(lines))
 
@@ -710,6 +741,20 @@ def uninstall_system_prompt_hook() -> bool:
         return False
     graph._build_system_prompt = original  # type: ignore[attr-defined]
     return True
+
+
+def system_prompt_hook_installed() -> bool:
+    """当前进程是否已把技能提示钩子挂到内核系统提示上。
+
+    与 :func:`install_system_prompt_hook` 不同，本函数只读不安装，供 daemon
+    启动日志与自检报告使用。
+    """
+    try:
+        from . import graph
+    except Exception:  # noqa: BLE001 - 内核不可用时按未安装处理
+        return False
+    current = getattr(graph, "_build_system_prompt", None)
+    return bool(current is not None and getattr(current, _HOOK_MARK, False))
 
 
 def skill_command_entries(scan: SkillScan | None = None) -> list[tuple[str, str, str]]:

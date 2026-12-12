@@ -27,7 +27,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from .history import load_history
+from .history import load_history, write_history
 from .paths import (
     data_dir,
     history_path,
@@ -256,7 +256,7 @@ def restore_session(tag: Any) -> dict:
         if backup
     ]
 
-    write_json_atomic(history_path(), history)
+    write_history(history, path=history_path())
     write_json_atomic(todos_path(), todos)
 
     model = snapshot["model"]

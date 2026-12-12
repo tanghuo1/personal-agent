@@ -37,7 +37,9 @@ import json
 import logging
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import AsyncExitStack
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -60,6 +62,33 @@ MAX_BINARY_INLINE_CHARS = 2000
 _STATE_LOCK = threading.RLock()
 _CONNECTIONS: dict[str, "_ServerConnection"] = {}
 _INITIALIZED = False
+
+
+def _now_iso() -> str:
+    """当前本地时间的 ISO8601 字符串（秒级），用于 last_error_at。"""
+    return datetime.now().isoformat(timespec="seconds")
+
+
+# 传输/会话已断开的异常类型名（SDK/anyio 的异常不一定可直接导入）。
+_DISCONNECT_ERROR_NAMES = frozenset(
+    {
+        "BrokenResourceError",
+        "ClosedResourceError",
+        "EndOfStream",
+        "BrokenPipeError",
+        "ConnectionError",
+        "EOFError",
+    }
+)
+
+
+def _is_disconnect_error(exc: BaseException | None) -> bool:
+    """异常是否表示传输/连接已断开（用于把 server 标成 degraded）。"""
+    if exc is None:
+        return False
+    if isinstance(exc, (ConnectionError, EOFError, BrokenPipeError)):
+        return True
+    return type(exc).__name__ in _DISCONNECT_ERROR_NAMES
 
 
 # ---------------------------------------------------------------------------
@@ -225,16 +254,45 @@ class _ServerConnection:
         self.name = name
         self.spec = spec
         self.timeout = timeout
-        # pending（未连接）/ online（在线）/ offline（离线）
+        # pending（未连接）/ online（在线）/ degraded（连接失败或中途断开）
+        # / offline（进程/传输未建立，或被 shutdown/reload 关闭）。
         self.status = "pending"
         self.error = ""
+        # 最近一次失败时间（ISO）与累计失败次数（跨 reload 保留）。
+        self.last_error_at = ""
+        self.retries = 0
         self.tools: list[Any] = []
         # prompt 清单（已规整的字典列表）与“是否已拉取过”标记。
         self.prompts: list[dict[str, Any]] = []
         self.prompts_loaded = False
+        # 传输是否成功建立过：用于区分「进程都没起来」与「握手/运行期失败」。
+        self._transport_opened = False
         self._queue: asyncio.Queue[Any] | None = None
         self._ready: asyncio.Event | None = None
         self._task: asyncio.Task[None] | None = None
+
+    def mark_failed(self, error: str) -> None:
+        """标记为 degraded 并累计失败次数；记录最近失败时间。"""
+        self.status = "degraded"
+        self.error = str(error or "连接失败")
+        self.last_error_at = _now_iso()
+        self.retries += 1
+
+    def mark_online(self) -> None:
+        """标记为在线并清空错误（retries 保留累计值）。"""
+        self.status = "online"
+        self.error = ""
+
+    def mark_offline(self, error: str = "") -> None:
+        """标记为 offline（shutdown/关闭语义）。"""
+        self.status = "offline"
+        self.error = str(error or "")
+
+    @property
+    def task_finished(self) -> bool:
+        """会话任务是否已经结束（用于识别中途断开）。"""
+        task = self._task
+        return task is not None and task.done()
 
     # -- 传输 -------------------------------------------------------------
     async def _open_transport(self, stack: AsyncExitStack) -> tuple[Any, Any]:
@@ -282,10 +340,11 @@ class _ServerConnection:
 
         async with AsyncExitStack() as stack:
             read, write = await self._open_transport(stack)
+            self._transport_opened = True
             session = await stack.enter_async_context(session_cls(read, write))
             logger.info("MCP server 传输已建立，开始握手：%s", self.name)
             await asyncio.wait_for(session.initialize(), timeout=self.timeout)
-            self.status = "online"
+            self.mark_online()
             self._signal_ready()
             logger.info("MCP server 已连接：%s", self.name)
             queue = self._queue
@@ -312,18 +371,26 @@ class _ServerConnection:
             ready.set()
 
     async def _run(self) -> None:
-        """会话任务的入口：失败时标记离线并记 WARNING。"""
+        """会话任务的入口：失败时标记 degraded/offline 并记 WARNING。"""
         try:
             await self._serve()
         except asyncio.CancelledError:
-            self.status = "offline"
-            self.error = "连接已取消"
+            # 启动超时的主动取消已在 _connect 里标记 degraded，不要覆盖它；
+            # 其余取消（shutdown/reload close）保持 offline 语义。
+            if self.status != "degraded":
+                self.mark_offline("连接已取消")
             self._signal_ready()
             raise
         except Exception as exc:
-            self.status = "offline"
-            self.error = f"{type(exc).__name__}: {exc}"
-            logger.warning("MCP server 离线：%s（%s）", self.name, self.error)
+            error = f"{type(exc).__name__}: {exc}"
+            if self._transport_opened:
+                # 传输已建立：握手/运行期失败 → degraded，可 /mcp reload 重连。
+                self.mark_failed(error)
+                logger.warning("MCP server 降级：%s（%s）", self.name, error)
+            else:
+                # 进程/传输根本没起来：保持旧语义 offline（重启进程也无效）。
+                self.mark_offline(error)
+                logger.warning("MCP server 离线：%s（%s）", self.name, error)
             self._signal_ready()
         finally:
             self._signal_ready()
@@ -334,10 +401,20 @@ class _ServerConnection:
         queue = self._queue
         task = self._task
         if queue is None or task is None or task.done():
+            if self.status == "online":
+                self.mark_failed("连接已断开")
             raise RuntimeError(f"MCP server 未连接：{self.name}")
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         await queue.put((factory, future))
-        return await asyncio.wait_for(future, timeout=timeout)
+        try:
+            return await asyncio.wait_for(future, timeout=timeout)
+        except Exception as exc:
+            # 中途断开（传输层异常/会话任务已结束）→ degraded，可 reload 重连。
+            if self.status == "online" and (
+                self.task_finished or _is_disconnect_error(exc)
+            ):
+                self.mark_failed(f"连接中断：{exc}")
+            raise
 
     def request(self, factory: Callable[[Any], Any], timeout: float) -> Any:
         """同步调用一次 MCP SDK 方法（内部走专用事件循环）。
@@ -349,10 +426,11 @@ class _ServerConnection:
         return _LOOP.submit(self._request_coro(factory, timeout), timeout=timeout + 5)
 
     def close(self, timeout: float = 5.0) -> None:
-        """关闭会话与子进程。"""
+        """关闭会话与子进程（shutdown / reload 用；关闭后状态为 offline）。"""
         task = self._task
         queue = self._queue
         if task is None:
+            self.mark_offline("连接已关闭")
             return
 
         async def _closer() -> None:
@@ -366,6 +444,8 @@ class _ServerConnection:
                     await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
                 except (asyncio.TimeoutError, TimeoutError):
                     task.cancel()
+                except asyncio.CancelledError:
+                    pass
                 except Exception:
                     task.cancel()
 
@@ -375,6 +455,7 @@ class _ServerConnection:
             logger.debug("关闭 MCP server 失败：%s（%s）", self.name, exc)
             if not task.done():
                 task.cancel()
+        self.mark_offline("连接已关闭")
 
 
 # ---------------------------------------------------------------------------
@@ -791,12 +872,13 @@ def _connect(connection: "_ServerConnection") -> bool:
         try:
             await asyncio.wait_for(ready.wait(), timeout=connection.timeout)
         except (asyncio.TimeoutError, TimeoutError):
-            connection.status = "offline"
-            connection.error = f"连接超时（{connection.timeout:.0f} 秒）"
-            logger.warning("MCP server 连接超时：%s", connection.name)
+            connection.mark_failed(f"连接超时（{connection.timeout:.0f} 秒）")
+            logger.warning("MCP server 连接超时（degraded）：%s", connection.name)
             task = connection._task
             if task is not None and not task.done():
                 task.cancel()
+                # 等任务真正结束，避免连接对象带着未完成协程离开。
+                await asyncio.gather(task, return_exceptions=True)
 
     try:
         _LOOP.submit(_bootstrap(), timeout=connection.timeout + 10)
@@ -820,8 +902,7 @@ def _register_server_tools(connection: "_ServerConnection") -> int:
         )
     except Exception as exc:
         logger.warning("MCP server 列出工具失败：%s（%s）", connection.name, exc)
-        connection.status = "offline"
-        connection.error = f"list_tools 失败：{exc}"
+        connection.mark_failed(f"list_tools 失败：{exc}")
         return 0
 
     tools = list(getattr(listing, "tools", []) or [])
@@ -886,14 +967,27 @@ def _init_mcp(config_path: Path | None) -> dict[str, Any]:
         return get_mcp_status()
 
     timeout = config.get_mcp_connect_timeout()
+    connections: list[_ServerConnection] = []
     for spec in servers:
         name = str(spec.get("name") or "").strip()
         connection = _ServerConnection(name, spec, timeout)
         with _STATE_LOCK:
             _CONNECTIONS[name] = connection
-        _connect(connection)
+        connections.append(connection)
 
-    for connection in list(_CONNECTIONS.values()):
+    # P2-7：并发连接。N 个卡死的 server 总等待 ≈ 一个超时周期，而不是 N 倍。
+    workers = max(1, min(4, len(connections)))
+    with ThreadPoolExecutor(
+        max_workers=workers, thread_name_prefix="mcp-connect"
+    ) as pool:
+        futures = [pool.submit(_connect, connection) for connection in connections]
+        for future in as_completed(futures):
+            try:
+                future.result()
+            except Exception as exc:  # noqa: BLE001 - 单个连接失败不影响其它
+                logger.warning("MCP 连接任务异常（已忽略）：%s", exc)
+
+    for connection in connections:
         if connection.status != "online":
             continue
         _register_server_tools(connection)
@@ -909,6 +1003,109 @@ def _init_mcp(config_path: Path | None) -> dict[str, Any]:
         status["prompt_count"],
     )
     return status
+
+
+def _unregister_server_tools(connection: "_ServerConnection") -> int:
+    """撤销某个 server 之前注册进工具注册表的全部工具。
+
+    参数：connection 为待清理的连接（使用其 ``tools`` 清单）。
+    返回：实际撤销的工具数量；注册表不可用时返回 0（不抛异常）。
+    """
+    try:
+        from tools.registry import unregister_tool
+    except Exception as exc:  # noqa: BLE001 - 注册表缺失不影响重连
+        logger.debug("工具注册表不可用，跳过 MCP 工具清理：%s", exc)
+        return 0
+    removed = 0
+    for tool in list(connection.tools):
+        remote_name = str(getattr(tool, "name", "") or "")
+        if not remote_name:
+            continue
+        full_name = tool_full_name(connection.name, remote_name)
+        try:
+            if unregister_tool(full_name):
+                removed += 1
+        except Exception as exc:  # noqa: BLE001 - 单个工具清理失败不影响重连
+            logger.warning("撤销 MCP 工具失败：%s（%s）", full_name, exc)
+    return removed
+
+
+def reload_mcp(name: str | None = None) -> list[dict[str, Any]]:
+    """重连指定 server（或全部非在线 server）。
+
+    流程：close 旧连接 → 撤销该 server 之前注册的工具 → 重新连接 →
+    重新注册工具与 prompts。任何单个 server 的失败都不影响其它 server。
+
+    参数：name 为空时重连所有非 ``online`` 的 server；否则只重连指定 server
+          （大小写不敏感）。
+    返回：``[{"name", "before", "after", "tool_count", "error"}, ...]``。
+    """
+    with _STATE_LOCK:
+        connections = list(_CONNECTIONS.values())
+        initialized = _INITIALIZED
+    if not connections and not initialized:
+        # 还没有初始化过：先走一次幂等初始化，再按同样的规则重连失败项。
+        init_mcp()
+        with _STATE_LOCK:
+            connections = list(_CONNECTIONS.values())
+
+    requested = str(name or "").strip()
+    if requested:
+        target = next(
+            (item for item in connections if item.name.lower() == requested.lower()),
+            None,
+        )
+        if target is None:
+            return [
+                {
+                    "name": requested,
+                    "before": "unknown",
+                    "after": "unknown",
+                    "tool_count": 0,
+                    "error": f"未找到 MCP server：{requested}",
+                }
+            ]
+        targets = [target]
+    else:
+        targets = [item for item in connections if item.status != "online"]
+
+    results: list[dict[str, Any]] = []
+    for connection in targets:
+        before = connection.status
+        try:
+            connection.close()
+            _unregister_server_tools(connection)
+            connection.tools = []
+            connection.prompts = []
+            connection.prompts_loaded = False
+            connection.status = "pending"
+            connection.error = ""
+            connected = _connect(connection)
+            if connected:
+                _register_server_tools(connection)
+                if connection.status == "online":
+                    _load_server_prompts(connection)
+        except Exception as exc:  # noqa: BLE001 - 重连失败只记录，不抛给调用方
+            connection.mark_failed(f"重连失败：{exc}")
+            logger.warning("MCP server 重连失败：%s（%s）", connection.name, exc)
+        after = connection.status
+        results.append(
+            {
+                "name": connection.name,
+                "before": before,
+                "after": after,
+                "tool_count": len(connection.tools) if after == "online" else 0,
+                "error": connection.error,
+            }
+        )
+        logger.info(
+            "MCP server 重连：%s %s → %s（工具 %d）",
+            connection.name,
+            before,
+            after,
+            len(connection.tools) if after == "online" else 0,
+        )
+    return results
 
 
 # ---------------------------------------------------------------------------
@@ -951,14 +1148,19 @@ def ensure_mcp_registered() -> bool:
 def get_mcp_status() -> dict[str, Any]:
     """返回当前 MCP 状态摘要。
 
-    返回：``{"enabled", "servers": [{"name", "status", "error", "tools",
-    "prompts", "prompt_count"}, ...], "tool_count", "prompt_count", "errors"}``。
+    返回：``{"enabled", "servers": [{"name", "status", "error",
+    "last_error_at", "retries", "tools", "prompts", "prompt_count"}, ...],
+    "tool_count", "prompt_count", "errors"}``。
+    ``status`` 为 pending / online / degraded / offline；``retries`` 是该
+    server 累计失败次数（跨 reload 保留）。
     """
     servers = [
         {
             "name": connection.name,
             "status": connection.status,
             "error": connection.error,
+            "last_error_at": str(getattr(connection, "last_error_at", "") or ""),
+            "retries": int(getattr(connection, "retries", 0) or 0),
             "tools": [
                 str(getattr(item, "name", "")) for item in connection.tools
             ],
@@ -1023,6 +1225,7 @@ __all__ = [
     "normalize_tool_result",
     "prompt_command_entries",
     "prompt_command_name",
+    "reload_mcp",
     "shutdown_mcp",
     "tool_full_name",
 ]

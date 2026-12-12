@@ -10,6 +10,7 @@
 - 出站工具：``fetch_url`` / ``download_url`` 固定直连，探测会被忽略的
   代理环境变量（只报变量名与布尔值，不报代理 URL / 凭据）；
 - 工具：可见工具数量与名称（不含 handler / 参数）；
+- 技能：系统提示注入钩子（``skills-injected``）是否已安装；
 - 守护进程：版本、pid、协议版本。
 
 报告形如::
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import os
+import sys
 import tempfile
 import time
 from datetime import datetime
@@ -84,6 +86,7 @@ def collect_diagnostics(
         _run_check("search", _search_check),
         _run_check("outbound", _outbound_check),
         _run_check("tools", _tools_check),
+        _run_check("skills-injected", _skills_injected_check),
         _run_check("daemon", lambda: _daemon_check(protocol_version)),
     ]
     return {
@@ -384,6 +387,36 @@ def _tools_check() -> dict[str, Any]:
         "id": "tools",
         "status": "ok",
         "summary": f"已注册 {len(names)} 个工具",
+        "detail": detail,
+    }
+
+
+def _skills_injected_check() -> dict[str, Any]:
+    """检查技能清单是否已注入系统提示（skills 提示钩子是否安装）。
+
+    不能直接 import ``agent.skills``：该模块“导入即安装”，导入本身就会把
+    钩子装上，检查将永远为 true。这里只读取已加载模块的钩子状态。
+    """
+    installed = False
+    module = sys.modules.get("agent.skills")
+    checker = getattr(module, "system_prompt_hook_installed", None) if module else None
+    if callable(checker):
+        try:
+            installed = bool(checker())
+        except Exception:  # noqa: BLE001 - 状态查询失败按未安装处理
+            installed = False
+    detail = {"installed": installed}
+    if installed:
+        return {
+            "id": "skills-injected",
+            "status": "ok",
+            "summary": "技能清单已注入系统提示",
+            "detail": detail,
+        }
+    return {
+        "id": "skills-injected",
+        "status": "warn",
+        "summary": "技能清单未注入系统提示",
         "detail": detail,
     }
 

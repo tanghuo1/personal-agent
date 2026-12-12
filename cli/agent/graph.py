@@ -21,6 +21,7 @@ W2-B：thinking / reasoning 透传。
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import re
@@ -33,6 +34,16 @@ from . import config, context_audit, llm, memory, project_rules, provider
 from .state import AgentState
 
 logger = logging.getLogger(__name__)
+
+
+class _GraphState(AgentState, total=False):
+    """图内状态：在 AgentState 基础上补一个压缩摘要通道。
+
+    LangGraph 只保留声明过的通道；``history_summary`` 不能只在 load_state 的
+    返回值里出现，否则进入 model_node 前会被丢掉。
+    """
+
+    history_summary: str | None
 
 # 工具事件观察者：CLI 层用它实时展示“调用前显示工具名、完成后显示摘要”。
 # 默认 None；由 ``run_agent`` 在单次调用期间临时设置。
@@ -89,6 +100,11 @@ _NICKNAME_BODY = r"[^\s，。,\.！!？?、；;：:]{1,20}"
 # 避免在“你叫我别生气”这类句子里误触发。
 _CLAUSE_START = r"(?:^|[，。！？；、\n])"
 
+# 句首的“我叫 X”：最容易被命令句误触发（“我叫你把这个文件读一下”）。
+_SELF_NAME_PATTERN = re.compile(
+    rf"{_CLAUSE_START}\s*我(?:的名字)?叫\s*({_NICKNAME_BODY})"
+)
+
 # 明确称呼语境：命中即允许覆盖已有称呼。
 _EXPLICIT_NICKNAME_PATTERNS: tuple[re.Pattern[str], ...] = (
     # “以后叫我 X”“以后称呼我为 X”
@@ -100,7 +116,7 @@ _EXPLICIT_NICKNAME_PATTERNS: tuple[re.Pattern[str], ...] = (
     # “我的名字是 X”“我的名字叫 X”
     re.compile(rf"我的名字(?:是|叫)\s*({_NICKNAME_BODY})"),
     # 句首的“我叫 X”
-    re.compile(rf"{_CLAUSE_START}\s*我(?:的名字)?叫\s*({_NICKNAME_BODY})"),
+    _SELF_NAME_PATTERN,
     # 句首的“叫我 X 就行”
     re.compile(rf"{_CLAUSE_START}\s*叫我\s*({_NICKNAME_BODY}?)\s*就行"),
 )
@@ -114,6 +130,18 @@ _NOT_A_NICKNAME = {
     "说", "听", "问", "提醒", "注意", "帮忙", "帮我", "辛苦", "谢谢",
     "别生气", "别急", "放心", "好好", "别", "快", "慢",
 }
+
+# 昵称开头不允许是代词、请求或处置类字：这些几乎都是句子的后续成分，
+# 而不是称呼（“我叫你把这个文件读一下”“我叫你帮我看看”）。
+_NOT_A_NICKNAME_PREFIXES = (
+    "你", "我", "他", "她", "它", "请", "帮", "把", "给", "让", "别", "快", "慢",
+)
+
+# “我叫”后紧跟这些动词时是命令句（“我叫读一下这个文件”），不是称呼设定。
+_COMMAND_VERB_PREFIXES = (
+    "打", "读", "看", "做", "弄", "查", "找", "写", "改", "删", "跑", "试", "帮",
+    "给", "拿", "放", "发", "开", "关", "装", "下", "上", "来", "去",
+)
 
 # 昵称末尾的语气助词，剥掉后再判断是否像称呼。
 _NICKNAME_TRAILERS = "吧呀啊哦噢啦了呢嘛嘞"
@@ -231,6 +259,20 @@ def _build_system_prompt(
         f"用户的称呼是「{name}」（来自本地偏好 preferences.name），请自然地用这个称呼回应。",
         _persona_paragraph(persona),
     ]
+    # P0-1：模型此前完全不知道自己在哪个目录，只能靠 run_shell 的 cwd 反推，
+    # 没调过 shell 就靠猜（实测答 C:\Users\aaa，真实根是别处）。必须直接告知。
+    # 用 workspace_base()：全盘模式下 workspace_root() 会放大成盘符根，
+    # 模型会误以为整个盘都是它的工作目录。
+    try:
+        working_directory = config.workspace_base()
+    except Exception:  # noqa: BLE001 - 配置不可用时不下发该行
+        working_directory = None
+    if working_directory is not None:
+        lines.insert(
+            3,
+            f"当前工作目录（绝对路径）：{working_directory}\n"
+            "所有相对路径都相对于这个目录解析；回答用户时必须给出绝对路径。",
+        )
     lines.extend(_expression_rules(reply_length, structure))
     lines.append(f"回复风格要求：{tone}。")
     lines.append("回答使用简体中文，信息准确、可执行；不确定时如实说明。")
@@ -239,7 +281,26 @@ def _build_system_prompt(
         "需要工具时按顺序调用，并在得到结果后核对关键事实（文件、命令输出、搜索结果）再回答。"
         "工具失败时说明失败原因与下一步，不编造成功结果；简单问答保持简洁。"
     )
+    lines.append(
+        "执行原则：\n"
+        "- 默认直接做完，不要中途停下来征求意见。\n"
+        "- 遇到岔路，自己选一个合理方案并执行，然后在回复里用一句话说明你选了什么、为什么。"
+        "例如「我按 B 走了：先出报告，未验证的标为未核实」。\n"
+        "- 只有在三种情况下才提问：\n"
+        "  1. 操作不可逆且有破坏性（删除、覆盖用户文件、对外发消息、花钱）\n"
+        "  2. 缺少只有用户才知道的关键信息（比如要改哪台机器、用哪个账号）\n"
+        "  3. 两条路的后果差别很大且都不可逆\n"
+        "- 不要问「你要 A 还是 B」这种可以自己决定的问题。\n"
+        "- 不要因为任务大就停下来问，先做能做的部分，做完再报告剩下什么。"
+    )
     lines.append("需要汇总信息或管理待办时，可以调用已注册的工具；不需要时直接自然对话。")
+    # 网关（Magpie）还会自带一批同名/近名的工具（read / write / edit / shell /
+    # search / execute），并对本会话标记为不可用；模型照旧去调就会拿到占位话。
+    lines.append(
+        "工具名以本会话工具清单为准：只调用清单里出现的名字"
+        "（例如 read_text_file、read_many、grep_files、write_file、run_shell），"
+        "不要调用 read、write、edit、shell、search、execute 这类别名。"
+    )
     lines.append(_RESEARCH_CITATION_PROMPT)
     lines.append(
         "如果系统提示末尾列出了可用技能，需要某个技能的详细步骤时调用 "
@@ -337,6 +398,10 @@ def _build_messages(state: AgentState) -> list[dict[str, Any]]:
         content = entry.get("content")
         if role in ("user", "assistant") and content:
             messages.append({"role": role, "content": content})
+    summary = state.get("history_summary")
+    if isinstance(summary, str) and summary.strip():
+        # P4-1：压缩摘要紧跟主系统提示，位于历史消息之前。
+        messages.insert(1, {"role": "system", "content": summary})
     messages.append({"role": "user", "content": state.get("user_input") or ""})
     return messages
 
@@ -387,6 +452,103 @@ def _extract_content(message: Any, fallback: str = "模型未返回内容。") -
         if joined:
             return joined
     return fallback
+
+
+# ---------------------------------------------------------------------------
+# 空回复重试与 empty_reply 终态
+# ---------------------------------------------------------------------------
+# 「模型沉默」是独立于预算耗尽的失败入口：预算没用完，模型却没输出任何内容。
+# 第一次空回复时先要求它基于真实工具结果直接回答一次；仍然为空则返回
+# ``empty_reply`` 终态，绝不允许把 fallback 文案当成正常 done 交付。
+_EMPTY_REPLY_RETRY_PROMPT = (
+    "你刚才没有给出有效回复（内容为空，或请求了当前会话没有的工具）。"
+    "请基于已有的工具结果，直接给出完整回复；"
+    "不要调用工具，不要解释你在做什么。"
+)
+
+# 写入 state["error"] 的终态信号；run_agent 据此向 daemon 暴露结构化信息。
+_EMPTY_REPLY_ERROR = "empty_reply"
+
+# 空回复终态的用户可见文案与 turn.end.data.hint。
+_EMPTY_REPLY_HINT = "模型未输出内容，可重试"
+
+# 旧版兜底文案：模型恰好原样输出时也按空回复处理（它们不是真实回复）。
+_EMPTY_REPLY_FALLBACKS = frozenset(
+    {"工具已执行，但未能生成回复。", "模型未返回内容。"}
+)
+
+
+# 上游占位文案：模型请求了当前会话没有的工具时，网关会把这次调用替换成
+# 一句话而不是 tool_calls，例如
+# ``(The model asked for a tool this session doesn't have.)``。
+# 它不是回复——当成 done 交付就是又一次假成功。
+_PROVIDER_PLACEHOLDER_PATTERNS = (
+    re.compile(
+        r"^[\(（]\s*the\s+model\s+(?:asked\s+for|requested)\s+(?:a\s+)?tool"
+        r"[^\)）]*[\)）]\s*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^[\(（][^\)）]*tool[^\)）]*(?:isn't|is\s+not)\s+available"
+        r"[^\)）]*[\)）]\s*$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^[\(（][^\)）]*(?:模型|上游|网关)[^\)）]*工具[^\)）]*[\)）]\s*$"),
+)
+
+
+def _is_empty_reply(reply: str) -> bool:
+    """回复是否为空（空白、旧兜底文案或上游占位文案）。"""
+    text = (reply or "").strip()
+    if not text or text in _EMPTY_REPLY_FALLBACKS:
+        return True
+    return any(pattern.match(text) for pattern in _PROVIDER_PLACEHOLDER_PATTERNS)
+
+
+def _with_empty_reply_retry_prompt(
+    call_messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """复制消息列表，把重试提示并入 system 消息（没有 system 时插到最前）。"""
+    retry_messages = [
+        dict(message) if isinstance(message, dict) else message
+        for message in call_messages
+    ]
+    for index, message in enumerate(retry_messages):
+        if not isinstance(message, dict) or message.get("role") != "system":
+            continue
+        content = message.get("content")
+        text = content if isinstance(content, str) else ""
+        retry_messages[index] = {
+            **message,
+            "content": (
+                f"{text}\n\n{_EMPTY_REPLY_RETRY_PROMPT}"
+                if text
+                else _EMPTY_REPLY_RETRY_PROMPT
+            ),
+        }
+        return retry_messages
+    retry_messages.insert(
+        0, {"role": "system", "content": _EMPTY_REPLY_RETRY_PROMPT}
+    )
+    return retry_messages
+
+
+def _completed_steps(tool_results: list[dict[str, Any]]) -> list[str]:
+    """从真实工具结果提取已完成步骤（工具名 + 路径/命令）。"""
+    steps: list[str] = []
+    for item in tool_results:
+        if not isinstance(item, dict):
+            continue
+        result = item.get("result") or {}
+        if not (isinstance(result, dict) and result.get("ok")):
+            continue
+        name = str(item.get("tool") or "")
+        params = item.get("params") or {}
+        target = ""
+        if isinstance(params, dict):
+            target = str(params.get("path") or params.get("command") or "")[:80]
+        steps.append(f"{name} {target}".strip())
+    return steps
 
 
 # ---------------------------------------------------------------------------
@@ -1002,6 +1164,33 @@ def load_state(state: AgentState) -> dict[str, Any]:
         history: list[dict[str, Any]] = override
     else:
         history = memory.load_history(settings.history_limit, path=history_file)
+    # P4-1：按 token 预算压缩；调用方覆盖的历史（/clear）同样走这里。
+    # 兼容测试/嵌入方传入的旧 Settings 快照：缺字段时按关闭压缩处理。
+    token_budget = int(getattr(settings, "history_token_budget", 0) or 0)
+    keep_recent = int(getattr(settings, "history_keep_recent", 0) or 0)
+    compaction = memory.compact_history(
+        history,
+        token_budget=token_budget,
+        keep_recent=keep_recent,
+    )
+    history = compaction.entries
+    logger.info(
+        "上下文压缩：dropped=%d，tokens %d→%d，保留历史 %d 条",
+        compaction.dropped,
+        compaction.tokens_before,
+        compaction.tokens_after,
+        len(history),
+    )
+    if compaction.dropped:
+        # daemon 进程没有配置文件日志（只有 uvicorn 的 logger），INFO 会丢失；
+        # 真实发生压缩时补一条 WARNING，确保 stderr/shell.log 能看到压缩记录。
+        logger.warning(
+            "上下文压缩：dropped=%d，tokens %d→%d，保留历史 %d 条",
+            compaction.dropped,
+            compaction.tokens_before,
+            compaction.tokens_after,
+            len(history),
+        )
     logger.info(
         "状态已加载：待办 %d 条，历史 %d 条，事实 %d 条，称呼=%s",
         len(todos),
@@ -1015,6 +1204,7 @@ def load_state(state: AgentState) -> dict[str, Any]:
         "todos": todos,
         "facts": facts,
         "history": history,
+        "history_summary": compaction.summary,
         "active_model": _active_model(state),
         "pending_tool_calls": [],
         "tool_results": [],
@@ -1023,7 +1213,124 @@ def load_state(state: AgentState) -> dict[str, Any]:
     }
 
 
-def model_node(state: AgentState) -> dict[str, Any]:
+# 预算耗尽收尾提示：要求模型用三句话交代进度，禁止再调工具。
+_BUDGET_SUMMARY_PROMPT = (
+    "本轮工具预算已用尽（limit={limit}，已执行 {used} 次）。禁止再调用任何工具。\n"
+    "请用三句话回答，不要编造未发生的步骤：\n"
+    "1) 已经完成了哪些步骤（只依据上面真实的工具结果）\n"
+    "2) 目前卡在哪一步、为什么\n"
+    "3) 用户说什么话可以让我接着做"
+)
+
+
+def _budget_exhausted_summary(
+    call_messages: list[dict[str, Any]],
+    state: AgentState,
+    *,
+    limit: int,
+    used: int,
+    callbacks: Any | None,
+    stream: bool,
+) -> tuple[str, dict[str, Any]]:
+    """预算耗尽时生成可读收尾，并给出结构化的 ``pending`` 进度。
+
+    参数：
+        call_messages 为含真实工具结果的完整消息列表。
+        state 为本轮状态（取工具结果以构造 pending）。
+        limit / used 为本轮预算与已执行次数。
+        callbacks / stream 透传给模型调用（保持流式一致）。
+    返回：(收尾文本, pending 字典)。模型调用失败时回落到固定文案，
+          pending 仍按真实工具轨迹构造，不编造。
+    """
+    from agent import config as _agent_config
+
+    model = _resolve_model(state)
+    summary_messages = list(call_messages) + [
+        {
+            "role": "user",
+            "content": _BUDGET_SUMMARY_PROMPT.format(limit=limit, used=used),
+        }
+    ]
+    try:
+        message = _call_model(
+            summary_messages,
+            None,  # 不带工具：断掉继续动手的可能
+            model,
+            callbacks=callbacks,
+            stream=stream,
+        )
+        summary = _extract_content(message, fallback="")
+    except Exception as exc:  # noqa: BLE001 - 收尾失败不能吞掉本轮
+        logger.warning("预算耗尽收尾调用失败：%s", exc)
+        summary = ""
+
+    pending = _build_pending_progress(state, limit=limit, used=used)
+    if not summary.strip():
+        summary = _budget_fallback_text(pending)
+    _ = _agent_config  # 保留导入位置，便于后续按需扩展
+    return summary.strip(), pending
+
+
+def _budget_fallback_text(pending: dict[str, Any]) -> str:
+    """模型收尾失败时的兜底话术：仍按真实轨迹说清三段。"""
+    completed = pending.get("completed") or []
+    blocked = pending.get("blockedAt") or "未知步骤"
+    done_text = "、".join(completed[:5]) if completed else "（暂无已完成的工具步骤）"
+    return (
+        f"我这轮动手的次数用完了。已经完成：{done_text}；"
+        f"卡在：{blocked}。说「继续」我就接着做。"
+    )
+
+
+def _build_pending_progress(
+    state: AgentState, *, limit: int, used: int
+) -> dict[str, Any]:
+    """按真实工具结果构造 ``pending`` 进度（completed / blockedAt / resumable）。
+
+    只依据实际执行过的工具结果，不推测模型意图；没有工具结果时三个字段
+    仍然存在，便于客户端稳定渲染。
+    """
+    results = state.get("tool_results") or []
+    pending_calls = state.get("pending_tool_calls") or []
+    next_action = ""
+    if isinstance(pending_calls, list) and pending_calls:
+        first = pending_calls[0] if isinstance(pending_calls[0], dict) else {}
+        next_action = str(first.get("name") or "").strip()
+
+    completed: list[str] = []
+    # 「尚未执行任何工具」只在确实没有任何工具结果时成立；已经执行过工具时
+    # 改为指向下一步动作的说明，不能声称与事实不符的进度。
+    if results:
+        blocked_at = "预算用尽，等你确认下一步"
+    else:
+        blocked_at = "工具预算已用尽，尚未执行任何工具"
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("tool") or "")
+        params = item.get("params") or {}
+        result = item.get("result") or {}
+        ok = bool(result.get("ok")) if isinstance(result, dict) else False
+        target = ""
+        if isinstance(params, dict):
+            target = str(params.get("path") or params.get("command") or "")[:80]
+        label = f"{name} {target}".strip()
+        if ok:
+            completed.append(label)
+        else:
+            blocked_at = f"{label}（执行失败）"
+    if next_action:
+        blocked_at = f"预算用尽，下一步想做 {next_action}，等你确认"
+    return {
+        "completed": completed,
+        "blockedAt": blocked_at,
+        "resumable": True,
+        "limit": limit,
+        "used": used,
+    }
+
+
+def model_node(state: _GraphState) -> dict[str, Any]:
     """组装消息并调用模型，决定直接回复还是执行模型请求的工具。
 
     - 无 ``tool_calls``：取 ``content`` 作为最终回复。
@@ -1070,20 +1377,72 @@ def model_node(state: AgentState) -> dict[str, Any]:
             )
             return {"pending_tool_calls": new_calls, "messages": call_messages}
         logger.warning("单轮工具调用达到上限 %d，忽略后续工具调用", limit)
-        reply = _extract_content(
-            message, fallback="已达到单轮工具调用上限，未能继续执行工具。"
+        # P0-2：不要把中断的那句话当回复。再发一次「不带工具」的调用收尾，
+        # 让模型基于真实工具结果说明已完成什么、卡在哪、用户说什么能继续。
+        summary, pending = _budget_exhausted_summary(
+            call_messages,
+            state,
+            limit=limit,
+            used=len(tool_results),
+            callbacks=callbacks,
+            stream=stream,
         )
+        reply = summary
         # B06：预算耗尽时明确发出信号，daemon 据此把本轮标记为 paused_budget。
         return {
             "reply": reply,
             "messages": call_messages + [{"role": "assistant", "content": reply}],
             "budget_exhausted": True,
+            "pending_progress": pending,
+        }
+    elif limit > 0 and len(tool_results) >= limit:
+        # 预算已用尽、但模型这一轮没有再请求工具：同样不能退化成 fallback
+        # 文案并丢掉断点。统一走收尾摘要，带上真实 pending 进度，daemon
+        # 才能把本轮标成 paused_budget 并告诉用户停在哪。
+        summary, pending = _budget_exhausted_summary(
+            call_messages,
+            state,
+            limit=limit,
+            used=len(tool_results),
+            callbacks=callbacks,
+            stream=stream,
+        )
+        reply = summary
+        return {
+            "reply": reply,
+            "messages": call_messages + [{"role": "assistant", "content": reply}],
+            "budget_exhausted": True,
+            "pending_progress": pending,
         }
     else:
-        reply = _extract_content(
-            message,
-            fallback="工具已执行，但未能生成回复。" if tool_results else "模型未返回内容。",
-        )
+        reply = _extract_content(message, fallback="")
+        if _is_empty_reply(reply):
+            # 预算没用完、模型却沉默：带 system 提示重试一次，且不给工具。
+            logger.warning(
+                "模型返回空内容，基于 %d 条工具结果重试一次", len(tool_results)
+            )
+            retry_message = _call_model(
+                _with_empty_reply_retry_prompt(call_messages),
+                None,  # 不允许重试时再调用工具
+                _resolve_model(state),
+                callbacks=callbacks,
+                stream=stream,
+            )
+            reply = _extract_content(retry_message, fallback="")
+            if _is_empty_reply(reply):
+                # 重试仍空：终态 empty_reply（不是 done）。daemon 据此在
+                # turn.end 里带 completed_steps 与可重试提示，绝不交付 fallback。
+                logger.warning(
+                    "模型重试后仍无内容，本轮标记 empty_reply（已完成 %d 步）",
+                    len(_completed_steps(tool_results)),
+                )
+                reply = _EMPTY_REPLY_HINT
+                return {
+                    "reply": reply,
+                    "messages": call_messages
+                    + [{"role": "assistant", "content": reply}],
+                    "error": _EMPTY_REPLY_ERROR,
+                }
 
     return {
         "reply": reply,
@@ -1210,6 +1569,10 @@ def reply_node(state: AgentState) -> dict[str, Any]:
 
     persist = state.get("persist_history", True)
     if persist:
+        # 称呼写入放在历史落盘之前，让用户能在本轮回复里看到明确确认。
+        updated_name = _maybe_update_preferences(user_input)
+        if isinstance(updated_name, str) and updated_name:
+            reply = f"{reply}\n以后我就叫你{updated_name}了。"
         context = state.get("context")
         history_file = getattr(context, "history_file", None)
         try:
@@ -1217,8 +1580,6 @@ def reply_node(state: AgentState) -> dict[str, Any]:
             memory.append_history({"role": "assistant", "content": reply}, path=history_file)
         except Exception as exc:  # append_history 内部已兜底，这里再保险一层
             logger.error("写入对话历史失败：%s", exc, exc_info=True)
-
-        _maybe_update_preferences(user_input)
     else:
         logger.info("本轮为隔离对话（不写持久化历史），长度=%d", len(reply))
 
@@ -1234,6 +1595,13 @@ def _clean_nickname(raw: str) -> str:
     return nickname.strip()
 
 
+def _looks_like_nickname(nickname: str) -> bool:
+    """判断候选是否像称呼：排除已知非称呼短语与代词/命令开头的片段。"""
+    if not nickname or nickname in _NOT_A_NICKNAME:
+        return False
+    return not nickname.startswith(_NOT_A_NICKNAME_PREFIXES)
+
+
 def _extract_nickname(user_input: str) -> tuple[str, bool]:
     """从用户输入中提取称呼设定。
 
@@ -1243,6 +1611,9 @@ def _extract_nickname(user_input: str) -> tuple[str, bool]:
     - 明确语境（“以后叫我 X”“称呼我为 X”“我的名字是 X”“我叫 X”“叫我 X 就行”）
       才允许覆盖已有称呼；
     - 弱匹配（单独出现“叫我 X”）只在没有既有称呼偏好时才生效。
+
+    误触发防护：昵称不能以代词/请求/处置字开头（“我叫你把这个文件读一下”
+    里的“你”），且“我叫”后紧跟动词短语（“我叫读一下…”）按命令句处理。
     """
     text = user_input or ""
 
@@ -1251,39 +1622,46 @@ def _extract_nickname(user_input: str) -> tuple[str, bool]:
         if not match:
             continue
         nickname = _clean_nickname(match.group(1))
-        if nickname and nickname not in _NOT_A_NICKNAME:
-            return nickname, True
+        if not _looks_like_nickname(nickname):
+            continue
+        if pattern is _SELF_NAME_PATTERN and nickname.startswith(
+            _COMMAND_VERB_PREFIXES
+        ):
+            continue
+        return nickname, True
 
     weak = _WEAK_NICKNAME_PATTERN.search(text)
     if weak:
         nickname = _clean_nickname(weak.group(1))
-        if nickname and nickname not in _NOT_A_NICKNAME:
+        if _looks_like_nickname(nickname):
             return nickname, False
 
     return "", False
 
 
-def _maybe_update_preferences(user_input: str) -> None:
+def _maybe_update_preferences(user_input: str) -> str | None:
     """识别“叫我XX”类设定并持久化称呼偏好。
 
     只有明确称呼语境才覆盖已有偏好；弱匹配在没有既有称呼时才生效。
+    返回实际写入的称呼；没有更新时返回 ``None``（供回复层告知用户）。
     """
     nickname, is_explicit = _extract_nickname(user_input)
     if not nickname:
-        return
+        return None
 
     preferences = memory.load_preferences()
     current = str(preferences.get("name") or "").strip()
     if current == nickname:
-        return
+        return None
     if not is_explicit and current:
         # 弱匹配不覆盖已有称呼偏好。
         logger.info("弱匹配称呼“%s”，已有称呼“%s”保持不变", nickname, current)
-        return
+        return None
 
     preferences["name"] = nickname
     memory.save_preferences(preferences)
     logger.info("已更新用户称呼为：%s", nickname)
+    return nickname
 
 
 # ---------------------------------------------------------------------------
@@ -1298,7 +1676,7 @@ def _route_after_model(state: AgentState) -> str:
 
 def build_graph() -> Any:
     """构建并编译 LangGraph 状态图。"""
-    builder = StateGraph(AgentState)
+    builder = StateGraph(_GraphState)
     builder.add_node("load_state", load_state)
     builder.add_node("model_node", model_node)
     builder.add_node("tool_node", tool_node)
@@ -1444,9 +1822,21 @@ def run_agent(
     # 一次工具调用要走 model→tool 两个节点；默认 recursion_limit 25 会在
     # 第 12 次调用附近提前报错，反而看不到 paused_budget。按预算放宽，
     # 预算本身仍是硬边界。
+    _LAST_EMPTY_REPLY.set(None)
     result = graph.invoke(
         initial, config={"recursion_limit": max(25, 2 * limit + 10)}
     )
+    _LAST_PENDING_PROGRESS.set(result.get("pending_progress") or None)
+    if result.get("error") == _EMPTY_REPLY_ERROR:
+        # 空回复终态：把真实完成步骤与可重试提示交给调用方（daemon 写 turn.end）。
+        _LAST_EMPTY_REPLY.set(
+            {
+                "completed_steps": _completed_steps(
+                    result.get("tool_results") or []
+                ),
+                "hint": _EMPTY_REPLY_HINT,
+            }
+        )
     if budget_observer is not None:
         try:
             budget_observer(
@@ -1454,8 +1844,52 @@ def run_agent(
                     "limit": limit,
                     "used": len(result.get("tool_results") or []),
                     "exhausted": bool(result.get("budget_exhausted")),
+                    # P0-2：预算耗尽时的结构化进度，daemon 写入 turn.end.pending。
+                    "pending": result.get("pending_progress") or None,
                 }
             )
         except Exception as exc:  # noqa: BLE001 - 观察者异常不得吞掉本轮回复
             logger.warning("工具预算观察者异常（已忽略）：%s", exc)
     return result.get("reply") or ""
+
+
+def get_last_pending_progress() -> dict[str, Any] | None:
+    """返回最近一轮预算耗尽时记录的 pending 进度（无则 None）。
+
+    供 CLI 等非 daemon 调用方读取；daemon 走 ``budget_observer`` 的实时通道，
+    不依赖本函数。
+    """
+    return _LAST_PENDING_PROGRESS.get()
+
+
+# 最近一轮的 pending 进度（进程内，供 CLI 展示「继续」提示）。
+_LAST_PENDING_PROGRESS: "contextvars.ContextVar[dict[str, Any] | None]" = (
+    contextvars.ContextVar("last_pending_progress", default=None)
+)
+
+
+def get_last_empty_reply() -> dict[str, Any] | None:
+    """返回最近一轮空回复终态的结构化信息（无则 None）。
+
+    形状为 ``{"completed_steps": [...], "hint": "模型未输出内容，可重试"}``；
+    daemon 在 ``run_agent`` 返回后读取，用于 ``turn.end.data`` 与
+    ``status=empty_reply``。
+    """
+    return _LAST_EMPTY_REPLY.get()
+
+
+def pop_last_empty_reply() -> dict[str, Any] | None:
+    """取出并清空最近一轮的空回复信息（每个 turn 只消费一次）。
+
+    daemon 每个 turn 读一次；清空可避免 ``run_agent`` 被替换（测试/嵌入）
+    时读取到上一轮残留的状态。
+    """
+    value = _LAST_EMPTY_REPLY.get()
+    _LAST_EMPTY_REPLY.set(None)
+    return value
+
+
+# 最近一轮的空回复信息（按线程/上下文隔离，daemon 并发会话互不串）。
+_LAST_EMPTY_REPLY: "contextvars.ContextVar[dict[str, Any] | None]" = (
+    contextvars.ContextVar("last_empty_reply", default=None)
+)
