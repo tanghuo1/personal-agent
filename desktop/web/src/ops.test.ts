@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionInfo } from "./protocol";
 import {
+  classifyRunOutcome,
   createCheckpoint,
   diagnosticsOverallStatus,
   fetchCheckpoints,
@@ -147,6 +148,7 @@ describe("run mapping", () => {
           startedAt: 10,
           finishedAt: 12.5,
           fingerprintKnown: false,
+          tools: ["read_file", 123, "", "run_shell"],
           budget: { limit: 12, used: 12, exhausted: true },
         },
         { id: "r2", status: "done", toolCalls: 6, tool_budget: 12, budgetExhausted: false },
@@ -167,12 +169,15 @@ describe("run mapping", () => {
       startedAt: 10,
       finishedAt: 12.5,
       fingerprintKnown: false,
+      tools: ["read_file", "run_shell"],
       budget: { limit: 12, used: 12, exhausted: true },
     });
     expect(payload.runs[1]).toMatchObject({
       fingerprintKnown: true,
+      tools: [],
       budget: { limit: 12, used: 6, exhausted: false },
     });
+    expect(payload.runs[2]).toMatchObject({ tools: [] });
     expect(payload.runs[2].fingerprintKnown).toBe(false);
     expect(normalizeRuns(null)).toEqual({ runs: [] });
   });
@@ -195,6 +200,46 @@ describe("run mapping", () => {
     const result = await fetchRuns(conn, "missing");
     expect(result.data).toBeUndefined();
     expect(result.error).toBe("运行记录获取失败（会话不存在）");
+  });
+});
+
+describe("run outcome classification", () => {
+  const base = {
+    status: "error",
+    error: null as string | null,
+    budget: { limit: 12, used: 0, exhausted: false },
+  };
+
+  it("classifies status-based outcomes first", () => {
+    expect(classifyRunOutcome({ ...base, status: "done" })).toBe("成功");
+    expect(classifyRunOutcome({ ...base, status: "running" })).toBe("运行中");
+    expect(classifyRunOutcome({ ...base, status: "paused_budget" })).toBe("预算耗尽");
+    expect(
+      classifyRunOutcome({
+        ...base,
+        status: "done",
+        budget: { ...base.budget, exhausted: true },
+      }),
+    ).toBe("预算耗尽");
+    expect(classifyRunOutcome({ ...base, status: "aborted" })).toBe("中断");
+    expect(classifyRunOutcome({ ...base, status: "outcome_unknown" })).toBe("中断");
+  });
+
+  it("classifies known error messages", () => {
+    const classify = (error: string) => classifyRunOutcome({ ...base, error });
+    expect(classify("模型请求超时，请稍后重试。")).toBe("超时");
+    expect(classify("request timed out")).toBe("超时");
+    expect(classify("模型服务暂时不可用，请稍后重试。")).toBe("模型不可用");
+    expect(classify("API Key 或接口鉴权无效")).toBe("模型不可用");
+    expect(classify("permission denied: write_file")).toBe("权限拒绝");
+    expect(classify("只读模式不允许写文件")).toBe("权限拒绝");
+    expect(classify("run_shell 工具执行失败（exit code 1）")).toBe("工具失败");
+  });
+
+  it("falls back to 其他 for unknown or empty errors", () => {
+    expect(classifyRunOutcome({ ...base, status: "mystery" })).toBe("其他");
+    expect(classifyRunOutcome({ ...base, error: null })).toBe("其他");
+    expect(classifyRunOutcome({ ...base, error: "未知错误" })).toBe("其他");
   });
 });
 

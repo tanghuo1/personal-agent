@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { loadCursor, saveCursor } from "./cursorStore";
 
 declare global {
   var IS_REACT_ACT_ENVIRONMENT: boolean | undefined;
@@ -58,12 +59,46 @@ const PREVIEW = {
   diffTruncated: false,
 };
 
+/** 测试环境的 localStorage 在部分 Node 版本里不可用；用内存实现替代。 */
+class MemoryStorage implements Storage {
+  private values = new Map<string, string>();
+
+  get length(): number {
+    return this.values.size;
+  }
+
+  clear(): void {
+    this.values.clear();
+  }
+
+  getItem(key: string): string | null {
+    return this.values.get(key) ?? null;
+  }
+
+  key(index: number): string | null {
+    return Array.from(this.values.keys())[index] ?? null;
+  }
+
+  removeItem(key: string): void {
+    this.values.delete(key);
+  }
+
+  setItem(key: string, value: string): void {
+    this.values.set(key, String(value));
+  }
+}
+
 let container: HTMLDivElement;
 let root: Root;
 let socket: FakeWebSocket;
 
 beforeEach(async () => {
   FakeWebSocket.instances = [];
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    value: new MemoryStorage(),
+  });
+  window.localStorage.clear();
   window.__PA_CONNECTION__ = { port: 4321, token: "test-token" };
   vi.stubGlobal("WebSocket", FakeWebSocket);
   vi.stubGlobal(
@@ -74,7 +109,7 @@ beforeEach(async () => {
       json: async () =>
         String(url).includes("/api/models")
           ? { models: [{ id: "test/model", name: "Test" }], source: "test" }
-          : { sessions: [{ id: "s1", title: "Session" }] },
+          : { sessions: [{ id: "s1", title: "Session" }, { id: "s2", title: "Session 2" }] },
     })),
   );
 
@@ -105,6 +140,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  window.localStorage.clear();
   vi.unstubAllGlobals();
   delete window.__PA_CONNECTION__;
 });
@@ -164,5 +200,680 @@ describe("apply_patch approval card", () => {
     expect(text).toContain('"patch"');
     expect(text).toContain("fallback patch text");
     expect(text).not.toContain("补丁预览");
+  });
+});
+
+const sentFrames = (ws: FakeWebSocket) =>
+  ws.sent.map((raw) => JSON.parse(raw) as Record<string, unknown>);
+
+const promptFrames = () => sentFrames(socket).filter((m) => m.type === "prompt");
+
+const setDraftValue = async (text: string): Promise<HTMLTextAreaElement> => {
+  const textarea = container.querySelector("textarea");
+  expect(textarea).not.toBeNull();
+  const setter = Object.getOwnPropertyDescriptor(
+    window.HTMLTextAreaElement.prototype,
+    "value",
+  )?.set;
+  expect(setter).toBeDefined();
+  setter!.call(textarea, text);
+  await act(async () => {
+    textarea!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return textarea!;
+};
+
+const pressEnter = async (textarea: HTMLTextAreaElement, nativeComposing = false) => {
+  const event = new KeyboardEvent("keydown", {
+    key: "Enter",
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.defineProperty(event, "isComposing", { value: nativeComposing });
+  await act(async () => {
+    textarea.dispatchEvent(event);
+  });
+};
+
+describe("composer Enter handling", () => {
+  it("does not send during IME composition and sends after composition ends", async () => {
+    const textarea = await setDraftValue("你好");
+
+    await act(async () => {
+      textarea.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    });
+    // Safari/旧 Chromium：keydown 上 isComposing 可能是 false，靠 ref 兜底。
+    await pressEnter(textarea);
+    expect(promptFrames()).toHaveLength(0);
+
+    await act(async () => {
+      textarea.dispatchEvent(new Event("compositionend", { bubbles: true }));
+    });
+    await pressEnter(textarea);
+    expect(promptFrames()).toHaveLength(1);
+    expect(promptFrames()[0].text).toBe("你好");
+
+    // 原生 isComposing 为 true 时同样不发送（Chrome/Electron 主路径）。
+    const next = await setDraftValue("世界");
+    await pressEnter(next, true);
+    expect(promptFrames()).toHaveLength(1);
+    await pressEnter(next);
+    expect(promptFrames()).toHaveLength(2);
+    expect(promptFrames()[1].text).toBe("世界");
+  });
+
+  it("marks a prompt as unsent when the socket closes between ready and send", async () => {
+    // App 仍以为 ready（没有 onclose），但 send() 会看到 socket 已关闭。
+    socket.readyState = FakeWebSocket.CLOSED;
+    const textarea = await setDraftValue("断线消息");
+    await pressEnter(textarea);
+
+    expect(promptFrames()).toHaveLength(0);
+    expect(document.body.textContent).toContain("未发送（被拒）");
+    expect(document.body.textContent).toContain("连接已断，消息未发送");
+  });
+});
+
+const dropSocket = async () => {
+  vi.useFakeTimers();
+  await act(async () => {
+    socket.readyState = FakeWebSocket.CLOSED;
+    socket.onclose?.({ code: 1006 });
+  });
+};
+
+const finishReconnect = async (): Promise<FakeWebSocket> => {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(800);
+  });
+  const next = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+  expect(next).not.toBe(socket);
+  await act(async () => {
+    next.onopen?.({});
+  });
+  await act(async () => {
+    next.onmessage?.({
+      data: JSON.stringify({ type: "welcome", runtimeId: "runtime-2", protocol: 1 }),
+    });
+  });
+  vi.useRealTimers();
+  return next;
+};
+
+describe("reconnect recovery", () => {
+  it("queues an approval clicked while disconnected and resends it after reconnect", async () => {
+    await receive({
+      type: "approval.request",
+      id: "ap-r1",
+      sessionId: "s1",
+      tool: "run_shell",
+      params: { command: "ls" },
+      risk: "high",
+    });
+    expect(document.body.textContent).toContain("请求批准执行");
+
+    await dropSocket();
+
+    const allow = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("允许一次"),
+    );
+    expect(allow).toBeDefined();
+    await act(async () => {
+      allow!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(document.body.textContent).toContain("连接已断，审批将在重连后自动重发");
+    expect(document.body.textContent).not.toContain("已发送…");
+    expect(
+      sentFrames(socket).filter((frame) => frame.type === "approval.respond"),
+    ).toHaveLength(0);
+
+    const next = await finishReconnect();
+    const responses = sentFrames(next).filter((frame) => frame.type === "approval.respond");
+    expect(responses).toHaveLength(1);
+    expect(responses[0]).toMatchObject({ id: "ap-r1", decision: "allow_once" });
+    expect(document.body.textContent).toContain("已发送…");
+  });
+
+  it("resubscribes a non-idle background session after reconnect", async () => {
+    const s2Button = container.querySelector('button[title="s2"]');
+    expect(s2Button).not.toBeNull();
+    await act(async () => {
+      s2Button!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(
+      sentFrames(socket).filter(
+        (frame) => frame.type === "subscribe" && frame.sessionId === "s2",
+      ),
+    ).toHaveLength(1);
+
+    await receive({
+      type: "snapshot",
+      sessionId: "s2",
+      stateVersion: 1,
+      lastSeq: 0,
+      isStreaming: true,
+      pendingApprovals: [],
+    });
+
+    const s1Button = container.querySelector('button[title="s1"]');
+    expect(s1Button).not.toBeNull();
+    await act(async () => {
+      s1Button!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    await dropSocket();
+    const next = await finishReconnect();
+    expect(
+      sentFrames(next).filter(
+        (frame) => frame.type === "subscribe" && frame.sessionId === "s2",
+      ),
+    ).toHaveLength(1);
+  });
+});
+
+const WS_URL = "ws://127.0.0.1:4321/ws";
+
+/** 模拟页面刷新：卸载旧 App、保留 localStorage 游标、挂载新 App 并握手。 */
+const remountWithCursor = async (seq: number): Promise<FakeWebSocket> => {
+  await act(async () => root.unmount());
+  container.remove();
+  window.localStorage.clear();
+  saveCursor(WS_URL, "s1", seq);
+
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    root.render(<App />);
+  });
+
+  const next = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+  socket = next;
+  await act(async () => {
+    next.onopen?.({});
+  });
+  await receive({ type: "welcome", runtimeId: "runtime-2", protocol: 1 });
+  await settle();
+  await settle();
+  return next;
+};
+
+describe("persisted event cursor", () => {
+  it("uses the localStorage cursor for the first subscribe after a remount", async () => {
+    const next = await remountWithCursor(42);
+    const frames = sentFrames(next).filter(
+      (frame) => frame.type === "subscribe" && frame.sessionId === "s1",
+    );
+    expect(frames).toHaveLength(1);
+    expect(frames[0].lastSeq).toBe(42);
+  });
+
+  it("resets a stale cursor to 0 when the server watermark regressed", async () => {
+    const next = await remountWithCursor(42);
+    await act(async () => {
+      next.onmessage?.({
+        data: JSON.stringify({
+          type: "snapshot",
+          sessionId: "s1",
+          stateVersion: 1,
+          lastSeq: 10,
+          isStreaming: false,
+          pendingApprovals: [],
+        }),
+      });
+    });
+
+    const frames = sentFrames(next).filter(
+      (frame) => frame.type === "subscribe" && frame.sessionId === "s1",
+    );
+    expect(frames.map((frame) => frame.lastSeq)).toEqual([42, 0]);
+    expect(loadCursor(WS_URL, "s1")).toBe(0);
+  });
+});
+
+describe("truncated replay", () => {
+  it("shows a gap hint and moves the cursor past the missing window", async () => {
+    expect(document.body.textContent).not.toContain("更早的历史未加载");
+
+    await receive({
+      type: "snapshot",
+      sessionId: "s1",
+      stateVersion: 1,
+      lastSeq: 2500,
+      isStreaming: false,
+      pendingApprovals: [],
+      truncatedBeforeSeq: 501,
+    });
+
+    expect(document.body.textContent).toContain("更早的历史未加载（缺口）");
+    expect(loadCursor(WS_URL, "s1")).toBe(500);
+
+    await receive({
+      type: "event",
+      seq: 501,
+      turnId: "t1",
+      sessionId: "s1",
+      name: "assistant.delta",
+      ts: 0,
+      data: { text: "第一条补发" },
+    });
+
+    expect(loadCursor(WS_URL, "s1")).toBe(501);
+    expect(document.body.textContent).toContain("第一条补发");
+    expect(document.body.textContent).toContain("更早的历史未加载（缺口）");
+  });
+});
+
+const FAILED_TEXT =
+  "请帮我核对这份很长很长的失败轮输入，它应该被截断到大约四十个字以内，然后再把剩下的内容省略掉，谢谢。";
+const FAILED_MESSAGE = "模型请求超时，请稍后重试。";
+
+const receiveFailedTurn = async (
+  seq = 1,
+  turnId = "t-fail",
+  text = FAILED_TEXT,
+  code = "model_timeout",
+) => {
+  await receive({
+    type: "event",
+    seq,
+    turnId,
+    sessionId: "s1",
+    name: "turn.start",
+    ts: 0,
+    data: { text, requestId: `req-${turnId}`, mode: "normal" },
+  });
+  await receive({
+    type: "event",
+    seq: seq + 1,
+    turnId,
+    sessionId: "s1",
+    name: "turn.end",
+    ts: 0,
+    data: { status: "error", error_code: code, message: FAILED_MESSAGE, reply: "" },
+  });
+};
+
+describe("failed turn retry", () => {
+  it("shows the failed round summary and error code in the banner", async () => {
+    await receiveFailedTurn();
+    const summary = `${FAILED_TEXT.slice(0, 40)}…`;
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("这一轮失败");
+    expect(text).toContain(summary);
+    expect(text).toContain("model_timeout");
+    expect(text).toContain(FAILED_MESSAGE);
+    expect(text).toContain("重试这一轮");
+  });
+
+  it("retries exactly the failed round and clears the banner immediately", async () => {
+    await receiveFailedTurn();
+    await setDraftValue("草稿里后来输入的内容");
+    const retry = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("重试这一轮"),
+    );
+    expect(retry).toBeDefined();
+    await act(async () => {
+      retry!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    const prompts = promptFrames();
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].text).toBe(FAILED_TEXT);
+    expect(prompts[0].text).not.toBe("草稿里后来输入的内容");
+    expect(document.body.textContent).not.toContain("这一轮失败");
+  });
+
+  it("clears the failed-turn marker when the user sends a new message", async () => {
+    await receiveFailedTurn();
+    expect(document.body.textContent).toContain("这一轮失败");
+
+    const textarea = await setDraftValue("新的用户消息");
+    await pressEnter(textarea);
+
+    expect(document.body.textContent).not.toContain("这一轮失败");
+    const prompts = promptFrames();
+    expect(prompts[prompts.length - 1].text).toBe("新的用户消息");
+  });
+
+  it("shows the banner only for the session that failed", async () => {
+    await receiveFailedTurn();
+    expect(document.body.textContent).toContain("这一轮失败");
+
+    const s2Button = container.querySelector('button[title="s2"]');
+    expect(s2Button).not.toBeNull();
+    await act(async () => {
+      s2Button!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(document.body.textContent).not.toContain("这一轮失败");
+
+    const s1Button = container.querySelector('button[title="s1"]');
+    expect(s1Button).not.toBeNull();
+    await act(async () => {
+      s1Button!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(document.body.textContent).toContain("这一轮失败");
+  });
+});
+
+const activeInfo = (overrides: Record<string, unknown> = {}) => ({
+  turnId: "turn-1",
+  requestId: "req-1",
+  startedAt: null,
+  elapsedMs: 5_000,
+  status: "running",
+  currentTool: "read_file",
+  toolCount: 2,
+  lastEventAt: null,
+  ...overrides,
+});
+
+const sessionRow = (
+  id: string,
+  title: string,
+  active: unknown,
+  updatedAt: number,
+) => ({
+  id,
+  title,
+  model: "test/model",
+  permissionMode: "ask",
+  mode: "normal",
+  archived: false,
+  updatedAt,
+  active,
+});
+
+/** 模拟页面重挂载：用 /api/sessions 里的 active 字段驱动侧栏徽标。 */
+const remountWithSessions = async (
+  sessions: unknown[],
+): Promise<FakeWebSocket> => {
+  await act(async () => root.unmount());
+  container.remove();
+  window.localStorage.clear();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        String(url).includes("/api/models")
+          ? { models: [{ id: "test/model", name: "Test" }], source: "test" }
+          : { sessions },
+    })),
+  );
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    root.render(<App />);
+  });
+  const next = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+  socket = next;
+  await act(async () => {
+    next.onopen?.({});
+  });
+  await receive({ type: "welcome", runtimeId: "runtime-active", protocol: 1 });
+  await settle();
+  await settle();
+  return next;
+};
+
+describe("parallel active sessions", () => {
+  it("renders a running badge per active session and the top count", async () => {
+    await remountWithSessions([
+      sessionRow(
+        "s1",
+        "运行中的会话",
+        activeInfo({ currentTool: "read_file", elapsedMs: 5_000 }),
+        2,
+      ),
+      sessionRow("s2", "空闲会话", null, 1),
+    ]);
+
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("1 个任务运行中");
+    const badge = container.querySelector(
+      '.session-item[data-session-id="s1"] .session-active',
+    );
+    expect(badge).not.toBeNull();
+    expect(badge!.getAttribute("data-urgency")).toBe("normal");
+    expect(badge!.getAttribute("data-elapsed")).toBe("5");
+    expect(badge!.textContent).toContain("read_file");
+    expect(badge!.textContent).toContain("5s");
+    expect(
+      container.querySelector('.session-item[data-session-id="s2"] .session-active'),
+    ).toBeNull();
+    expect(
+      container
+        .querySelector("[data-active-count]")
+        ?.getAttribute("data-active-count"),
+    ).toBe("1");
+  });
+
+  it("turns the badge yellow over 60s and red over 300s", async () => {
+    await remountWithSessions([
+      sessionRow(
+        "s1",
+        "61 秒",
+        activeInfo({ currentTool: "read_file", elapsedMs: 61_000 }),
+        2,
+      ),
+      sessionRow(
+        "s2",
+        "301 秒",
+        activeInfo({ currentTool: "run_shell", elapsedMs: 301_000 }),
+        1,
+      ),
+    ]);
+
+    const yellow = container.querySelector(
+      '.session-item[data-session-id="s1"] .session-active',
+    );
+    const red = container.querySelector(
+      '.session-item[data-session-id="s2"] .session-active',
+    );
+    expect(yellow).not.toBeNull();
+    expect(red).not.toBeNull();
+    expect(yellow!.getAttribute("data-urgency")).toBe("warning");
+    expect(red!.getAttribute("data-urgency")).toBe("danger");
+    expect(yellow!.textContent).toContain("61s");
+    expect(red!.textContent).toContain("301s");
+    expect(yellow!.getAttribute("style")).toContain("var(--warning)");
+    expect(red!.getAttribute("style")).toContain("var(--error)");
+    expect(document.body.textContent).toContain("2 个任务运行中");
+  });
+
+  it("does not render active UI when every session is idle", () => {
+    expect(container.querySelector(".session-active")).toBeNull();
+    expect(container.querySelector("[data-active-count]")).toBeNull();
+    expect(document.body.textContent).not.toContain("个任务运行中");
+  });
+});
+
+class FakeMediaRecorder {
+  static isTypeSupported = () => true;
+  state = "inactive";
+  mimeType = "audio/webm;codecs=opus";
+  ondataavailable: ((event: { data: Blob }) => void) | null = null;
+  onstop: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+
+  constructor(public stream: unknown, public options?: unknown) {}
+
+  start() {
+    this.state = "recording";
+  }
+
+  stop() {
+    this.state = "inactive";
+    this.ondataavailable?.({
+      data: new Blob(["voice-bytes"], { type: this.mimeType }),
+    });
+    this.onstop?.();
+  }
+}
+
+const mediaDevicesDescriptor = Object.getOwnPropertyDescriptor(
+  navigator,
+  "mediaDevices",
+);
+
+function installMediaDevices(mediaDevices: unknown): () => void {
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: mediaDevices,
+  });
+  return () => {
+    if (mediaDevicesDescriptor) {
+      Object.defineProperty(navigator, "mediaDevices", mediaDevicesDescriptor);
+    } else {
+      delete (navigator as unknown as { mediaDevices?: unknown }).mediaDevices;
+    }
+  };
+}
+
+/** fetch 桩：/api/transcribe 走 respond，其它保持现有会话/模型响应。 */
+function stubTranscribeFetch(
+  respond: () => { ok: boolean; status: number; json: () => Promise<unknown> },
+) {
+  const mock = vi.fn(
+    async (url: string | URL | Request, _init?: RequestInit) => {
+      if (String(url).includes("/api/transcribe")) return respond();
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          String(url).includes("/api/models")
+            ? { models: [{ id: "test/model", name: "Test" }], source: "test" }
+            : {
+                sessions: [
+                  { id: "s1", title: "Session" },
+                  { id: "s2", title: "Session 2" },
+                ],
+              },
+      };
+    },
+  );
+  vi.stubGlobal("fetch", mock);
+  return mock;
+}
+
+const fakeAudioStream = () => ({
+  getTracks: () => [{ stop: vi.fn() }],
+});
+
+describe("voice input", () => {
+  beforeEach(() => {
+    // 插入文字后的光标定位依赖 rAF；让它像真实浏览器一样在 React 提交后执行。
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+      window.setTimeout(() => callback(0), 0),
+    );
+  });
+
+  it("records, stops, and inserts the transcript at the cursor", async () => {
+    vi.stubGlobal("MediaRecorder", FakeMediaRecorder);
+    const restoreMedia = installMediaDevices({
+      getUserMedia: vi.fn(async () => fakeAudioStream()),
+    });
+    const fetchMock = stubTranscribeFetch(() => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ text: "你好世界" }),
+    }));
+    try {
+      const textarea = container.querySelector("textarea")!;
+      const setValue = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )!.set!;
+      await act(async () => {
+        setValue.call(textarea, "前缀 后缀");
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        textarea.focus();
+        textarea.setSelectionRange(3, 3);
+      });
+
+      const mic = container.querySelector<HTMLButtonElement>(".mic-btn")!;
+      await act(async () => mic.click());
+      await settle();
+      await settle();
+      expect(mic.getAttribute("data-state")).toBe("recording");
+      expect(mic.textContent).toContain("●");
+
+      await act(async () => mic.click());
+      await settle();
+      await settle();
+
+      expect(textarea.value).toBe("前缀 你好世界后缀");
+      expect(textarea.selectionStart).toBe(3 + "你好世界".length);
+      expect(mic.getAttribute("data-state")).toBe("idle");
+
+      const call = fetchMock.mock.calls.find(([url]) =>
+        String(url).includes("/api/transcribe"),
+      );
+      expect(call).toBeDefined();
+      const [url, init] = call!;
+      expect(String(url)).toContain("language=zh");
+      expect(
+        (init?.headers as Record<string, string>)["X-PA-Token"],
+      ).toBe(window.__PA_CONNECTION__?.token);
+      expect(init?.body).toBeInstanceOf(Blob);
+    } finally {
+      restoreMedia();
+    }
+  });
+
+  it("shows the 503 setup hint from the daemon", async () => {
+    vi.stubGlobal("MediaRecorder", FakeMediaRecorder);
+    const restoreMedia = installMediaDevices({
+      getUserMedia: vi.fn(async () => fakeAudioStream()),
+    });
+    stubTranscribeFetch(() => ({
+      ok: false,
+      status: 503,
+      json: async () => ({
+        error:
+          "语音转写未配置：请设置 TRANSCRIBE_BASE_URL（OpenAI 兼容 /v1/audio/transcriptions）",
+      }),
+    }));
+    try {
+      const mic = container.querySelector<HTMLButtonElement>(".mic-btn")!;
+      await act(async () => mic.click());
+      await settle();
+      await settle();
+      await act(async () => mic.click());
+      await settle();
+      await settle();
+
+      expect(document.body.textContent).toContain("未配置");
+      expect(document.body.textContent).toContain("TRANSCRIBE_BASE_URL");
+      expect(mic.getAttribute("data-state")).toBe("error");
+    } finally {
+      restoreMedia();
+    }
+  });
+
+  it("shows a readable permission-denied message", async () => {
+    vi.stubGlobal("MediaRecorder", FakeMediaRecorder);
+    const restoreMedia = installMediaDevices({
+      getUserMedia: vi.fn(async () => {
+        throw { name: "NotAllowedError" };
+      }),
+    });
+    try {
+      const mic = container.querySelector<HTMLButtonElement>(".mic-btn")!;
+      await act(async () => mic.click());
+      await settle();
+      await settle();
+
+      expect(document.body.textContent).toContain("麦克风权限被拒绝");
+      expect(mic.getAttribute("data-state")).toBe("error");
+    } finally {
+      restoreMedia();
+    }
   });
 });

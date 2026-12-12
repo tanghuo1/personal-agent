@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>个人助理 · 手机只读端</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-2: #1e232c;
+    --text: #e6e9ef;
+    --muted: #9aa4b2;
+    --line: #2a303b;
+    --accent: #7aa2ff;
+    --warn: #e0b341;
+    --danger: #ff6b6b;
+    --ok: #62d394;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    max-width: 100%;
+    overflow-x: hidden;
+    padding: 12px 12px calc(24px + env(safe-area-inset-bottom));
+    line-height: 1.5;
+  }
+  h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  h2 { font-size: 14px; margin: 18px 0 8px; color: var(--muted); font-weight: 600; }
+  .top {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 10px 12px; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 12px;
+  }
+  .running { color: var(--accent); font-size: 13px; white-space: nowrap; }
+  .error { color: var(--danger); font-size: 13px; margin: 10px 0; word-break: break-word; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .session, .approval, .turn {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 12px; padding: 12px; margin-bottom: 10px;
+    min-width: 0; max-width: 100%;
+  }
+  .session { cursor: pointer; }
+  .session:active { background: var(--panel-2); }
+  .session-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .session-title {
+    font-size: 15px; font-weight: 600; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 12px; border-radius: 999px; padding: 2px 8px;
+    white-space: nowrap; border: 1px solid var(--line); color: var(--muted);
+  }
+  .badge.live { color: var(--accent); border-color: rgba(122,162,255,.4); }
+  .badge.warn { color: var(--warn); border-color: rgba(224,179,65,.5); }
+  .badge.danger { color: var(--danger); border-color: rgba(255,107,107,.5); }
+  .approval .row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+  .approval .tool { font-weight: 600; font-size: 14px; }
+  .risk { font-size: 11px; color: var(--warn); }
+  pre {
+    margin: 8px 0 0; padding: 8px; background: var(--panel-2);
+    border-radius: 8px; font-size: 12px; line-height: 1.45;
+    white-space: pre-wrap; word-break: break-word; overflow-x: auto;
+    max-width: 100%; max-height: 42vh;
+  }
+  .actions { display: flex; gap: 10px; margin-top: 10px; }
+  button {
+    min-height: 44px; min-width: 96px; flex: 1;
+    border-radius: 10px; border: 1px solid var(--line);
+    font-size: 15px; font-weight: 600; color: var(--text);
+    background: var(--panel-2);
+  }
+  button.allow { border-color: rgba(98,211,148,.5); color: var(--ok); }
+  button.deny { border-color: rgba(255,107,107,.5); color: var(--danger); }
+  button:disabled { opacity: .45; }
+  #transcript { display: none; }
+  #transcript.open { display: block; }
+  .close {
+    min-height: 44px; width: 100%; margin-bottom: 10px;
+    background: transparent; color: var(--muted); border: 1px solid var(--line);
+  }
+  .turn .role { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .turn .text { font-size: 14px; overflow-wrap: anywhere; }
+  details summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+  <div class="top">
+    <h1>个人助理 · 只读</h1>
+    <div id="running" class="running">连接中…</div>
+  </div>
+  <div id="notice" class="error hidden"></div>
+
+  <div id="approvals-wrap">
+    <h2 id="approvals-title" class="hidden">待审批</h2>
+    <div id="approvals"></div>
+  </div>
+
+  <div id="transcript">
+    <button class="close" id="close-transcript" type="button">← 返回会话列表</button>
+    <h2 id="transcript-title">会话</h2>
+    <div id="turns"></div>
+  </div>
+
+  <div id="list-wrap">
+    <h2>会话</h2>
+    <div id="sessions"></div>
+    <div id="empty" class="muted hidden">还没有会话。</div>
+  </div>
+
+<script>
+(function () {
+  "use strict";
+  var KEY = "pa-mobile-token";
+  var params = new URLSearchParams(window.location.search);
+  var token = params.get("t") || sessionStorage.getItem(KEY) || "";
+  if (params.get("t")) sessionStorage.setItem(KEY, params.get("t"));
+
+  var notice = document.getElementById("notice");
+  var running = document.getElementById("running");
+  var sessionsBox = document.getElementById("sessions");
+  var emptyBox = document.getElementById("empty");
+  var approvalsBox = document.getElementById("approvals");
+  var approvalsTitle = document.getElementById("approvals-title");
+  var transcript = document.getElementById("transcript");
+  var turnsBox = document.getElementById("turns");
+  var listWrap = document.getElementById("list-wrap");
+  var currentSession = null;
+  var busy = false;
+
+  function showError(text) {
+    notice.textContent = text;
+    notice.classList.remove("hidden");
+  }
+  function clearError() {
+    notice.classList.add("hidden");
+    notice.textContent = "";
+  }
+  function esc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  function fmtTime(ts) {
+    if (typeof ts !== "number" || !isFinite(ts) || ts <= 0) return "";
+    var d = new Date(ts * 1000);
+    return d.toLocaleString();
+  }
+  function elapsedSeconds(active) {
+    if (!active) return 0;
+    if (typeof active.startedAt === "number" && active.startedAt > 0) {
+      return Math.max(0, Math.floor(Date.now() / 1000 - active.startedAt));
+    }
+    if (typeof active.elapsedMs === "number") return Math.max(0, Math.floor(active.elapsedMs / 1000));
+    return 0;
+  }
+  function badgeFor(active) {
+    if (!active) return "";
+    var sec = elapsedSeconds(active);
+    var cls = sec > 300 ? "badge danger" : (sec > 60 ? "badge warn" : "badge live");
+    var tool = active.currentTool ? String(active.currentTool) : "运行中";
+    var count = typeof active.toolCount === "number" && active.toolCount > 0 ? " · " + active.toolCount + " 次" : "";
+    return '<span class="' + cls + '">' + esc(tool) + " " + sec + "s" + count + "</span>";
+  }
+
+  async function api(path, options) {
+    var opts = options || {};
+    var headers = Object.assign({ "x-pa-mobile-token": token }, opts.headers || {});
+    var resp = await fetch(path, Object.assign({}, opts, { headers: headers }));
+    var data = null;
+    try { data = await resp.json(); } catch (e) { data = null; }
+    if (resp.status === 401) {
+      throw new Error("token 无效或已过期，请使用 daemon 启动时打印的手机端链接重新打开。");
+    }
+    if (!resp.ok) {
+      var msg = data && data.error ? String(data.error) : ("HTTP " + resp.status);
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  function renderSessions(data) {
+    var sessions = Array.isArray(data.sessions) ? data.sessions : [];
+    running.textContent = (data.activeCount || 0) + " 个任务运行中";
+    sessionsBox.innerHTML = "";
+    emptyBox.classList.toggle("hidden", sessions.length > 0);
+    sessions.forEach(function (s) {
+      var div = document.createElement("div");
+      div.className = "session";
+      div.setAttribute("role", "button");
+      div.setAttribute("tabindex", "0");
+      var when = fmtTime(s.updatedAt);
+      div.innerHTML =
+        '<div class="session-head">' +
+          '<div class="session-title">' + esc(s.title || s.id) + "</div>" +
+          badgeFor(s.active) +
+        "</div>" +
+        '<div class="muted">' + esc(s.id) + " · " + esc(s.status || "idle") +
+          (when ? " · " + esc(when) : "") + "</div>";
+      function open() { void loadTranscript(s.id); }
+      div.addEventListener("click", open);
+      div.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); }
+      });
+      sessionsBox.appendChild(div);
+    });
+  }
+
+  function longText(text) {
+    var value = String(text == null ? "" : text);
+    if (value.length <= 700) {
+      return '<div class="text">' + esc(value).replace(/\n/g, "<br>") + "</div>";
+    }
+    return '<details><summary>长文，点开展开（' + value.length + ' 字符）</summary><pre>' +
+      esc(value) + "</pre></details>";
+  }
+
+  async function loadTranscript(sessionId) {
+    try {
+      clearError();
+      var data = await api("/api/sessions/" + encodeURIComponent(sessionId) + "/transcript?limit=50");
+      currentSession = sessionId;
+      document.getElementById("transcript-title").textContent = "会话 " + sessionId + " · 最近 50 轮";
+      turnsBox.innerHTML = "";
+      var turns = Array.isArray(data.turns) ? data.turns : [];
+      if (!turns.length) {
+        turnsBox.innerHTML = '<div class="muted">这个会话还没有记录。</div>';
+      }
+      turns.forEach(function (turn) {
+        var card = document.createElement("div");
+        card.className = "turn";
+        var status = turn.status ? (" · " + turn.status) : "";
+        card.innerHTML =
+          '<div class="role">你 · ' + esc(fmtTime(turn.startedAt)) + "</div>" +
+          longText(turn.prompt) +
+          '<div class="role" style="margin-top:10px">助手' + esc(status) + "</div>" +
+          longText(turn.reply == null ? "（无回复）" : turn.reply);
+        turnsBox.appendChild(card);
+      });
+      transcript.classList.add("open");
+      listWrap.classList.add("hidden");
+      window.scrollTo(0, 0);
+    } catch (err) {
+      showError(err.message || String(err));
+    }
+  }
+
+  document.getElementById("close-transcript").addEventListener("click", function () {
+    transcript.classList.remove("open");
+    listWrap.classList.remove("hidden");
+  });
+
+  async function decide(id, decision, button) {
+    button.disabled = true;
+    try {
+      clearError();
+      await api("/api/approvals/" + encodeURIComponent(id), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision: decision })
+      });
+      await refresh();
+    } catch (err) {
+      showError("审批失败：" + (err.message || String(err)));
+      button.disabled = false;
+    }
+  }
+
+  function renderApprovals(data) {
+    var items = Array.isArray(data.approvals) ? data.approvals : [];
+    approvalsBox.innerHTML = "";
+    approvalsTitle.classList.toggle("hidden", items.length === 0);
+    items.forEach(function (item) {
+      var card = document.createElement("div");
+      card.className = "approval";
+      card.innerHTML =
+        '<div class="row"><span class="tool">' + esc(item.tool) + "</span>" +
+          '<span class="risk">risk: ' + esc(item.risk) + "</span>" +
+          '<span class="muted">' + esc(item.sessionId || "") + "</span></div>" +
+        '<pre>' + esc(item.params || "") + (item.paramsTruncated ? "\n…（参数预览已截断）" : "") + "</pre>";
+      var actions = document.createElement("div");
+      actions.className = "actions";
+      var allow = document.createElement("button");
+      allow.type = "button"; allow.className = "allow"; allow.textContent = "允许";
+      var deny = document.createElement("button");
+      deny.type = "button"; deny.className = "deny"; deny.textContent = "拒绝";
+      allow.addEventListener("click", function () { void decide(item.id, "allow", allow); });
+      deny.addEventListener("click", function () { void decide(item.id, "deny", deny); });
+      actions.appendChild(allow);
+      actions.appendChild(deny);
+      card.appendChild(actions);
+      approvalsBox.appendChild(card);
+    });
+  }
+
+  async function refresh() {
+    if (!token || busy) return;
+    busy = true;
+    try {
+      clearError();
+      var summary = await api("/api/summary");
+      renderSessions(summary);
+      var approvals = await api("/api/approvals");
+      renderApprovals(approvals);
+    } catch (err) {
+      showError(err.message || String(err));
+      running.textContent = "连接失败";
+    } finally {
+      busy = false;
+    }
+  }
+
+  if (!token) {
+    running.textContent = "未授权";
+    showError("缺少手机端 token：请使用 daemon 启动时打印的链接（?t=…）打开本页。");
+    return;
+  }
+  void refresh();
+  setInterval(function () { void refresh(); }, 3000);
+})();
+</script>
+</body>
+</html>

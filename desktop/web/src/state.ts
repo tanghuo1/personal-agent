@@ -5,8 +5,10 @@ import {
   parseApprovalPreview,
   type ApprovalPayload,
   type EventMessage,
+  type PermissionMode,
   type ReceiptMessage,
   type SessionInfo,
+  type SessionMode,
   type SessionSummary,
   type SnapshotMessage,
   type WelcomeMessage,
@@ -59,6 +61,10 @@ export type Block =
       requestId?: string;
       /** 已被服务端拒绝，模型从未看到这条消息。 */
       rejected?: boolean;
+      /** 发送这一条时的设置；重试失败轮时尽量沿用，缺省用当前控件。 */
+      mode?: SessionMode;
+      permission?: PermissionMode | null;
+      model?: string;
     }
   | {
       kind: "assistant";
@@ -69,6 +75,24 @@ export type Block =
       usage?: UsageInfo;
       turnError?: string;
     };
+
+/** 最近一次失败的回合；用于把「重试」精确绑定到这一轮。 */
+export interface FailedTurn {
+  /** daemon 的回合 id（event.turnId），也是找到原始用户块的键。 */
+  turnId: string;
+  /** 该轮原始用户输入（重试时原样重发）。 */
+  text: string;
+  /** turn.end 的 error_code；旧 daemon 没有时用 turn_error。 */
+  code: string;
+  /** 可读失败原因。 */
+  message: string;
+  /** 该轮原始 requestId（可能缺失）。 */
+  requestId?: string;
+  /** 该轮发送时的设置；缺失时重试沿用当前控件。 */
+  mode?: SessionMode;
+  permission?: PermissionMode | null;
+  model?: string;
+}
 
 export interface ApprovalItem extends ApprovalPayload {
   status: "pending" | "resolving" | "resolved";
@@ -101,6 +125,13 @@ export interface SessionState {
   /** 已解决的审批；随事件重放重建，按 id 去重。 */
   approvalHistory: ApprovalHistoryItem[];
   turnError?: string;
+  /** 最近一次失败的回合；只保留最新一次，切换会话时随会话状态走。 */
+  failedTurn?: FailedTurn;
+  /**
+   * 补发窗口被截断：seq 小于此值的旧事件本次没有下发（服务端仍保留）。
+   * UI 只据此提示「历史有缺口」；不参与去重/续传。
+   */
+  historyTruncatedBefore?: number;
   /** 本地新建、daemon 尚未落库（首次 prompt 或快照之后清除）。 */
   local?: boolean;
   /** 本地草稿上的标题，等会话落库后再 PATCH 持久化。 */
@@ -165,10 +196,12 @@ export type Action =
   | { type: "event"; sessionId: string; msg: EventMessage }
   | { type: "approval"; sessionId: string; payload: ApprovalPayload }
   | { type: "approval-decided"; sessionId: string; id: string; decision: string }
-  | { type: "local-user"; sessionId: string; text: string; requestId?: string }
+  | { type: "local-user"; sessionId: string; text: string; requestId?: string; mode?: SessionMode; permission?: PermissionMode | null; model?: string }
   | { type: "abort-intent"; sessionId: string }
   | { type: "new-session"; sessionId: string }
   | { type: "switch"; sessionId: string }
+  | { type: "reset-cursor"; sessionId: string }
+  | { type: "dismiss-error" }
   | { type: "sessions"; sessions: SessionSummary[]; error?: string }
   | { type: "session-summary"; sessionId: string; summary: SessionSummary }
   | { type: "delete-session"; sessionId: string }
@@ -328,6 +361,15 @@ function lastTool(s: SessionState): ToolCard | undefined {
   return a.tools[a.tools.length - 1];
 }
 
+/** 失败轮对应的用户块：优先按 turnId 精确匹配，旧数据退到最后一条非空用户消息。 */
+function turnUserBlock(s: SessionState, turnId: string): Extract<Block, { kind: "user" }> | undefined {
+  const users: Extract<Block, { kind: "user" }>[] = [];
+  for (const block of s.blocks) {
+    if (block.kind === "user" && block.text.trim().length > 0) users.push(block);
+  }
+  return [...users].reverse().find((block) => block.turnId === turnId) ?? users[users.length - 1];
+}
+
 function resultToString(value: unknown): string {
   if (typeof value === "string") return value;
   try {
@@ -447,15 +489,20 @@ export function reducer(state: AppState, action: Action): AppState {
 
     case "local-user": {
       // 必须克隆：StrictMode 会双调用 reducer，就地 push 会重复插入。
-      const next = { ...state, sessions: state.sessions.map(cloneSession) };
+      const next = { ...state, sessions: state.sessions.map(cloneSession), lastError: undefined };
       const s = upsertSession(next, action.sessionId);
       s.blocks.push({
         kind: "user",
         text: action.text,
         requestId: action.requestId,
         rejected: false,
+        mode: action.mode,
+        permission: action.permission,
+        model: action.model,
       });
       s.isStreaming = true;
+      // 用户主动发了新消息：旧的失败轮不再可重试，横幅随之消失。
+      s.failedTurn = undefined;
       s.info.updatedAt = Date.now() / 1000;
       next.activeId = s.info.id;
       return next;
@@ -475,6 +522,27 @@ export function reducer(state: AppState, action: Action): AppState {
       if (!findSession(state, action.sessionId)) return state;
       return { ...state, activeId: action.sessionId, lastError: undefined };
     }
+
+    case "reset-cursor": {
+      // 服务端事件日志回退（恢复检查点/数据回滚）：本地转录与游标都不可信，
+      // 清零后由 ws 侧重新 subscribe(0) 的 backlog 从头重建。
+      const next = { ...state, sessions: state.sessions.map(cloneSession) };
+      const s = findSession(next, action.sessionId);
+      if (!s) return state;
+      s.lastSeq = 0;
+      s.blocks = [];
+      s.turnError = undefined;
+      s.activeRequestId = undefined;
+      s.abortSentFor = undefined;
+      s.pendingApprovals = [];
+      s.approvalHistory = [];
+      s.historyTruncatedBefore = undefined;
+      s.failedTurn = undefined;
+      return next;
+    }
+
+    case "dismiss-error":
+      return { ...state, lastError: undefined };
 
     case "error":
       return { ...state, lastError: action.message, conn: state.conn === "error" ? "error" : state.conn };
@@ -600,6 +668,21 @@ function applySnapshot(state: AppState, msg: SnapshotMessage): AppState {
     // 服务端事件被重置：审批也从头重建（快照只带 pending，历史来自重放）。
     s.pendingApprovals = [];
     s.approvalHistory = [];
+    s.historyTruncatedBefore = undefined;
+    s.failedTurn = undefined;
+  }
+  const truncated = msg.truncatedBeforeSeq;
+  if (
+    typeof truncated === "number" &&
+    Number.isInteger(truncated) &&
+    truncated > s.lastSeq + 1
+  ) {
+    // 有事件落在 (lastSeq, truncatedBeforeSeq) 之间没有补发：记下缺口。
+    // 保留更早的那个缺口（多次截断时用户最先缺的是最小下界）。
+    s.historyTruncatedBefore =
+      s.historyTruncatedBefore === undefined
+        ? truncated
+        : Math.min(s.historyTruncatedBefore, truncated);
   }
   if (msg.isStreaming) {
     s.isStreaming = true;
@@ -669,6 +752,9 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
       s.local = false; // daemon 在 start_turn 里已 upsert 该会话。
       s.abortSentFor = undefined;
       s.turnError = undefined;
+      // 新回合开始：上一轮的失败横幅不再适用。
+      s.failedTurn = undefined;
+      if (!next.activeId || next.activeId === sessionId) next.lastError = undefined;
       // turn.start.data.requestId 由 runtime 下发，是 abort 的关联键。
       // 新回合没有 requestId 时也不能沿用上一回合的关联键。
       s.activeRequestId =
@@ -677,6 +763,8 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
       const turnId = msg.turnId;
       const requestId =
         typeof data.requestId === "string" ? data.requestId : undefined;
+      const mode: SessionMode | undefined =
+        data.mode === "plan" ? "plan" : data.mode === "normal" ? "normal" : undefined;
       // 优先按 requestId 精确认领；同文本的另一个 requestId 不能被旧回合认领。
       const byRequest = requestId
         ? [...s.blocks]
@@ -713,7 +801,7 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
         text &&
         !s.blocks.some((b) => b.kind === "user" && b.turnId === turnId)
       ) {
-        s.blocks.push({ kind: "user", text, turnId });
+        s.blocks.push({ kind: "user", text, turnId, mode });
       }
       break;
     }
@@ -905,7 +993,8 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
       for (const block of s.blocks) {
         if (block.kind === "user" && !block.turnId) block.rejected = true;
       }
-      next.lastError = message;
+      // 轮次级失败由随后的 turn.end（status/error_code）统一收口到
+      // failedTurn；这里不再写全局 lastError，避免出现第二个旧语义横幅。
       break;
     }
 
@@ -920,6 +1009,34 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
         const receipts = { ...next.receipts };
         delete receipts[finishedRequestId];
         next.receipts = receipts;
+      }
+      const status = typeof data.status === "string" ? data.status : "";
+      const errorCode =
+        typeof data.error_code === "string" && data.error_code
+          ? data.error_code
+          : undefined;
+      if (status === "error" || errorCode !== undefined) {
+        // 失败轮：把横幅绑定到这一轮的用户输入与错误码，而不是「最后一条输入」。
+        const user = turnUserBlock(s, msg.turnId);
+        const reason =
+          (typeof data.message === "string" && data.message) ||
+          a.turnError ||
+          "本轮执行失败";
+        s.failedTurn = {
+          turnId: msg.turnId,
+          text: user?.text ?? "",
+          code: errorCode ?? "turn_error",
+          message: reason,
+          requestId: user?.requestId,
+          mode: user?.mode,
+          permission: user?.permission,
+          model: user?.model,
+        };
+        if (!next.activeId || next.activeId === sessionId) next.lastError = undefined;
+      } else {
+        // done / aborted / paused_budget：这一轮没有失败，清掉旧失败标记。
+        s.failedTurn = undefined;
+        if (!next.activeId || next.activeId === sessionId) next.lastError = undefined;
       }
       break;
     }

@@ -14,6 +14,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Action } from "./state";
+import { loadCursor, saveCursor } from "./cursorStore";
 import {
   httpOrigin,
   isServerMessage,
@@ -113,6 +114,26 @@ export function useWsClient(
   const subscribedRef = useRef<Set<string>>(new Set());
   /** 每个会话已应用的最大 seq（客户端镜像，供续传与重置检测）。 */
   const seqRef = useRef<Map<string, number>>(new Map());
+
+  /**
+   * 会话游标：内存优先，其次 localStorage（同一 daemon 的 ws 地址 + 会话 id）。
+   * 页面刷新后首次订阅/续传使用持久化值，避免每次从 0 重放。
+   */
+  const cursorFor = useCallback((sessionId: string): number => {
+    const known = seqRef.current.get(sessionId);
+    if (known !== undefined) return known;
+    const stored = loadCursor(connRef.current.wsUrl, sessionId);
+    if (stored !== undefined) {
+      seqRef.current.set(sessionId, stored);
+      return stored;
+    }
+    return 0;
+  }, []);
+
+  const rememberCursor = useCallback((sessionId: string, seq: number): void => {
+    seqRef.current.set(sessionId, seq);
+    saveCursor(connRef.current.wsUrl, sessionId, seq);
+  }, []);
   const attemptRef = useRef(0);
   const closedRef = useRef(false);
   const fatalRef = useRef<string | null>(null);
@@ -260,9 +281,9 @@ export function useWsClient(
   const subscribeNow = useCallback(
     (sessionId: string) => {
       if (subscribedRef.current.has(sessionId)) return;
-      sendSubscribe(sessionId, seqRef.current.get(sessionId) ?? 0);
+      sendSubscribe(sessionId, cursorFor(sessionId));
     },
-    [sendSubscribe],
+    [cursorFor, sendSubscribe],
   );
 
   const reloadSessions = useCallback(
@@ -327,10 +348,27 @@ export function useWsClient(
         case "snapshot": {
           // 只接纳主动请求过的会话；hello 未带 sessionId 时服务端会多送 "default"。
           if (!subscribedRef.current.has(msg.sessionId)) return;
-          const applied = seqRef.current.get(msg.sessionId) ?? 0;
-          // 服务端水位倒退说明事件被重置：镜像游标随之回退，
-          // reducer 清空转录后由随后补发的 backlog 重建。
-          if (msg.lastSeq < applied) seqRef.current.set(msg.sessionId, msg.lastSeq);
+          const applied = cursorFor(msg.sessionId);
+          // 服务端水位倒退说明事件被重置（例如恢复检查点/数据回滚）：本地
+          // 持久化游标可能比服务端还高。重置到 0 并重新订阅，让 backlog 重建，
+          // 否则会清空转录却只请求旧游标之后的事件，历史永远缺失。
+          if (msg.lastSeq < applied) {
+            rememberCursor(msg.sessionId, 0);
+            dispatchRef.current({ type: "reset-cursor", sessionId: msg.sessionId });
+            dispatchRef.current({ type: "snapshot", msg });
+            sendSubscribe(msg.sessionId, 0);
+            return;
+          }
+          const truncated = msg.truncatedBeforeSeq;
+          if (
+            typeof truncated === "number" &&
+            Number.isInteger(truncated) &&
+            truncated > applied + 1
+          ) {
+            // 补发窗口从 truncated 开始：把游标停在窗口前一条，后续 event
+            // 才能逐条应用；缺口本身（<= truncated-1）以后也不再请求。
+            rememberCursor(msg.sessionId, truncated - 1);
+          }
           dispatchRef.current({ type: "snapshot", msg });
           return;
         }
@@ -339,8 +377,8 @@ export function useWsClient(
           return;
         case "event": {
           if (!subscribedRef.current.has(msg.sessionId)) return;
-          const applied = seqRef.current.get(msg.sessionId) ?? 0;
-          if (msg.seq > applied) seqRef.current.set(msg.sessionId, msg.seq);
+          const applied = cursorFor(msg.sessionId);
+          if (msg.seq > applied) rememberCursor(msg.sessionId, msg.seq);
           dispatchRef.current({ type: "event", sessionId: msg.sessionId, msg });
           if (msg.name === "turn.end" || msg.name === "session.updated") scheduleRefresh();
           return;
@@ -388,7 +426,7 @@ export function useWsClient(
         const resumable = active != null && !rowRef.current(active)?.local;
         subscribedRef.current = new Set();
         const hello = resumable
-          ? makeHello(conn.token, { sessionId: active, lastSeq: seqRef.current.get(active) ?? 0 })
+          ? makeHello(conn.token, { sessionId: active, lastSeq: cursorFor(active) })
           : makeHello(conn.token);
         if (resumable) subscribedRef.current.add(active);
         ws.send(JSON.stringify(hello));
@@ -445,7 +483,7 @@ export function useWsClient(
       wsRef.current?.close();
       wsRef.current = null;
     };
-  }, [scheduleRefresh, sendSubscribe]);
+  }, [cursorFor, rememberCursor, scheduleRefresh, sendSubscribe]);
 
   const send = useCallback((obj: unknown): boolean => {
     const ws = wsRef.current;

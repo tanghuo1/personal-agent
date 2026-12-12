@@ -191,6 +191,16 @@ describe("ops drawer", () => {
               error: "",
               startedAt: 10,
               finishedAt: 12,
+              tools: [
+                "read_file",
+                "write_file",
+                "run_shell",
+                "crawl_url",
+                "download_url",
+                "web_search",
+                "edit_file",
+                "apply_patch",
+              ],
               budget: { limit: 12, used: 12, exhausted: true },
             },
             {
@@ -203,6 +213,7 @@ describe("ops drawer", () => {
               error: "模型请求失败",
               startedAt: 1,
               finishedAt: 2,
+              tools: ["run_shell"],
               budget: { limit: 12, used: 1, exhausted: false },
             },
             {
@@ -216,6 +227,7 @@ describe("ops drawer", () => {
               startedAt: 0.5,
               finishedAt: 0.7,
               fingerprintKnown: false,
+              tools: [],
               budget: { limit: 12, used: 0, exhausted: false },
             },
           ],
@@ -228,14 +240,41 @@ describe("ops drawer", () => {
     await flush();
 
     const text = scope!.textContent ?? "";
-    expect(text).toContain("运行记录");
+    expect(text).toContain("最近运行");
     expect(text).toContain("预算暂停");
+    expect(text).toContain("预算耗尽");
     expect(text).toContain("整理六个步骤");
     expect(text).toContain("模型请求失败");
+    expect(text).toContain("模型不可用");
     expect(text).toContain("结果未知");
+    expect(text).toContain("中断");
     expect(text).toContain("守护进程中断的任务");
     expect(text).toContain("旧记录（无法核对请求内容）");
     expect(text).toContain("工具 12/12");
+    expect(text).toContain("无工具");
+    expect(text.match(/\d{2}:\d{2}:\d{2} · 2\.0s/)).toBeTruthy();
+
+    const runItems = scope!.querySelectorAll("li.run-item");
+    expect(runItems).toHaveLength(3);
+    const outcomes = Array.from(
+      scope!.querySelectorAll<HTMLElement>("span[data-outcome]"),
+    ).map((node) => node.dataset.outcome);
+    expect(outcomes).toEqual(["预算耗尽", "模型不可用", "中断"]);
+    expect(scope!.querySelectorAll(".run-tool-pill")).toHaveLength(7);
+    expect(text).toContain("read_file");
+    expect(text).toContain("write_file");
+    expect(text).toContain("run_shell");
+    expect(text).toContain("web_search");
+    expect(text).not.toContain("edit_file");
+    expect(text).not.toContain("apply_patch");
+    expect(text).toContain("+2");
+
+    clickButton("+2");
+    const expandedText = scope!.textContent ?? "";
+    expect(expandedText).toContain("edit_file");
+    expect(expandedText).toContain("apply_patch");
+    expect(expandedText).toContain("收起");
+    expect(scope!.querySelectorAll(".run-tool-pill")).toHaveLength(9);
 
     const urls = mock.mock.calls.map(([url]) => String(url));
     expect(urls.some((url) => url.endsWith("/api/tasks"))).toBe(true);
@@ -300,6 +339,144 @@ describe("ops drawer", () => {
     expect(scope!.textContent).toContain("create_issue");
     const reloadCall = mock.mock.calls.find(([url]) => String(url).endsWith("/api/mcp/reload"));
     expect(reloadCall?.[1]).toMatchObject({ method: "POST" });
+  });
+
+  it("lists configured MCP servers from mcp.json with transport and tools", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/api/mcp/servers")) {
+        return json({
+          servers: [
+            { name: "fs", transport: "stdio", command: "npx", args: ["-y", "srv"], url: "" },
+          ],
+        });
+      }
+      if (url.endsWith("/api/mcp")) {
+        return json({
+          enabled: true,
+          servers: [
+            { name: "fs", status: "online", error: "", tools: ["read_file"], prompts: [], promptCount: 0 },
+          ],
+          toolCount: 1,
+          promptCount: 0,
+          errors: [],
+        });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("MCP");
+    await flush();
+
+    const row = scope!.querySelector('[data-server="fs"]');
+    expect(row).toBeTruthy();
+    expect(row!.textContent).toContain("fs");
+    expect(row!.textContent).toContain("stdio");
+    expect(row!.textContent).toContain("工具 1");
+  });
+
+  it("submits a new stdio MCP server from the drawer form", async () => {
+    const mock = stubFetch((url, init) => {
+      if (url.endsWith("/api/mcp/servers") && init?.method === "POST") {
+        return json(
+          {
+            server: { name: "fs", transport: "stdio", command: "npx", args: ["-y", "srv"], url: "" },
+          },
+          201,
+        );
+      }
+      if (url.endsWith("/api/mcp/servers")) return json({ servers: [] });
+      if (url.endsWith("/api/mcp")) {
+        return json({ enabled: false, servers: [], toolCount: 0, promptCount: 0, errors: [] });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("MCP");
+    await flush();
+
+    setInputValue(findInput("MCP server 名称"), "fs");
+    setInputValue(findInput("MCP 命令"), "npx");
+    setInputValue(findInput("MCP 参数"), "-y srv");
+    clickButton("添加");
+    await flush();
+
+    const post = mock.mock.calls.find(
+      ([url, init]) =>
+        String(url).endsWith("/api/mcp/servers") &&
+        (init as RequestInit | undefined)?.method === "POST",
+    );
+    expect(post).toBeTruthy();
+    expect(JSON.parse(String((post![1] as RequestInit).body))).toEqual({
+      name: "fs",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "srv"],
+    });
+  });
+
+  it("shows the backend error when adding an MCP server fails", async () => {
+    stubFetch((url, init) => {
+      if (url.endsWith("/api/mcp/servers") && init?.method === "POST") {
+        return json({ error: "MCP server 名称已存在：fs" }, 400);
+      }
+      if (url.endsWith("/api/mcp/servers")) return json({ servers: [] });
+      if (url.endsWith("/api/mcp")) {
+        return json({ enabled: false, servers: [], toolCount: 0, promptCount: 0, errors: [] });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("MCP");
+    await flush();
+
+    setInputValue(findInput("MCP server 名称"), "fs");
+    setInputValue(findInput("MCP 命令"), "npx");
+    clickButton("添加");
+    await flush();
+
+    expect(scope!.textContent).toContain("名称已存在");
+  });
+
+  it("tests one MCP server and shows the returned tools", async () => {
+    stubFetch((url) => {
+      if (url.includes("/api/mcp/servers/fs/test")) {
+        return json({
+          name: "fs",
+          transport: "stdio",
+          status: "online",
+          tools: ["echo"],
+          toolCount: 1,
+          error: "",
+        });
+      }
+      if (url.endsWith("/api/mcp/servers")) {
+        return json({
+          servers: [{ name: "fs", transport: "stdio", command: "npx", args: [], url: "" }],
+        });
+      }
+      if (url.endsWith("/api/mcp")) {
+        return json({ enabled: false, servers: [], toolCount: 0, promptCount: 0, errors: [] });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("MCP");
+    await flush();
+
+    const button = scope!.querySelector<HTMLButtonElement>('button[aria-label="测试连接 fs"]');
+    expect(button).toBeTruthy();
+    act(() => button!.click());
+    await flush();
+
+    expect(scope!.textContent).toContain("online · 1 个工具：echo");
   });
 
   it("shows a non-blocking error when the log file is missing", async () => {

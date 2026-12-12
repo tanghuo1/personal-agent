@@ -17,12 +17,15 @@ import {
 } from "./state";
 import {
   APPROVAL_UI_DECISIONS,
+  httpOrigin,
   newRequestId,
   type ApprovalPreview,
+  type ApprovalRespondMessage,
   type PermissionMode,
   type SessionConfigPatch,
 } from "./protocol";
 import { redactSecrets, renderMarkdown, setRedactionSecrets } from "./markdown";
+import { clearCursor } from "./cursorStore";
 import { catalogFromFetch, initialCatalog, modelLabel, withSelectedModel, type ModelCatalog } from "./models";
 import { configFromSummary, isPermissionMode } from "./sessionConfig";
 import { appendHistory, idleNavigation, recallDown, recallUp, type HistoryNavigation } from "./inputHistory";
@@ -51,6 +54,21 @@ const DECISION_LABELS: Record<string, string> = {
   allow_always: "始终允许",
   deny: "拒绝",
 };
+
+/** 断线时点下的审批决定：等重连成功后补发。 */
+interface QueuedApprovalResponse {
+  sessionId: string;
+  decision: ApprovalRespondMessage["decision"];
+}
+
+/** 语音输入四态：空闲 / 录音 / 转写 / 错误（错误后点麦克风可重试）。 */
+type DictationState = "idle" | "recording" | "transcribing" | "error";
+
+/** 录音计时显示为 m:ss。 */
+function formatRecordTime(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, "0")}`;
+}
 
 /** 会话 id 需匹配 daemon 的 ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$。 */
 function newSessionId(): string {
@@ -84,6 +102,51 @@ function formatTime(seconds?: number): string {
     .getMinutes()
     .toString()
     .padStart(2, "0")}`;
+}
+
+/** 单行化并按字符数截断；失败轮摘要与错误原因共用。 */
+function clipOneLine(text: string, limit: number): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.length > limit ? `${oneLine.slice(0, limit)}…` : oneLine;
+}
+
+/** 运行中徽标的紧迫度：>60s 黄，>300s 红。 */
+function activeUrgency(elapsedSec: number): "normal" | "warning" | "danger" {
+  if (elapsedSec > 300) return "danger";
+  if (elapsedSec > 60) return "warning";
+  return "normal";
+}
+
+/** 无依赖的转圈指示器（SVG SMIL，不引入 CSS/依赖）。 */
+function Spinner({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 12 12"
+      aria-hidden="true"
+      focusable="false"
+      style={{ flex: "0 0 auto" }}
+    >
+      <circle
+        cx="6"
+        cy="6"
+        r="4.5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeDasharray="7 5"
+      />
+      <animateTransform
+        attributeName="transform"
+        type="rotate"
+        from="0 6 6"
+        to="360 6 6"
+        dur="1s"
+        repeatCount="indefinite"
+      />
+    </svg>
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -421,6 +484,18 @@ export default function App() {
   }, [ws.conn.token]);
 
   const [draft, setDraft] = useState("");
+  /** 中文输入法正在组合（Safari/旧 Chromium 的 isComposing 不可靠，需自记状态）。 */
+  const composingRef = useRef(false);
+  /** 语音输入：MediaRecorder 录音 → /api/transcribe → 插入光标处。 */
+  const [dictationState, setDictationState] = useState<DictationState>("idle");
+  const [dictationError, setDictationError] = useState<string | null>(null);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const recordTimerRef = useRef<number | undefined>(undefined);
+  const recordStartedRef = useRef(0);
+  const dictationMountedRef = useRef(true);
   const [catalog, setCatalog] = useState<ModelCatalog>(initialCatalog);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [model, setModel] = useState<string>(() => catalog.models[0]?.id ?? "");
@@ -433,6 +508,11 @@ export default function App() {
   const [opError, setOpError] = useState<string | null>(null);
   /** “重试上一条”被副作用保护拦下时的非阻塞提示。 */
   const [retryNotice, setRetryNotice] = useState<string | null>(null);
+  /** 断线时点过、尚未发出去的审批决定；重连后自动补发。 */
+  const queuedApprovalsRef = useRef(new Map<string, QueuedApprovalResponse>());
+  const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
+  /** 队列变化时触发重发 effect（socket 仍开着但 send 失败的竞态也能重试）。 */
+  const [approvalQueueVersion, setApprovalQueueVersion] = useState(0);
   /** 已发送但尚未确认的重试：每个 session 独立，避免跨会话互相阻塞。 */
   const retryPendingRef = useRef(new Map<string, { requestId: string }>());
   const retryTimersRef = useRef(new Map<string, number>());
@@ -473,6 +553,11 @@ export default function App() {
 
   const active = state.sessions.find((s) => s.info.id === state.activeId) ?? null;
   const canStop = hasLiveTurn(active);
+  /** 侧栏/顶部并行任务计数：只算 /api/sessions 明确报告 active 的会话。 */
+  const activeCount = useMemo(
+    () => state.sessions.filter((session) => session.info.active).length,
+    [state.sessions],
+  );
 
   /** 侧栏：归档默认隐藏、搜索按标题/id、按 updatedAt 倒序。 */
   const visibleSessions = useMemo(() => {
@@ -546,6 +631,37 @@ export default function App() {
     for (const timer of retryTimersRef.current.values()) window.clearTimeout(timer);
     retryTimersRef.current.clear();
   }, []);
+
+  // 审批若已在别处解决（超时/另一窗口），重连后不要再补发一个过期决定。
+  useEffect(() => {
+    let dropped = false;
+    for (const id of Array.from(queuedApprovalsRef.current.keys())) {
+      const alive = state.sessions.some((s) =>
+        s.pendingApprovals.some((approval) => approval.id === id),
+      );
+      if (!alive) {
+        queuedApprovalsRef.current.delete(id);
+        dropped = true;
+      }
+    }
+    if (dropped && queuedApprovalsRef.current.size === 0) setApprovalNotice(null);
+  }, [state.sessions]);
+
+  // 重连成功后补发断线期间点下的审批；卡片在此前保持未决态。
+  useEffect(() => {
+    if (!ws.ready || queuedApprovalsRef.current.size === 0) return;
+    for (const [id, queued] of Array.from(queuedApprovalsRef.current)) {
+      if (!ws.sendApproval(id, queued.decision)) continue;
+      queuedApprovalsRef.current.delete(id);
+      dispatch({
+        type: "approval-decided",
+        sessionId: queued.sessionId,
+        id,
+        decision: queued.decision,
+      });
+    }
+    if (queuedApprovalsRef.current.size === 0) setApprovalNotice(null);
+  }, [ws.ready, ws.sendApproval, approvalQueueVersion]);
 
   /** 已落库的会话立即 PATCH；本地草稿等首次 prompt 建会话后再生效。 */
   const patchConfig = (patch: SessionConfigPatch) => {
@@ -626,6 +742,7 @@ export default function App() {
   const deleteSession = async (session: SessionState): Promise<boolean> => {
     if (session.local) {
       dispatch({ type: "delete-session", sessionId: session.info.id });
+      clearCursor(ws.conn.wsUrl, session.info.id);
       return true;
     }
     const result = await ws.deleteSession(session.info.id);
@@ -635,6 +752,8 @@ export default function App() {
     }
     setOpError(null);
     dispatch({ type: "delete-session", sessionId: session.info.id });
+    // 该 id 若以后被复用，不能继承已删会话的事件游标。
+    clearCursor(ws.conn.wsUrl, session.info.id);
     void ws.reloadSessions(showArchived);
     return true;
   };
@@ -653,11 +772,42 @@ export default function App() {
     if (el) el.scrollTop = el.scrollHeight;
   }, [active, active?.blocks]);
 
+  // 断线重连后要复活的会话：非草稿且本地状态不是 idle（生成中/已认领回合/待审批）。
+  // 只订阅 active 会话会让其它会话永远停在断线前的「生成中」。
+  const resumeIds = useMemo(
+    () =>
+      state.sessions
+        .filter(
+          (s) =>
+            !s.local &&
+            (s.isStreaming || Boolean(s.activeRequestId) || s.pendingApprovals.length > 0),
+        )
+        .map((s) => s.info.id)
+        .sort()
+        .join("|"),
+    [state.sessions],
+  );
+
   // 活动会话一变就订阅（幂等，只发一帧）。本地草稿等首次 prompt 后再订阅：
   // sendPrompt 会登记订阅，事件不丢，也不为草稿 id 提前建订阅。
+  // 重连后除活动会话外，所有非 idle 会话也补一次 subscribe，靠 snapshot 对账。
   useEffect(() => {
+    if (!ws.ready) return;
     if (state.activeId && !active?.local) ws.subscribe(state.activeId);
-  }, [state.activeId, ws.ready]);
+    for (const id of resumeIds.split("|")) {
+      if (id) ws.subscribe(id);
+    }
+  }, [state.activeId, ws.ready, resumeIds, ws.subscribe]);
+
+  // 并行任务进度来自 /api/sessions 的 active 字段；WS 只在 turn.end 等时刻
+  // 刷新列表，长回合期间靠低频轮询让侧栏徽标/顶部计数保持新鲜。
+  useEffect(() => {
+    if (!ws.ready) return;
+    const timer = window.setInterval(() => {
+      void ws.reloadSessions();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [ws.ready, ws.reloadSessions]);
 
   const selectSession = (id: string) => {
     setRetryNotice(null);
@@ -674,9 +824,38 @@ export default function App() {
     if (!state.sessions.some((s) => s.info.id === sessionId)) {
       dispatch({ type: "new-session", sessionId });
     }
-    dispatch({ type: "local-user", sessionId, text, requestId });
+    const mode = planMode ? "plan" : "normal";
+    dispatch({
+      type: "local-user",
+      sessionId,
+      text,
+      requestId,
+      mode,
+      permission,
+      model,
+    });
     // sendPrompt 内部登记订阅（daemon 在 prompt 路径自动订阅），无需额外帧。
-    ws.sendPrompt(requestId, sessionId, text, planMode ? "plan" : "normal", permission, model);
+    const sent = ws.sendPrompt(
+      requestId,
+      sessionId,
+      text,
+      mode,
+      permission,
+      model,
+    );
+    if (!sent) {
+      // socket 在 ready 检查与 send 之间断掉：不能把这条消息留在「已发送」。
+      dispatch({
+        type: "receipt",
+        msg: {
+          type: "receipt",
+          requestId,
+          status: "rejected",
+          sessionId,
+          message: "连接已断，消息未发送；重连后再试。",
+        },
+      });
+    }
     promptHistoryRef.current = idleNavigation(appendHistory(promptHistoryRef.current.entries, text));
     setDraft("");
   };
@@ -689,19 +868,249 @@ export default function App() {
     dispatch({ type: "abort-intent", sessionId: active.info.id });
   };
 
-  /** 错误横幅的重试：重发当前会话最后一条用户消息，不伪造工具调用结果。 */
-  const retryLastTurn = () => {
-    if (!active || hasLiveTurn(active) || !ws.ready) return;
+  // -------------------------------------------------------------------------
+  // P4-5 语音输入：MediaRecorder → /api/transcribe → 插入光标处
+  // -------------------------------------------------------------------------
+  const stopMediaTracks = () => {
+    const stream = mediaStreamRef.current;
+    mediaStreamRef.current = null;
+    stream?.getTracks().forEach((track) => {
+      try {
+        track.stop();
+      } catch {
+        // 轨道已结束。
+      }
+    });
+  };
+
+  const insertDictation = (text: string) => {
+    const el = textareaRef.current;
+    const current = el?.value ?? draft;
+    const start = el?.selectionStart ?? current.length;
+    const end = el?.selectionEnd ?? current.length;
+    setDraft(`${current.slice(0, start)}${text}${current.slice(end)}`);
+    requestAnimationFrame(() => {
+      const node = textareaRef.current;
+      if (!node) return;
+      const position = start + text.length;
+      node.focus();
+      try {
+        node.setSelectionRange(position, position);
+      } catch {
+        // 某些环境不支持 selection API；文本已插入即可。
+      }
+    });
+  };
+
+  const uploadDictation = async (blob: Blob) => {
+    try {
+      const response = await fetch(
+        `${httpOrigin(ws.conn.wsUrl)}/api/transcribe?language=zh`,
+        {
+          method: "POST",
+          headers: {
+            "X-PA-Token": ws.conn.token,
+            "Content-Type": blob.type || "audio/webm",
+          },
+          body: blob,
+        },
+      );
+      let body: unknown = null;
+      try {
+        body = await response.json();
+      } catch {
+        body = null;
+      }
+      const payload =
+        typeof body === "object" && body !== null
+          ? (body as Record<string, unknown>)
+          : {};
+      if (!response.ok) {
+        const detail =
+          typeof payload.error === "string" && payload.error
+            ? payload.error
+            : `HTTP ${response.status}`;
+        throw new Error(
+          detail.startsWith("语音转写") ? detail : `语音转写失败：${detail}`,
+        );
+      }
+      const text = typeof payload.text === "string" ? payload.text.trim() : "";
+      if (!text) throw new Error("语音转写失败：没有识别到语音内容");
+      if (!dictationMountedRef.current) return;
+      insertDictation(text);
+      setDictationState("idle");
+      setDictationError(null);
+    } catch (error) {
+      if (!dictationMountedRef.current) return;
+      const detail =
+        error instanceof TypeError
+          ? "网络连接失败，请检查 daemon 是否在运行。"
+          : error instanceof Error
+            ? error.message
+            : String(error);
+      setDictationState("error");
+      setDictationError(
+        detail.startsWith("语音转写") ? detail : `语音转写失败：${detail}`,
+      );
+    }
+  };
+
+  const handleRecordingStop = (recorder: MediaRecorder) => {
+    if (recordTimerRef.current !== undefined) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = undefined;
+    }
+    stopMediaTracks();
+    recorderRef.current = null;
+    const blob = new Blob(recordChunksRef.current, {
+      type: recorder.mimeType || "audio/webm",
+    });
+    recordChunksRef.current = [];
+    if (!dictationMountedRef.current) return;
+    if (blob.size === 0) {
+      setDictationState("error");
+      setDictationError("没有录到音频，请重试。");
+      return;
+    }
+    setDictationState("transcribing");
+    void uploadDictation(blob);
+  };
+
+  const startRecording = async () => {
+    setDictationError(null);
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      setDictationState("error");
+      setDictationError(
+        "当前浏览器不支持录音（需要 MediaRecorder / getUserMedia）。",
+      );
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!dictationMountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      mediaStreamRef.current = stream;
+      let recorder: MediaRecorder;
+      try {
+        const preferred = "audio/webm;codecs=opus";
+        recorder = MediaRecorder.isTypeSupported?.(preferred)
+          ? new MediaRecorder(stream, { mimeType: preferred })
+          : new MediaRecorder(stream);
+      } catch {
+        recorder = new MediaRecorder(stream);
+      }
+      recordChunksRef.current = [];
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          recordChunksRef.current.push(event.data);
+        }
+      };
+      recorder.onstop = () => handleRecordingStop(recorder);
+      recorder.onerror = () => {
+        if (recordTimerRef.current !== undefined) {
+          window.clearInterval(recordTimerRef.current);
+          recordTimerRef.current = undefined;
+        }
+        stopMediaTracks();
+        recorderRef.current = null;
+        setDictationState("error");
+        setDictationError("录音失败，请重试。");
+      };
+      recorderRef.current = recorder;
+      recordStartedRef.current = Date.now();
+      setRecordSeconds(0);
+      setDictationState("recording");
+      recorder.start();
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordSeconds(
+          Math.floor((Date.now() - recordStartedRef.current) / 1000),
+        );
+      }, 1000);
+    } catch (error) {
+      stopMediaTracks();
+      const name = (error as { name?: string } | null)?.name;
+      setDictationState("error");
+      if (
+        name === "NotAllowedError" ||
+        name === "SecurityError" ||
+        name === "PermissionDeniedError"
+      ) {
+        setDictationError(
+          "麦克风权限被拒绝：请在系统/浏览器设置中允许后重试。",
+        );
+      } else {
+        const detail = error instanceof Error ? error.message : String(error);
+        setDictationError(`无法打开麦克风：${detail}`);
+      }
+    }
+  };
+
+  const stopRecording = () => {
+    if (recordTimerRef.current !== undefined) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = undefined;
+    }
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      try {
+        recorder.stop();
+      } catch {
+        stopMediaTracks();
+        recorderRef.current = null;
+        setDictationState("error");
+        setDictationError("停止录音失败，请重试。");
+      }
+    } else {
+      stopMediaTracks();
+      setDictationState("idle");
+    }
+  };
+
+  const toggleDictation = () => {
+    if (dictationState === "recording") {
+      stopRecording();
+      return;
+    }
+    if (dictationState === "transcribing") return;
+    void startRecording();
+  };
+
+  useEffect(() => {
+    dictationMountedRef.current = true;
+    return () => {
+      dictationMountedRef.current = false;
+      if (recordTimerRef.current !== undefined) {
+        window.clearInterval(recordTimerRef.current);
+        recordTimerRef.current = undefined;
+      }
+      const recorder = recorderRef.current;
+      if (recorder && recorder.state !== "inactive") {
+        try {
+          recorder.stop();
+        } catch {
+          // 组件卸载时录音器可能已失效。
+        }
+      }
+      recorderRef.current = null;
+      stopMediaTracks();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** 重试失败横幅绑定的那一轮：原样重发该轮输入，并沿用该轮设置（可用时）。 */
+  const retryFailedTurn = () => {
+    const failed = active?.failedTurn;
+    if (!active || !failed || !failed.text.trim()) return;
+    if (hasLiveTurn(active) || !ws.ready) return;
     if (retryPendingRef.current.has(active.info.id)) return;
-    const lastUser = active.blocks
-      .slice()
-      .reverse()
-      .find((block) => block.kind === "user" && block.text.trim().length > 0);
-    if (!lastUser || lastUser.kind !== "user") return;
-    // B07：如果最后一个助手块里已经有成功的副作用工具，重发原 prompt
-    // 会让模型把 run_shell / write_file / add_todo / MCP 等再执行一遍。
-    // 超时/中断导致 side_effect_state="unknown" 时同样不能重放：工具可能
-    // 已经执行了一部分。两种情况都只提示，不发送任何帧。
+    // B07：失败轮如果已经有成功的副作用工具，重发会再执行一遍；超时/中断
+    // 导致副作用状态未知时同样不能重放。两种情况只提示，不发送任何帧。
     const lastAssistant = active.blocks
       .slice()
       .reverse()
@@ -709,20 +1118,37 @@ export default function App() {
     const risk = lastAssistant ? retrySideEffectRisk(lastAssistant) : undefined;
     if (risk === "success") {
       setRetryNotice(
-        "上一轮已成功执行会改变系统的工具，重试会重复副作用。已阻止重发；请确认结果后手动发送新请求。",
+        "这一轮已成功执行会改变系统的工具，重试会重复副作用。已阻止重发；请确认结果后手动发送新请求。",
       );
       return;
     }
     if (risk === "unknown") {
       setRetryNotice(
-        "上一轮有工具超时或中断，副作用状态未知（可能已写入或已执行）。已阻止重试；请先核对实际状态，再手动发送新请求。",
+        "这一轮有工具超时或中断，副作用状态未知（可能已写入或已执行）。已阻止重试；请先核对实际状态，再手动发送新请求。",
       );
       return;
     }
     setRetryNotice(null);
+
     const requestId = newRequestId();
-    const pending = { requestId };
     const sessionId = active.info.id;
+    const mode = failed.mode ?? (planMode ? "plan" : "normal");
+    const permissionForRetry = failed.permission === undefined ? permission : failed.permission;
+    const modelForRetry = failed.model ?? model;
+
+    // 立即清掉错误横幅：local-user 清 failedTurn/lastError，并把这一轮的
+    // 原始输入作为新的乐观消息显示出来（不采用当前草稿或后来的输入）。
+    dispatch({
+      type: "local-user",
+      sessionId,
+      text: failed.text,
+      requestId,
+      mode,
+      permission: permissionForRetry,
+      model: modelForRetry,
+    });
+
+    const pending = { requestId };
     retryPendingRef.current.set(sessionId, pending);
     const previousTimer = retryTimersRef.current.get(sessionId);
     if (previousTimer !== undefined) window.clearTimeout(previousTimer);
@@ -732,18 +1158,27 @@ export default function App() {
       }
     }, 30_000);
     retryTimersRef.current.set(sessionId, timer);
+
     const sent = ws.sendPrompt(
       requestId,
-      active.info.id,
-      lastUser.text,
-      planMode ? "plan" : "normal",
-      permission,
-      model,
+      sessionId,
+      failed.text,
+      mode,
+      permissionForRetry,
+      modelForRetry,
     );
     if (!sent) {
-      // Socket can close between the ready check and sendPrompt. Do not leave
-      // the retry lock stuck when no frame was enqueued.
-      clearRetryPending(sessionId);
+      dispatch({
+        type: "receipt",
+        msg: {
+          type: "receipt",
+          requestId,
+          status: "rejected",
+          sessionId,
+          message: "连接已断，重试未发送；请重连后再试。",
+        },
+      });
+      clearRetryPending(sessionId, "连接已断，重试未发送；请重连后再试。");
     }
   };
 
@@ -779,6 +1214,9 @@ export default function App() {
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
+      // 输入法组合期间的 Enter 是在选候选词，不能当发送；Safari/旧 Chromium
+      // 的 isComposing 不可靠，composingRef 由 onCompositionStart/End 兜底。
+      if (e.nativeEvent.isComposing || composingRef.current) return;
       e.preventDefault();
       send();
       return;
@@ -786,7 +1224,7 @@ export default function App() {
     if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
     // 带修饰键、输入法组合中、有选区或光标不在开头时都不拦截方向键。
     if (e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
-    if (e.nativeEvent.isComposing) return;
+    if (e.nativeEvent.isComposing || composingRef.current) return;
     const el = e.currentTarget;
     if (el.selectionStart !== 0 || el.selectionEnd !== 0) return;
 
@@ -831,6 +1269,33 @@ export default function App() {
         >
           运维
         </button>
+        {activeCount > 0 && (
+          <span
+            className="running-count"
+            role="status"
+            data-active-count={activeCount}
+            title={state.sessions
+              .filter((session) => session.info.active)
+              .map(
+                (session) =>
+                  `${sessionTitle(session)}：${session.info.active?.currentTool ?? "运行中"}`,
+              )
+              .join("\n")}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 5,
+              padding: "3px 9px",
+              borderRadius: 999,
+              border: "1px solid var(--warning)",
+              color: "var(--warning)",
+              fontSize: 12,
+            }}
+          >
+            <Spinner size={11} />
+            {activeCount} 个任务运行中
+          </span>
+        )}
         <span className="conn-pill" data-state={state.conn} title={state.connDetail ?? ""}>
           <span className="dot" />
           {CONN_LABELS[state.conn]}
@@ -890,6 +1355,15 @@ export default function App() {
 
       <main className="main">
         <div className="transcript" ref={transcriptRef}>
+          {active?.historyTruncatedBefore != null && (
+            <div
+              className="history-gap"
+              role="status"
+              title={`seq < ${active.historyTruncatedBefore} 的历史事件本次未补发`}
+            >
+              更早的历史未加载（缺口）
+            </div>
+          )}
           {!active && (
             <div className="empty-state">
               <div>还没有对话</div>
@@ -921,19 +1395,61 @@ export default function App() {
           </details>
         )}
 
-        {state.lastError && (
+        {active?.failedTurn ? (
           <div className="error-banner" role="alert">
-            <span>{state.lastError}</span>
-            <button type="button" onClick={retryLastTurn} disabled={!active || hasLiveTurn(active) || !ws.ready}>
-              重试上一条
+            <span>
+              这一轮失败：{redactSecrets(clipOneLine(active.failedTurn.text, 40) || "（原始输入不可用）")}
+              （错误码：{active.failedTurn.code}）
+              {active.failedTurn.message
+                ? ` — ${redactSecrets(clipOneLine(active.failedTurn.message, 160))}`
+                : ""}
+            </span>
+            <button
+              type="button"
+              onClick={retryFailedTurn}
+              disabled={!ws.ready || hasLiveTurn(active) || !active.failedTurn.text.trim()}
+              title="重新发送这一轮的原始输入（沿用该轮的模型/权限/模式）"
+            >
+              重试这一轮
             </button>
           </div>
-        )}
+        ) : state.lastError ? (
+          <div className="error-banner" role="alert">
+            <span>{redactSecrets(state.lastError)}</span>
+            <button type="button" onClick={() => dispatch({ type: "dismiss-error" })}>
+              知道了
+            </button>
+          </div>
+        ) : null}
 
         {retryNotice && (
           <div className="retry-notice" role="status">
             <span>{retryNotice}</span>
             <button type="button" onClick={() => setRetryNotice(null)}>
+              知道了
+            </button>
+          </div>
+        )}
+
+        {approvalNotice && (
+          <div className="retry-notice" role="status">
+            <span>{approvalNotice}</span>
+            <button type="button" onClick={() => setApprovalNotice(null)}>
+              知道了
+            </button>
+          </div>
+        )}
+
+        {dictationError && (
+          <div className="error-banner" role="alert">
+            <span>{dictationError}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setDictationError(null);
+                setDictationState("idle");
+              }}
+            >
               知道了
             </button>
           </div>
@@ -964,7 +1480,17 @@ export default function App() {
                         className={cls}
                         disabled={a.status !== "pending"}
                         onClick={() => {
-                          ws.sendApproval(a.id, decision);
+                          const sent = ws.sendApproval(a.id, decision);
+                          if (!sent) {
+                            // 保持未决态并把决定排队；重连后由 effect 补发。
+                            queuedApprovalsRef.current.set(a.id, {
+                              sessionId: active.info.id,
+                              decision,
+                            });
+                            setApprovalNotice("连接已断，审批将在重连后自动重发。");
+                            setApprovalQueueVersion((version) => version + 1);
+                            return;
+                          }
                           dispatch({ type: "approval-decided", sessionId: active.info.id, id: a.id, decision });
                         }}
                       >
@@ -978,14 +1504,67 @@ export default function App() {
           })}
 
         <footer className="composer">
-          <textarea
-            ref={textareaRef}
-            value={draft}
-            placeholder="输入消息，Enter 发送，Shift+Enter 换行"
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={onKeyDown}
-            disabled={!ws.ready}
-          />
+          <div className="composer-input">
+            <button
+              type="button"
+              className="mic-btn"
+              data-state={dictationState}
+              onClick={toggleDictation}
+              disabled={!ws.ready || dictationState === "transcribing"}
+              aria-label={
+                dictationState === "recording"
+                  ? "停止录音"
+                  : dictationState === "transcribing"
+                    ? "正在转写"
+                    : dictationState === "error"
+                      ? "语音输入（点击重试）"
+                      : "开始语音输入"
+              }
+              title={
+                dictationState === "recording"
+                  ? "停止录音"
+                  : dictationState === "transcribing"
+                    ? "正在转写…"
+                    : dictationState === "error"
+                      ? "语音输入（点击重试）"
+                      : "语音输入"
+              }
+            >
+              {dictationState === "recording" ? (
+                <>
+                  <span className="mic-dot" aria-hidden="true">
+                    ●
+                  </span>
+                  <span className="mic-time">{formatRecordTime(recordSeconds)}</span>
+                </>
+              ) : dictationState === "transcribing" ? (
+                <>
+                  <Spinner size={12} />
+                  <span className="mic-label">转写中</span>
+                </>
+              ) : (
+                <span aria-hidden="true">🎤</span>
+              )}
+            </button>
+            <textarea
+              ref={textareaRef}
+              value={draft}
+              placeholder="输入消息，Enter 发送，Shift+Enter 换行"
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={onKeyDown}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+              }}
+              onBlur={() => {
+                // 兜底：某些浏览器在失焦时只结束组合、不触发 compositionend。
+                composingRef.current = false;
+              }}
+              disabled={!ws.ready}
+            />
+          </div>
           <div className="controls">
             <select
               value={model}
@@ -1085,13 +1664,39 @@ function SessionItem({
   const [confirming, setConfirming] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [, setActiveTick] = useState(0);
+
+  const activeRun = session.info.active ?? null;
+  useEffect(() => {
+    if (!activeRun?.turnId) return;
+    // 只负责让“已运行秒数”每秒刷新；active 数据本身由 /api/sessions 轮询更新。
+    const timer = window.setInterval(() => setActiveTick((tick) => tick + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [activeRun?.turnId]);
+
+  const startedMs =
+    activeRun?.startedAt != null ? activeRun.startedAt * 1000 : null;
+  const elapsedMs = activeRun
+    ? Math.max(
+        Number(activeRun.elapsedMs) || 0,
+        startedMs != null ? Date.now() - startedMs : 0,
+      )
+    : 0;
+  const elapsedSec = Math.max(0, Math.floor(elapsedMs / 1000));
+  const urgency = activeUrgency(elapsedSec);
+  const urgencyColor =
+    urgency === "danger"
+      ? "var(--error)"
+      : urgency === "warning"
+        ? "var(--warning)"
+        : "var(--success)";
 
   const metaParts: string[] = [];
   if (session.info.model) metaParts.push(session.info.model);
   const time = formatTime(session.info.updatedAt);
   if (time) metaParts.push(time);
   if (isArchived(session)) metaParts.push("已归档");
-  if (hasLiveTurn(session)) metaParts.push("生成中");
+  if (!activeRun && hasLiveTurn(session)) metaParts.push("生成中");
   if (session.pendingApprovals.length > 0) metaParts.push("待批准");
 
   const startRename = () => {
@@ -1122,11 +1727,32 @@ function SessionItem({
     <div
       className={`session-item${active ? " active" : ""}`}
       data-archived={isArchived(session) ? "true" : undefined}
+      data-session-id={session.info.id}
     >
       <div className="session-row">
         <button type="button" className="session-main" onClick={onClick} title={session.info.id}>
           <span className="title">{sessionTitle(session)}</span>
           <span className="meta">{metaParts.join(" · ")}</span>
+          {activeRun && (
+            <span
+              className="session-active"
+              data-urgency={urgency}
+              data-elapsed={elapsedSec}
+              title={`回合 ${activeRun.turnId} · ${activeRun.toolCount} 次工具调用`}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                marginTop: 2,
+                fontSize: 11,
+                color: urgencyColor,
+              }}
+            >
+              <Spinner size={10} />
+              <span>{redactSecrets(activeRun.currentTool ?? "运行中")}</span>
+              <span>{elapsedSec}s</span>
+            </span>
+          )}
         </button>
         <button
           type="button"

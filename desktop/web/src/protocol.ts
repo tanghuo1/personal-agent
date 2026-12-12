@@ -87,6 +87,11 @@ export interface SnapshotMessage {
   lastSeq: number;
   isStreaming: boolean;
   pendingApprovals: ApprovalPayload[];
+  /**
+   * 补发窗口被截断时出现：本次实际补发的第一条事件 seq。
+   * seq 小于它的旧事件本次没有下发（仍保留在服务端）；未截断时字段不出现。
+   */
+  truncatedBeforeSeq?: number;
 }
 
 export interface ReceiptMessage {
@@ -213,6 +218,20 @@ export interface EventMessage {
   data: Record<string, unknown>;
 }
 
+/** GET /api/sessions 里会话的正在运行回合进度（daemon/server.py）。 */
+export interface SessionActiveInfo {
+  turnId: string;
+  requestId: string;
+  /** Unix 秒（浮点）；缺失/未知时为 null。 */
+  startedAt: number | null;
+  elapsedMs: number;
+  status: string;
+  currentTool: string | null;
+  toolCount: number;
+  /** Unix 秒（浮点）；该回合没有任何事件时为 null。 */
+  lastEventAt: number | null;
+}
+
 /** GET /api/sessions 的条目（daemon/server.py list_sessions_endpoint）。 */
 export interface SessionSummary {
   id: string;
@@ -227,6 +246,8 @@ export interface SessionSummary {
   /** Unix 秒（浮点）。 */
   createdAt?: number;
   updatedAt?: number;
+  /** 有在跑回合时的进度；空闲/旧 daemon 为 null/缺失。 */
+  active?: SessionActiveInfo | null;
   [key: string]: unknown;
 }
 

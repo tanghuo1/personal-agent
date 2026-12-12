@@ -1,17 +1,21 @@
 // 运维抽屉：任务 / MCP / 工具 / 记忆 / 上下文 / 日志 / 诊断页签。关闭即卸载，轮询随 effect 清理停止。
 // 所有请求带 X-PA-Token；失败只在面板内提示，不阻塞对话与审批。
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { redactSecrets } from "./markdown";
 import type { ConnectionInfo } from "./protocol";
 import type { ContextSnapshot } from "./state";
 import {
   createCheckpoint,
+  classifyRunOutcome,
+  createMcpServer,
+  deleteMcpServer,
   diagnosticsOverallStatus,
   fetchCheckpoints,
   fetchDiagnostics,
   fetchLogs,
   fetchMcp,
+  fetchMcpServers,
   fetchMemory,
   fetchRules,
   fetchRuns,
@@ -22,6 +26,7 @@ import {
   reloadMcp,
   restoreCheckpoint,
   savePreferences,
+  testMcpServer,
   LOG_LABELS,
   LOG_LINES,
   LOG_NAMES,
@@ -32,6 +37,8 @@ import {
   type LogLevelFilter,
   type LogName,
   type LogsPayload,
+  type McpServersPayload,
+  type McpServerTestResult,
   type McpStatus,
   type MemoryPayload,
   type MemoryPreferences,
@@ -76,9 +83,39 @@ const RUN_STATUS_LABELS: Record<string, string> = {
   error: "失败",
 };
 
+/** 「最近运行」里工具序列默认折叠的胶囊数；超出部分用 +N 展开。 */
+const RUN_TOOL_PILL_LIMIT = 6;
+
+const RUN_TOOL_PILL_STYLE: CSSProperties = {
+  display: "inline-block",
+  padding: "1px 7px",
+  borderRadius: 999,
+  border: "1px solid var(--border-muted)",
+  color: "var(--muted)",
+  fontSize: 11,
+  lineHeight: 1.5,
+};
+
+const RUN_TOOL_MORE_STYLE: CSSProperties = {
+  padding: "0 7px",
+  borderRadius: 999,
+  fontSize: 11,
+  lineHeight: 1.5,
+};
+
+const RUN_TOOLS_ROW_STYLE: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  gap: 4,
+  marginTop: 4,
+};
+
 const MCP_STATUS_LABELS: Record<string, string> = {
   online: "在线",
   offline: "离线",
+  degraded: "降级",
+  pending: "等待中",
   connecting: "连接中",
 };
 
@@ -170,6 +207,16 @@ function formatSeconds(seconds: number | null): string {
   return `${m}m${s.toString().padStart(2, "0")}s`;
 }
 
+/** Unix 秒 → 本地时区 HH:MM:SS；缺失/非法时间显示 —。 */
+function formatClock(seconds: number | null): string {
+  if (seconds == null || !Number.isFinite(seconds)) return "—";
+  const date = new Date(seconds * 1000);
+  if (Number.isNaN(date.getTime())) return "—";
+  return [date.getHours(), date.getMinutes(), date.getSeconds()]
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":");
+}
+
 export default function OpsDrawer({
   conn,
   onClose,
@@ -190,12 +237,29 @@ export default function OpsDrawer({
   const [tasksError, setTasksError] = useState<string | null>(null);
   const [runs, setRuns] = useState<RunsPayload | null>(null);
   const [runsError, setRunsError] = useState<string | null>(null);
+  /** 「最近运行」里哪些 run 的工具序列已展开（+N → 收起）。 */
+  const [expandedRunTools, setExpandedRunTools] = useState<Set<string>>(new Set());
 
   const [mcp, setMcp] = useState<McpStatus | null>(null);
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [mcpLoading, setMcpLoading] = useState(false);
   const [reloading, setReloading] = useState(false);
   const mcpAbortRef = useRef<AbortController | null>(null);
+
+  // P4-4：mcp.json 的 server 配置管理与单 server 连接测试。
+  const [mcpServers, setMcpServers] = useState<McpServersPayload | null>(null);
+  const [mcpServersError, setMcpServersError] = useState<string | null>(null);
+  const [mcpServersLoading, setMcpServersLoading] = useState(false);
+  const mcpServersAbortRef = useRef<AbortController | null>(null);
+  const [mcpFormName, setMcpFormName] = useState("");
+  const [mcpFormTransport, setMcpFormTransport] = useState<"stdio" | "http">("stdio");
+  const [mcpFormCommand, setMcpFormCommand] = useState("");
+  const [mcpFormArgs, setMcpFormArgs] = useState("");
+  const [mcpFormUrl, setMcpFormUrl] = useState("");
+  const [mcpFormError, setMcpFormError] = useState<string | null>(null);
+  const [mcpFormSaving, setMcpFormSaving] = useState(false);
+  const [mcpTestResults, setMcpTestResults] = useState<Record<string, McpServerTestResult>>({});
+  const [mcpTesting, setMcpTesting] = useState<string | null>(null);
 
   const [tools, setTools] = useState<ToolsPayload | null>(null);
   const [toolsError, setToolsError] = useState<string | null>(null);
@@ -326,11 +390,32 @@ export default function OpsDrawer({
     }
   }, [conn]);
 
-  // MCP 页签：每次切入拉一次状态。
+  const loadMcpServers = useCallback(async () => {
+    mcpServersAbortRef.current?.abort();
+    const controller = new AbortController();
+    mcpServersAbortRef.current = controller;
+    setMcpServersLoading(true);
+    const result = await fetchMcpServers(conn, controller.signal);
+    if (controller.signal.aborted) return;
+    setMcpServersLoading(false);
+    if (result.data) {
+      setMcpServers(result.data);
+      setMcpServersError(null);
+    } else if (result.error) {
+      setMcpServersError(result.error);
+    }
+  }, [conn]);
+
+  // MCP 页签：每次切入拉一次状态与 mcp.json 配置。
   useEffect(() => {
-    if (tab === "mcp") void loadMcp();
-    else mcpAbortRef.current?.abort();
-  }, [tab, loadMcp]);
+    if (tab === "mcp") {
+      void loadMcp();
+      void loadMcpServers();
+    } else {
+      mcpAbortRef.current?.abort();
+      mcpServersAbortRef.current?.abort();
+    }
+  }, [tab, loadMcp, loadMcpServers]);
 
   // 工具页签：切入时并行拉取工具清单与项目规则；离开时中止。
   useEffect(() => {
@@ -517,6 +602,75 @@ export default function OpsDrawer({
     }
   };
 
+  const handleCreateMcpServer = async () => {
+    if (mcpFormSaving) return;
+    const name = mcpFormName.trim();
+    if (!name) {
+      setMcpFormError("请填写 server 名称");
+      return;
+    }
+    const stdio = mcpFormTransport === "stdio";
+    if (stdio && !mcpFormCommand.trim()) {
+      setMcpFormError("请填写 stdio 命令");
+      return;
+    }
+    if (!stdio && !mcpFormUrl.trim()) {
+      setMcpFormError("请填写 http URL");
+      return;
+    }
+    setMcpFormSaving(true);
+    setMcpFormError(null);
+    const result = await createMcpServer(
+      conn,
+      stdio
+        ? {
+            name,
+            transport: "stdio",
+            command: mcpFormCommand.trim(),
+            args: mcpFormArgs.split(/\s+/).filter(Boolean),
+          }
+        : { name, transport: "http", url: mcpFormUrl.trim() },
+    );
+    setMcpFormSaving(false);
+    if (result.data) {
+      setMcpFormName("");
+      setMcpFormCommand("");
+      setMcpFormArgs("");
+      setMcpFormUrl("");
+      await loadMcpServers();
+    } else if (result.error) {
+      setMcpFormError(result.error);
+    }
+  };
+
+  const handleDeleteMcpServer = async (name: string) => {
+    const result = await deleteMcpServer(conn, name);
+    if (result.data) {
+      setMcpTestResults((prev) => {
+        const next = { ...prev };
+        delete next[name];
+        return next;
+      });
+      await loadMcpServers();
+      await loadMcp();
+    } else if (result.error) {
+      setMcpServersError(result.error);
+    }
+  };
+
+  const handleTestMcpServer = async (name: string) => {
+    if (mcpTesting !== null) return;
+    setMcpTesting(name);
+    setMcpServersError(null);
+    const result = await testMcpServer(conn, name);
+    setMcpTesting(null);
+    if (result.data) {
+      setMcpTestResults((prev) => ({ ...prev, [name]: result.data! }));
+    } else if (result.error) {
+      setMcpServersError(result.error);
+    }
+  };
+
   const loadLogs = useCallback(
     async (name: LogName) => {
       logAbortRef.current?.abort();
@@ -592,6 +746,15 @@ export default function OpsDrawer({
     setLogName(name);
   };
 
+  const toggleRunTools = (id: string) => {
+    setExpandedRunTools((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   return (
     <div className="ops-overlay" onMouseDown={onClose}>
       <section
@@ -659,7 +822,7 @@ export default function OpsDrawer({
 
               {sessionId && (
                 <section className="ops-group">
-                  <h3 className="ops-group-title">运行记录</h3>
+                  <h3 className="ops-group-title">最近运行</h3>
                   <div className="ops-toolbar">
                     <span className="ops-meta">
                       {runs ? `${runs.runs.length} 条（最新在前）` : "加载中…"}
@@ -675,43 +838,115 @@ export default function OpsDrawer({
                     <div className="ops-empty">暂无运行记录。</div>
                   )}
                   <ul className="task-list">
-                    {runs?.runs.map((run) => (
-                      <li key={run.id} className="task-item" data-status={run.status}>
-                        <div className="task-head">
-                          <span className="task-id" title={run.id}>
-                            {run.id}
-                          </span>
-                          {!run.fingerprintKnown && (
+                    {runs?.runs.map((run) => {
+                      const outcome = classifyRunOutcome(run);
+                      const expanded = expandedRunTools.has(run.id);
+                      const visibleTools = expanded
+                        ? run.tools
+                        : run.tools.slice(0, RUN_TOOL_PILL_LIMIT);
+                      const hiddenTools = Math.max(
+                        0,
+                        run.tools.length - RUN_TOOL_PILL_LIMIT,
+                      );
+                      const startedAt =
+                        run.startedAt != null && run.startedAt > 0
+                          ? run.startedAt
+                          : null;
+                      const duration =
+                        run.finishedAt != null && run.startedAt != null
+                          ? run.finishedAt - run.startedAt
+                          : null;
+                      return (
+                        <li
+                          key={run.id}
+                          className="task-item run-item"
+                          data-status={run.status}
+                          data-run-id={run.id}
+                        >
+                          <div className="task-head">
+                            <span className="task-id" title={run.id}>
+                              {run.id}
+                            </span>
+                            {!run.fingerprintKnown && (
+                              <span
+                                className="task-exit"
+                                title="该回合没有请求指纹，无法核对请求内容；同一 requestId 的重发按幂等返回旧回合"
+                              >
+                                旧记录（无法核对请求内容）
+                              </span>
+                            )}
+                            <span className="task-status">
+                              {RUN_STATUS_LABELS[run.status] ?? run.status}
+                            </span>
+                            <span
+                              className="task-duration"
+                              title={`开始时间 ${formatClock(startedAt)}（本地时区）`}
+                            >
+                              {formatClock(startedAt)} · {formatSeconds(duration)}
+                            </span>
                             <span
                               className="task-exit"
-                              title="该回合没有请求指纹，无法核对请求内容；同一 requestId 的重发按幂等返回旧回合"
+                              data-outcome={outcome}
+                              title="运行结果分类"
                             >
-                              旧记录（无法核对请求内容）
+                              {outcome}
                             </span>
-                          )}
-                          <span className="task-status">
-                            {RUN_STATUS_LABELS[run.status] ?? run.status}
-                          </span>
-                          <span className="task-duration">
-                            {formatSeconds(
-                              run.finishedAt != null && run.startedAt != null
-                                ? run.finishedAt - run.startedAt
-                                : null,
+                            <span className="task-exit">
+                              工具 {run.budget.used}
+                              {run.budget.limit != null ? `/${run.budget.limit}` : ""}
+                            </span>
+                          </div>
+                          <div className="task-command" title={run.prompt}>
+                            {redactSecrets(run.prompt)}
+                          </div>
+                          <div
+                            className="run-tools"
+                            data-run-tools={run.id}
+                            style={RUN_TOOLS_ROW_STYLE}
+                            title={
+                              run.tools.length > 0
+                                ? `工具序列：${run.tools.join(" → ")}`
+                                : "无工具调用"
+                            }
+                          >
+                            {run.tools.length === 0 ? (
+                              <span className="ops-meta dim">无工具</span>
+                            ) : (
+                              <>
+                                {visibleTools.map((name, index) => (
+                                  <span
+                                    key={`${name}-${index}`}
+                                    className="run-tool-pill"
+                                    style={RUN_TOOL_PILL_STYLE}
+                                    title={name}
+                                  >
+                                    {redactSecrets(name)}
+                                  </span>
+                                ))}
+                                {hiddenTools > 0 && (
+                                  <button
+                                    type="button"
+                                    className="ops-btn"
+                                    style={RUN_TOOL_MORE_STYLE}
+                                    onClick={() => toggleRunTools(run.id)}
+                                    title={
+                                      expanded
+                                        ? "收起工具序列"
+                                        : `展开其余 ${hiddenTools} 个工具`
+                                    }
+                                  >
+                                    {expanded ? "收起" : `+${hiddenTools}`}
+                                  </button>
+                                )}
+                              </>
                             )}
-                          </span>
-                          <span className="task-exit">
-                            工具 {run.budget.used}
-                            {run.budget.limit != null ? `/${run.budget.limit}` : ""}
-                          </span>
-                        </div>
-                        <div className="task-command" title={run.prompt}>
-                          {redactSecrets(run.prompt)}
-                        </div>
-                        {run.error && (
-                          <div className="task-error">{redactSecrets(run.error)}</div>
-                        )}
-                      </li>
-                    ))}
+                          </div>
+                          {run.error && (
+                            <div className="task-error">{redactSecrets(run.error)}</div>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </section>
               )}
@@ -763,6 +998,143 @@ export default function OpsDrawer({
                   </li>
                 ))}
               </ul>
+
+              <section className="ops-group">
+                <h3 className="ops-group-title">Server 配置（mcp.json）</h3>
+                {mcpServersError && (
+                  <div className="ops-error" role="alert">
+                    {redactSecrets(mcpServersError)}
+                  </div>
+                )}
+                {mcpServersLoading && !mcpServers && <div className="ops-meta">加载中…</div>}
+                {mcpServers && mcpServers.servers.length === 0 && (
+                  <div className="ops-empty">还没有配置 server。</div>
+                )}
+                <ul className="mcp-list">
+                  {mcpServers?.servers.map((server) => {
+                    const live = mcp?.servers.find((item) => item.name === server.name);
+                    const tested = mcpTestResults[server.name];
+                    const status = live?.status ?? tested?.status ?? "";
+                    const toolCount = live ? live.tools.length : (tested?.toolCount ?? 0);
+                    return (
+                      <li
+                        key={server.name}
+                        className="mcp-item"
+                        data-status={status}
+                        data-server={server.name}
+                      >
+                        <div className="mcp-head">
+                          <span className="mcp-name">{redactSecrets(server.name)}</span>
+                          <span className="mcp-meta">{server.transport}</span>
+                          <span className="mcp-status">
+                            {MCP_STATUS_LABELS[status] ?? (status || "未加载")}
+                          </span>
+                        </div>
+                        <div className="mcp-meta">
+                          工具 {toolCount}
+                          {server.transport === "http" && server.url
+                            ? ` · ${redactSecrets(server.url)}`
+                            : server.command
+                              ? ` · ${redactSecrets(server.command)}`
+                              : ""}
+                        </div>
+                        <div className="checkpoint-form">
+                          <button
+                            type="button"
+                            className="ops-btn"
+                            aria-label={`测试连接 ${server.name}`}
+                            onClick={() => void handleTestMcpServer(server.name)}
+                            disabled={mcpTesting !== null}
+                          >
+                            {mcpTesting === server.name ? "测试中…" : "测试连接"}
+                          </button>
+                          <button
+                            type="button"
+                            className="ops-btn"
+                            aria-label={`删除 ${server.name}`}
+                            onClick={() => void handleDeleteMcpServer(server.name)}
+                          >
+                            删除
+                          </button>
+                        </div>
+                        {tested && (
+                          <div
+                            className={tested.status === "online" ? "pref-status" : "task-error"}
+                            role="status"
+                          >
+                            {tested.status === "online"
+                              ? `online · ${tested.toolCount} 个工具${
+                                  tested.tools.length ? `：${tested.tools.join("、")}` : ""
+                                }`
+                              : `degraded · ${tested.error || "连接失败"}`}
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className="checkpoint-form">
+                  <input
+                    type="text"
+                    value={mcpFormName}
+                    onChange={(event) => setMcpFormName(event.target.value)}
+                    placeholder="server 名称"
+                    aria-label="MCP server 名称"
+                  />
+                  <select
+                    value={mcpFormTransport}
+                    onChange={(event) =>
+                      setMcpFormTransport(event.target.value === "http" ? "http" : "stdio")
+                    }
+                    aria-label="MCP transport"
+                  >
+                    <option value="stdio">stdio</option>
+                    <option value="http">http</option>
+                  </select>
+                  {mcpFormTransport === "stdio" ? (
+                    <>
+                      <input
+                        type="text"
+                        value={mcpFormCommand}
+                        onChange={(event) => setMcpFormCommand(event.target.value)}
+                        placeholder="命令（如 npx）"
+                        aria-label="MCP 命令"
+                      />
+                      <input
+                        type="text"
+                        value={mcpFormArgs}
+                        onChange={(event) => setMcpFormArgs(event.target.value)}
+                        placeholder="参数（空格分隔）"
+                        aria-label="MCP 参数"
+                      />
+                    </>
+                  ) : (
+                    <input
+                      type="text"
+                      value={mcpFormUrl}
+                      onChange={(event) => setMcpFormUrl(event.target.value)}
+                      placeholder="https://example.com/mcp"
+                      aria-label="MCP URL"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    className="ops-btn"
+                    onClick={() => void handleCreateMcpServer()}
+                    disabled={mcpFormSaving}
+                  >
+                    {mcpFormSaving ? "添加中…" : "添加"}
+                  </button>
+                </div>
+                {mcpFormError && (
+                  <div className="ops-error" role="alert">
+                    {redactSecrets(mcpFormError)}
+                  </div>
+                )}
+                <div className="ops-meta">
+                  保存后点「重新加载」使新配置生效；删除/新增不会自动重连。
+                </div>
+              </section>
             </div>
           )}
 

@@ -59,6 +59,8 @@ export interface RunItem {
    * 与重发比对，只能按“旧记录”展示，不能当成已核对的新请求。
    */
   fingerprintKnown: boolean;
+  /** 按执行顺序排列的工具名（只含名字，不含参数）；旧记录/无工具为 []。 */
+  tools: string[];
   budget: RunBudget;
 }
 
@@ -81,6 +83,36 @@ export interface McpStatus {
   toolCount: number;
   promptCount: number;
   errors: string[];
+}
+
+/** P4-4：mcp.json 里的一条 server 声明（不包含 env，避免泄露密钥）。 */
+export interface McpServerEntry {
+  name: string;
+  transport: string;
+  command: string;
+  args: string[];
+  url: string;
+}
+
+export interface McpServersPayload {
+  servers: McpServerEntry[];
+}
+
+export interface McpServerTestResult {
+  name: string;
+  transport: string;
+  status: string;
+  tools: string[];
+  toolCount: number;
+  error: string;
+}
+
+export interface McpServerInput {
+  name: string;
+  transport: "stdio" | "http";
+  command?: string;
+  args?: string[];
+  url?: string;
 }
 
 export interface LogsPayload {
@@ -298,10 +330,81 @@ export function normalizeRuns(raw: unknown): RunsPayload {
       finishedAt: pickNumber(row, "finishedAt", "finished_at"),
       // 旧 daemon 不返回该字段；只有显式 false/legacy 才降级为旧记录。
       fingerprintKnown: row.fingerprintKnown !== false && row.legacy !== true,
+      tools: asStringArray(row.tools).filter((name) => name.trim().length > 0),
       budget: normalizeRunBudget(row),
     });
   }
   return { runs };
+}
+
+/** 运行结果分类（中文展示标签）。 */
+export type RunOutcome =
+  | "成功"
+  | "运行中"
+  | "模型不可用"
+  | "预算耗尽"
+  | "权限拒绝"
+  | "工具失败"
+  | "超时"
+  | "中断"
+  | "其他";
+
+/**
+ * 根据 status / error 文案给出可读的运行结果分类。
+ *
+ * 只做明确匹配：状态优先（运行中、中断、预算、成功），error 文本再按
+ * 超时、权限、模型、工具的固定关键词判断；都不命中时一律「其他」，不猜测。
+ */
+export function classifyRunOutcome(
+  run: Pick<RunItem, "status" | "error" | "budget">,
+): RunOutcome {
+  const status = String(run.status || "").trim().toLowerCase();
+  if (status === "running") return "运行中";
+  if (status === "aborted" || status === "outcome_unknown") return "中断";
+  if (status === "paused_budget" || run.budget?.exhausted === true) return "预算耗尽";
+  if (status === "done") return "成功";
+
+  const error = String(run.error || "").trim().toLowerCase();
+  if (!error) return "其他";
+  if (error.includes("超时") || error.includes("timeout") || error.includes("timed out")) {
+    return "超时";
+  }
+  if (
+    error.includes("权限") ||
+    error.includes("permission denied") ||
+    error.includes("permission_denied") ||
+    error.includes("eacces") ||
+    error.includes("只读") ||
+    error.includes("readonly") ||
+    error.includes("未获批准") ||
+    error.includes("审批拒绝") ||
+    error.includes("用户拒绝")
+  ) {
+    return "权限拒绝";
+  }
+  if (
+    error.includes("模型") ||
+    error.includes("model") ||
+    error.includes("api key") ||
+    error.includes("鉴权") ||
+    error.includes("网关") ||
+    error.includes("gateway") ||
+    error.includes("openai")
+  ) {
+    return "模型不可用";
+  }
+  if (
+    error.includes("工具") ||
+    error.includes("tool") ||
+    error.includes("exit code") ||
+    error.includes("退出码") ||
+    error.includes("命令") ||
+    error.includes("shell") ||
+    error.includes("mcp")
+  ) {
+    return "工具失败";
+  }
+  return "其他";
 }
 
 /** MCP 状态归一化：promptCount 缺失时按 prompts 长度推算。 */
@@ -335,6 +438,42 @@ export function normalizeMcp(raw: unknown): McpStatus {
       pickNumber(body, "promptCount", "prompt_count") ??
       servers.reduce((sum, s) => sum + s.promptCount, 0),
     errors: asStringArray(body.errors),
+  };
+}
+
+export function normalizeMcpServerEntry(raw: unknown): McpServerEntry {
+  const row = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const command = asString(row.command);
+  const url = asString(row.url);
+  return {
+    name: asString(row.name).trim(),
+    transport: asString(row.transport) || (url ? "http" : command ? "stdio" : "invalid"),
+    command,
+    args: asStringArray(row.args),
+    url,
+  };
+}
+
+export function normalizeMcpServers(raw: unknown): McpServersPayload {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const rows = Array.isArray(body.servers) ? body.servers : [];
+  return {
+    servers: rows
+      .map((entry) => normalizeMcpServerEntry(entry))
+      .filter((entry) => entry.name !== ""),
+  };
+}
+
+export function normalizeMcpServerTest(raw: unknown): McpServerTestResult {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const tools = asStringArray(body.tools);
+  return {
+    name: asString(body.name),
+    transport: asString(body.transport),
+    status: asString(body.status) || "degraded",
+    tools,
+    toolCount: pickNumber(body, "toolCount", "tool_count") ?? tools.length,
+    error: asString(body.error),
   };
 }
 
@@ -573,6 +712,44 @@ async function request<T>(
   }
 }
 
+/** 与 request 相同，但把后端返回的 {"error": "..."} 详情带进错误文案。 */
+async function requestWithDetail<T>(
+  conn: ConnectionInfo,
+  path: string,
+  init: RequestInit,
+  parse: (raw: unknown) => T,
+  label: string,
+): Promise<Fetched<T>> {
+  try {
+    const response = await fetch(`${httpOrigin(conn.wsUrl)}${path}`, {
+      ...init,
+      headers: { "X-PA-Token": conn.token, ...(init.headers ?? {}) },
+    });
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const body = (await response.json()) as Record<string, unknown> | null;
+        if (body && typeof body.error === "string") detail = body.error;
+      } catch {
+        // 非 JSON 错误体：退回状态码提示。
+      }
+      if (response.status === 401) return { error: `${label}失败（令牌无效（401））` };
+      return { error: detail ? `${label}失败：${detail}` : `${label}失败（HTTP ${response.status}）` };
+    }
+    let raw: unknown = {};
+    try {
+      raw = await response.json();
+    } catch {
+      // 空响应体按空对象处理。
+    }
+    return { data: parse(raw) };
+  } catch (err) {
+    if (init.signal?.aborted) return { aborted: true };
+    const detail = err instanceof Error ? err.message : String(err);
+    return { error: `${label}失败（${detail}）` };
+  }
+}
+
 export function fetchTasks(conn: ConnectionInfo, signal?: AbortSignal): Promise<Fetched<TasksPayload>> {
   return request(
     conn,
@@ -607,6 +784,85 @@ export function fetchMcp(conn: ConnectionInfo, signal?: AbortSignal): Promise<Fe
 /** POST /api/mcp/reload：daemon 重连所有 server 后返回同一份状态。 */
 export function reloadMcp(conn: ConnectionInfo): Promise<Fetched<McpStatus>> {
   return request(conn, "/api/mcp/reload", { method: "POST" }, normalizeMcp, "MCP 重载");
+}
+
+/** P4-4：GET /api/mcp/servers：mcp.json 中的 server 声明。 */
+export function fetchMcpServers(
+  conn: ConnectionInfo,
+  signal?: AbortSignal,
+): Promise<Fetched<McpServersPayload>> {
+  return requestWithDetail(
+    conn,
+    "/api/mcp/servers",
+    { method: "GET", signal },
+    normalizeMcpServers,
+    "MCP server 列表获取",
+  );
+}
+
+export function createMcpServer(
+  conn: ConnectionInfo,
+  input: McpServerInput,
+): Promise<Fetched<McpServerEntry>> {
+  return requestWithDetail(
+    conn,
+    "/api/mcp/servers",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    (raw) => normalizeMcpServerEntry((raw as Record<string, unknown> | null)?.server),
+    "MCP server 添加",
+  );
+}
+
+export function updateMcpServer(
+  conn: ConnectionInfo,
+  name: string,
+  input: McpServerInput,
+): Promise<Fetched<McpServerEntry>> {
+  return requestWithDetail(
+    conn,
+    `/api/mcp/servers/${encodeURIComponent(name)}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    (raw) => normalizeMcpServerEntry((raw as Record<string, unknown> | null)?.server),
+    "MCP server 更新",
+  );
+}
+
+export function deleteMcpServer(
+  conn: ConnectionInfo,
+  name: string,
+): Promise<Fetched<{ deleted: string }>> {
+  return requestWithDetail(
+    conn,
+    `/api/mcp/servers/${encodeURIComponent(name)}`,
+    { method: "DELETE" },
+    (raw) => {
+      const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+      return { deleted: asString(body.deleted) || name };
+    },
+    "MCP server 删除",
+  );
+}
+
+/** POST /api/mcp/servers/{name}/test：只连这一个 server，返回 online/degraded。 */
+export function testMcpServer(
+  conn: ConnectionInfo,
+  name: string,
+): Promise<Fetched<McpServerTestResult>> {
+  return requestWithDetail(
+    conn,
+    `/api/mcp/servers/${encodeURIComponent(name)}/test`,
+    { method: "POST" },
+    normalizeMcpServerTest,
+    "MCP 连接测试",
+  );
 }
 
 export function fetchLogs(

@@ -1119,3 +1119,100 @@ describe("error before turn.start", () => {
     expect(state.sessions[0].isStreaming).toBe(false);
   });
 });
+
+describe("failed turn binding", () => {
+  const turnEvent = (
+    seq: number,
+    turnId: string,
+    name: EventName,
+    data: Record<string, unknown> = {},
+  ) => ({
+    type: "event" as const,
+    sessionId: "s1",
+    msg: {
+      type: "event" as const,
+      seq,
+      turnId,
+      sessionId: "s1",
+      name,
+      ts: 0,
+      data,
+    },
+  });
+
+  it("binds turn.end error to the failed round's original input and settings", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, {
+      type: "local-user",
+      sessionId: "s1",
+      text: "这一轮的原始输入",
+      requestId: "req-1",
+      mode: "plan",
+      permission: "readonly",
+      model: "model-a",
+    });
+    state = reducer(
+      state,
+      turnEvent(1, "t1", "turn.start", {
+        text: "这一轮的原始输入",
+        requestId: "req-1",
+        mode: "plan",
+      }),
+    );
+    state = reducer(
+      state,
+      turnEvent(2, "t1", "turn.end", {
+        status: "error",
+        error_code: "model_timeout",
+        message: "模型请求超时",
+      }),
+    );
+
+    expect(state.sessions[0].failedTurn).toMatchObject({
+      turnId: "t1",
+      text: "这一轮的原始输入",
+      code: "model_timeout",
+      message: "模型请求超时",
+      mode: "plan",
+      permission: "readonly",
+      model: "model-a",
+    });
+  });
+
+  it("keeps only the latest failed round and clears it on success", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, turnEvent(1, "t1", "turn.start", { text: "第一轮", requestId: "req-1" }));
+    state = reducer(
+      state,
+      turnEvent(2, "t1", "turn.end", { status: "error", error_code: "first", message: "一" }),
+    );
+    state = reducer(state, turnEvent(3, "t2", "turn.start", { text: "第二轮", requestId: "req-2" }));
+    expect(state.sessions[0].failedTurn).toBeUndefined();
+    state = reducer(
+      state,
+      turnEvent(4, "t2", "turn.end", { status: "error", error_code: "second", message: "二" }),
+    );
+    expect(state.sessions[0].failedTurn).toMatchObject({
+      turnId: "t2",
+      text: "第二轮",
+      code: "second",
+    });
+
+    state = reducer(state, turnEvent(5, "t3", "turn.start", { text: "第三轮", requestId: "req-3" }));
+    state = reducer(state, turnEvent(6, "t3", "turn.end", { status: "done", reply: "ok" }));
+    expect(state.sessions[0].failedTurn).toBeUndefined();
+  });
+
+  it("clears the failed turn when the user sends a new message", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(state, turnEvent(1, "t1", "turn.start", { text: "失败轮", requestId: "req-1" }));
+    state = reducer(
+      state,
+      turnEvent(2, "t1", "turn.end", { status: "error", error_code: "x", message: "x" }),
+    );
+    expect(state.sessions[0].failedTurn).toBeDefined();
+    state = reducer(state, { type: "local-user", sessionId: "s1", text: "新消息", requestId: "req-2" });
+    expect(state.sessions[0].failedTurn).toBeUndefined();
+    expect(state.lastError).toBeUndefined();
+  });
+});

@@ -29,11 +29,13 @@ import {
   statSync,
 } from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import process from "node:process";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { connectWs } from "./ws-observer.mjs";
 import { classifyNavigation, NavigationKind } from "./navigation-policy.mjs";
+import { cleanupPortableTempIfNeeded } from "./portable-cleanup.mjs";
 import {
   classifyExit,
   createRestartPolicy,
@@ -1358,6 +1360,18 @@ if (!app.requestSingleInstanceLock()) {
   // 第二个实例：退出即可；不建 tray/window，也不碰 daemon。
   app.quit();
 } else {
+  // Portable 版从 %TEMP% 下的解压目录运行；启动时清理同前缀旧目录，只保留
+  // 当前正在用的这一份。任何失败都静默忽略，不能影响启动。
+  try {
+    cleanupPortableTempIfNeeded({
+      execPath: process.execPath,
+      tmpDir: os.tmpdir(),
+      log,
+    });
+  } catch (error) {
+    log(`Portable 临时目录清理失败（已忽略）：${error?.message ?? error}`);
+  }
+
   // 第二条实例：唤起已有窗口（含托盘隐藏态），并取消正常的关闭到托盘。
   app.on("second-instance", () => focusWindow());
 
