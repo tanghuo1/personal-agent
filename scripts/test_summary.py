@@ -207,6 +207,39 @@ def _failed_ids(result: unittest.TestResult, entries: list[tuple[unittest.TestCa
     return ids
 
 
+def _last_traceback_line(traceback_text: str, limit: int = 300) -> str:
+    """取 traceback 最后一条非空行（异常类型 + 消息），去空白并截断。"""
+    for line in reversed(str(traceback_text or "").splitlines()):
+        text = line.strip()
+        if text:
+            return text[:limit]
+    return ""
+
+
+def _failure_records(
+    result: unittest.TestResult,
+    entries: list[tuple[unittest.TestCase, str]],
+    kind: str,
+) -> list[dict[str, Any]]:
+    """把 unittest 的 failures/errors 转成可诊断的 ``failed_tests`` 条目。"""
+    started = set(result.started_ids)
+    records: list[dict[str, Any]] = []
+    for test, traceback_text in entries:
+        raw = test.id()
+        test_id = next(
+            (known for known in started if raw == known or raw.startswith(f"{known} ")),
+            raw,
+        )
+        records.append(
+            {
+                "id": test_id,
+                "kind": kind,
+                "message": _last_traceback_line(traceback_text),
+            }
+        )
+    return records
+
+
 def _find_chrome() -> tuple[str | None, str | None]:
     """按调用方环境定位 Chrome；返回 (path, source)。不写死用户路径。"""
     for name in ("BROWSER_TOOL_CHROME", "CHROME_PATH"):
@@ -318,6 +351,9 @@ def build_report(
     errored = _failed_ids(result, result.errors)
     expected_failed = _failed_ids(result, result.expectedFailures)
     unexpected = _failed_ids(result, result.unexpectedSuccesses)
+    failed_tests = _failure_records(result, result.failures, "failure") + _failure_records(
+        result, result.errors, "error"
+    )
     passed = len(set(result.passed_ids))
     non_pass = len(concrete_skips) + len(failed | errored | expected_failed | unexpected)
 
@@ -350,6 +386,7 @@ def build_report(
         "skippedClassTests": class_skip_tests,
         "failures": len(result.failures),
         "errors": len(result.errors),
+        "failed_tests": failed_tests,
         "expectedFailures": len(result.expectedFailures),
         "unexpectedSuccesses": len(result.unexpectedSuccesses),
         "skip_ids": skip_ids,
@@ -374,6 +411,28 @@ def concise_line(report: dict[str, Any]) -> str:
         f"failures={report['failures']} errors={report['errors']} "
         f"duration={report['duration']:.2f}s exit={report['exit']}"
     )
+
+
+def print_failure_details(
+    report: dict[str, Any],
+    *,
+    stream: Any | None = None,
+    max_items: int = 20,
+) -> None:
+    """在 concise_line 之后把失败/错误逐条写到 stderr（JSON 里仍是全量）。"""
+    if int(report.get("failures") or 0) + int(report.get("errors") or 0) <= 0:
+        return
+    records = report.get("failed_tests") or []
+    output = stream if stream is not None else sys.stderr
+    for record in records[:max_items]:
+        tag = "FAIL" if record.get("kind") == "failure" else "ERROR"
+        print(
+            f"{tag} {record.get('id', '')}: {record.get('message', '')}",
+            file=output,
+        )
+    remaining = len(records) - max_items
+    if remaining > 0:
+        print(f"... and {remaining} more", file=output)
 
 
 def run_suite(
@@ -469,6 +528,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(json.dumps(report, ensure_ascii=False, indent=2))
         print(line, file=sys.stderr)
+    print_failure_details(report)
     return exit_code
 
 
