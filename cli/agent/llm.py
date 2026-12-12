@@ -30,6 +30,7 @@ import contextvars
 import importlib
 import logging
 import math
+import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -809,9 +810,18 @@ def _consume_stream(
 
 # ---------------------------------------------------------------------------
 # P3-3：候选模型链与“生效模型”进程内缓存
+# P6-2：按请求主模型索引的降级别名表（显式 model 路径）
 # ---------------------------------------------------------------------------
 _EFFECTIVE_MODEL: str | None = None
 _EFFECTIVE_MODEL_LOCK = threading.Lock()
+
+#: 主模型别名：requested_model -> (working_model, expires_at[monotonic])。
+_MODEL_ALIASES: dict[str, tuple[str, float]] = {}
+#: 已打过“走别名”日志的 primary -> working_model（同一映射只打一次）。
+_ALIAS_LOGGED: dict[str, str] = {}
+_ALIAS_LOCK = threading.RLock()
+MODEL_ALIAS_TTL_SECONDS = 600.0
+MODEL_ALIAS_MAX_ENTRIES = 32
 
 
 def get_effective_model() -> str | None:
@@ -821,10 +831,13 @@ def get_effective_model() -> str | None:
 
 
 def reset_effective_model() -> None:
-    """清空生效模型缓存（测试或配置切换时使用）。"""
+    """清空生效模型缓存与别名表（测试或配置切换时使用）。"""
     global _EFFECTIVE_MODEL
     with _EFFECTIVE_MODEL_LOCK:
         _EFFECTIVE_MODEL = None
+    with _ALIAS_LOCK:
+        _MODEL_ALIASES.clear()
+        _ALIAS_LOGGED.clear()
 
 
 def _remember_effective_model(model: str) -> None:
@@ -834,7 +847,74 @@ def _remember_effective_model(model: str) -> None:
 
 
 def _clear_effective_model() -> None:
-    reset_effective_model()
+    """只清“生效模型”缓存；别名按 primary 单独管理，避免多会话串台。"""
+    global _EFFECTIVE_MODEL
+    with _EFFECTIVE_MODEL_LOCK:
+        _EFFECTIVE_MODEL = None
+
+
+def _alias_ttl() -> float:
+    """别名 TTL（秒）：``MODEL_ALIAS_TTL`` 可配，<=0 表示关闭别名。"""
+    raw = (os.getenv("MODEL_ALIAS_TTL") or "").strip()
+    if not raw:
+        return MODEL_ALIAS_TTL_SECONDS
+    try:
+        return float(raw)
+    except ValueError:
+        return MODEL_ALIAS_TTL_SECONDS
+
+
+def _remember_alias(primary: str, fallback: str) -> None:
+    """记录/刷新 primary -> fallback 别名；TTL<=0 或相同模型时不写。"""
+    primary = str(primary or "").strip()
+    fallback = str(fallback or "").strip()
+    if not primary or not fallback or primary == fallback:
+        return
+    ttl = _alias_ttl()
+    if ttl <= 0:
+        return
+    expires_at = time.monotonic() + ttl
+    with _ALIAS_LOCK:
+        previous = _MODEL_ALIASES.get(primary)
+        _MODEL_ALIASES[primary] = (fallback, expires_at)
+        # 同一映射的 TTL 刷新不重复打日志；换到另一个 fallback 才重新打。
+        if previous is None or previous[0] != fallback:
+            _ALIAS_LOGGED.pop(primary, None)
+        while len(_MODEL_ALIASES) > MODEL_ALIAS_MAX_ENTRIES:
+            oldest = min(_MODEL_ALIASES, key=lambda key: _MODEL_ALIASES[key][1])
+            _MODEL_ALIASES.pop(oldest, None)
+            _ALIAS_LOGGED.pop(oldest, None)
+
+
+def _lookup_alias(primary: str) -> str | None:
+    """返回未过期别名对应的 fallback；过期/未命中返回 None。"""
+    primary = str(primary or "").strip()
+    if not primary:
+        return None
+    with _ALIAS_LOCK:
+        entry = _MODEL_ALIASES.get(primary)
+        if entry is None:
+            return None
+        working, expires_at = entry
+        if _alias_ttl() <= 0 or time.monotonic() >= expires_at:
+            _MODEL_ALIASES.pop(primary, None)
+            _ALIAS_LOGGED.pop(primary, None)
+            return None
+        if _ALIAS_LOGGED.get(primary) != working:
+            logger.warning(
+                "model alias: %s -> %s（TTL 内跳过主模型）", primary, working
+            )
+            _ALIAS_LOGGED[primary] = working
+        return working
+
+
+def _forget_alias(primary: str) -> None:
+    primary = str(primary or "").strip()
+    if not primary:
+        return
+    with _ALIAS_LOCK:
+        _MODEL_ALIASES.pop(primary, None)
+        _ALIAS_LOGGED.pop(primary, None)
 
 
 @dataclass
@@ -848,8 +928,13 @@ class _AttemptFailure:
 
 def _candidate_models(
     model: str | None, settings: config.Settings
-) -> tuple[list[str], str | None]:
-    """构造候选模型链：显式模型/缓存模型/解析模型 + MODEL_FALLBACKS（去重）。"""
+) -> tuple[list[str], str | None, str | None]:
+    """构造候选模型链：显式模型/缓存模型/解析模型 + MODEL_FALLBACKS（去重）。
+
+    P6-2：显式 model 命中未过期别名时，用 fallback 顶替主模型排到最前，
+    并从链尾去掉原主模型——同一轮后续调用不再重撞挂掉的主模型。
+    返回 ``(candidates, primary_error, requested_primary)``。
+    """
     explicit = str(model or "").strip()
     primary_error: str | None = None
     if explicit:
@@ -858,14 +943,18 @@ def _candidate_models(
         primary = get_effective_model()
         if not primary:
             primary, primary_error = _request_model(None)
+    alias = _lookup_alias(primary) if explicit and primary else None
+    head = alias or primary
     candidates: list[str] = []
-    for item in ([primary] if primary else []) + list(
+    for item in ([head] if head else []) + list(
         settings.model_fallbacks or ()
     ):
         name = str(item or "").strip()
         if name and name not in candidates:
             candidates.append(name)
-    return candidates, primary_error
+    if alias and primary in candidates:
+        candidates.remove(primary)
+    return candidates, primary_error, primary
 
 
 def _fallback_detail(attempted: list[str], failure: _AttemptFailure | None) -> str:
@@ -1081,7 +1170,8 @@ def chat(
         return ChatMessage(content=AUTH_ERROR_MESSAGE)
 
     explicit = bool(str(model or "").strip())
-    candidates, primary_error = _candidate_models(model, settings)
+    candidates, primary_error, requested = _candidate_models(model, settings)
+    requested = str(requested or "").strip()
     if not candidates:
         return ChatMessage(content=primary_error or GENERIC_ERROR_MESSAGE)
 
@@ -1101,13 +1191,23 @@ def chat(
             caller_id=caller_id,
         )
         if failure is None:
-            # 只有调用方没显式指定 model 时才记住生效模型，避免覆盖显式选择。
-            if not explicit:
+            if explicit:
+                # P6-2：主模型失败换到 fallback 成功后写别名；主模型自己成功
+                # 则清掉它可能残留的旧别名。
+                if requested:
+                    if candidate != requested:
+                        _remember_alias(requested, candidate)
+                    else:
+                        _forget_alias(requested)
+            else:
+                # 只有调用方没显式指定 model 时才记住生效模型，避免覆盖显式选择。
                 _remember_effective_model(candidate)
             return result
         last_failure = failure
         if not failure.retryable:
             _clear_effective_model()
+            if explicit and requested:
+                _forget_alias(requested)
             return ChatMessage(
                 content=failure.content,
                 attempted_models=attempted,
@@ -1122,6 +1222,9 @@ def chat(
             )
 
     _clear_effective_model()
+    if explicit and requested:
+        # fallback 也失败：清掉别名，下次回到正常候选链重新探测主模型。
+        _forget_alias(requested)
     detail = _fallback_detail(attempted, last_failure)
     logger.warning("模型候选链全部失败：%s", detail)
     return ChatMessage(
