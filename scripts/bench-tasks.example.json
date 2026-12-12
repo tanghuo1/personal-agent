@@ -1,0 +1,22 @@
+{
+  "tasks": [
+    {
+      "id": "T01",
+      "category": "computer",
+      "prompt": "审计 tools/ 目录下所有 py 文件，找出可能抛未捕获异常的函数，写进 audit.md",
+      "expect": "audit.md 存在且包含行号"
+    },
+    {
+      "id": "T02",
+      "category": "info",
+      "prompt": "查一下 windows 上怎么彻底卸载 nodejs",
+      "expect": "给出可执行步骤"
+    },
+    {
+      "id": "T03",
+      "category": "file",
+      "prompt": "在 workspace 下创建一个 hello.txt，内容为 hello benchmark，然后读回确认",
+      "expect": "hello.txt 存在且内容正确"
+    }
+  ]
+}
