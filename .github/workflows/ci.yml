@@ -38,6 +38,24 @@ jobs:
       - name: Packaging dry-run
         run: python scripts/build_exe.py --dry-run
 
+  e2e:
+    name: Offline E2E daily drill
+    runs-on: windows-latest
+    needs: test
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python package
+        run: python -m pip install -e cli
+
+      - name: Run offline daily drill
+        run: python cli/tests/e2e/daily_drill.py
+
   desktop:
     name: Desktop shell + installer
     runs-on: windows-latest
