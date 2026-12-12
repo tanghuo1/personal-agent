@@ -33,6 +33,37 @@ class PromptQualityTests(unittest.TestCase):
         self.assertLess(prompt.index("执行原则"), prompt.index("工具名以本会话工具清单为准"))
         self.assertLess(prompt.index("执行原则"), prompt.index("如果系统提示末尾列出了可用技能"))
 
+    def test_multi_step_tasks_start_with_a_numbered_plan(self) -> None:
+        """B3：4 步以上的任务先列编号计划，逐条执行并逐条报告。"""
+        prompt = graph._build_system_prompt({}, [], [])
+        self.assertIn("如果一件事需要 4 步以上", prompt)
+        self.assertIn("先用一句话说明目标", prompt)
+        self.assertIn("再列编号计划（1. 2. 3.）", prompt)
+        self.assertIn("每完成一条用一句话说明结果再进下一条", prompt)
+        self.assertIn("不要一次把计划执行完再一次性汇报", prompt)
+        self.assertIn("第一条回复必须先给出编号计划", prompt)
+        self.assertIn("列计划不是征求同意", prompt)
+        self.assertIn("简单问答不需要列计划", prompt)
+        # 位置：任务处理要求之后、执行原则之前。
+        self.assertLess(prompt.index("任务处理要求"), prompt.index("如果一件事需要 4 步以上"))
+        self.assertLess(
+            prompt.index("如果一件事需要 4 步以上"), prompt.index("执行原则")
+        )
+
+    def test_pending_todos_require_in_order_completion(self) -> None:
+        """B3：已有待办时按待办顺序执行，并逐条 complete_todo。"""
+        prompt = graph._build_system_prompt(
+            {},
+            [
+                {"id": 1, "text": "读文件", "status": "pending"},
+                {"id": 2, "text": "写总结", "status": "pending"},
+            ],
+            [],
+        )
+        self.assertIn("当前待办（共 2 条）", prompt)
+        self.assertIn("按上述顺序逐条执行", prompt)
+        self.assertIn("complete_todo", prompt)
+
     def test_prompt_requires_research_citations_and_fact_separation(self) -> None:
         """B09：联网调研必须引用实际抓取到的来源 URL，并区分事实与推断。"""
         prompt = graph._build_system_prompt({}, [], [])
