@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from agent import config
+from agent.memory.history import count_history
 
 logger = logging.getLogger(__name__)
 
@@ -265,9 +266,12 @@ class SessionManager:
         return ChatSession(root=self.root)
 
     def history_count(self, chat: ChatSession) -> int:
-        """该会话历史条数（读不到时返回 0）。"""
-        raw = self._read_json(chat.history_file, [])
-        return len(raw) if isinstance(raw, list) else 0
+        """该会话历史条数（JSONL 兼容旧数组；读不到时返回 0）。"""
+        try:
+            return count_history(chat.history_file)
+        except Exception:  # noqa: BLE001 - 统计失败不影响会话列表
+            logger.debug("读取会话历史条数失败：%s", chat.history_file, exc_info=True)
+            return 0
 
     # -- 新建 / 切换 ------------------------------------------------------
     def create(self, name: str | None = None) -> ChatSession:

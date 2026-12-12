@@ -49,7 +49,7 @@ COMMAND_HELP: list[tuple[str, str]] = [
     ("config", "展示网关、模型、日志级别、数据目录等运行配置"),
     ("skills", "列出可用技能；/skill:<名称> 载入该技能指令（一次性）"),
     ("prompts", "列出提示词模板（prompts/*.md 映射为 /模板名）"),
-    ("mcp", "MCP 面板：/mcp 看 server 状态，/mcp tools、/mcp prompts 细分"),
+    ("mcp", "MCP 面板：/mcp 看 server 状态，/mcp tools、/mcp prompts 细分，/mcp reload [server] 重连"),
     ("tasks", "后台任务：/tasks 列任务，/tasks show <id> 看输出尾部"),
     ("session", "多会话：/session new [名称] | /session list | /session switch <id|名称>"),
     ("plan", "进入计划模式：只读规划，写文件与执行命令被禁用（/apply 退出）"),
@@ -75,7 +75,7 @@ _HISTORY_COUNT_LIMIT = 1_000_000
 _MEMORY_USAGE = "用法：/memory | /memory add <内容> | /memory list | /memory forget <id>"
 _CHAT_USAGE = "用法：/chat save <标签> | /chat list（标签限字母、数字、下划线、短横线，1-32 位）"
 _RESUME_USAGE = "用法：/resume <标签>（标签见 /chat list）"
-_MCP_USAGE = "用法：/mcp | /mcp tools | /mcp prompts"
+_MCP_USAGE = "用法：/mcp | /mcp tools | /mcp prompts | /mcp reload [server]"
 _TASKS_USAGE = "用法：/tasks | /tasks show <id>"
 _SESSION_USAGE = (
     "用法：/session | /session new [名称] | /session list | /session switch <id|名称>"
@@ -669,12 +669,20 @@ def cmd_skills(ctx: CommandContext, args: str = "") -> CommandOutcome:
     return CommandOutcome(output="\n".join(lines))
 
 
+def _builtin_command_names() -> set[str]:
+    """返回内置命令名集合。
+
+    必须运行时求值：``_HANDLERS`` 定义在本文件下方，模块导入时还不存在。
+    """
+    return set(_HANDLERS)
+
+
 def cmd_prompts(ctx: CommandContext, args: str = "") -> CommandOutcome:
     """/prompts：列出提示词模板（``prompts/*.md`` → ``/文件名``）。"""
     if skills is None:
         return CommandOutcome(output=SKILLS_UNAVAILABLE_MESSAGE)
     try:
-        scan = skills.scan_prompts()
+        scan = skills.scan_prompts(reserved_names=_builtin_command_names())
     except Exception as exc:  # noqa: BLE001 - 扫描异常转可读提示
         return CommandOutcome(output=f"扫描提示词模板失败：{_error_text(exc)}")
 
@@ -690,10 +698,17 @@ def cmd_prompts(ctx: CommandContext, args: str = "") -> CommandOutcome:
         lines = [f"提示词模板（{len(scan.templates)} 个）："]
         width = max(len(template.name) for template in scan.templates)
         for template in scan.templates:
-            lines.append(
-                f"  /{template.name:<{width}}  [{template.source_label}]  "
-                f"{template.description or '（无描述）'}"
-            )
+            description = template.description or "（无描述）"
+            if template.conflicts_with_builtin:
+                lines.append(
+                    f"  /{template.name:<{width}}  [{template.source_label}]  "
+                    f"✗ 与内置命令同名，不会生效  {description}"
+                )
+            else:
+                lines.append(
+                    f"  /{template.name:<{width}}  [{template.source_label}]  "
+                    f"{description}"
+                )
         lines.append("用法：/<模板名> <参数>（模板中的 $ARGUMENTS 替换为参数；无占位符时追加到末尾）。")
 
     if scan.warnings:
@@ -782,6 +797,13 @@ def _mcp_overview(bridge: Any, status: dict[str, Any]) -> CommandOutcome:
             lines.append(
                 f"  {name:<16} {state:<8} {tool_count:>4} {prompt_count:>8}"
             )
+            retries = _safe_int(server.get("retries"))
+            if retries:
+                last_error_at = str(server.get("last_error_at") or "")
+                detail = f"      retries={retries}"
+                if last_error_at:
+                    detail += f"，last_error_at={last_error_at}"
+                lines.append(detail)
             error = str(server.get("error") or "")
             if error:
                 lines.append(f"      ! {error}")
@@ -853,6 +875,33 @@ def _mcp_prompts_panel(bridge: Any, status: dict[str, Any]) -> CommandOutcome:
     return CommandOutcome(output="\n".join(lines))
 
 
+def _mcp_reload_panel(bridge: Any, name: str | None) -> CommandOutcome:
+    """``/mcp reload [server]``：重连并展示前后状态。"""
+    try:
+        results = bridge.reload_mcp(name)
+    except Exception as exc:  # noqa: BLE001 - 重连失败转可读提示
+        return CommandOutcome(output=f"重连 MCP server 失败：{_error_text(exc)}")
+    if not results:
+        return CommandOutcome(output="MCP：没有需要重连的 server（全部在线）。")
+
+    lines = ["MCP 重连："]
+    for item in results:
+        server = str(item.get("name") or "?")
+        before = str(item.get("before") or "?")
+        after = str(item.get("after") or "?")
+        if after == "unknown":
+            lines.append(f"  {server}：{item.get('error') or '未找到该 server'}")
+            continue
+        if after == "online":
+            tool_count = _safe_int(item.get("tool_count"))
+            lines.append(f"  {server}: {before} → {after}（{tool_count} 工具）")
+        else:
+            error = str(item.get("error") or "").strip()
+            suffix = f"（{error}）" if error else ""
+            lines.append(f"  {server}: {before} → {after}{suffix}")
+    return CommandOutcome(output="\n".join(lines))
+
+
 def _mcp_empty_panel(config_path: Any) -> CommandOutcome:
     """没有可用 server 时的面板（区分“未配置”与“配置里没有可用 server”）。"""
     if not config_path.is_file():
@@ -873,7 +922,7 @@ def cmd_mcp(ctx: CommandContext, args: str = "") -> CommandOutcome:
     """``/mcp``：MCP 面板（server 状态 / 工具数 / prompts 数）。
 
     子命令：``/mcp``（概览）、``/mcp tools``（工具清单）、``/mcp prompts``
-    （prompt 清单与对应的斜杠命令名）。
+    （prompt 清单与对应的斜杠命令名）、``/mcp reload [server]``（重连）。
     """
     bridge = _mcp_bridge_module()
     if bridge is None:
@@ -881,8 +930,22 @@ def cmd_mcp(ctx: CommandContext, args: str = "") -> CommandOutcome:
 
     parts = (args or "").split()
     sub = parts[0].lower() if parts else ""
-    if sub and sub not in {"tools", "prompts", "servers", "status"}:
+    if sub and sub not in {"tools", "prompts", "servers", "status", "reload"}:
         return CommandOutcome(output=_MCP_USAGE)
+
+    if sub == "reload":
+        if len(parts) > 2:
+            return CommandOutcome(output=_MCP_USAGE)
+        name = parts[1] if len(parts) > 1 else None
+        # 确保配置存在时已完成一次初始化（失败的 server 才会存在于状态表里）。
+        try:
+            _mcp_status_snapshot(bridge)
+        except RuntimeError:
+            pass
+        outcome = _mcp_reload_panel(bridge, name)
+        # 重连后 prompt 命令可能变化，刷新补全表。
+        sync_mcp_completion_entries()
+        return outcome
 
     try:
         status = _mcp_status_snapshot(bridge)
