@@ -14,6 +14,12 @@ from .facts import (
     prompt_block as facts_prompt_block,
 )
 from .compaction import CompactionResult, compact_history
+from .extract import (
+    extract_facts,
+    is_duplicate,
+    maybe_extract_facts,
+    normalize_fact_text,
+)
 from .history import (
     append_history,
     count_history,
@@ -47,6 +53,11 @@ __all__ = [
     "forget_fact",
     "facts_path",
     "facts_prompt_block",
+    # 自动事实提炼
+    "maybe_extract_facts",
+    "extract_facts",
+    "is_duplicate",
+    "normalize_fact_text",
     # 会话快照
     "save_session",
     "load_session",

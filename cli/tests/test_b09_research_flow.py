@@ -299,6 +299,8 @@ class ResearchFlowTests(unittest.TestCase):
                     "TOOL_CALL_LIMIT": "",
                     "PERMISSION_MODE": "auto",
                     "HISTORY_FILE": "",
+                    # 本文件断言上游调用次数；关闭每轮后的事实自动提炼。
+                    "MEMORY_AUTOEXTRACT_ENABLED": "0",
                 },
                 clear=False,
             )

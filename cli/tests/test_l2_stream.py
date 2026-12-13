@@ -106,7 +106,12 @@ class StreamTestCase(unittest.TestCase):
         self.addCleanup(llm.reset_metrics)
         self.data_dir = tempfile.TemporaryDirectory(prefix="personal-agent-l2-stream-")
         self.addCleanup(self.data_dir.cleanup)
-        env = {"DATA_DIR": self.data_dir.name, "OPENAI_API_KEY": ""}
+        env = {
+            "DATA_DIR": self.data_dir.name,
+            "OPENAI_API_KEY": "",
+            # 本文件断言上游调用次数；关闭每轮后的事实自动提炼，避免多一次调用。
+            "MEMORY_AUTOEXTRACT_ENABLED": "0",
+        }
         patcher = patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)

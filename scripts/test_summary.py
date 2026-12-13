@@ -48,6 +48,11 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Iterable
 
+# 全量回归默认关闭「每轮后自动事实提炼」（阶段 C′ M1）：
+# 该功能会在每轮对话结束后多发一次 LLM 请求，既拉长跑分时间，也会让
+# 「断言上游调用次数」的用例失真。专项用例自己在 setUp 里 patch.dict 打开即可。
+os.environ.setdefault("MEMORY_AUTOEXTRACT_ENABLED", "0")
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
 DEFAULT_START_DIR = REPO_ROOT / "cli" / "tests"

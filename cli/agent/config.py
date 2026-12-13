@@ -39,6 +39,11 @@ DEFAULT_HISTORY_LIMIT = 10
 DEFAULT_HISTORY_TOKEN_BUDGET = 12000
 # 压缩时保留最近多少条原文，更旧的折叠成抽取式摘要。
 DEFAULT_HISTORY_KEEP_RECENT = 4
+# 阶段 C′ M1：每轮结束后自动从对话提炼长期事实。
+# 开关、触发阈值（本轮新增消息数）与单次最多写入条数。
+DEFAULT_MEMORY_AUTOEXTRACT_ENABLED = True
+DEFAULT_MEMORY_AUTOEXTRACT_MIN_TURNS = 4
+DEFAULT_MEMORY_AUTOEXTRACT_MAX_FACTS = 5
 DEFAULT_REQUEST_TIMEOUT = 30.0
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_MAX_TOKENS = 8192
@@ -666,6 +671,55 @@ def get_notify_desktop() -> bool:
     return True
 
 
+def get_memory_autoextract_enabled() -> bool:
+    """返回是否启用每轮结束后的自动事实提炼（``MEMORY_AUTOEXTRACT_ENABLED``，默认开）。
+
+    关闭写法与 ``NOTIFY_DESKTOP`` 同口径：``0/false/off/no/disable/disabled``。
+
+    参数：无。
+    返回：启用返回 True，显式关闭返回 False。
+    """
+    default = "1" if DEFAULT_MEMORY_AUTOEXTRACT_ENABLED else "0"
+    raw = _env_str("MEMORY_AUTOEXTRACT_ENABLED", default).strip().lower()
+    if not raw:
+        return DEFAULT_MEMORY_AUTOEXTRACT_ENABLED
+    if raw in NOTIFY_DISABLED_VALUES:
+        return False
+    return True
+
+
+def get_memory_autoextract_min_turns() -> int:
+    """返回触发事实提炼所需的本轮新增消息数（``MEMORY_AUTOEXTRACT_MIN_TURNS``）。
+
+    默认 4；非正整数回退默认值。
+
+    参数：无。
+    返回：消息数阈值（>= 1）。
+    """
+    value = _env_int(
+        "MEMORY_AUTOEXTRACT_MIN_TURNS", DEFAULT_MEMORY_AUTOEXTRACT_MIN_TURNS
+    )
+    if value <= 0:
+        return DEFAULT_MEMORY_AUTOEXTRACT_MIN_TURNS
+    return value
+
+
+def get_memory_autoextract_max_facts() -> int:
+    """返回单次提炼最多写入的事实条数（``MEMORY_AUTOEXTRACT_MAX_FACTS``）。
+
+    默认 5；非正整数回退默认值。
+
+    参数：无。
+    返回：条数上限（>= 1）。
+    """
+    value = _env_int(
+        "MEMORY_AUTOEXTRACT_MAX_FACTS", DEFAULT_MEMORY_AUTOEXTRACT_MAX_FACTS
+    )
+    if value <= 0:
+        return DEFAULT_MEMORY_AUTOEXTRACT_MAX_FACTS
+    return value
+
+
 def get_session_history_file() -> Path | None:
     """返回历史文件覆盖路径（``HISTORY_FILE``）；未设置时返回 ``None``。
 
@@ -1007,6 +1061,10 @@ class Settings:
     transcribe_model: str = DEFAULT_TRANSCRIBE_MODEL
     transcribe_timeout: float = DEFAULT_TRANSCRIBE_TIMEOUT
     transcribe_max_bytes: int = DEFAULT_TRANSCRIBE_MAX_BYTES
+    # 阶段 C′ M1：每轮结束后的自动事实提炼配置。
+    memory_autoextract_enabled: bool = DEFAULT_MEMORY_AUTOEXTRACT_ENABLED
+    memory_autoextract_min_turns: int = DEFAULT_MEMORY_AUTOEXTRACT_MIN_TURNS
+    memory_autoextract_max_facts: int = DEFAULT_MEMORY_AUTOEXTRACT_MAX_FACTS
 
     @property
     def persisted_config_file(self) -> Path:
@@ -1129,6 +1187,9 @@ def get_settings() -> Settings:
         or DEFAULT_TRANSCRIBE_MODEL,
         transcribe_timeout=transcribe_timeout,
         transcribe_max_bytes=transcribe_max_bytes,
+        memory_autoextract_enabled=get_memory_autoextract_enabled(),
+        memory_autoextract_min_turns=get_memory_autoextract_min_turns(),
+        memory_autoextract_max_facts=get_memory_autoextract_max_facts(),
     )
 
 

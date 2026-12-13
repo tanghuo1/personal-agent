@@ -25,6 +25,7 @@ import contextvars
 import json
 import logging
 import re
+import threading
 import time
 from typing import Any, Callable
 
@@ -1899,7 +1900,60 @@ def run_agent(
             )
         except Exception as exc:  # noqa: BLE001 - 观察者异常不得吞掉本轮回复
             logger.warning("工具预算观察者异常（已忽略）：%s", exc)
+    # 阶段 C′ M1：图走到终态后尝试一次长期事实提炼（失败静默，不阻塞回复）。
+    _autoextract_facts_after_turn(result, persist_history=persist_history)
     return result.get("reply") or ""
+
+
+def _turn_messages(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """从图结果中截出本轮新增消息（去掉系统提示与本次读取的历史）。
+
+    ``model_node`` 写入的 ``messages`` 形如::
+
+        [system, (压缩摘要 system), *history, user, (assistant tool_calls, tool)*,
+         assistant]
+
+    这里按角色过滤掉 system，再按历史条数丢弃前缀，只留下本轮消息，
+    供事实提炼统计新增消息数。
+    """
+    messages = result.get("messages") or []
+    history = result.get("history") or []
+    turn = [
+        message
+        for message in messages
+        if isinstance(message, dict) and message.get("role") != "system"
+    ]
+    if history:
+        turn = turn[len(history):]
+    return turn
+
+
+def _autoextract_facts_after_turn(
+    result: dict[str, Any], *, persist_history: bool
+) -> None:
+    """一轮对话结束后触发事实提炼（阶段 C′ M1）。
+
+    子代理等隔离对话（``persist_history=False``）不提炼；提炼失败已在
+    :func:`agent.memory.maybe_extract_facts` 内部静默，这里再兜一层，
+    确保任何异常都不会影响本轮回复。
+    """
+    if not persist_history:
+        return
+    # 在主线程取快照：提炼线程里不能再读 result（调用方可能已释放）。
+    turn_messages = _turn_messages(result)
+    model = _resolve_model(result)
+
+    def _worker() -> None:
+        try:
+            memory.maybe_extract_facts(turn_messages, model=model)
+        except Exception as exc:  # noqa: BLE001 - 提炼异常不得影响主对话
+            logger.warning("事实自动提炼失败（已忽略）：%s", exc, exc_info=True)
+
+    # 后台线程：提炼要多发一次 LLM 请求，绝不能阻塞本轮回复（阶段 C′ M1）。
+    # daemon=True 保证进程退出时不挂住；失败静默在 _worker 内。
+    threading.Thread(
+        target=_worker, name="memory-autoextract", daemon=True
+    ).start()
 
 
 def get_last_pending_progress() -> dict[str, Any] | None:
