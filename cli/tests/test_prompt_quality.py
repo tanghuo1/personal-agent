@@ -50,6 +50,18 @@ class PromptQualityTests(unittest.TestCase):
             prompt.index("如果一件事需要 4 步以上"), prompt.index("执行原则")
         )
 
+    def test_large_tasks_must_write_plan_md_as_first_tool(self) -> None:
+        """B4 硬约束：大任务第一个工具调用必须是 write_file plan.md。"""
+        prompt = graph._build_system_prompt({}, [], [])
+        self.assertIn("第一个工具调用必须是 write_file 写 plan.md", prompt)
+        self.assertIn("不要先 list_dir/grep/read", prompt)
+        self.assertIn("任务目标一句话", prompt)
+        self.assertIn("分批方案（每批 3-6 个文件/步骤", prompt)
+        self.assertIn("预计批次数", prompt)
+        self.assertIn("写完 plan.md 之后才允许开始读文件或跑命令", prompt)
+        self.assertIn("在 plan.md 里勾掉该批", prompt)
+        self.assertIn("追加一句阶段结论", prompt)
+
     def test_large_tasks_require_scale_assessment_and_batches(self) -> None:
         """B4：大任务先自评规模、声明分批方案，并按批给出阶段结论。"""
         prompt = graph._build_system_prompt({}, [], [])
