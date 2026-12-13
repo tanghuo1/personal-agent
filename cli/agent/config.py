@@ -48,7 +48,8 @@ DEFAULT_MAX_TOKENS = 8192
 DEFAULT_TOOL_CALL_LIMIT = 12
 # 任务级工具预算：单个用户任务允许跨轮自动续跑的总工具调用量（默认 3 轮×12）
 # 与总时长（秒）。只在单轮预算耗尽时生效；两者任一超出即停下来等用户。
-DEFAULT_TASK_TOOL_BUDGET = 36
+DEFAULT_TASK_TOOL_BUDGET = 60
+DEFAULT_TASK_TOOL_ROUNDS = 5
 DEFAULT_TASK_TIMEOUT = 600.0
 DEFAULT_LOG_LEVEL = "INFO"
 
@@ -990,7 +991,10 @@ class Settings:
     # W4 阶段 V：历史文件覆盖（多会话）。``None`` = DATA_DIR/history.json。
     session_history_file: Path | None = None
     # 任务级预算：单任务跨轮自动续跑允许的总工具调用量与总时长（秒）。
+    # task_tool_budget 是「TASK_TOOL_BUDGET 与 TASK_TOOL_ROUNDS × TOOL_CALL_LIMIT
+    # 取小」后的生效值（runtime 直接读它，无需再感知轮数）。
     task_tool_budget: int = DEFAULT_TASK_TOOL_BUDGET
+    task_tool_rounds: int = DEFAULT_TASK_TOOL_ROUNDS
     task_timeout: float = DEFAULT_TASK_TIMEOUT
     # P3-3：候选模型链（MODEL_FALLBACKS，逗号分隔，去空去重；可为空）。
     model_fallbacks: tuple[str, ...] = ()
