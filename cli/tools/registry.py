@@ -57,6 +57,13 @@ from .ooxml_tool import read_office_document, write_office_document
 from .shell_tool import dangerous_command_reason, is_readonly_command, run_shell
 from .summarize import summarize_items
 from .todo_tools import add_todo, complete_todo, list_todos
+from .triage_tools import (
+    triage_disk,
+    triage_port,
+    triage_process,
+    triage_proxy,
+    triage_windows,
+)
 from .watch_tools import watch_add, watch_check, watch_list, watch_remove
 
 logger = logging.getLogger(__name__)
@@ -1544,6 +1551,106 @@ TOOL_REGISTRY["gateway_health"] = ToolSpec(
 )
 
 
+# ---------------------------------------------------------------------------
+# 技能包 2/3：本机排障（只读诊断，不杀进程、不改配置）
+# 独立追加注册，避免改动上面其他同事维护的工具块。
+# ---------------------------------------------------------------------------
+TOOL_REGISTRY["triage_windows"] = ToolSpec(
+    name="triage_windows",
+    description=(
+        "诊断黑框闪烁（只读）：列出最近创建的控制台进程（cmd / powershell / "
+        "conhost 等）及其 PID 与创建时间，按时间倒序，用于判断是谁在弹窗口。"
+    ),
+    parameters=_object_schema(
+        {
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "description": "可选：最多返回几个进程，默认 10",
+            },
+        },
+        [],
+    ),
+    handler=triage_windows,
+    mutating=False,
+    confirm_required=False,
+)
+
+TOOL_REGISTRY["triage_port"] = ToolSpec(
+    name="triage_port",
+    description=(
+        "诊断端口占用（只读）：查询指定端口的监听地址、PID 与进程名。"
+        "当用户说端口被占、地址已被使用、服务起不来时使用。"
+    ),
+    parameters=_object_schema(
+        {
+            "port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "description": "要查询的端口号（1-65535）",
+            },
+        },
+        ["port"],
+    ),
+    handler=triage_port,
+    mutating=False,
+    confirm_required=False,
+)
+
+TOOL_REGISTRY["triage_process"] = ToolSpec(
+    name="triage_process",
+    description=(
+        "诊断进程状态（只读）：按名称列出进程的 PID、累计 CPU 秒数、工作集内存"
+        "与创建时间，用于判断程序卡死、僵死或占用异常。不传 name 时按内存倒序。"
+    ),
+    parameters=_object_schema(
+        {
+            "name": {
+                "type": "string",
+                "minLength": 1,
+                "description": "可选：进程名或名称片段，不区分大小写",
+            },
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "description": "可选：最多返回几条，默认 20",
+            },
+        },
+        [],
+    ),
+    handler=triage_process,
+    mutating=False,
+    confirm_required=False,
+)
+
+TOOL_REGISTRY["triage_proxy"] = ToolSpec(
+    name="triage_proxy",
+    description=(
+        "诊断代理连通性（只读）：试连本机 7890/7892/7897，读取系统代理设置，"
+        "并测试直连作为对照，给出可读建议。当用户说网络不通、代理没生效时使用。"
+    ),
+    parameters=_object_schema({}, []),
+    handler=triage_proxy,
+    mutating=False,
+    confirm_required=False,
+)
+
+TOOL_REGISTRY["triage_disk"] = ToolSpec(
+    name="triage_disk",
+    description=(
+        "诊断磁盘空间（只读）：返回各盘总容量、剩余空间与百分比，"
+        "剩余低于 10% 会标记 low_space；并列出 DATA_DIR 下最大的 5 个文件。"
+    ),
+    parameters=_object_schema({}, []),
+    handler=triage_disk,
+    mutating=False,
+    confirm_required=False,
+)
+
+
 # 基础 JSON Schema 类型检查器；bool 是 int 的子类，需显式排除。
 _TYPE_CHECKS: dict[str, Callable[[Any], bool]] = {
     "string": lambda value: isinstance(value, str),
@@ -1983,3 +2090,111 @@ __all__ = [
     "register_tool",
     "unregister_tool",
 ]
+
+
+# ---------------------------------------------------------------------------
+# 技能包 3/3：TikTok 素材流水线（只编排记账，不真正下载）
+# 独立追加注册，避免改动上面其他同事维护的工具块；导入放在追加块内，
+# 同样是为了让本块自包含、不与并行改动的顶部 import 区冲突。
+# ---------------------------------------------------------------------------
+from .tiktok_pipeline_tools import (  # noqa: E402 - 追加块，故意放在文件末尾
+    pipeline_add,
+    pipeline_dedup,
+    pipeline_group,
+    pipeline_ledger,
+    pipeline_status,
+)
+
+TOOL_REGISTRY["pipeline_add"] = ToolSpec(
+    name="pipeline_add",
+    description=(
+        "把一批 TikTok 等平台的视频链接登记进素材队列：解析 video_id，"
+        "已存在的按 video_id 跳过，返回新增数 added、重复数 skipped 与新增条目。"
+        "只登记 URL，不下载视频、不抓取标题；标题等字段保持为空，绝不编造。"
+        "属于低风险写（只改 DATA_DIR/tiktok_pipeline.json）：readonly 拒绝；"
+        "ask（默认）与 auto 直接执行，不打断对话。"
+        "当用户说「加几个视频」「把这些链接记下来」时使用。"
+    ),
+    parameters=_object_schema(
+        {
+            "urls": {
+                "type": "array",
+                "minItems": 1,
+                "items": {"type": "string", "minLength": 1},
+                "description": "要登记的视频链接数组，例如 tiktok.com/@user/video/123456",
+            }
+        },
+        ["urls"],
+    ),
+    handler=pipeline_add,
+    mutating=True,
+    confirm_required=False,
+)
+
+TOOL_REGISTRY["pipeline_dedup"] = ToolSpec(
+    name="pipeline_dedup",
+    description=(
+        "按 video_id 检查素材队列里的重复条目（只读）：返回重复组，"
+        "每组包含 video_id、条目数、id 列表与 URL 列表。"
+        "只读，不改动队列。当用户说「去重」「有没有重复的」时使用。"
+    ),
+    parameters=_object_schema({}, []),
+    handler=pipeline_dedup,
+    mutating=False,
+    confirm_required=False,
+)
+
+TOOL_REGISTRY["pipeline_status"] = ToolSpec(
+    name="pipeline_status",
+    description=(
+        "统计素材队列状态（只读）：返回 pending（待下载）、downloading（下载中）、"
+        "done（已完成）、skipped（已跳过）与总数 total。"
+        "当用户问「下载了吗」「还差多少」「队列里还有多少」时使用。"
+    ),
+    parameters=_object_schema({}, []),
+    handler=pipeline_status,
+    mutating=False,
+    confirm_required=False,
+)
+
+TOOL_REGISTRY["pipeline_group"] = ToolSpec(
+    name="pipeline_group",
+    description=(
+        "按平台给素材队列分组，每个平台每 30 条一批，把 group 字段写回队列，"
+        "并返回建议的批次名与目录名 directory。只改 DATA_DIR/tiktok_pipeline.json，"
+        "不移动或下载任何文件。属于低风险写：readonly 拒绝；ask（默认）与 auto "
+        "直接执行，不打断对话。当用户说「归组」「按批次整理」时使用。"
+    ),
+    parameters=_object_schema({}, []),
+    handler=pipeline_group,
+    mutating=True,
+    confirm_required=False,
+)
+
+TOOL_REGISTRY["pipeline_ledger"] = ToolSpec(
+    name="pipeline_ledger",
+    description=(
+        "查看素材流水线台账（只读）：按添加时间倒序列出最近条目，"
+        "可用 status 过滤 pending / downloading / done / skipped，用 limit 控制条数。"
+        "当用户说「台账」「查一下历史」「下完的都有哪些」时使用。"
+    ),
+    parameters=_object_schema(
+        {
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "description": "可选：返回条数，默认 20，最大 200",
+            },
+            "status": {
+                "type": "string",
+                "enum": ["pending", "downloading", "done", "skipped"],
+                "description": "可选：只返回该状态的条目",
+            },
+        },
+        [],
+    ),
+    handler=pipeline_ledger,
+    mutating=False,
+    confirm_required=False,
+)
