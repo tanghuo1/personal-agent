@@ -51,6 +51,7 @@ from .file_index_tools import (
     file_index_status,
 )
 from .file_tools import edit_file, list_dir, write_file
+from .gateway_health_tools import gateway_health
 from .mail_tools import mail_accounts, mail_list, mail_read, mail_send
 from .ooxml_tool import read_office_document, write_office_document
 from .shell_tool import dangerous_command_reason, is_readonly_command, run_shell
@@ -1504,6 +1505,40 @@ TOOL_REGISTRY["daily_briefing"] = ToolSpec(
         [],
     ),
     handler=daily_briefing,
+    mutating=False,
+    confirm_required=False,
+)
+
+
+# ---------------------------------------------------------------------------
+# 技能包 1/3：模型网关巡检（只读，只发 ping，不改配置）
+# 独立追加注册，避免改动上面其他同事维护的工具块。
+# ---------------------------------------------------------------------------
+TOOL_REGISTRY["gateway_health"] = ToolSpec(
+    name="gateway_health",
+    description=(
+        "巡检模型网关（只读）：并发探测多个模型是否可用，返回每个模型的耗时、"
+        "失败原因（429 限流 / 400 参数 / 401 鉴权 / 超时）以及当前建议使用的模型。"
+        "可传 models 指定候选、timeout 指定单次超时。"
+        "当用户抱怨模型挂了、积分不足、响应异常或不知道该用哪个模型时使用。"
+    ),
+    parameters=_object_schema(
+        {
+            "models": {
+                "type": "array",
+                "description": "可选：要探测的模型 id 列表；省略时读取 GATEWAY_HEALTH_MODELS 或内置默认值",
+                "items": {"type": "string", "minLength": 1},
+            },
+            "timeout": {
+                "type": "number",
+                "minimum": 0.1,
+                "maximum": 120,
+                "description": "可选：单次探测超时（秒），默认 8",
+            },
+        },
+        [],
+    ),
+    handler=gateway_health,
     mutating=False,
     confirm_required=False,
 )
