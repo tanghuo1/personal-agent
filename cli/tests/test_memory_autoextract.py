@@ -35,7 +35,7 @@ def _turn(count: int) -> list[dict]:
     return messages
 
 
-class AutoExtractCase(unittest.TestCase):
+class AutoExtractBase(unittest.TestCase):
     def setUp(self) -> None:
         self.memory = importlib.import_module("agent.memory")
         self.config = importlib.import_module("agent.config")
@@ -60,6 +60,8 @@ class AutoExtractCase(unittest.TestCase):
     def facts(self) -> list[dict]:
         return self.memory.list_facts()
 
+
+class AutoExtractCase(AutoExtractBase):
     def test_two_facts_written_then_deduplicated(self) -> None:
         """mock LLM 返回 2 条 → 写入；重复输入不再写。"""
         llm_call = Mock(
@@ -120,6 +122,132 @@ class AutoExtractCase(unittest.TestCase):
         self.assertEqual(added, [])
         self.assertEqual(llm_call.call_count, 0)
         self.assertEqual(self.facts(), [])
+
+
+class ConflictUpdateCase(AutoExtractBase):
+    """阶段 C′ M4：矛盾事实的 update 更新、降级与去重。"""
+
+    def test_update_replaces_existing_fact(self) -> None:
+        """旧事实「默认模型是 A」+ update 到该 id → 只剩 1 条且 text=B。"""
+        self.memory.add_fact("默认模型是 A")
+        llm_call = Mock(
+            return_value=_reply(
+                '{"facts": [{"text": "默认模型是 B", "action": "update", '
+                '"target_id": "fact_001"}]}'
+            )
+        )
+
+        written = self.memory.maybe_extract_facts(_turn(4), llm_call=llm_call)
+
+        facts = self.facts()
+        self.assertEqual(len(facts), 1, "update 不应新增条目")
+        self.assertEqual(facts[0]["id"], "fact_001", "update 不应更换 id")
+        self.assertEqual(facts[0]["text"], "默认模型是 B")
+        self.assertTrue(facts[0]["updated_at"], "updated_at 未写入")
+        self.assertEqual(len(written), 1)
+        self.assertEqual(written[0]["text"], "默认模型是 B")
+        self.assertEqual(written[0]["id"], "fact_001")
+
+        # 提炼提示词里应带出现有事实清单（fact_id + 正文）。
+        request = llm_call.call_args.args[0]
+        system_prompt = request[0]["content"]
+        self.assertIn("fact_001", system_prompt)
+        self.assertIn("默认模型是 A", system_prompt)
+
+    def test_unrelated_fact_is_appended(self) -> None:
+        """不相关的新事实 → 追加，旧事实保持不变。"""
+        self.memory.add_fact("默认模型是 A")
+        llm_call = Mock(
+            return_value=_reply(
+                '{"facts": [{"text": "项目根目录是 D:/私人agent", "action": "add"}]}'
+            )
+        )
+
+        written = self.memory.maybe_extract_facts(_turn(4), llm_call=llm_call)
+
+        facts = self.facts()
+        self.assertEqual(len(facts), 2)
+        self.assertEqual(
+            [item["text"] for item in facts],
+            ["默认模型是 A", "项目根目录是 D:/私人agent"],
+        )
+        self.assertEqual(facts[1]["id"], "fact_002")
+        self.assertEqual([item["text"] for item in written], ["项目根目录是 D:/私人agent"])
+
+    def test_missing_target_id_degrades_to_add(self) -> None:
+        """target_id 不存在 → 降级 add，不丢数据（旧事实保留）。"""
+        self.memory.add_fact("默认模型是 A")
+        llm_call = Mock(
+            return_value=_reply(
+                '{"facts": [{"text": "默认模型是 B", "action": "update", '
+                '"target_id": "fact_999"}]}'
+            )
+        )
+
+        with self.assertLogs("agent.memory.extract", level="WARNING"):
+            written = self.memory.maybe_extract_facts(_turn(4), llm_call=llm_call)
+
+        facts = self.facts()
+        self.assertEqual(
+            [item["text"] for item in facts], ["默认模型是 A", "默认模型是 B"]
+        )
+        self.assertEqual(facts[1]["id"], "fact_002")
+        self.assertEqual([item["id"] for item in written], ["fact_002"])
+
+    def test_update_failure_degrades_to_add(self) -> None:
+        """update_fact 返回 False → 降级 add，正文不丢。"""
+        self.memory.add_fact("默认模型是 A")
+        llm_call = Mock(
+            return_value=_reply(
+                '{"facts": [{"text": "默认模型是 B", "action": "update", '
+                '"target_id": "fact_001"}]}'
+            )
+        )
+
+        with patch("agent.memory.extract.update_fact", return_value=False):
+            written = self.memory.maybe_extract_facts(_turn(4), llm_call=llm_call)
+
+        self.assertEqual(
+            [item["text"] for item in self.facts()],
+            ["默认模型是 A", "默认模型是 B"],
+        )
+        self.assertEqual([item["id"] for item in written], ["fact_002"])
+
+    def test_update_duplicating_another_fact_is_skipped(self) -> None:
+        """update 后文本与另一条重复 → 跳过该次更新，两条都保持原样。"""
+        self.memory.add_fact("默认模型是 A")
+        self.memory.add_fact("默认模型是 B")
+        llm_call = Mock(
+            return_value=_reply(
+                '{"facts": [{"text": "默认模型是 B", "action": "update", '
+                '"target_id": "fact_001"}]}'
+            )
+        )
+
+        with self.assertLogs("agent.memory.extract", level="INFO"):
+            written = self.memory.maybe_extract_facts(_turn(4), llm_call=llm_call)
+
+        self.assertEqual(written, [])
+        self.assertEqual(
+            [item["text"] for item in self.facts()],
+            ["默认模型是 A", "默认模型是 B"],
+        )
+
+    def test_legacy_string_and_new_object_entries_coexist(self) -> None:
+        """老格式纯字符串按 add，新格式对象同轮混用。"""
+        llm_call = Mock(
+            return_value=_reply(
+                '{"facts": ["老格式事实", '
+                '{"text": "新格式事实", "action": "add"}]}'
+            )
+        )
+
+        added = self.memory.maybe_extract_facts(_turn(4), llm_call=llm_call)
+
+        self.assertEqual(
+            [item["text"] for item in self.facts()], ["老格式事实", "新格式事实"]
+        )
+        self.assertEqual([item["id"] for item in added], ["fact_001", "fact_002"])
 
 
 if __name__ == "__main__":

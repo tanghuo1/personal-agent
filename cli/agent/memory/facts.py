@@ -4,7 +4,8 @@
 
     {"id": "fact_001", "text": "正文", "created_at": "2026-12-01T10:00:00"}
 
-约定：
+被 :func:`update_fact` 改写过的条目会额外带 ``updated_at``（id 与 created_at
+保持不变）。约定：
 - 写入走 :func:`agent.memory.paths.write_json_atomic`（临时文件 + 原子替换）；
 - 文件缺失或 JSON 损坏时降级为空列表，不向调用方抛异常；
 - 条目按写入顺序追加，``id`` 取「现存最大编号 + 1」（保证新 id 不与现存条目
@@ -62,6 +63,7 @@ def _normalize(items: Any) -> list[dict]:
                 "id": str(item.get("id") or ""),
                 "text": text,
                 "created_at": str(item.get("created_at") or ""),
+                "updated_at": str(item.get("updated_at") or ""),
             }
         )
     return facts
@@ -130,6 +132,35 @@ def add_fact(text: str) -> dict:
     write_json_atomic(facts_path(), facts)
     logger.info("新增事实：id=%s 共 %d 条", entry["id"], len(facts))
     return entry
+
+
+def update_fact(fact_id: str, text: str) -> bool:
+    """就地改写指定 id 的事实正文，返回是否命中。
+
+    保留原有 ``id`` 与 ``created_at``，只替换 ``text`` 并写入 ``updated_at``；
+    ``fact_id`` 不存在时返回 ``False``（不新增条目，调用方自行决定是否降级
+    为 :func:`add_fact`）。``fact_id`` 支持 ``fact_001`` / ``001`` / ``1``；
+    空正文抛 :class:`ValueError`（与 :func:`add_fact` 一致）。
+    """
+    target = _normalize_id(fact_id)
+    if not target:
+        return False
+    content = str(text or "").strip()
+    if not content:
+        raise ValueError("事实内容不能为空")
+
+    facts = list_facts()
+    for item in facts:
+        if str(item.get("id") or "").lower() != target:
+            continue
+        item["text"] = content
+        item["updated_at"] = now_iso()
+        write_json_atomic(facts_path(), facts)
+        logger.info("更新事实：id=%s", target)
+        return True
+
+    logger.info("更新事实未命中：id=%s", target)
+    return False
 
 
 def forget_fact(fact_id: str) -> bool:

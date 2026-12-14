@@ -103,6 +103,38 @@ class FactsStorageTests(MemoryCase):
             ["fact_001", "fact_002"],
         )
 
+    def test_update_fact_keeps_id_and_stamps_updated_at(self) -> None:
+        """阶段 C′ M4：update 保留 id/created_at，改写正文并写 updated_at。"""
+        facts_module = importlib.import_module("agent.memory.facts")
+        added = self.memory.add_fact("默认模型是 A")
+        before = self.memory.list_facts()[0]
+
+        updated = facts_module.update_fact("fact_001", "默认模型是 B")
+
+        self.assertIs(updated, True)
+        facts = self.memory.list_facts()
+        self.assertEqual(len(facts), 1)
+        self.assertEqual(facts[0]["id"], "fact_001")
+        self.assertEqual(facts[0]["text"], "默认模型是 B")
+        self.assertEqual(facts[0]["created_at"], before["created_at"])
+        self.assertTrue(facts[0]["updated_at"], "updated_at 未写入")
+        self.assertGreaterEqual(facts[0]["updated_at"], added["created_at"])
+
+    def test_update_missing_id_returns_false(self) -> None:
+        """阶段 C′ M4：id 不存在返回 False，空正文抛 ValueError，均不改数据。"""
+        facts_module = importlib.import_module("agent.memory.facts")
+        self.memory.add_fact("唯一事实")
+
+        for missing in ("fact_999", "999", "", None):
+            with self.subTest(fact_id=missing):
+                self.assertIs(facts_module.update_fact(missing, "新文本"), False)
+        with self.assertRaises(ValueError):
+            facts_module.update_fact("fact_001", "   ")
+
+        self.assertEqual(
+            [item["text"] for item in self.memory.list_facts()], ["唯一事实"]
+        )
+
     def test_blank_fact_is_rejected(self) -> None:
         """P0 #6：空正文抛 ``ValueError``（调用方转可读提示），不写文件。"""
         for value in ("", "   ", None):

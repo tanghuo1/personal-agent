@@ -3,7 +3,8 @@
 一轮对话走到终态后，若本轮新增消息数达到阈值，就用主对话同一
 provider/model 发起一次非流式 LLM 调用，让模型输出：
 
-    {"facts": ["一句话事实", "..."]}
+    {"facts": [{"text": "一句话事实", "action": "add"},
+               {"text": "更新后的取值", "action": "update", "target_id": "fact_003"}]}
 
 提炼范围只包括：用户偏好、明确决定、项目上下文、约定；
 临时状态（正在读哪个文件、下一步做什么）不提炼。
@@ -12,7 +13,13 @@ provider/model 发起一次非流式 LLM 调用，让模型输出：
 - 失败一律静默（``try/except`` + ``logger.warning``），绝不影响主对话；
 - 去重：与 ``memory.json`` 现有事实按「去空白 + 去标点 + 转小写」比较，
   完全相同或互为子串即跳过；
-- 写入复用 :func:`agent.memory.facts.add_fact`，保持 ``fact_NNN`` 递增。
+- 冲突更新：提炼提示词附带现有事实清单（fact_id + 正文，最多 30 条），
+  模型对同一信息的新取值输出 ``action=update`` + ``target_id``，写入时走
+  :func:`agent.memory.facts.update_fact`（保留 id，写 updated_at）；目标不存在
+  或更新失败时降级为新增，不丢数据；
+- 兼容老格式：``facts`` 里的纯字符串按新增处理；
+- 写入复用 :func:`agent.memory.facts.add_fact` / ``update_fact``，保持
+  ``fact_NNN`` 递增。
 """
 
 from __future__ import annotations
@@ -24,7 +31,7 @@ import unicodedata
 from typing import Any, Callable
 
 from .. import config
-from .facts import add_fact, list_facts
+from .facts import add_fact, list_facts, update_fact
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +44,21 @@ _EXTRACT_SYSTEM_PROMPT = (
     "4) 约定（代码规范、流程要求、协作方式）。\n"
     "不要提炼临时状态：正在读哪个文件、下一步要做什么、一次性的命令输出、\n"
     "寒暄和闲聊内容。每条事实用一句话完整表述，不要带“用户说/模型说”前缀。\n"
-    "只输出 JSON，不要解释：{\"facts\": [\"事实1\", \"事实2\"]}；\n"
+    "只输出 JSON，不要解释，格式为：\n"
+    '{"facts": [{"text": "事实1", "action": "add"}, '
+    '{"text": "更新后的完整事实", "action": "update", "target_id": "fact_003"}]}\n'
+    "规则：\n"
+    "- 全新信息用 action=add；\n"
+    "- 若新事实与现有清单里某条是同一件事的新取值/新结论（例如\n"
+    "  「默认模型是 A」变为「默认模型是 B」），用 action=update，target_id\n"
+    "  填清单中对应的 fact_id，text 写更新后的完整事实；\n"
+    "- target_id 只能取自下方现有事实清单；\n"
     "没有可提炼内容时输出 {\"facts\": []}。"
 )
+
+# 现有事实注入提炼提示词：最多条数与单条正文上限。
+PROMPT_EXISTING_LIMIT = 30
+PROMPT_EXISTING_TEXT_LIMIT = 200
 
 # 单条消息与整段对话的截断上限，避免提炼请求本身撑爆上下文。
 _MESSAGE_CHAR_LIMIT = 500
@@ -114,8 +133,51 @@ def _conversation_block(messages: list[dict[str, Any]]) -> str:
     return block
 
 
-def _parse_facts(reply: Any, max_facts: int) -> list[str]:
-    """解析模型输出中的 ``facts`` 数组；格式异常时返回空列表。"""
+def _existing_facts_block(facts: list[dict]) -> str:
+    """把现有事实清单拼成提炼提示词的附录（fact_id + 截断正文）。"""
+    if not facts:
+        return "\n\n现有长期事实清单：无。"
+    lines = [f"\n\n现有长期事实清单（最多列 {PROMPT_EXISTING_LIMIT} 条）："]
+    for item in facts[-PROMPT_EXISTING_LIMIT:]:
+        text = str(item.get("text") or "")
+        if len(text) > PROMPT_EXISTING_TEXT_LIMIT:
+            text = text[:PROMPT_EXISTING_TEXT_LIMIT] + "…"
+        lines.append(f"- {item.get('id')} {text}")
+    return "\n".join(lines)
+
+
+def _parse_candidate(item: Any) -> dict | None:
+    """把 ``facts`` 数组中的一项规整为 ``{text, action, target_id}``。
+
+    - 纯字符串（老格式）按 ``action=add``；
+    - 字典缺 ``text`` 时丢弃；``update`` 缺 ``target_id`` 时按 ``add`` 处理。
+    """
+    if isinstance(item, str):
+        text = item.strip()
+        if text:
+            return {"text": text, "action": "add", "target_id": ""}
+        return None
+    if not isinstance(item, dict):
+        return None
+
+    text = str(item.get("text") or "").strip()
+    if not text:
+        return None
+    action = str(item.get("action") or "add").strip().lower()
+    if action not in ("add", "update"):
+        action = "add"
+    target_id = str(item.get("target_id") or "").strip()
+    if action == "update" and not target_id:
+        logger.info("更新缺少 target_id，按新增处理：%s", text[:60])
+        action = "add"
+    return {"text": text, "action": action, "target_id": target_id}
+
+
+def _parse_facts(reply: Any, max_facts: int) -> list[dict]:
+    """解析模型输出中的 ``facts`` 数组；格式异常时返回空列表。
+
+    返回每项 ``{text, action, target_id}``；兼容老格式的纯字符串数组。
+    """
     text = _message_text(reply).strip()
     if not text:
         return []
@@ -136,14 +198,77 @@ def _parse_facts(reply: Any, max_facts: int) -> list[str]:
     if not isinstance(raw_items, list):
         return []
 
-    facts: list[str] = []
+    facts: list[dict] = []
     for item in raw_items:
-        text_item = str(item or "").strip()
-        if text_item:
-            facts.append(text_item)
+        candidate = _parse_candidate(item)
+        if candidate is not None:
+            facts.append(candidate)
         if len(facts) >= max_facts:
             break
     return facts
+
+
+def _find_entry(entries: list[dict], fact_id: str) -> dict | None:
+    """按 id 大小写不敏感匹配事实条目。"""
+    target = str(fact_id or "").strip().lower()
+    if not target:
+        return None
+    for item in entries:
+        if str(item.get("id") or "").lower() == target:
+            return item
+    return None
+
+
+def _apply_candidate(candidate: dict, entries: list[dict]) -> dict | None:
+    """按 action 写入一条候选事实，返回实际写入（新增/更新）的条目。
+
+    ``entries`` 是当前事实的内存视图，写入后就地同步，保证同一轮里后续
+    候选的去重判断能看到前面的写入。
+
+    规则：
+    - ``update`` 命中目标：文本与其它条目重复则跳过；成功则保留 id；
+    - ``update`` 目标不存在或写入失败：降级为 ``add``，不丢数据；
+    - ``add``：与现有事实重复则跳过。
+    """
+    text = str(candidate.get("text") or "").strip()
+    if not text:
+        return None
+    action = str(candidate.get("action") or "add").strip().lower()
+
+    if action == "update":
+        target_id = str(candidate.get("target_id") or "").strip()
+        target = _find_entry(entries, target_id)
+        if target is None:
+            logger.warning("更新目标不存在，降级为新增：target_id=%s", target_id)
+            action = "add"
+        else:
+            own_text = normalize_fact_text(target.get("text"))
+            if normalize_fact_text(text) == own_text:
+                logger.info("更新文本与目标事实相同，跳过：%s", text[:60])
+                return None
+            others = [
+                str(item.get("text") or "")
+                for item in entries
+                if item is not target
+            ]
+            if is_duplicate(text, others):
+                logger.info("更新后的事实与另一条重复，跳过：%s", text[:60])
+                return None
+
+            if update_fact(str(target.get("id") or ""), text):
+                # 以磁盘内容为准刷新内存视图（updated_at 由 update_fact 写入）。
+                entries[:] = list_facts()
+                return _find_entry(entries, target_id)
+            logger.warning("更新事实失败，降级为新增：target_id=%s", target_id)
+            action = "add"
+
+    existing_texts = [str(item.get("text") or "") for item in entries]
+    if is_duplicate(text, existing_texts):
+        logger.info("事实已存在，跳过：%s", text[:60])
+        return None
+    entry = add_fact(text)
+    entries.append(entry)
+    return entry
 
 
 def extract_facts(
@@ -177,8 +302,12 @@ def extract_facts(
 
         llm_call = llm.chat
 
+    entries = list_facts()
     request = [
-        {"role": "system", "content": _EXTRACT_SYSTEM_PROMPT},
+        {
+            "role": "system",
+            "content": _EXTRACT_SYSTEM_PROMPT + _existing_facts_block(entries),
+        },
         {
             "role": "user",
             "content": f"对话内容如下：\n{conversation}\n\n请提炼长期事实。",
@@ -190,18 +319,18 @@ def extract_facts(
     if not candidates:
         return []
 
-    existing = [str(item.get("text") or "") for item in list_facts()]
-    added: list[dict] = []
+    written: list[dict] = []
     for candidate in candidates:
-        if is_duplicate(candidate, existing):
-            logger.info("事实已存在，跳过：%s", candidate[:60])
+        try:
+            entry = _apply_candidate(candidate, entries)
+        except Exception as exc:  # noqa: BLE001 - 单条失败不影响其余事实
+            logger.warning("事实写入失败（已忽略）：%s", exc, exc_info=True)
             continue
-        entry = add_fact(candidate)
-        existing.append(entry["text"])
-        added.append(entry)
-    if added:
-        logger.info("自动提炼写入 %d 条事实", len(added))
-    return added
+        if entry is not None:
+            written.append(entry)
+    if written:
+        logger.info("自动提炼写入 %d 条事实（新增 + 更新）", len(written))
+    return written
 
 
 def maybe_extract_facts(
