@@ -194,6 +194,19 @@ CURRENT_SESSION_FILENAME = "current_session.json"
 HISTORY_FILE_ENV = "HISTORY_FILE"
 
 # ---------------------------------------------------------------------------
+# 本地自动化（早报 / 监控巡检 / 网关巡检）：daemon 内定时执行，不调模型
+# ---------------------------------------------------------------------------
+# AUTOMATION_ENABLED：总开关，默认开；关闭写法与 NOTIFY_DESKTOP 同口径。
+AUTOMATION_ENABLED_ENV = "AUTOMATION_ENABLED"
+DEFAULT_AUTOMATION_ENABLED = True
+# AUTOMATION_TICK_SECONDS：巡检循环间隔（秒），默认 60，cron 精度到分钟。
+DEFAULT_AUTOMATION_TICK_SECONDS = 60
+# 三条内置任务的 5 段 cron 表达式（本地时区）。
+DEFAULT_BRIEFING_CRON = "0 8 * * *"
+DEFAULT_WATCH_CHECK_CRON = "0 * * * *"
+DEFAULT_GATEWAY_CHECK_CRON = "30 * * * *"
+
+# ---------------------------------------------------------------------------
 # 阶段 D′ D1：邮箱接入（IMAP / SMTP）
 # ---------------------------------------------------------------------------
 # MAIL_ACCOUNTS：JSON 数组，每项形如
@@ -875,6 +888,49 @@ def get_mail_timeout() -> float:
     return value
 
 
+def get_automation_enabled() -> bool:
+    """返回是否启用本地自动化循环（``AUTOMATION_ENABLED``，默认开）。
+
+    关闭写法与 ``NOTIFY_DESKTOP`` 同口径：``0/false/off/no/disable/disabled``。
+    未设置或无法识别时按默认（开）处理。
+    """
+    default = "1" if DEFAULT_AUTOMATION_ENABLED else "0"
+    raw = _env_str(AUTOMATION_ENABLED_ENV, default).strip().lower()
+    if not raw:
+        return DEFAULT_AUTOMATION_ENABLED
+    if raw in NOTIFY_DISABLED_VALUES:
+        return False
+    return True
+
+
+def get_automation_tick_seconds() -> float:
+    """返回自动化循环 tick 间隔（``AUTOMATION_TICK_SECONDS``，默认 60 秒）。
+
+    非数字或非正数时回退默认值。
+    """
+    value = _env_float(
+        "AUTOMATION_TICK_SECONDS", float(DEFAULT_AUTOMATION_TICK_SECONDS)
+    )
+    if value <= 0:
+        return float(DEFAULT_AUTOMATION_TICK_SECONDS)
+    return value
+
+
+def get_briefing_cron() -> str:
+    """早报定时表达式（``BRIEFING_CRON``，默认 ``0 8 * * *``）。"""
+    return _env_str("BRIEFING_CRON", DEFAULT_BRIEFING_CRON)
+
+
+def get_watch_check_cron() -> str:
+    """监控巡检定时表达式（``WATCH_CHECK_CRON``，默认 ``0 * * * *``）。"""
+    return _env_str("WATCH_CHECK_CRON", DEFAULT_WATCH_CHECK_CRON)
+
+
+def get_gateway_check_cron() -> str:
+    """网关巡检定时表达式（``GATEWAY_CHECK_CRON``，默认 ``30 * * * *``）。"""
+    return _env_str("GATEWAY_CHECK_CRON", DEFAULT_GATEWAY_CHECK_CRON)
+
+
 def get_session_history_file() -> Path | None:
     """返回历史文件覆盖路径（``HISTORY_FILE``）；未设置时返回 ``None``。
 
@@ -1220,6 +1276,12 @@ class Settings:
     memory_autoextract_enabled: bool = DEFAULT_MEMORY_AUTOEXTRACT_ENABLED
     memory_autoextract_min_turns: int = DEFAULT_MEMORY_AUTOEXTRACT_MIN_TURNS
     memory_autoextract_max_facts: int = DEFAULT_MEMORY_AUTOEXTRACT_MAX_FACTS
+    # 本地自动化（早报 / 监控巡检 / 网关巡检）配置。
+    automation_enabled: bool = DEFAULT_AUTOMATION_ENABLED
+    automation_tick_seconds: float = float(DEFAULT_AUTOMATION_TICK_SECONDS)
+    briefing_cron: str = DEFAULT_BRIEFING_CRON
+    watch_check_cron: str = DEFAULT_WATCH_CHECK_CRON
+    gateway_check_cron: str = DEFAULT_GATEWAY_CHECK_CRON
 
     @property
     def persisted_config_file(self) -> Path:
@@ -1345,6 +1407,11 @@ def get_settings() -> Settings:
         memory_autoextract_enabled=get_memory_autoextract_enabled(),
         memory_autoextract_min_turns=get_memory_autoextract_min_turns(),
         memory_autoextract_max_facts=get_memory_autoextract_max_facts(),
+        automation_enabled=get_automation_enabled(),
+        automation_tick_seconds=get_automation_tick_seconds(),
+        briefing_cron=get_briefing_cron(),
+        watch_check_cron=get_watch_check_cron(),
+        gateway_check_cron=get_gateway_check_cron(),
     )
 
 

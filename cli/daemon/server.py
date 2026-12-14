@@ -51,7 +51,8 @@ from .runtime import (
     validate_session_id,
 )
 from .store import HistoryRestoreError, Store
-from .schedule import ScheduleStore
+from .schedule import ScheduleStore, parse_cron
+from .automation import AutomationRunner
 from . import transcribe
 
 logger = logging.getLogger(__name__)
@@ -1178,6 +1179,34 @@ class Connection:
             raise protocol.ProtocolError("hello must be the first and only handshake")
 
 
+def _automation_on_event(kind: str, payload: dict[str, Any]) -> None:
+    """本地自动化事件出口：写日志并弹桌面通知（由 lifespan 注入 runner）。"""
+    if kind == "briefing":
+        title = "每日早报"
+        body = str(payload.get("text") or "")
+    elif kind == "watch_check":
+        title = "监控变化"
+        changed = payload.get("changed") or []
+        body = f"{len(changed)} 个监控项有变化"
+    elif kind == "gateway_check":
+        title = "网关巡检"
+        available = payload.get("ok") or []
+        failed = payload.get("failed") or []
+        body = f"网关：当前可用 {len(available)}，{len(failed)} 失败"
+    else:
+        title = "本地自动化"
+        body = str(payload.get("message") or kind)
+    logger.info(
+        "本地自动化事件 kind=%s body=%s", kind, " ".join(body.split())[:500]
+    )
+    try:
+        from cli import notify
+
+        notify.notify(title, body)
+    except Exception:  # noqa: BLE001 - 通知失败不影响 daemon
+        logger.exception("本地自动化通知失败：%s", kind)
+
+
 def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None) -> Starlette:
     daemon = Daemon(_config(config))
 
@@ -1202,12 +1231,28 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         scheduler_task = asyncio.create_task(
             daemon.run_schedule_loop(), name="daemon-schedule-loop"
         )
+        automation_task: asyncio.Task[None] | None = None
+        if agent_config.get_automation_enabled():
+            automation = AutomationRunner(
+                cron_parser=parse_cron,
+                now_fn=time.time,
+                on_event=_automation_on_event,
+                data_dir=daemon.config.data_dir,
+            )
+            automation_task = asyncio.create_task(
+                automation.run(), name="daemon-automation-loop"
+            )
         try:
             yield
         finally:
             scheduler_task.cancel()
+            if automation_task is not None:
+                automation_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await scheduler_task
+            if automation_task is not None:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await automation_task
             await asyncio.to_thread(daemon.close)
 
     async def health_endpoint(request: Request) -> JSONResponse:
