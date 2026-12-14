@@ -23,6 +23,13 @@ from typing import Any, Callable
 
 from . import fail, ok
 from .attachment_tool import read_attachment
+from .calendar_tools import (
+    calendar_add,
+    calendar_list,
+    calendar_remove,
+    calendar_remind_due,
+    calendar_today,
+)
 from .batch_tools import grep_files, read_many
 from .browser_tool import (
     DEFAULT_MAX_CHARS as BROWSER_DEFAULT_MAX_CHARS,
@@ -36,6 +43,12 @@ from .patch_tool import build_tool_specs as _build_patch_tool_specs
 from .download_tool import MAX_DOWNLOAD_BYTES, download_url
 from .example_tool import echo_params
 from .file_reader import read_text_file
+from .file_index_tools import (
+    file_index_build,
+    file_index_clear,
+    file_index_search,
+    file_index_status,
+)
 from .file_tools import edit_file, list_dir, write_file
 from .mail_tools import mail_accounts, mail_list, mail_read, mail_send
 from .ooxml_tool import read_office_document, write_office_document
@@ -734,6 +747,140 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         mutating=False,
     ),
     # ------------------------------------------------------------------
+    # 阶段 D′ D2：本地日历（DATA_DIR/calendar.json，不依赖在线服务）
+    # ------------------------------------------------------------------
+    "calendar_add": ToolSpec(
+        name="calendar_add",
+        description=(
+            "新增一条本地日程并持久化。start 支持 YYYY-MM-DD 或 "
+            "YYYY-MM-DDTHH:MM；只给日期时自动按全天事件处理。"
+            "end 省略时：全天事件到当天结束，其它事件默认 start + 1 小时。"
+            "属于低风险写：readonly 拒绝；ask（默认）与 auto 直接执行，不打断对话。"
+            "当用户要求添加日程、约会、会议或提醒事项时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "日程标题，不能为空",
+                },
+                "start": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "开始时间，YYYY-MM-DD 或 YYYY-MM-DDTHH:MM",
+                },
+                "end": {
+                    "type": "string",
+                    "description": "可选：结束时间，格式同 start；仅日期时含当天",
+                },
+                "all_day": {
+                    "type": "boolean",
+                    "description": "可选：是否全天事件，默认 false；start 只给日期时强制为 true",
+                },
+                "location": {
+                    "type": "string",
+                    "description": "可选：地点",
+                },
+                "note": {
+                    "type": "string",
+                    "description": "可选：备注",
+                },
+            },
+            ["title", "start"],
+        ),
+        handler=calendar_add,
+        # 低风险写：与 add_todo 一致，ask 模式不要求确认。
+        mutating=True,
+        confirm_required=False,
+    ),
+    "calendar_list": ToolSpec(
+        name="calendar_list",
+        description=(
+            "按时间范围列出本地日程，按开始时间升序返回 id、标题、起止时间、"
+            "是否全天与地点。默认范围为今天 00:00 到 7 天后；"
+            "可用 from/to 指定（仅日期时含当天），limit 默认 50。只读。"
+            "当用户要求查看日程、未来安排、某段时间有什么会议时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "from": {
+                    "type": "string",
+                    "description": "可选：起始时间，YYYY-MM-DD 或 YYYY-MM-DDTHH:MM",
+                },
+                "to": {
+                    "type": "string",
+                    "description": "可选：结束时间；仅日期时包含当天",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 500,
+                    "description": "可选：最多返回多少条，默认 50，最大 500",
+                },
+            },
+            [],
+        ),
+        handler=calendar_list,
+        mutating=False,
+        confirm_required=False,
+    ),
+    "calendar_today": ToolSpec(
+        name="calendar_today",
+        description=(
+            "返回今天的本地日程（今天 00:00 到明天 00:00），附带"
+            "「现在是 HH:MM，今天还有 N 件」的摘要。只读。"
+            "当用户问今天有什么安排、今天还剩哪些日程时使用。"
+        ),
+        parameters=_object_schema({}, []),
+        handler=calendar_today,
+        mutating=False,
+        confirm_required=False,
+    ),
+    "calendar_remove": ToolSpec(
+        name="calendar_remove",
+        description=(
+            "按 id 删除一条本地日程；id 不存在时返回可读错误。"
+            "属于 mutating 操作：readonly 一律拒绝；ask（默认）必须由真实用户/UI "
+            "审批后执行，工具结果带 needs_confirmation 时等待用户决定，"
+            "不要自行补 confirm；auto 无需确认。"
+            "当用户明确要求取消、删除某条日程时使用。"
+        ),
+        parameters=_object_schema(
+            {"id": {"type": "string", "minLength": 1, "description": "要删除的日程 id，例如 evt_001"}},
+            ["id"],
+        ),
+        handler=calendar_remove,
+        mutating=True,
+        confirm_required=True,
+    ),
+    "calendar_remind_due": ToolSpec(
+        name="calendar_remind_due",
+        description=(
+            "返回从 now 起 window_minutes 分钟内、尚未提醒的本地日程（默认 30 分钟），"
+            "供早报或定时任务使用。只读：不会修改 reminded 字段。"
+            "当用户要求查看即将开始的日程、生成今日提醒时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "now": {
+                    "type": "string",
+                    "description": "可选：基准时间（ISO 格式），默认当前时间",
+                },
+                "window_minutes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10080,
+                    "description": "可选：向后看多少分钟，默认 30，最大 10080（7 天）",
+                },
+            },
+            [],
+        ),
+        handler=calendar_remind_due,
+        mutating=False,
+        confirm_required=False,
+    ),
+    # ------------------------------------------------------------------
     # 阶段 D′ D1：邮箱接入（IMAP 只读 + SMTP 受控发信）
     # 账号来自环境变量 MAIL_ACCOUNTS；未配置时四个工具都返回「邮箱未配置」。
     # 密码只用于连接，不出现在任何工具返回值里。
@@ -1109,6 +1256,122 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         # P3-12：示例工具不下发给模型，但保留注册表与 get_handler 直接调用。
         hidden=True,
         mutating=False,
+    ),
+    # ------------------------------------------------------------------
+    # 阶段 D′ D3：本地文件索引（DATA_DIR/file_index.sqlite，SQLite FTS5）
+    # 只读本地文件，不联网；建索引写 DATA_DIR，属低风险写。
+    # ------------------------------------------------------------------
+    "file_index_build": ToolSpec(
+        name="file_index_build",
+        description=(
+            "为指定绝对路径目录建立或增量更新本地 SQLite FTS5 全文索引"
+            "（索引库 DATA_DIR/file_index.sqlite）。"
+            "跳过 .git/node_modules/__pycache__/.venv/dist/build、单文件超过 2MB "
+            "以及二进制文件；mtime 未变的文件跳过，磁盘上已删除的文件从索引移除。"
+            "默认索引 .txt/.md/.py/.js/.ts/.json/.csv/.html/.log，"
+            "可用 extensions 覆盖；max_files 默认 5000。"
+            "属于低风险写：readonly 拒绝；ask（默认）与 auto 直接执行，不打断对话。"
+            "返回 indexed/skipped/removed/total。"
+            "当用户要求建立文件索引、更新索引，或在搜索前先索引某个目录时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "root": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "要索引的目录绝对路径，例如 \"D:/资料\"",
+                },
+                "max_files": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "可选：本次最多处理多少个文件，默认 5000",
+                },
+                "extensions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {"type": "string", "minLength": 1},
+                    "description": (
+                        "可选：要索引的扩展名列表，默认 "
+                        "[.txt,.md,.py,.js,.ts,.json,.csv,.html,.log]"
+                    ),
+                },
+            },
+            ["root"],
+        ),
+        handler=file_index_build,
+        # 只写 DATA_DIR 下的索引库，不改动被索引目录；ask 模式不要求确认。
+        mutating=True,
+        confirm_required=False,
+    ),
+    "file_index_search": ToolSpec(
+        name="file_index_search",
+        description=(
+            "在本地文件索引中按关键词全文搜索文件内容（只读）："
+            "返回命中文件的 path、name、命中前后约 80 字的 snippet、mtime 与 size，"
+            "按相关度排序。query 是整体短语（自动加引号转义）；"
+            "1~2 个字符的查询自动退化为子串匹配。"
+            "可用 root 限定只搜索某个目录，limit 默认 20、最大 200；无结果时 results 为 []。"
+            "索引必须先由 file_index_build 建立；跨目录查文件内容时优先用它，"
+            "不要逐个调用 read_text_file。"
+        ),
+        parameters=_object_schema(
+            {
+                "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "搜索关键词或短语",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "可选：最多返回多少个文件，默认 20，最大 200",
+                },
+                "root": {
+                    "type": "string",
+                    "description": "可选：只在该目录（绝对路径）内搜索",
+                },
+            },
+            ["query"],
+        ),
+        handler=file_index_search,
+        mutating=False,
+        confirm_required=False,
+    ),
+    "file_index_status": ToolSpec(
+        name="file_index_status",
+        description=(
+            "查看本地文件索引概况（只读）：返回已索引的目录列表 roots、"
+            "文件总数 total_files、总字节数 total_bytes 与最近一次构建时间 last_built。"
+            "当用户询问索引状态、索引了哪些目录、有多少文件时使用。"
+        ),
+        parameters=_object_schema({}, []),
+        handler=file_index_status,
+        mutating=False,
+        confirm_required=False,
+    ),
+    "file_index_clear": ToolSpec(
+        name="file_index_clear",
+        description=(
+            "清空本地文件索引：传入 root 时只清该目录的记录，不传则清空全部。"
+            "不会删除磁盘上的任何文件，只删除索引数据库里的记录。"
+            "属于 mutating 操作：readonly 一律拒绝；ask（默认）必须由真实用户/UI "
+            "审批后执行，工具结果带 needs_confirmation 时等待用户决定，"
+            "不要自行补 confirm；auto 无需确认。"
+            "当用户明确要求清空索引、重置索引时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "root": {
+                    "type": "string",
+                    "description": "可选：只清理该目录（绝对路径）；省略则清空全部索引",
+                }
+            },
+            [],
+        ),
+        handler=file_index_clear,
+        mutating=True,
+        confirm_required=True,
     ),
 }
 
