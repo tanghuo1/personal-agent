@@ -37,6 +37,7 @@ from .download_tool import MAX_DOWNLOAD_BYTES, download_url
 from .example_tool import echo_params
 from .file_reader import read_text_file
 from .file_tools import edit_file, list_dir, write_file
+from .mail_tools import mail_accounts, mail_list, mail_read, mail_send
 from .ooxml_tool import read_office_document, write_office_document
 from .shell_tool import dangerous_command_reason, is_readonly_command, run_shell
 from .summarize import summarize_items
@@ -731,6 +732,119 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         ),
         handler=_FETCH_URL_HANDLER,
         mutating=False,
+    ),
+    # ------------------------------------------------------------------
+    # 阶段 D′ D1：邮箱接入（IMAP 只读 + SMTP 受控发信）
+    # 账号来自环境变量 MAIL_ACCOUNTS；未配置时四个工具都返回「邮箱未配置」。
+    # 密码只用于连接，不出现在任何工具返回值里。
+    # ------------------------------------------------------------------
+    "mail_list": ToolSpec(
+        name="mail_list",
+        description=(
+            "列出邮箱 INBOX 的最近若干封邮件（只读，不会把邮件标记为已读）："
+            "返回每封的 uid、发件人、主题、日期与是否已读，按 UID 倒序（最新在前）。"
+            "可选按账号、数量、仅未读、起始日期过滤。"
+            "当用户要求查看收件箱、最近邮件、未读邮件时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "account": {
+                    "type": "string",
+                    "description": "可选：MAIL_ACCOUNTS 中的账号 name；省略时用第一个账号",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "可选：最多返回多少封，默认 20，最大 200",
+                },
+                "unread_only": {
+                    "type": "boolean",
+                    "description": "可选：只返回未读邮件，默认 false",
+                },
+                "since": {
+                    "type": "string",
+                    "description": "可选：只返回该日期之后的邮件，格式 YYYY-MM-DD",
+                },
+            },
+            [],
+        ),
+        handler=mail_list,
+        mutating=False,
+        confirm_required=False,
+    ),
+    "mail_read": ToolSpec(
+        name="mail_read",
+        description=(
+            "读取指定 uid 的整封邮件（只读，不会把邮件标记为已读）："
+            "返回主题、发件人、收件人、日期与正文。正文优先 text/plain，"
+            "只有 HTML 时自动去标签转为纯文本，最多 5000 字。"
+            "当用户要求查看某封邮件的内容时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "account": {
+                    "type": "string",
+                    "description": "可选：MAIL_ACCOUNTS 中的账号 name；省略时用第一个账号",
+                },
+                "uid": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "要读取的邮件 uid（由 mail_list 返回）",
+                },
+            },
+            ["uid"],
+        ),
+        handler=mail_read,
+        mutating=False,
+        confirm_required=False,
+    ),
+    "mail_send": ToolSpec(
+        name="mail_send",
+        description=(
+            "通过 SMTP 发送一封纯文本邮件（UTF-8 编码，支持逗号分隔多个收件人）。"
+            "属于 mutating 操作：readonly 一律拒绝；ask（默认）必须由真实用户/UI "
+            "审批后执行，工具结果带 needs_confirmation 时等待用户决定，"
+            "不要自行补 confirm；auto 无需确认。发送前校验 to 非空且包含 @。"
+            "当用户明确要求发送、回复或转发邮件时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "account": {
+                    "type": "string",
+                    "description": "可选：MAIL_ACCOUNTS 中的账号 name；省略时用第一个账号",
+                },
+                "to": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "收件人地址，多个地址用英文逗号分隔",
+                },
+                "subject": {
+                    "type": "string",
+                    "description": "邮件主题（可为空字符串）",
+                },
+                "body": {
+                    "type": "string",
+                    "description": "纯文本正文（可为空字符串）",
+                },
+            },
+            ["to"],
+        ),
+        handler=mail_send,
+        mutating=True,
+        confirm_required=True,
+    ),
+    "mail_accounts": ToolSpec(
+        name="mail_accounts",
+        description=(
+            "列出已配置的邮箱账号（只读），只返回 name / user / imap_host，"
+            "不包含任何密码或授权码。当用户询问当前配置了哪些邮箱、"
+            "或需要确认 mail_list / mail_send 该用哪个 account 时使用。"
+        ),
+        parameters=_object_schema({}, []),
+        handler=mail_accounts,
+        mutating=False,
+        confirm_required=False,
     ),
     # B11：仅限用户已授权本地 fixture 的浏览器能力。默认本机无 Chrome/Node 时
     # 返回可读错误，不下载/安装任何依赖；精确 origin 白名单、Fetch 拦截、

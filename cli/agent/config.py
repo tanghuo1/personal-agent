@@ -193,6 +193,33 @@ CURRENT_SESSION_FILENAME = "current_session.json"
 # ``DATA_DIR/history.json``，默认会话行为完全不变。
 HISTORY_FILE_ENV = "HISTORY_FILE"
 
+# ---------------------------------------------------------------------------
+# 阶段 D′ D1：邮箱接入（IMAP / SMTP）
+# ---------------------------------------------------------------------------
+# MAIL_ACCOUNTS：JSON 数组，每项形如
+#   {"name": "qq", "imap_host": "imap.qq.com", "imap_port": 993,
+#    "smtp_host": "smtp.qq.com", "smtp_port": 465,
+#    "user": "x@qq.com", PASSWORD_KEY: "...", "ssl": true}
+# 未设置 / 非法 JSON / 条目缺字段时返回空列表，工具层据此返回「邮箱未配置」。
+# 密码字段只用于建立连接，绝不写日志、绝不出现在工具返回值里。
+MAIL_ACCOUNTS_ENV = "MAIL_ACCOUNTS"
+# 规范字段名是 "password"（见 .env.example）；同时兼容常见别名，
+# 便于用户把 QQ/163 的「授权码」等写法直接填进来。
+MAIL_PASSWORD_KEY = "password"
+MAIL_PASSWORD_KEYS: tuple[str, ...] = (
+    MAIL_PASSWORD_KEY,
+    "password",
+    "pass",
+    "passwd",
+    "auth_code",
+    "authorization_code",
+)
+DEFAULT_MAIL_TIMEOUT = 30.0
+MIN_MAIL_TIMEOUT = 1.0
+MAX_MAIL_TIMEOUT = 300.0
+MAIL_IMAP_DEFAULT_PORT = 993
+MAIL_SMTP_DEFAULT_PORT = 465
+
 
 # ---------------------------------------------------------------------------
 # 运行期路径（打包态与开发态分离）
@@ -717,6 +744,134 @@ def get_memory_autoextract_max_facts() -> int:
     )
     if value <= 0:
         return DEFAULT_MEMORY_AUTOEXTRACT_MAX_FACTS
+    return value
+
+
+def _mail_bool(value: object, default: bool = True) -> bool:
+    """把 JSON 里的 ssl 取值归一化为 bool（字符串 "false" 不能按真值处理）。"""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        raw = value.strip().lower()
+        if raw in NOTIFY_DISABLED_VALUES:
+            return False
+        if raw in {"1", "true", "yes", "on", "enable", "enabled"}:
+            return True
+    return default
+
+
+def _mail_port(value: object, default: int) -> int:
+    """解析端口：非法 / 越界时回退默认端口。"""
+    port: int | None = None
+    if isinstance(value, bool):
+        port = None
+    elif isinstance(value, int):
+        port = value
+    elif isinstance(value, str) and value.strip().isdigit():
+        port = int(value.strip())
+    if port is None or not (1 <= port <= 65535):
+        return default
+    return port
+
+
+def _normalize_mail_account(item: object, index: int) -> dict[str, object] | None:
+    """校验并补全单个邮箱账号配置；缺关键字段时返回 None（跳过该条目）。
+
+    只记录「第几项、缺什么」，不输出任何配置内容，避免密码进入日志。
+    """
+    if not isinstance(item, dict):
+        logger.warning("MAIL_ACCOUNTS 第 %d 项不是 JSON 对象，已跳过", index + 1)
+        return None
+
+    def _text(key: str) -> str:
+        value = item.get(key)
+        return value.strip() if isinstance(value, str) else ""
+
+    user = _text("user")
+    imap_host = _text("imap_host")
+    smtp_host = _text("smtp_host")
+    if not user or not imap_host or not smtp_host:
+        logger.warning(
+            "MAIL_ACCOUNTS 第 %d 项缺少 user / imap_host / smtp_host，已跳过",
+            index + 1,
+        )
+        return None
+
+    password = ""
+    for key in MAIL_PASSWORD_KEYS:
+        candidate = item.get(key)
+        if isinstance(candidate, str):
+            password = candidate
+            break
+
+    return {
+        "name": _text("name") or user,
+        "imap_host": imap_host,
+        "imap_port": _mail_port(item.get("imap_port"), MAIL_IMAP_DEFAULT_PORT),
+        "smtp_host": smtp_host,
+        "smtp_port": _mail_port(item.get("smtp_port"), MAIL_SMTP_DEFAULT_PORT),
+        "user": user,
+        MAIL_PASSWORD_KEY: password,
+        "ssl": _mail_bool(item.get("ssl"), True),
+    }
+
+
+def get_mail_accounts() -> list[dict[str, object]]:
+    """读取 ``MAIL_ACCOUNTS`` 并返回归一化后的邮箱账号列表。
+
+    配置形状见模块常量区的说明：JSON 数组（也容忍单个对象）。未设置、
+    JSON 非法或条目缺 ``user`` / ``imap_host`` / ``smtp_host`` 时返回空列表；
+    工具层据空列表返回「邮箱未配置」，不抛异常。
+
+    返回的字典包含 ``PASSWORD`` 字段，仅供 :mod:`tools.mail_tools` 建立连接；
+    日志与工具返回值都不得输出它。
+
+    参数：无。
+    返回：账号字典列表（每次调用重新读环境变量，便于测试切换）。
+    """
+    raw = (os.getenv(MAIL_ACCOUNTS_ENV) or "").strip()
+    if not raw:
+        return []
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        logger.warning(
+            "MAIL_ACCOUNTS 不是合法 JSON，邮箱工具暂不可用（不输出配置内容）"
+        )
+        return []
+    if isinstance(payload, dict):
+        items: list[object] = [payload]
+    elif isinstance(payload, list):
+        items = payload
+    else:
+        logger.warning("MAIL_ACCOUNTS 应为 JSON 数组，邮箱工具暂不可用")
+        return []
+
+    accounts: list[dict[str, object]] = []
+    for index, item in enumerate(items):
+        account = _normalize_mail_account(item, index)
+        if account is not None:
+            accounts.append(account)
+    return accounts
+
+
+def get_mail_timeout() -> float:
+    """返回邮箱 IMAP / SMTP 连接超时秒数（``MAIL_TIMEOUT``，默认 30）。
+
+    取值非数字或超出 1–300 时回退默认值。
+
+    参数：无。
+    返回：超时秒数（float）。
+    """
+    value = _env_float("MAIL_TIMEOUT", DEFAULT_MAIL_TIMEOUT)
+    if value < MIN_MAIL_TIMEOUT:
+        return DEFAULT_MAIL_TIMEOUT
+    if value > MAX_MAIL_TIMEOUT:
+        return MAX_MAIL_TIMEOUT
     return value
 
 

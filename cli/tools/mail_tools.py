@@ -1,0 +1,689 @@
+"""邮箱接入（阶段 D′ D1）：IMAP 只读列信 / 读信 + SMTP 受控发信。
+
+账号来自环境变量 ``MAIL_ACCOUNTS``（解析见 :func:`agent.config.get_mail_accounts`）。
+只使用标准库 ``imaplib`` / ``smtplib`` / ``email``，不引入新依赖。
+
+安全约定：
+- 密码只用于 ``login()``，绝不写日志、绝不放进任何工具返回值；
+- 列信 / 读信统一用 ``BODY.PEEK[]``，不会把邮件标记为已读；
+- 所有网络错误都转成可读的 ``fail()`` 结果，不向调用方抛异常。
+"""
+from __future__ import annotations
+
+import contextlib
+import email
+import email.header
+import email.utils
+import imaplib
+import logging
+import re
+import smtplib
+from datetime import datetime
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
+from html.parser import HTMLParser
+from typing import Any
+
+from agent import config as _config
+
+from . import fail, ok, validate_params
+
+logger = logging.getLogger(__name__)
+
+# 返回给模型的字段上限（规格：主题 / 发件人各 200 字，正文 5000 字）。
+MAX_HEADER_CHARS = 200
+MAX_BODY_CHARS = 5000
+# mail_list 单次最多取多少封，避免一次请求拖垮会话。
+MAX_LIST_LIMIT = 200
+DEFAULT_LIST_LIMIT = 20
+
+MAIL_NOT_CONFIGURED = (
+    "邮箱未配置：请先在环境变量 MAIL_ACCOUNTS 中填写邮箱账号"
+    "（JSON 数组，含 imap_host / smtp_host / user / password），再使用邮箱工具。"
+)
+
+_IMAP_MONTHS = (
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+)
+_UID_PATTERN = re.compile(rb"UID\s+(\d+)", re.IGNORECASE)
+_FLAGS_PATTERN = re.compile(rb"FLAGS\s+\(([^)]*)\)", re.IGNORECASE)
+_SEEN_FLAG = "\\SEEN"
+
+# HTML 里这些标签在文本化时补换行，避免段落/列表粘成一行。
+_BLOCK_TAGS = frozenset(
+    {
+        "address", "article", "aside", "blockquote", "br", "dd", "div", "dl",
+        "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2",
+        "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p",
+        "pre", "section", "table", "tbody", "td", "tfoot", "th", "thead", "tr",
+        "ul",
+    }
+)
+
+
+# ---------------------------------------------------------------------------
+# 通用小工具
+# ---------------------------------------------------------------------------
+def _truncate(value: str, limit: int) -> str:
+    """把字符串截到 ``limit`` 个字符（不追加省略号，避免污染邮件正文）。"""
+    return value if len(value) <= limit else value[:limit]
+
+
+def _coerce_int(value: Any, default: int) -> int:
+    """把参数里的整数（或纯数字字符串）转成 int；其它类型回退默认值。"""
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if text.lstrip("+").isdigit():
+            return int(text)
+    return default
+
+
+def _sanitize_error(exc: BaseException, account: dict[str, Any]) -> str:
+    """把异常转成可读文本，并确保密码不会随异常消息泄漏。"""
+    text = str(exc).strip() or exc.__class__.__name__
+    password = account.get(_config.MAIL_PASSWORD_KEY)
+    if isinstance(password, str) and password and password in text:
+        text = text.replace(password, "***")
+    return text
+
+
+def _decode_header_value(value: Any) -> str:
+    """按 RFC 2047 解码邮件头（中文主题 / 发件人名）。
+
+    参数 ``value`` 可以是 None、str 或 ``email.header.Header``。
+    返回解码后的字符串；未知编码按 utf-8 → gb18030 → latin-1 依次回退。
+    """
+    if value is None:
+        return ""
+    if isinstance(value, email.header.Header):
+        return str(value).strip()
+    raw = str(value)
+    try:
+        parts = email.header.decode_header(raw)
+    except Exception:  # noqa: BLE001 - 畸形邮件头按原文返回
+        return raw.strip()
+
+    chunks: list[str] = []
+    for part, charset in parts:
+        if not isinstance(part, bytes):
+            chunks.append(str(part))
+            continue
+        decoded = False
+        for candidate in (charset, "utf-8", "gb18030"):
+            if not candidate:
+                continue
+            try:
+                chunks.append(part.decode(candidate, errors="replace"))
+                decoded = True
+                break
+            except (LookupError, UnicodeError):
+                continue
+        if not decoded:
+            chunks.append(part.decode("utf-8", errors="replace"))
+    return "".join(chunks).strip()
+
+
+def _decode_part_payload(part: email.message.Message) -> str:
+    """解码单个 MIME 部件的正文，编码未知时按 utf-8 / gb18030 回退。"""
+    payload = part.get_payload(decode=True)
+    if not isinstance(payload, bytes):
+        raw = part.get_payload()
+        return raw if isinstance(raw, str) else ""
+
+    charset = part.get_content_charset() or "utf-8"
+    for candidate in (charset, "utf-8", "gb18030"):
+        try:
+            return payload.decode(candidate, errors="replace")
+        except (LookupError, UnicodeError):
+            continue
+    return payload.decode("utf-8", errors="replace")
+
+
+# ---------------------------------------------------------------------------
+# HTML → 纯文本（标准库 HTMLParser，不用正则硬删标签）
+# ---------------------------------------------------------------------------
+class _HTMLTextExtractor(HTMLParser):
+    """把 HTML 转成可读纯文本：跳过 script/style，块级标签补换行。"""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._chunks: list[str] = []
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if tag in ("script", "style"):
+            self._skip_depth += 1
+        elif tag in _BLOCK_TAGS:
+            self._chunks.append("\n")
+
+    def handle_startendtag(
+        self, tag: str, attrs: list[tuple[str, str | None]]
+    ) -> None:
+        if tag.lower() in _BLOCK_TAGS:
+            self._chunks.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag in ("script", "style"):
+            self._skip_depth = max(0, self._skip_depth - 1)
+        elif tag in _BLOCK_TAGS:
+            self._chunks.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip_depth:
+            self._chunks.append(data)
+
+    def text(self) -> str:
+        """返回归一化后的文本：行内空白压缩为单空格，连续空行压成一个。"""
+        raw = "".join(self._chunks)
+        lines = [
+            re.sub(r"[ \t\f\v ]+", " ", line).strip()
+            for line in raw.splitlines()
+        ]
+        cleaned: list[str] = []
+        for line in lines:
+            if not line:
+                if cleaned and cleaned[-1] != "":
+                    cleaned.append("")
+                continue
+            cleaned.append(line)
+        return "\n".join(cleaned).strip()
+
+
+def _html_to_text(html: str) -> str:
+    """用 HTMLParser 把 HTML 转为纯文本；解析异常时返回已收集的部分。"""
+    parser = _HTMLTextExtractor()
+    try:
+        parser.feed(html)
+        parser.close()
+    except Exception:  # noqa: BLE001 - 残缺 HTML 不应让整封信读取失败
+        pass
+    return parser.text()
+
+
+def _extract_body_text(message: email.message.Message) -> str:
+    """按 text/plain 优先、text/html（去标签）兜底的顺序抽取正文。"""
+    if not message.is_multipart():
+        content_type = message.get_content_type()
+        if content_type == "text/plain":
+            # 邮件正文常带结尾换行，去掉尾部空白让返回更干净。
+            return _decode_part_payload(message).rstrip()
+        if content_type == "text/html":
+            return _html_to_text(_decode_part_payload(message))
+        return ""
+
+    plain = ""
+    html = ""
+    for part in message.walk():
+        if part.is_multipart():
+            continue
+        disposition = (part.get("Content-Disposition") or "").lower()
+        if "attachment" in disposition or part.get_filename():
+            continue
+        content_type = part.get_content_type()
+        if content_type == "text/plain" and not plain:
+            plain = _decode_part_payload(part)
+        elif content_type == "text/html" and not html:
+            html = _html_to_text(_decode_part_payload(part))
+
+    if plain.strip():
+        return plain.rstrip()
+    if html.strip():
+        return html
+    return (plain or html).rstrip()
+
+
+# ---------------------------------------------------------------------------
+# 账号与连接
+# ---------------------------------------------------------------------------
+def _resolve_account(
+    params: dict,
+) -> tuple[dict[str, Any] | None, dict | None]:
+    """按 ``account`` 参数取账号：缺省用第一个，找不到返回可读错误。"""
+    raw_name = params.get("account")
+    if raw_name is not None and not isinstance(raw_name, str):
+        return None, fail("account 必须是字符串（MAIL_ACCOUNTS 里的 name）")
+
+    accounts = _config.get_mail_accounts()
+    if not accounts:
+        return None, fail(MAIL_NOT_CONFIGURED)
+
+    name = (raw_name or "").strip()
+    if not name:
+        return accounts[0], None
+    for account in accounts:
+        if account.get("name") == name:
+            return account, None
+
+    available = "、".join(str(item.get("name")) for item in accounts)
+    return None, fail(f"未找到邮箱账号 {name!r}；已配置：{available}")
+
+
+def _open_imap(account: dict[str, Any]) -> imaplib.IMAP4:
+    """建立 IMAP 连接；``ssl=false`` 时要求服务器支持 STARTTLS。"""
+    host = str(account.get("imap_host") or "")
+    port = _coerce_int(account.get("imap_port"), _config.MAIL_IMAP_DEFAULT_PORT)
+    timeout = _config.get_mail_timeout()
+    if account.get("ssl", True):
+        return imaplib.IMAP4_SSL(host, port, timeout=timeout)
+    conn = imaplib.IMAP4(host, port, timeout=timeout)
+    try:
+        conn.starttls()
+    except Exception:
+        _close_imap(conn)
+        raise
+    return conn
+
+
+def _close_imap(conn: Any) -> None:
+    """尽力关闭 IMAP 连接，任何清理异常都不影响已得到的结果。"""
+    with contextlib.suppress(Exception):
+        conn.logout()
+        return
+    with contextlib.suppress(Exception):
+        conn.shutdown()
+
+
+def _imap_login(conn: Any, account: dict[str, Any]) -> None:
+    """用账号密码登录；密码缺失时给出明确错误（不回显密码）。"""
+    user = str(account.get("user") or "")
+    password = account.get(_config.MAIL_PASSWORD_KEY)
+    if not isinstance(password, str) or not password:
+        raise RuntimeError("账号未配置密码")
+    conn.login(user, password)
+
+
+def _open_smtp(account: dict[str, Any]) -> smtplib.SMTP:
+    """建立 SMTP 连接；``ssl=false`` 时使用 STARTTLS。"""
+    host = str(account.get("smtp_host") or "")
+    port = _coerce_int(account.get("smtp_port"), _config.MAIL_SMTP_DEFAULT_PORT)
+    timeout = _config.get_mail_timeout()
+    if account.get("ssl", True):
+        return smtplib.SMTP_SSL(host, port, timeout=timeout)
+    conn = smtplib.SMTP(host, port, timeout=timeout)
+    try:
+        conn.ehlo()
+        conn.starttls()
+        conn.ehlo()
+    except Exception:
+        with contextlib.suppress(Exception):
+            conn.close()
+        raise
+    return conn
+
+
+def _close_smtp(conn: Any) -> None:
+    """尽力关闭 SMTP 连接（quit 失败再 close）。"""
+    try:
+        conn.quit()
+        return
+    except Exception:  # noqa: BLE001 - 连接可能已在报错时断开
+        with contextlib.suppress(Exception):
+            conn.close()
+
+
+# ---------------------------------------------------------------------------
+# IMAP 搜索 / 抓取
+# ---------------------------------------------------------------------------
+def _imap_since(value: str) -> str | None:
+    """把 ``YYYY-MM-DD`` 转成 IMAP 的 ``dd-Mon-YYYY``；格式非法返回 None。"""
+    try:
+        parsed = datetime.strptime(value.strip(), "%Y-%m-%d")
+    except ValueError:
+        return None
+    month = _IMAP_MONTHS[parsed.month - 1]
+    return f"{parsed.day:02d}-{month}-{parsed.year:04d}"
+
+
+def _search_uids(conn: Any, *, unread_only: bool, since: str | None) -> list[int]:
+    """按 UID 搜索 INBOX，返回倒序 UID 列表（最新的在前）。"""
+    criteria: list[str] = []
+    if unread_only:
+        criteria.append("UNSEEN")
+    if since:
+        criteria.append(f"SINCE {since}")
+    if not criteria:
+        criteria.append("ALL")
+
+    typ, data = conn.uid("SEARCH", None, *criteria)
+    if typ != "OK":
+        raise RuntimeError(f"IMAP 搜索失败（{typ}）")
+
+    uids: set[int] = set()
+    for chunk in data or []:
+        if isinstance(chunk, bytes):
+            text = chunk.decode("ascii", errors="ignore")
+        elif isinstance(chunk, str):
+            text = chunk
+        else:
+            continue
+        for token in text.split():
+            if token.isdigit():
+                uids.add(int(token))
+    return sorted(uids, reverse=True)
+
+
+def _extract_fetch_payload(data: Any) -> tuple[bytes, set[str], int | None]:
+    """从 imaplib.uid('FETCH') 的响应里取出原始报文、FLAGS 与 UID。
+
+    正常响应形如 ``[(b'1 (UID 3 FLAGS (\\\\Seen) BODY[] {123}', b'...'), b')']``；
+    这里只认第一个带二元组的条目，找不到时返回空报文。
+    """
+    items = data if isinstance(data, (list, tuple)) else [data]
+    raw = b""
+    meta = b""
+    for item in items:
+        if not (isinstance(item, tuple) and len(item) >= 2):
+            continue
+        head, body = item[0], item[1]
+        if isinstance(head, str):
+            meta = head.encode("utf-8", errors="replace")
+        elif isinstance(head, (bytes, bytearray)):
+            meta = bytes(head)
+        if isinstance(body, (bytes, bytearray)):
+            raw = bytes(body)
+        elif isinstance(body, str):
+            raw = body.encode("utf-8", errors="replace")
+        break
+
+    uid: int | None = None
+    flags: set[str] = set()
+    if meta:
+        match = _UID_PATTERN.search(meta)
+        if match:
+            uid = int(match.group(1))
+        flag_match = _FLAGS_PATTERN.search(meta)
+        if flag_match:
+            flags = {
+                token.decode("ascii", errors="ignore").upper()
+                for token in flag_match.group(1).split()
+            }
+    return raw, flags, uid
+
+
+def _fetch_raw(conn: Any, uid: int) -> tuple[bytes, set[str]]:
+    """按 UID 取整封（BODY.PEEK[]，不标记已读）。"""
+    typ, data = conn.uid("FETCH", str(uid), "(UID FLAGS BODY.PEEK[])")
+    if typ != "OK":
+        raise RuntimeError(f"IMAP 读取失败（{typ}）")
+    raw, flags, _ = _extract_fetch_payload(data)
+    return raw, flags
+
+
+def _open_inbox(conn: Any) -> None:
+    """以只读方式选择 INBOX（不改变任何邮件标志）。"""
+    typ, _ = conn.select("INBOX", readonly=True)
+    if typ != "OK":
+        raise RuntimeError(f"无法打开 INBOX（{typ}）")
+
+
+# ---------------------------------------------------------------------------
+# 工具 1：mail_list（只读）
+# ---------------------------------------------------------------------------
+def mail_list(params: dict) -> dict:
+    """列出邮箱 INBOX 的最近若干封邮件（只读，不标记已读）。
+
+    参数：params = {
+        "account": str | None（默认第一个账号）,
+        "limit": int（默认 20，最大 200）,
+        "unread_only": bool（默认 False）,
+        "since": "YYYY-MM-DD" | None,
+    }
+    返回：成功时 data = {"account", "count", "messages": [{uid, from,
+          subject, date, seen}, ...]}，按 UID 倒序（最新在前）。
+    """
+    checked, error = validate_params(params)
+    if error or checked is None:
+        return fail(error or "params 必须是 dict 类型")
+
+    account, account_error = _resolve_account(checked)
+    if account_error is not None:
+        return account_error
+    assert account is not None
+
+    limit = _coerce_int(checked.get("limit"), DEFAULT_LIST_LIMIT)
+    limit = max(1, min(limit, MAX_LIST_LIMIT))
+    unread_only = checked.get("unread_only", False)
+    if not isinstance(unread_only, bool):
+        return fail("unread_only 必须是布尔值")
+    since_value = checked.get("since")
+    since = None
+    if since_value is not None:
+        if not isinstance(since_value, str):
+            return fail("since 必须是 YYYY-MM-DD 格式的字符串")
+        since = _imap_since(since_value)
+        if since is None:
+            return fail("since 格式不正确，应为 YYYY-MM-DD")
+
+    conn = None
+    try:
+        conn = _open_imap(account)
+        _imap_login(conn, account)
+        _open_inbox(conn)
+        uids = _search_uids(conn, unread_only=unread_only, since=since)[:limit]
+
+        messages: list[dict[str, Any]] = []
+        for uid in uids:
+            raw, flags = _fetch_raw(conn, uid)
+            if not raw:
+                continue
+            seen = _SEEN_FLAG in flags
+            # 服务端已按 UNSEEN 过滤；这里再拦一次，防止服务器忽略条件。
+            if unread_only and seen:
+                continue
+            message = email.message_from_bytes(raw)
+            messages.append(
+                {
+                    "uid": uid,
+                    "from": _truncate(
+                        _decode_header_value(message.get("From")), MAX_HEADER_CHARS
+                    ),
+                    "subject": _truncate(
+                        _decode_header_value(message.get("Subject")), MAX_HEADER_CHARS
+                    ),
+                    "date": _truncate(
+                        _decode_header_value(message.get("Date")), MAX_HEADER_CHARS
+                    ),
+                    "seen": seen,
+                }
+            )
+        return ok(
+            {"account": account["name"], "count": len(messages), "messages": messages},
+            f"已读取 {len(messages)} 封邮件",
+        )
+    except Exception as exc:  # noqa: BLE001 - 网络/认证失败统一转可读错误
+        reason = _sanitize_error(exc, account)
+        return fail(f"读取邮箱 {account.get('name')} 失败：{reason}（请检查账号、授权码与网络）")
+    finally:
+        if conn is not None:
+            _close_imap(conn)
+
+
+# ---------------------------------------------------------------------------
+# 工具 2：mail_read（只读）
+# ---------------------------------------------------------------------------
+def mail_read(params: dict) -> dict:
+    """读取指定 UID 的整封邮件（只读，不标记已读）。
+
+    参数：params = {"account": str | None, "uid": int}。
+    返回：成功时 data = {"account", "uid", "subject", "from", "to", "date",
+          "text", "truncated"}；正文优先 text/plain，没有则取 text/html 去标签，
+          截断到 5000 字。
+    """
+    checked, error = validate_params(params)
+    if error or checked is None:
+        return fail(error or "params 必须是 dict 类型")
+
+    account, account_error = _resolve_account(checked)
+    if account_error is not None:
+        return account_error
+    assert account is not None
+
+    uid = _coerce_int(checked.get("uid"), -1)
+    if uid <= 0:
+        return fail("uid 必须是正整数")
+
+    conn = None
+    try:
+        conn = _open_imap(account)
+        _imap_login(conn, account)
+        _open_inbox(conn)
+        raw, _flags = _fetch_raw(conn, uid)
+        if not raw:
+            return fail(f"未找到 uid={uid} 的邮件")
+
+        message = email.message_from_bytes(raw)
+        text = _extract_body_text(message)
+        return ok(
+            {
+                "account": account["name"],
+                "uid": uid,
+                "subject": _truncate(
+                    _decode_header_value(message.get("Subject")), MAX_HEADER_CHARS
+                ),
+                "from": _truncate(
+                    _decode_header_value(message.get("From")), MAX_HEADER_CHARS
+                ),
+                "to": _truncate(
+                    _decode_header_value(message.get("To")), MAX_HEADER_CHARS
+                ),
+                "date": _truncate(
+                    _decode_header_value(message.get("Date")), MAX_HEADER_CHARS
+                ),
+                "text": _truncate(text, MAX_BODY_CHARS),
+                "truncated": len(text) > MAX_BODY_CHARS,
+            },
+            f"已读取邮件 uid={uid}",
+        )
+    except Exception as exc:  # noqa: BLE001
+        reason = _sanitize_error(exc, account)
+        return fail(f"读取邮箱 {account.get('name')} 失败：{reason}（请检查账号、授权码与网络）")
+    finally:
+        if conn is not None:
+            _close_imap(conn)
+
+
+# ---------------------------------------------------------------------------
+# 工具 3：mail_send（mutating，需确认）
+# ---------------------------------------------------------------------------
+def _parse_recipients(value: Any) -> tuple[list[str], str | None]:
+    """解析逗号分隔的收件人列表并做最小格式校验（必须含 @）。"""
+    if isinstance(value, str):
+        candidates = [item.strip() for item in value.split(",")]
+    elif isinstance(value, list):
+        candidates = [str(item).strip() for item in value]
+    else:
+        return [], "to 必须是逗号分隔的邮箱地址字符串"
+
+    recipients = [item for item in candidates if item]
+    if not recipients:
+        return [], "收件人 to 不能为空"
+    for address in recipients:
+        local, sep, domain = address.rpartition("@")
+        if not sep or not local or not domain:
+            return [], f"收件人地址格式不正确：{address}"
+    return recipients, None
+
+
+def mail_send(params: dict) -> dict:
+    """发送一封纯文本邮件（SMTP_SSL / STARTTLS，UTF-8 编码）。
+
+    参数：params = {"account": str | None, "to": str, "subject": str,
+          "body": str}；to 支持逗号分隔多个地址。
+    返回：成功时 data = {"message_id", "to": [...]}；失败时为可读错误。
+    """
+    checked, error = validate_params(params)
+    if error or checked is None:
+        return fail(error or "params 必须是 dict 类型")
+
+    account, account_error = _resolve_account(checked)
+    if account_error is not None:
+        return account_error
+    assert account is not None
+
+    recipients, recipient_error = _parse_recipients(checked.get("to"))
+    if recipient_error is not None:
+        return fail(recipient_error)
+
+    subject = checked.get("subject", "")
+    if not isinstance(subject, str):
+        return fail("subject 必须是字符串")
+    body = checked.get("body", "")
+    if not isinstance(body, str):
+        return fail("body 必须是字符串")
+    password = account.get(_config.MAIL_PASSWORD_KEY)
+    if not isinstance(password, str) or not password:
+        return fail(f"邮箱账号 {account.get('name')} 未配置密码")
+
+    user = str(account.get("user") or "")
+    message = EmailMessage()
+    message["From"] = user
+    message["To"] = ", ".join(recipients)
+    message["Subject"] = subject
+    message["Date"] = formatdate(localtime=True)
+    domain = user.rpartition("@")[2]
+    message_id = make_msgid(domain=domain) if domain else make_msgid()
+    message["Message-ID"] = message_id
+    message.set_content(body, charset="utf-8")
+
+    server = None
+    try:
+        server = _open_smtp(account)
+        server.login(user, password)
+        server.send_message(message)
+    except Exception as exc:  # noqa: BLE001
+        reason = _sanitize_error(exc, account)
+        return fail(f"发送邮件失败：{reason}（请检查账号、授权码与网络）")
+    finally:
+        if server is not None:
+            _close_smtp(server)
+
+    return ok(
+        {"message_id": message_id, "to": recipients},
+        f"邮件已发送到 {len(recipients)} 个收件人",
+    )
+
+
+# ---------------------------------------------------------------------------
+# 工具 4：mail_accounts（只读）
+# ---------------------------------------------------------------------------
+def mail_accounts(params: dict) -> dict:
+    """列出已配置的邮箱账号，只返回 name / user / imap_host，绝不返回密码。
+
+    参数：params 必须为 dict（可忽略内容）。
+    返回：成功时 data = {"accounts": [{name, user, imap_host}, ...], "count"}。
+    """
+    checked, error = validate_params(params)
+    if error or checked is None:
+        return fail(error or "params 必须是 dict 类型")
+
+    accounts = _config.get_mail_accounts()
+    if not accounts:
+        return fail(MAIL_NOT_CONFIGURED)
+
+    items = [
+        {
+            "name": str(account.get("name")),
+            "user": str(account.get("user")),
+            "imap_host": str(account.get("imap_host")),
+        }
+        for account in accounts
+    ]
+    return ok({"accounts": items, "count": len(items)}, f"已配置 {len(items)} 个邮箱账号")
+
+
+__all__ = [
+    "mail_accounts",
+    "mail_list",
+    "mail_read",
+    "mail_send",
+    "MAX_BODY_CHARS",
+    "MAX_HEADER_CHARS",
+    "MAX_LIST_LIMIT",
+]
