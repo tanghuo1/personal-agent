@@ -19,7 +19,9 @@ provider/model 发起一次非流式 LLM 调用，让模型输出：
   或更新失败时降级为新增，不丢数据；
 - 兼容老格式：``facts`` 里的纯字符串按新增处理；
 - 写入复用 :func:`agent.memory.facts.add_fact` / ``update_fact``，保持
-  ``fact_NNN`` 递增。
+  ``fact_NNN`` 递增；
+- 工作区规则（阶段 C′ M6）：``rules_block`` 会附到提炼提示词里（超过 1500
+  字符截断），并参与去重——规则文件里已有的约定不再重复写成事实。
 """
 
 from __future__ import annotations
@@ -59,6 +61,13 @@ _EXTRACT_SYSTEM_PROMPT = (
 # 现有事实注入提炼提示词：最多条数与单条正文上限。
 PROMPT_EXISTING_LIMIT = 30
 PROMPT_EXISTING_TEXT_LIMIT = 200
+
+# 工作区规则注入提炼提示词：超过该长度直接截断，避免撑爆提炼请求。
+RULES_BLOCK_PROMPT_LIMIT = 1500
+
+_RULES_HINT_HEADER = (
+    "以下是当前工作区已有的规则，这些不要再提炼成事实（已在规则文件里）："
+)
 
 # 单条消息与整段对话的截断上限，避免提炼请求本身撑爆上下文。
 _MESSAGE_CHAR_LIMIT = 500
@@ -144,6 +153,28 @@ def _existing_facts_block(facts: list[dict]) -> str:
             text = text[:PROMPT_EXISTING_TEXT_LIMIT] + "…"
         lines.append(f"- {item.get('id')} {text}")
     return "\n".join(lines)
+
+
+def _rules_hint(rules_block: str | None) -> str:
+    """把工作区规则块拼成提炼提示词的附录；空块返回空串。
+
+    超过 :data:`RULES_BLOCK_PROMPT_LIMIT` 字符时截断（只影响提示词，不影响
+    后续的去重判断）。
+    """
+    block = str(rules_block or "").strip()
+    if not block:
+        return ""
+    if len(block) > RULES_BLOCK_PROMPT_LIMIT:
+        block = block[:RULES_BLOCK_PROMPT_LIMIT]
+    return f"\n\n{_RULES_HINT_HEADER}\n{block}"
+
+
+def _covered_by_rules(text: str, rules_normalized: str) -> bool:
+    """候选事实是否已被工作区规则覆盖（归一化后互为子串）。"""
+    target = normalize_fact_text(text)
+    if not target or not rules_normalized:
+        return False
+    return target in rules_normalized or rules_normalized in target
 
 
 def _parse_candidate(item: Any) -> dict | None:
@@ -277,6 +308,7 @@ def extract_facts(
     model: str | None = None,
     llm_call: Callable[..., Any] | None = None,
     max_facts: int | None = None,
+    rules_block: str | None = None,
 ) -> list[dict]:
     """发起一次提炼调用并写入新事实（不做开关/阈值判断）。
 
@@ -284,7 +316,9 @@ def extract_facts(
         turn_messages 为本轮新增消息；
         model 为模型名（与主对话一致；``None`` 时由 llm 自行解析）；
         llm_call 为可注入的调用函数，默认使用 ``agent.llm.chat``；
-        max_facts 为最多写入条数，``None`` 时读配置。
+        max_facts 为最多写入条数，``None`` 时读配置；
+        rules_block 为工作区规则段落：附进提炼提示词（超过 1500 字符截断），
+        且与规则重复的候选事实直接跳过。
     返回：实际写入的事实条目列表；失败或没有新事实时为空列表。
     """
     limit = (
@@ -303,10 +337,15 @@ def extract_facts(
         llm_call = llm.chat
 
     entries = list_facts()
+    rules_normalized = normalize_fact_text(rules_block)
     request = [
         {
             "role": "system",
-            "content": _EXTRACT_SYSTEM_PROMPT + _existing_facts_block(entries),
+            "content": (
+                _EXTRACT_SYSTEM_PROMPT
+                + _existing_facts_block(entries)
+                + _rules_hint(rules_block)
+            ),
         },
         {
             "role": "user",
@@ -322,6 +361,12 @@ def extract_facts(
     written: list[dict] = []
     for candidate in candidates:
         try:
+            if _covered_by_rules(candidate.get("text") or "", rules_normalized):
+                logger.info(
+                    "事实已写在工作区规则里，跳过：%s",
+                    str(candidate.get("text") or "")[:60],
+                )
+                continue
             entry = _apply_candidate(candidate, entries)
         except Exception as exc:  # noqa: BLE001 - 单条失败不影响其余事实
             logger.warning("事实写入失败（已忽略）：%s", exc, exc_info=True)
@@ -338,9 +383,11 @@ def maybe_extract_facts(
     *,
     model: str | None = None,
     llm_call: Callable[..., Any] | None = None,
+    rules_block: str | None = None,
 ) -> list[dict]:
     """按配置决定是否提炼：关闭或消息数不足时直接返回。
 
+    ``rules_block`` 透传给 :func:`extract_facts`，用于避免重复提炼工作区规则。
     任何异常都被吞掉并记 WARNING，调用方（主对话）不受影响。
     """
     try:
@@ -354,7 +401,9 @@ def maybe_extract_facts(
                 min_turns,
             )
             return []
-        return extract_facts(turn_messages, model=model, llm_call=llm_call)
+        return extract_facts(
+            turn_messages, model=model, llm_call=llm_call, rules_block=rules_block
+        )
     except Exception as exc:  # noqa: BLE001 - 提炼失败不得影响主对话
         logger.warning("事实自动提炼失败（已忽略）：%s", exc, exc_info=True)
         return []

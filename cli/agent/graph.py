@@ -1976,7 +1976,17 @@ def _autoextract_facts_after_turn(
 
     def _worker() -> None:
         try:
-            memory.maybe_extract_facts(turn_messages, model=model)
+            # 阶段 C′ M6：把工作区规则一并交给提炼，避免把规则文件里的约定
+            # 重复写成事实。规则读取失败不影响提炼（按无规则处理）。
+            try:
+                rules_files, _ = project_rules.load_project_rules()
+                rules_block = project_rules.rules_prompt_block(rules_files)
+            except Exception as exc:  # noqa: BLE001 - 规则读取失败按无规则处理
+                logger.warning("读取工作区规则失败（按无规则提炼）：%s", exc)
+                rules_block = ""
+            memory.maybe_extract_facts(
+                turn_messages, model=model, rules_block=rules_block or None
+            )
         except Exception as exc:  # noqa: BLE001 - 提炼异常不得影响主对话
             logger.warning("事实自动提炼失败（已忽略）：%s", exc, exc_info=True)
 

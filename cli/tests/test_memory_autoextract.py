@@ -250,5 +250,110 @@ class ConflictUpdateCase(AutoExtractBase):
         self.assertEqual([item["id"] for item in added], ["fact_001", "fact_002"])
 
 
+class RulesBlockCase(AutoExtractBase):
+    """阶段 C′ M6：工作区规则参与提炼提示词与去重。"""
+
+    _RULE = "提交前跑全量测试"
+
+    def test_rule_covered_fact_is_not_written(self) -> None:
+        """规则块里已有的约定，模型即使返回也不写入。"""
+        llm_call = Mock(
+            return_value=_reply('{"facts": [{"text": "提交前跑全量测试。", "action": "add"}]}')
+        )
+
+        with self.assertLogs("agent.memory.extract", level="INFO"):
+            added = self.memory.maybe_extract_facts(
+                _turn(4), llm_call=llm_call, rules_block=f"## 协作约定\n{self._RULE}\n"
+            )
+
+        self.assertEqual(added, [])
+        self.assertEqual(self.facts(), [], "规则文件里已有的约定不应写成事实")
+
+        system_prompt = llm_call.call_args.args[0][0]["content"]
+        self.assertIn("以下是当前工作区已有的规则", system_prompt)
+        self.assertIn(self._RULE, system_prompt, "规则块未附进提炼提示词")
+
+    def test_unrelated_fact_is_written_with_rules(self) -> None:
+        """规则块与返回事实无关 → 正常写入。"""
+        llm_call = Mock(return_value=_reply('{"facts": ["用户偏好中文回答"]}'))
+
+        added = self.memory.maybe_extract_facts(
+            _turn(4), llm_call=llm_call, rules_block=self._RULE
+        )
+
+        self.assertEqual([item["text"] for item in added], ["用户偏好中文回答"])
+        self.assertEqual(
+            [item["text"] for item in self.facts()], ["用户偏好中文回答"]
+        )
+
+    def test_no_rules_block_keeps_legacy_behavior(self) -> None:
+        """rules_block=None → 提示词不带规则段，写入行为与旧版一致。"""
+        llm_call = Mock(return_value=_reply('{"facts": ["用户偏好中文回答"]}'))
+
+        added = self.memory.maybe_extract_facts(
+            _turn(4), llm_call=llm_call, rules_block=None
+        )
+
+        self.assertEqual([item["text"] for item in added], ["用户偏好中文回答"])
+        system_prompt = llm_call.call_args.args[0][0]["content"]
+        self.assertNotIn("以下是当前工作区已有的规则", system_prompt)
+
+    def test_long_rules_block_is_truncated(self) -> None:
+        """规则块超过 1500 字符 → 截断后注入，不报错。"""
+        long_rules = "规则开头" + "x" * 1600 + "规则尾部"
+        llm_call = Mock(return_value=_reply('{"facts": []}'))
+
+        added = self.memory.maybe_extract_facts(
+            _turn(4), llm_call=llm_call, rules_block=long_rules
+        )
+
+        self.assertEqual(added, [])
+        system_prompt = llm_call.call_args.args[0][0]["content"]
+        self.assertIn("规则开头", system_prompt)
+        self.assertNotIn("规则尾部", system_prompt, "超长规则块未被截断")
+
+
+class TurnExtractionRulesWiringCase(unittest.TestCase):
+    """阶段 C′ M6：回合结束后的提炼调用传入工作区规则块。"""
+
+    def test_after_turn_passes_rules_block(self) -> None:
+        graph = importlib.import_module("agent.graph")
+        captured: dict = {}
+
+        def fake_extract(messages, **kwargs):
+            captured["messages"] = messages
+            captured.update(kwargs)
+            return []
+
+        class _ImmediateThread:
+            def __init__(self, target=None, name=None, daemon=None):
+                self._target = target
+
+            def start(self) -> None:
+                self._target()
+
+        result = {
+            "messages": [
+                {"role": "user", "content": "你好"},
+                {"role": "assistant", "content": "好的"},
+            ],
+            "history": [],
+            "active_model": "test-model",
+        }
+        with patch.object(graph.memory, "maybe_extract_facts", side_effect=fake_extract), patch.object(
+            graph.threading, "Thread", _ImmediateThread
+        ), patch.object(
+            graph.project_rules,
+            "load_project_rules",
+            return_value=([{"path": "CLAUDE.md"}], []),
+        ), patch.object(
+            graph.project_rules, "rules_prompt_block", return_value="提交前跑全量测试"
+        ):
+            graph._autoextract_facts_after_turn(result, persist_history=True)
+
+        self.assertEqual(captured.get("rules_block"), "提交前跑全量测试")
+        self.assertEqual([item["content"] for item in captured.get("messages")], ["你好", "好的"])
+
+
 if __name__ == "__main__":
     unittest.main()
