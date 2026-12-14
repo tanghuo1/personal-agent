@@ -31,6 +31,7 @@ from .calendar_tools import (
     calendar_today,
 )
 from .batch_tools import grep_files, read_many
+from .briefing_tools import daily_briefing
 from .browser_tool import (
     DEFAULT_MAX_CHARS as BROWSER_DEFAULT_MAX_CHARS,
     MAX_TEXT_CHARS as BROWSER_MAX_TEXT_CHARS,
@@ -55,6 +56,7 @@ from .ooxml_tool import read_office_document, write_office_document
 from .shell_tool import dangerous_command_reason, is_readonly_command, run_shell
 from .summarize import summarize_items
 from .todo_tools import add_todo, complete_todo, list_todos
+from .watch_tools import watch_add, watch_check, watch_list, watch_remove
 
 logger = logging.getLogger(__name__)
 
@@ -1373,7 +1375,138 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         mutating=True,
         confirm_required=True,
     ),
+    # ------------------------------------------------------------------
+    # 阶段 D′ D5：盯一件事（DATA_DIR/watches.json，本地监控）
+    # 监控文件 / 目录 / URL / 进程的变化；watch_check 只探测并回写状态。
+    # ------------------------------------------------------------------
+    "watch_add": ToolSpec(
+        name="watch_add",
+        description=(
+            "新增一个本地监控项并立即记录一次当前状态。"
+            "kind 支持 file（文件 mtime+size）、dir（直接子文件列表）、"
+            "url（响应体 sha256，超时 10 秒）、process（tasklist / pgrep）。"
+            "file/dir 的 target 必须是已存在的绝对或相对路径；url 必须以 http:// 或 "
+            "https:// 开头；process 填写进程名（如 chrome.exe）。"
+            "note 可选，用来提醒自己为什么盯它。"
+            "属于低风险写：readonly 拒绝；ask（默认）与 auto 直接执行，不打断对话。"
+            "返回新 watch 的 id、target 与 last_state。"
+            "当用户要求盯住某个文件、目录、网页或进程的变化时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "kind": {
+                    "type": "string",
+                    "enum": ["file", "dir", "url", "process"],
+                    "description": "监控类型：file / dir / url / process",
+                },
+                "target": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "监控目标：路径、URL 或进程名",
+                },
+                "note": {
+                    "type": "string",
+                    "description": "可选：备注，提醒自己为什么盯这件事",
+                },
+            },
+            ["kind", "target"],
+        ),
+        handler=watch_add,
+        # 只写 DATA_DIR/watches.json，低风险；ask 模式不要求确认。
+        mutating=True,
+        confirm_required=False,
+    ),
+    "watch_check": ToolSpec(
+        name="watch_check",
+        description=(
+            "重新检查所有已启用的监控项，比较当前状态与上次记录："
+            "返回发生变化的条目 changed（含 id/kind/target/note）与未变化数量 unchanged。"
+            "有变化时自动更新该项的 last_state 与 last_changed，后续检查不再重复告警；"
+            "URL 请求失败记为 error 状态，不会中断其它监控项。"
+            "可用 id 只检查单个监控项。只读：不改动用户工作区。"
+            "当用户要求查看监控项有没有变化、巡检盯着的文件/网页/进程时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "id": {
+                    "type": "string",
+                    "description": "可选：只检查该 id 的监控项；省略则检查全部启用的项",
+                }
+            },
+            [],
+        ),
+        handler=watch_check,
+        mutating=False,
+        confirm_required=False,
+    ),
+    "watch_list": ToolSpec(
+        name="watch_list",
+        description=(
+            "列出所有本地监控项（只读），返回 id、kind、target、note、enabled、"
+            "last_state、last_changed 与 created_at。"
+            "当用户询问正在盯哪些文件/目录/网页/进程、上次变化时间时使用。"
+        ),
+        parameters=_object_schema({}, []),
+        handler=watch_list,
+        mutating=False,
+        confirm_required=False,
+    ),
+    "watch_remove": ToolSpec(
+        name="watch_remove",
+        description=(
+            "按 id 删除一个本地监控项（只删 watches.json 里的记录，"
+            "不会删除被监控的文件或目录）。"
+            "属于 mutating 操作：readonly 一律拒绝；ask（默认）必须由真实用户/UI "
+            "审批后执行，工具结果带 needs_confirmation 时等待用户决定，"
+            "不要自行补 confirm；auto 无需确认。"
+            "当用户明确要求取消某个监控、不再盯某件事时使用。"
+        ),
+        parameters=_object_schema(
+            {"id": {"type": "string", "minLength": 1, "description": "要删除的监控 id，例如 w_001"}},
+            ["id"],
+        ),
+        handler=watch_remove,
+        mutating=True,
+        confirm_required=True,
+    ),
 }
+
+
+# ---------------------------------------------------------------------------
+# 阶段 D′ D4：早报（只读，纯汇总，不调用模型）
+# 独立追加注册，避免改动上面其他同事维护的工具块。
+# ---------------------------------------------------------------------------
+TOOL_REGISTRY["daily_briefing"] = ToolSpec(
+    name="daily_briefing",
+    description=(
+        "生成一份纯汇总的早报（只读，不调用模型）：日期、未完成待办（最多 10 条）、"
+        "指定日期的日程、未来 30 分钟到期提醒、未读邮件，最后给出一句话总结。"
+        "可指定日期与邮件条数；邮箱未配置或读取失败只影响邮件段。"
+        "当用户要求生成早报、今日简报、汇总今天要做什么时使用。"
+    ),
+    parameters=_object_schema(
+        {
+            "date": {
+                "type": "string",
+                "description": "可选：要汇总的日期，格式 YYYY-MM-DD，默认今天",
+            },
+            "include_mail": {
+                "type": "boolean",
+                "description": "可选：是否包含未读邮件，默认 true",
+            },
+            "mail_limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200,
+                "description": "可选：最多列几封未读邮件，默认 5，最大 200",
+            },
+        },
+        [],
+    ),
+    handler=daily_briefing,
+    mutating=False,
+    confirm_required=False,
+)
 
 
 # 基础 JSON Schema 类型检查器；bool 是 int 的子类，需显式排除。

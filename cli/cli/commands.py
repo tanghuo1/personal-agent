@@ -43,6 +43,7 @@ COMMAND_HELP: list[tuple[str, str]] = [
     ("model", "不带参数显示当前模型；带参数切换当前会话模型"),
     ("usage", "查看 token 用量汇总；/usage requests [n] 查看最近请求"),
     ("todos", "列出待办条目（id、内容、状态）"),
+    ("briefing", "生成早报：待办、今日日程、未来 30 分钟提醒与未读邮件（可选日期）"),
     ("memory", "查看偏好与记忆计数；/memory add|list|forget 管理事实记忆"),
     ("chat", "会话快照：/chat save <标签> 保存当前会话，/chat list 列出"),
     ("resume", "恢复会话快照：/resume <标签> 写回历史、待办与模型"),
@@ -990,6 +991,31 @@ def cmd_todos(ctx: CommandContext, args: str = "") -> CommandOutcome:
     return CommandOutcome(output="\n".join(lines))
 
 
+def cmd_briefing(ctx: CommandContext, args: str = "") -> CommandOutcome:
+    """/briefing：生成早报（纯汇总，不调用模型）。
+
+    参数：args 可选，第一个词为日期 ``YYYY-MM-DD``（默认今天），
+          例如 ``/briefing 2026-12-14``。
+    输出为纯文本，不含任何 ANSI 控制码，非 TTY 也能直接展示。
+    """
+    from tools.briefing_tools import daily_briefing
+
+    date_text = (args or "").strip().split(None, 1)[0] if (args or "").strip() else ""
+    params: dict[str, Any] = {"date": date_text} if date_text else {}
+    try:
+        result = daily_briefing(params)
+    except Exception as exc:  # noqa: BLE001 - 汇总异常转可读提示
+        return CommandOutcome(output=f"生成早报失败：{_error_text(exc)}")
+
+    if not result.get("ok"):
+        return CommandOutcome(
+            output=f"生成早报失败：{result.get('message') or '未知错误'}"
+        )
+    data = result.get("data") or {}
+    text = data.get("text") or result.get("message") or ""
+    return CommandOutcome(output=str(text))
+
+
 def cmd_memory(ctx: CommandContext, args: str = "") -> CommandOutcome:
     """/memory：记忆概览，或 add/list/forget 管理事实记忆（P0 #6）。
 
@@ -1461,6 +1487,7 @@ _HANDLERS = {
     "usage": cmd_usage,
     "config": cmd_config,
     "todos": cmd_todos,
+    "briefing": cmd_briefing,
     "memory": cmd_memory,
     "skills": cmd_skills,
     "prompts": cmd_prompts,
@@ -1801,6 +1828,7 @@ __all__ = [
     "cmd_usage",
     "cmd_models",
     "cmd_todos",
+    "cmd_briefing",
     "dispatch",
     "dispatch_command",
     "first_run_hint",
