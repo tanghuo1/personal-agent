@@ -245,6 +245,101 @@ class FactsPromptBlockTests(MemoryCase):
         self.assertIn("fact_002", block)
         self.assertIn("一二…", block, "单条正文未按 text_limit 截断")
 
+    @staticmethod
+    def _thirty_facts() -> list[dict]:
+        """30 条事实：fact_002 含关键词，位于「最近 20 条」之外。"""
+        facts = [
+            {
+                "id": f"fact_{index:03d}",
+                "text": f"第{index}条普通事实",
+                "created_at": f"2026-01-{index:02d}T00:00:00",
+            }
+            for index in range(1, 31)
+        ]
+        facts[1]["text"] = "用户的猫叫豆豆"
+        return facts
+
+    def test_query_pulls_in_older_relevant_fact(self) -> None:
+        """阶段 C′ M3：命中关键词的旧事实优先注入，即使不在最近 20 条内。"""
+        facts = self._thirty_facts()
+
+        block = self.memory.facts_prompt_block(facts, query="豆豆")
+
+        self.assertIn("fact_002", block, "相关旧事实未被注入")
+        self.assertIn("用户的猫叫豆豆", block)
+        self.assertNotIn("fact_011", block, "相关条目挤占了最近条目的名额")
+        self.assertEqual(len(block.splitlines()), 1 + 20, "注入条数应仍为 limit")
+        self.assertLess(
+            block.find("fact_002"), block.find("fact_012"), "输出未按 created_at 升序"
+        )
+
+    def test_query_none_keeps_legacy_recent_selection(self) -> None:
+        """阶段 C′ M3：query=None 时保持旧行为（最近 20 条）。"""
+        facts = self._thirty_facts()
+
+        block = self.memory.facts_prompt_block(facts, query=None)
+
+        self.assertNotIn("fact_010", block)
+        for index in range(11, 31):
+            self.assertIn(f"fact_{index:03d}", block)
+        self.assertEqual(len(block.splitlines()), 1 + 20)
+
+    def test_query_without_match_falls_back_to_recent(self) -> None:
+        """阶段 C′ M3：query 无命中时用最近 20 条补满。"""
+        facts = self._thirty_facts()
+
+        block = self.memory.facts_prompt_block(facts, query="zzz-unmatched")
+
+        self.assertNotIn("fact_010", block)
+        for index in range(11, 31):
+            self.assertIn(f"fact_{index:03d}", block)
+        self.assertEqual(len(block.splitlines()), 1 + 20)
+
+    def test_chinese_bigram_and_english_words_match(self) -> None:
+        """阶段 C′ M3：中文 bigram 与英文分词各自命中。"""
+        facts = [
+            {
+                "id": "fact_001",
+                "text": "用户偏好使用简体中文回答",
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "id": "fact_002",
+                "text": "项目使用 Rust 和 Tokio 异步框架",
+                "created_at": "2026-01-02T00:00:00",
+            },
+            {
+                "id": "fact_003",
+                "text": "其他无关事实",
+                "created_at": "2026-01-03T00:00:00",
+            },
+        ]
+
+        chinese = self.memory.facts_prompt_block(facts, limit=1, query="简体中文")
+        english = self.memory.facts_prompt_block(facts, limit=1, query="RUST Tokio")
+
+        self.assertIn("fact_001", chinese)
+        self.assertNotIn("fact_003", chinese)
+        self.assertIn("fact_002", english)
+        self.assertNotIn("fact_003", english)
+
+    def test_system_prompt_uses_user_input_as_query(self) -> None:
+        """阶段 C′ M3：系统提示用 state 里最后的 user 消息选相关事实。"""
+        graph = require_module(self, "agent.graph")
+        state = {
+            "preferences": {},
+            "todos": [],
+            "facts": self._thirty_facts(),
+            "history": [],
+            "user_input": "豆豆最近怎么样",
+        }
+
+        messages = graph._build_messages(state)
+
+        system_prompt = messages[0]["content"]
+        self.assertIn("fact_002", system_prompt, "旧的相关事实未被注入")
+        self.assertNotIn("fact_011", system_prompt, "未按相关性替换最近条目")
+
     def test_system_prompt_injects_facts_block(self) -> None:
         """P0 #6：一轮对话的系统提示里包含 ``[长期记忆]`` 与事实正文。"""
         self.memory.add_fact("用户的猫叫豆豆")

@@ -30,6 +30,10 @@ FACTS_FILENAME = "memory.json"
 # 事实 id 形态：``fact_001``。
 _FACT_ID_PATTERN = re.compile(r"^fact_(\d+)$")
 
+# 相关性打分用的字符/词切分：中文按连续汉字取字符 bigram，英文按字母数字词。
+_CJK_RUN_PATTERN = re.compile(r"[一-鿿]+")
+_WORD_PATTERN = re.compile(r"[a-z0-9]+")
+
 # 系统提示注入上限：只取最近 N 条，单条正文最多 M 个字符。
 PROMPT_FACT_LIMIT = 20
 PROMPT_TEXT_LIMIT = 200
@@ -185,18 +189,87 @@ def forget_fact(fact_id: str) -> bool:
     return True
 
 
+def _text_features(text: Any) -> tuple[set[str], set[str]]:
+    """把文本切成 (中文特征, 英文词) 两个集合。
+
+    中文特征包含每个汉字（兼容单字 query）与相邻汉字组成的 bigram；
+    英文按小写字母数字词切分。纯本地计算，不依赖分词库。
+    """
+    raw = str(text or "")
+    cjk: set[str] = set()
+    for run in _CJK_RUN_PATTERN.findall(raw):
+        for index, char in enumerate(run):
+            cjk.add(char)
+            if index + 1 < len(run):
+                cjk.add(run[index : index + 2])
+    return cjk, set(_WORD_PATTERN.findall(raw.lower()))
+
+
+def _relevance_score(query_features: tuple[set[str], set[str]], text: Any) -> float:
+    """计算 query 与单条事实的相关性（0~1，越接近 1 越相关）。
+
+    中文分 = 命中 bigram 数 / query bigram 数；英文分 = 命中词数 / query 词数；
+    两者相加后截断到 0~1。
+    """
+    query_cjk, query_words = query_features
+    fact_cjk, fact_words = _text_features(text)
+    score = 0.0
+    if query_cjk:
+        score += len(query_cjk & fact_cjk) / len(query_cjk)
+    if query_words:
+        score += len(query_words & fact_words) / len(query_words)
+    return min(1.0, score)
+
+
+def _select_items(
+    items: list[dict], max_items: int, query: str | None
+) -> list[dict]:
+    """按 query 选注入条目：相关性优先、同分取新，不足时用最近条目补满。
+
+    ``query`` 为空（None / 纯空白）时保持旧行为：直接取最近 ``max_items`` 条。
+    返回结果按 ``created_at`` 升序排列（后者更新），可读性更好。
+    """
+    if not query or not str(query).strip():
+        return items[-max_items:]
+
+    features = _text_features(query)
+    scored = [
+        (_relevance_score(features, item.get("text")), index)
+        for index, item in enumerate(items)
+    ]
+    matched = sorted(
+        ((score, index) for score, index in scored if score > 0),
+        key=lambda pair: (-pair[0], -pair[1]),
+    )
+    chosen = [index for _, index in matched[:max_items]]
+    if len(chosen) < max_items:
+        taken = set(chosen)
+        for index in range(len(items) - 1, -1, -1):
+            if index in taken:
+                continue
+            chosen.append(index)
+            taken.add(index)
+            if len(chosen) >= max_items:
+                break
+    chosen.sort(key=lambda index: (str(items[index].get("created_at") or ""), index))
+    return [items[index] for index in chosen]
+
+
 def prompt_block(
     facts: list[dict] | None = None,
     *,
     limit: int = PROMPT_FACT_LIMIT,
     text_limit: int = PROMPT_TEXT_LIMIT,
+    query: str | None = None,
 ) -> str:
     """组装系统提示用的 ``[长期记忆]`` 段落；没有事实时返回空串。
 
     参数：
         facts 为事实条目数组，``None`` 表示现读 ``memory.json``；
-        limit 为最多注入的条数（取最近的 N 条）；
-        text_limit 为单条正文的最大字符数，超出部分以省略号收尾。
+        limit 为最多注入的条数；
+        text_limit 为单条正文的最大字符数，超出部分以省略号收尾；
+        query 为当前用户消息。给出时按「相关性 + 新近度」混合选条目
+        （纯本地打分，见 :func:`_select_items`）；省略时取最近的 N 条。
 
     返回：多行文本；无事实时返回 ``""``（调用方据此不注入）。
     """
@@ -206,7 +279,7 @@ def prompt_block(
 
     max_items = max(1, int(limit))
     max_chars = max(1, int(text_limit))
-    selected = items[-max_items:]
+    selected = _select_items(items, max_items, query)
 
     lines = [f"{PROMPT_HEADER}以下事实由用户长期积累，仅在相关时参考，不要主动复述："]
     for item in selected:

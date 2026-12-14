@@ -240,12 +240,14 @@ def _build_system_prompt(
     facts: list[dict[str, Any]] | None = None,
     mode: str | None = None,
     permission_mode: str | None = None,
+    query: str | None = None,
 ) -> str:
     """组装系统提示（规格 CLI v2 5.5 / v4 P0 #6）。
 
     包含：助理定位、称呼来源、人设段落、表达规则、禁止项、回复结构偏好、
     待办摘要、``[长期记忆]`` 事实段落与额外偏好。
     ``mode`` 为计划模式时追加「先给计划、不要执行改动」的约束段落。
+    ``query`` 为本轮用户消息，用于事实段落的相关性选择（省略取最近 N 条）。
 
     提示词只使用本地偏好与事实内容，绝不写入任何 API Key、网关地址或鉴权信息。
     """
@@ -387,8 +389,9 @@ def _build_system_prompt(
             "并用一句话说明结果再继续下一条。"
         )
 
-    # P0 #6：事实记忆段落。取最近 N 条、每条截断 200 字；没有事实时整段不注入。
-    facts_block = memory.facts_prompt_block(facts or [])
+    # P0 #6：事实记忆段落。按当前用户消息选相关性最高的事实（不足用最近条目
+    # 补满）、每条截断 200 字；query 为空时退回最近 N 条；没有事实时整段不注入。
+    facts_block = memory.facts_prompt_block(facts or [], query=query)
     if facts_block:
         lines.append(facts_block)
 
@@ -422,6 +425,33 @@ def _normalize_mode(mode: Any) -> str:
     return MODE_PLAN if _is_plan_mode(mode) else MODE_NORMAL
 
 
+def _last_user_query(state: AgentState) -> str | None:
+    """取 state 里最后一条 user 消息的正文，供事实相关性选择使用。
+
+    优先用本轮 ``user_input``（它就是最后一条用户消息）；缺失时回退到
+    ``history`` 中最后一条 role=user 的文本；都取不到返回 ``None``。
+    """
+    user_input = state.get("user_input")
+    if isinstance(user_input, str) and user_input.strip():
+        return user_input
+
+    history = state.get("history") or []
+    if isinstance(history, list):
+        for entry in reversed(history):
+            if not isinstance(entry, dict) or entry.get("role") != "user":
+                continue
+            content = entry.get("content")
+            if isinstance(content, list):
+                content = "".join(
+                    part.get("text", "")
+                    for part in content
+                    if isinstance(part, dict) and part.get("text")
+                )
+            if isinstance(content, str) and content.strip():
+                return content
+    return None
+
+
 def _build_messages(state: AgentState) -> list[dict[str, Any]]:
     """组装消息列表：系统提示 → 最近历史 → 当前用户消息。"""
     preferences = state.get("preferences") or {}
@@ -438,6 +468,7 @@ def _build_messages(state: AgentState) -> list[dict[str, Any]]:
                 facts,
                 mode=state.get("mode"),
                 permission_mode=getattr(state.get("context"), "permission_mode", None),
+                query=_last_user_query(state),
             ),
         }
     ]
