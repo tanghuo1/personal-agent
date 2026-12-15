@@ -17,8 +17,11 @@
 | H2 | 完成 | `b9f24cf` | +5 | schedule_create/list/delete 工具；cron 校验含段名；时钟推进测试 |
 | H3 | 完成 | `82bc923` | +9 | notifications 表；4 个 pusher；QUIET_HOURS；notify() 同时写表 |
 | H4 | 完成 | `94390ff` | +6 | /api/today /api/inbox /api/calendar /api/watches，直接调工具不经过模型；桌面端页签待做 |
-| H5 | 完成 | 待填 | +4 | POST /api/mail/test；GET /api/mail/presets 5 家；桌面端表单待做 |
-| H6 | 完成 | 待填 | +5 | gateway 连续 3 败切备用；install_windows_tasks.ps1 幂等 + -Uninstall + -WhatIf；SETUP-WINDOWS.md |
+| H7 | 完成 | `4a4dca3` | +5 | MOBILE_HOST=auto 找 Tailscale 网段；IP 5 次锁 10 分钟；配对 url |
+| H5 | 完成 | `95e7af2` | +4 | POST /api/mail/test；GET /api/mail/presets 5 家；桌面端表单待做 |
+| H6 | 完成 | `95e7af2` | +5 | gateway 连续 3 败切备用；install_windows_tasks.ps1 幂等 + -Uninstall + -WhatIf；SETUP-WINDOWS.md |
+| M1 | 完成 | `36019f0` | +6 | mail_list_folders；folder 参数；自实现 IMAP UTF-7 |
+| M2 | 完成 | `36019f0` | +4 | mail_search IMAP 优先，失败退回 SQLite FTS5 本地搜 |
 
 ## 待人工验证
 
