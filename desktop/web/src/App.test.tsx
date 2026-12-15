@@ -103,14 +103,37 @@ beforeEach(async () => {
   vi.stubGlobal("WebSocket", FakeWebSocket);
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (url: string) => ({
-      ok: true,
-      status: 200,
-      json: async () =>
-        String(url).includes("/api/models")
-          ? { models: [{ id: "test/model", name: "Test" }], source: "test" }
-          : { sessions: [{ id: "s1", title: "Session" }, { id: "s2", title: "Session 2" }] },
-    })),
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const href = String(url);
+      if (href.includes("/api/commands")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            { name: "briefing", description: "生成早报：待办与日程", usage: "/briefing [YYYY-MM-DD]" },
+            { name: "help", description: "显示本帮助", usage: "/help" },
+          ],
+        };
+      }
+      if (href.includes("/api/command")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { text?: string };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            output: body.text === "/briefing" ? "今天是 2026-12-15\n没有待办" : `已执行 ${body.text ?? ""}`,
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          href.includes("/api/models")
+            ? { models: [{ id: "test/model", name: "Test" }], source: "test" }
+            : { sessions: [{ id: "s1", title: "Session" }, { id: "s2", title: "Session 2" }] },
+      };
+    }),
   );
 
   container = document.createElement("div");
@@ -271,6 +294,60 @@ describe("composer Enter handling", () => {
     expect(promptFrames()).toHaveLength(0);
     expect(document.body.textContent).toContain("未发送（被拒）");
     expect(document.body.textContent).toContain("连接已断，消息未发送");
+  });
+});
+
+describe("slash command composer", () => {
+  it("opens completion when typing / and runs the selected command on Enter", async () => {
+    const textarea = await setDraftValue("/");
+    await settle();
+    const menu = container.querySelector('[role="listbox"][aria-label="斜杠命令补全"]');
+    expect(menu).not.toBeNull();
+    expect(document.body.textContent).toContain("/briefing");
+    expect(document.body.textContent).toContain("生成早报");
+
+    await pressEnter(textarea);
+    await settle();
+    await settle();
+
+    expect(promptFrames()).toHaveLength(0);
+    const calls = vi
+      .mocked(fetch)
+      .mock.calls.filter(([url]) => String(url).endsWith("/api/command"));
+    expect(calls).toHaveLength(1);
+    expect(String(calls[0][0])).toContain("/api/command");
+    const init = calls[0][1] as RequestInit;
+    expect(JSON.parse(String(init.body))).toEqual({ text: "/briefing" });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("命令");
+    expect(text).toContain("今天是 2026-12-15");
+  });
+
+  it("supports arrow selection, Tab completion and Escape dismissal", async () => {
+    const textarea = await setDraftValue("/");
+    await settle();
+    const key = async (name: string) => {
+      await act(async () => {
+        textarea.dispatchEvent(
+          new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }),
+        );
+      });
+    };
+
+    await key("ArrowDown");
+    const options = container.querySelectorAll('[role="option"]');
+    expect(options).toHaveLength(2);
+    expect(options[1].getAttribute("aria-selected")).toBe("true");
+
+    await key("Tab");
+    expect(textarea.value).toBe("/help");
+    expect(container.querySelector('[role="listbox"]')).toBeNull();
+
+    await setDraftValue("/");
+    await settle();
+    expect(container.querySelector('[role="listbox"]')).not.toBeNull();
+    await key("Escape");
+    expect(container.querySelector('[role="listbox"]')).toBeNull();
   });
 });
 

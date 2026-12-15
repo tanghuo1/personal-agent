@@ -33,6 +33,7 @@ import { editFileDiff, type DiffRow } from "./diff";
 import { parseDownloadResult, parseSearchResult } from "./toolResult";
 import OpsDrawer from "./OpsDrawer";
 import { useWsClient } from "./ws";
+import { fetchCommands, runCommand, type CommandInfo } from "./ops";
 
 const PERMISSION_LABELS: Record<PermissionMode, string> = {
   readonly: "只读",
@@ -423,7 +424,17 @@ function areBlocksEqual(prev: { block: Block }, next: { block: Block }): boolean
   if (a.kind === "user" && b.kind === "user") {
     return a.text === b.text && a.rejected === b.rejected;
   }
+  if (a.kind === "command" && b.kind === "command") {
+    return (
+      a.id === b.id &&
+      a.command === b.command &&
+      a.text === b.text &&
+      a.pending === b.pending &&
+      a.error === b.error
+    );
+  }
   if (a.kind === "user" || b.kind === "user") return false;
+  if (a.kind === "command" || b.kind === "command") return false;
   if (a.text !== b.text || a.reasoning !== b.reasoning || a.streaming !== b.streaming) return false;
   if (a.turnError !== b.turnError || a.usage !== b.usage) return false;
   if (a.tools.length !== b.tools.length) return false;
@@ -439,6 +450,23 @@ const BlockView = memo(function BlockView({ block }: { block: Block }) {
       <div className={`msg user${block.rejected ? " rejected" : ""}`}>
         {redactSecrets(block.text)}
         {block.rejected && <span className="rejected-label">未发送（被拒）</span>}
+      </div>
+    );
+  }
+  if (block.kind === "command") {
+    const html = block.text.length > 0 ? renderMarkdown(block.text) : "";
+    return (
+      <div
+        className={`msg assistant command${block.error ? " command-error" : ""}`}
+        data-command={block.command}
+      >
+        <span className="cmd-badge">命令</span>
+        <span className="cmd-text">{redactSecrets(block.command)}</span>
+        {block.pending ? (
+          <div className="cmd-pending">执行中…</div>
+        ) : (
+          html && <div className="md" dangerouslySetInnerHTML={{ __html: html }} />
+        )}
       </div>
     );
   }
@@ -484,6 +512,11 @@ export default function App() {
   }, [ws.conn.token]);
 
   const [draft, setDraft] = useState("");
+  /** 斜杠命令补全：从 GET /api/commands 拉取，本地过滤。 */
+  const [commands, setCommands] = useState<CommandInfo[]>([]);
+  const [commandIndex, setCommandIndex] = useState(0);
+  const [completionDismissed, setCompletionDismissed] = useState(false);
+  const commandSeqRef = useRef(0);
   /** 中文输入法正在组合（Safari/旧 Chromium 的 isComposing 不可靠，需自记状态）。 */
   const composingRef = useRef(false);
   /** 语音输入：MediaRecorder 录音 → /api/transcribe → 插入光标处。 */
@@ -582,6 +615,28 @@ export default function App() {
     setCatalog(catalogFromFetch(result.models, result.error));
     setModelsLoading(false);
   }, [ws.fetchModels]);
+
+  // 斜杠命令元信息只读一次；失败时保留空列表，不影响普通输入。
+  useEffect(() => {
+    if (!ws.conn.configured) return;
+    const controller = new AbortController();
+    void fetchCommands(ws.conn, controller.signal).then((result) => {
+      if (result.data) setCommands(result.data);
+    });
+    return () => controller.abort();
+  }, [ws.conn.configured, ws.conn.wsUrl, ws.conn.token]);
+
+  // 输入以 / 开头且尚未输入空格时，展示命令补全候选。
+  const commandQuery =
+    draft.startsWith("/") && !/\s/.test(draft) ? draft.slice(1).toLowerCase() : null;
+  const filteredCommands = useMemo(() => {
+    if (commandQuery === null) return [];
+    return commands.filter((command) => command.name.toLowerCase().includes(commandQuery));
+  }, [commands, commandQuery]);
+  const showCommandMenu =
+    commandQuery !== null && !completionDismissed && filteredCommands.length > 0;
+  const activeCommandIndex =
+    filteredCommands.length > 0 ? Math.min(commandIndex, filteredCommands.length - 1) : 0;
 
   // welcome / 重连后刷新模型目录（daemon 可能换了网关或模型集）。
   const prevReady = useRef(false);
@@ -814,9 +869,45 @@ export default function App() {
     dispatch({ type: "switch", sessionId: id });
   };
 
+  /** 执行斜杠命令：不发送 prompt 帧，改走 POST /api/command。 */
+  const executeCommand = (raw: string) => {
+    const text = raw.trim();
+    if (!text || !ws.conn.configured) return;
+    setRetryNotice(null);
+    const sessionId = state.activeId ?? newSessionId();
+    if (!state.sessions.some((s) => s.info.id === sessionId)) {
+      dispatch({ type: "new-session", sessionId });
+    }
+    commandSeqRef.current += 1;
+    const id = `command-${commandSeqRef.current}`;
+    dispatch({ type: "local-command", sessionId, id, command: text });
+    setRetryNotice(null);
+    setDraft("");
+    setCompletionDismissed(false);
+    setCommandIndex(0);
+    promptHistoryRef.current = idleNavigation(
+      appendHistory(promptHistoryRef.current.entries, text),
+    );
+    void runCommand(ws.conn, text).then((result) => {
+      const failed = Boolean(result.error);
+      dispatch({
+        type: "command-result",
+        sessionId,
+        id,
+        text: failed ? result.error ?? "命令执行失败" : result.data ?? "",
+        error: failed,
+      });
+    });
+  };
+
   const send = () => {
     const text = draft.trim();
-    if (!text || !ws.ready) return;
+    if (!text) return;
+    if (text.startsWith("/")) {
+      executeCommand(text);
+      return;
+    }
+    if (!ws.ready) return;
     setRetryNotice(null);
     const sessionId = state.activeId ?? newSessionId();
     const requestId = newRequestId();
@@ -1213,11 +1304,41 @@ export default function App() {
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const composing = e.nativeEvent.isComposing || composingRef.current;
+    if (showCommandMenu && !composing) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setCommandIndex((activeCommandIndex + 1) % filteredCommands.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setCommandIndex(
+          (activeCommandIndex - 1 + filteredCommands.length) % filteredCommands.length,
+        );
+        return;
+      }
+      if (e.key === "Tab") {
+        e.preventDefault();
+        setDraft(`/${filteredCommands[activeCommandIndex].name}`);
+        setCompletionDismissed(true);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setCompletionDismissed(true);
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       // 输入法组合期间的 Enter 是在选候选词，不能当发送；Safari/旧 Chromium
       // 的 isComposing 不可靠，composingRef 由 onCompositionStart/End 兜底。
-      if (e.nativeEvent.isComposing || composingRef.current) return;
+      if (composing) return;
       e.preventDefault();
+      if (showCommandMenu) {
+        executeCommand(`/${filteredCommands[activeCommandIndex].name}`);
+        return;
+      }
       send();
       return;
     }
@@ -1546,11 +1667,35 @@ export default function App() {
                 <span aria-hidden="true">🎤</span>
               )}
             </button>
+            {showCommandMenu && (
+              <div className="command-menu" role="listbox" aria-label="斜杠命令补全">
+                {filteredCommands.map((command, index) => (
+                  <div
+                    key={command.name}
+                    role="option"
+                    aria-selected={index === activeCommandIndex}
+                    className={`command-option${index === activeCommandIndex ? " active" : ""}`}
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                      setDraft(`/${command.name}`);
+                      setCompletionDismissed(true);
+                    }}
+                  >
+                    <span className="command-name">/{command.name}</span>
+                    <span className="command-desc">{command.description}</span>
+                  </div>
+                ))}
+              </div>
+            )}
             <textarea
               ref={textareaRef}
               value={draft}
-              placeholder="输入消息，Enter 发送，Shift+Enter 换行"
-              onChange={(e) => setDraft(e.target.value)}
+              placeholder="输入消息，Enter 发送，Shift+Enter 换行；/ 执行命令"
+              onChange={(e) => {
+                setDraft(e.target.value);
+                setCommandIndex(0);
+                setCompletionDismissed(false);
+              }}
               onKeyDown={onKeyDown}
               onCompositionStart={() => {
                 composingRef.current = true;

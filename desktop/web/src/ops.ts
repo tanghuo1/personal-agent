@@ -1004,3 +1004,69 @@ export function fetchDiagnostics(
     { 404: "诊断接口不可用" },
   );
 }
+
+/** 斜杠命令元信息：GET /api/commands（只读，无需令牌）。 */
+export interface CommandInfo {
+  name: string;
+  description: string;
+  usage: string;
+}
+
+export function normalizeCommands(raw: unknown): CommandInfo[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object" && Array.isArray((raw as Record<string, unknown>).commands)
+      ? ((raw as Record<string, unknown>).commands as unknown[])
+      : [];
+  const result: CommandInfo[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const name = asString(row.name);
+    if (!name) continue;
+    result.push({
+      name,
+      description: asString(row.description),
+      usage: asString(row.usage) || `/${name}`,
+    });
+  }
+  return result;
+}
+
+export function fetchCommands(
+  conn: ConnectionInfo,
+  signal?: AbortSignal,
+): Promise<Fetched<CommandInfo[]>> {
+  return request(
+    conn,
+    "/api/commands",
+    { method: "GET", signal },
+    normalizeCommands,
+    "命令列表获取",
+  );
+}
+
+export function normalizeCommandOutput(raw: unknown): string {
+  if (raw && typeof raw === "object") {
+    return asString((raw as Record<string, unknown>).output);
+  }
+  return "";
+}
+
+/** POST /api/command：执行整行斜杠命令，返回纯文本 output。 */
+export function runCommand(
+  conn: ConnectionInfo,
+  text: string,
+): Promise<Fetched<string>> {
+  return requestWithDetail(
+    conn,
+    "/api/command",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    },
+    normalizeCommandOutput,
+    "命令执行",
+  );
+}

@@ -37,32 +37,14 @@ try:  # provider 由 pi 并行提供；缺失时降级为可读提示，不崩�
 except Exception:  # noqa: BLE001 - 缺少网关模块属于预期内的降级场景
     provider = None  # type: ignore[assignment]
 
+from agent.commands_core import COMMANDS
+
 logger = get_logger("cli.commands")
 
 
-# 命令说明表：/help 直接展示，也用于校验命令名是否合法。
+# 命令说明表：/help 直接展示，也用于校验命令名是否合法（来源：commands_core）。
 COMMAND_HELP: list[tuple[str, str]] = [
-    ("help", "显示本帮助与全部命令列表"),
-    ("models", "拉取并列出网关当前可用的模型 id"),
-    ("model", "不带参数显示当前模型；带参数切换当前会话模型"),
-    ("usage", "查看 token 用量汇总；/usage requests [n] 查看最近请求"),
-    ("todos", "列出待办条目（id、内容、状态）"),
-    ("briefing", "生成早报：待办、今日日程、未来 30 分钟提醒与未读邮件（可选日期）"),
-    ("approvals", "查看/处理待审批操作"),
-    ("memory", "查看偏好与记忆计数；/memory add|list|forget 管理事实记忆"),
-    ("chat", "会话快照：/chat save <标签> 保存当前会话，/chat list 列出"),
-    ("resume", "恢复会话快照：/resume <标签> 写回历史、待办与模型"),
-    ("config", "展示网关、模型、日志级别、数据目录等运行配置"),
-    ("skills", "列出可用技能；/skill:<名称> 载入该技能指令（一次性）"),
-    ("prompts", "列出提示词模板（prompts/*.md 映射为 /模板名）"),
-    ("mcp", "MCP 面板：/mcp 看 server 状态，/mcp tools、/mcp prompts 细分，/mcp reload [server] 重连"),
-    ("tasks", "后台任务：/tasks 列任务，/tasks show <id> 看输出尾部"),
-    ("session", "多会话：/session new [名称] | /session list | /session switch <id|名称>"),
-    ("secret", "系统凭据库：/secret set <名称> | /secret list | /secret delete <名称>"),
-    ("plan", "进入计划模式：只读规划，写文件与执行命令被禁用（/apply 退出）"),
-    ("apply", "退出计划模式，恢复写文件与执行命令"),
-    ("clear", "清空当前会话上下文（保留 data/history.json）"),
-    ("exit", "退出 CLI"),
+    (command.name, command.description) for command in COMMANDS
 ]
 
 UNKNOWN_COMMAND_MESSAGE = "未识别的命令，输入 /help 查看列表。"
@@ -1848,29 +1830,9 @@ def _apply_session_to_context(ctx: CommandContext, manager: Any, chat: Any) -> N
             logger.warning("会话切换回调失败：%s", exc)
 
 
-# 命令名 → 处理函数
+# 命令名 → 处理函数（从 commands_core 单一来源生成）
 _HANDLERS = {
-    "help": cmd_help,
-    "models": cmd_models,
-    "model": cmd_model,
-    "usage": cmd_usage,
-    "config": cmd_config,
-    "todos": cmd_todos,
-    "briefing": cmd_briefing,
-    "approvals": cmd_approvals,
-    "memory": cmd_memory,
-    "secret": cmd_secret,
-    "skills": cmd_skills,
-    "prompts": cmd_prompts,
-    "mcp": cmd_mcp,
-    "tasks": cmd_tasks,
-    "session": cmd_session,
-    "chat": cmd_chat,
-    "resume": cmd_resume,
-    "plan": cmd_plan,
-    "apply": cmd_apply,
-    "clear": cmd_clear,
-    "exit": cmd_exit,
+    command.name: globals()[command.handler_name] for command in COMMANDS
 }
 
 

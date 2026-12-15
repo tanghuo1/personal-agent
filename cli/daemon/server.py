@@ -32,6 +32,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from agent import config as agent_config
+from agent.commands_core import COMMANDS
 
 from agent import project_rules, provider
 from agent.config import get_settings
@@ -2072,9 +2073,48 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             }
         )
 
+    async def list_commands_endpoint(request: Request) -> JSONResponse:
+        """GET /api/commands：只读命令元信息，不需要令牌。"""
+        return JSONResponse(
+            [
+                {
+                    "name": command.name,
+                    "description": command.description,
+                    "usage": command.usage,
+                }
+                for command in COMMANDS
+            ]
+        )
+
+    async def run_command_endpoint(request: Request) -> JSONResponse:
+        """POST /api/command：执行斜杠命令并返回纯文本输出。"""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "invalid json"}, status_code=400)
+        text = body.get("text") if isinstance(body, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            return JSONResponse({"error": "text is required"}, status_code=400)
+        try:
+            from cli.commands import dispatch_command
+        except Exception as exc:  # noqa: BLE001 - 命令模块不可用时返回可读错误
+            logger.warning("命令模块加载失败：%s", exc)
+            return JSONResponse(
+                {"error": f"commands unavailable: {exc}"}, status_code=500
+            )
+        output = await asyncio.to_thread(dispatch_command, text)
+        return JSONResponse(
+            {"output": output if isinstance(output, str) else str(output)}
+        )
+
     routes: list[Any] = [
         WebSocketRoute("/ws", websocket_endpoint),
         Route("/api/health", health_endpoint, methods=["GET"]),
+        Route("/api/commands", list_commands_endpoint, methods=["GET"]),
+        Route("/api/command", run_command_endpoint, methods=["POST"]),
         Route("/api/sessions", list_sessions_endpoint, methods=["GET"]),
         Route("/api/models", models_endpoint, methods=["GET"]),
         Route("/api/tasks", tasks_endpoint, methods=["GET"]),
