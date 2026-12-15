@@ -58,6 +58,10 @@ class BriefingCase(unittest.TestCase):
         no_mail = patch.dict(os.environ, {"MAIL_ACCOUNTS": ""}, clear=False)
         no_mail.start()
         self.addCleanup(no_mail.stop)
+        # M9：早报会尝试调用模型成文；旧用例只关心模板 text，统一让它快速失败。
+        offline = patch("agent.llm.chat", side_effect=RuntimeError("offline in tests"))
+        offline.start()
+        self.addCleanup(offline.stop)
 
     def seed_todos(self, todos: list[dict]) -> None:
         memory.save_todos(todos)

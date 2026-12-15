@@ -42,7 +42,7 @@ import unicodedata
 from typing import Any, Callable
 
 from .. import config
-from .facts import add_fact, list_facts, update_fact
+from .facts import add_fact, list_entities, list_facts, update_fact, upsert_entity
 
 logger = logging.getLogger(__name__)
 
@@ -57,9 +57,10 @@ _EXTRACT_SYSTEM_PROMPT = (
     "寒暄和闲聊内容。每条事实用一句话完整表述，不要带“用户说/模型说”前缀。\n"
     "只输出 JSON，不要解释，格式为：\n"
     '{"facts": [{"text": "事实1", "action": "add", '
-    '"source": "user", "inferred": false}, '
+    '"source": "user", "inferred": false, "entity": "张三"}, '
     '{"text": "更新后的完整事实", "action": "update", "target_id": "fact_003", '
-    '"source": "assistant", "inferred": true}]}\n'
+    '"source": "assistant", "inferred": true}], '
+    '"entities": [{"type": "person", "name": "张三", "aliases": ["老张"]}]}\n'
     "规则：\n"
     "- 全新信息用 action=add；\n"
     "- 若新事实与现有清单里某条是同一件事的新取值/新结论（例如\n"
@@ -70,7 +71,10 @@ _EXTRACT_SYSTEM_PROMPT = (
     "  否则填 assistant；\n"
     "- inferred 为布尔值：用户原话直接陈述的事实填 false；由助理总结、归纳或\n"
     "  推断得出的事实填 true；\n"
-    "没有可提炼内容时输出 {\"facts\": []}。"
+    "- entities 列出对话中出现的重要实体：type 只能是 person / place / project，\n"
+    "  name 为规范名，aliases 为别名数组；同一实体只输出一次（按 name 去重）；\n"
+    "- facts 里的 entity 可选：涉及某实体时填 entities 中对应的 name；\n"
+    "没有可提炼内容时输出 {\"facts\": [], \"entities\": []}。"
 )
 
 # 现有事实注入提炼提示词：最多条数与单条正文上限。
@@ -247,6 +251,8 @@ def _parse_candidate(item: Any) -> dict | None:
                 "target_id": "",
                 "source": "assistant",
                 "inferred": True,
+                "entity_name": "",
+                "entity_id": "",
             }
         return None
     if not isinstance(item, dict):
@@ -262,40 +268,48 @@ def _parse_candidate(item: Any) -> dict | None:
     if action == "update" and not target_id:
         logger.info("更新缺少 target_id，按新增处理：%s", text[:60])
         action = "add"
+    entity_name = str(
+        item.get("entity") or item.get("entity_name") or ""
+    ).strip()
+    entity_id = str(item.get("entity_id") or "").strip()
     return {
         "text": text,
         "action": action,
         "target_id": target_id,
         "source": _parse_source(item.get("source")),
         "inferred": _parse_inferred(item.get("inferred")),
+        "entity_name": entity_name,
+        "entity_id": entity_id,
     }
 
 
-def _parse_facts(reply: Any, max_facts: int) -> list[dict]:
-    """解析模型输出中的 ``facts`` 数组；格式异常时返回空列表。
+_ENTITY_TYPES = ("person", "place", "project")
+_MAX_ENTITY_CANDIDATES = 50
 
-    返回每项 ``{text, action, target_id}``；兼容老格式的纯字符串数组。
-    """
+
+def _parse_reply_data(reply: Any) -> dict | None:
+    """从模型回复中提取 JSON 对象；失败返回 None。"""
     text = _message_text(reply).strip()
     if not text:
-        return []
+        return None
     cleaned = _FENCE_PATTERN.sub("", text).strip()
     start = cleaned.find("{")
     end = cleaned.rfind("}")
     if start == -1 or end <= start:
         logger.warning("事实提炼输出不是 JSON 对象，已忽略")
-        return []
+        return None
     try:
         data = json.loads(cleaned[start : end + 1])
     except json.JSONDecodeError as exc:
         logger.warning("事实提炼 JSON 解析失败，已忽略：%s", exc)
-        return []
-    if not isinstance(data, dict):
-        return []
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _parse_facts_data(data: dict, max_facts: int) -> list[dict]:
     raw_items = data.get("facts")
     if not isinstance(raw_items, list):
         return []
-
     facts: list[dict] = []
     for item in raw_items:
         candidate = _parse_candidate(item)
@@ -304,6 +318,59 @@ def _parse_facts(reply: Any, max_facts: int) -> list[dict]:
         if len(facts) >= max_facts:
             break
     return facts
+
+
+def _parse_entities_data(data: dict) -> list[dict]:
+    raw_items = data.get("entities")
+    if not isinstance(raw_items, list):
+        return []
+    entities: list[dict] = []
+    by_name: dict[str, dict] = {}
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        entity_type = str(item.get("type") or "").strip().lower()
+        name = str(item.get("name") or "").strip()
+        if entity_type not in _ENTITY_TYPES or not name:
+            continue
+        key = name.lower()
+        raw_aliases = item.get("aliases")
+        aliases: list[str] = []
+        if isinstance(raw_aliases, list):
+            for alias in raw_aliases:
+                text = str(alias).strip()
+                if text and text != name and text not in aliases:
+                    aliases.append(text)
+        existing = by_name.get(key)
+        if existing is not None:
+            for alias in aliases:
+                if alias not in existing["aliases"]:
+                    existing["aliases"].append(alias)
+            continue
+        entry = {"type": entity_type, "name": name, "aliases": aliases}
+        entities.append(entry)
+        by_name[key] = entry
+        if len(entities) >= _MAX_ENTITY_CANDIDATES:
+            break
+    return entities
+
+
+def _parse_facts(reply: Any, max_facts: int) -> list[dict]:
+    """解析模型输出中的 ``facts`` 数组；兼容老格式的纯字符串数组。"""
+    data = _parse_reply_data(reply)
+    if data is None:
+        return []
+    return _parse_facts_data(data, max_facts)
+
+
+def _parse_extraction(
+    reply: Any, max_facts: int
+) -> tuple[list[dict], list[dict]]:
+    """解析模型输出中的 ``facts`` 与 ``entities`` 数组。"""
+    data = _parse_reply_data(reply)
+    if data is None:
+        return [], []
+    return _parse_facts_data(data, max_facts), _parse_entities_data(data)
 
 
 def _find_entry(entries: list[dict], fact_id: str) -> dict | None:
@@ -355,11 +422,17 @@ def _apply_candidate(candidate: dict, entries: list[dict]) -> dict | None:
                 logger.info("更新后的事实与另一条重复，跳过：%s", text[:60])
                 return None
 
+            entity_id = str(candidate.get("entity_id") or "").strip()
+            update_kwargs: dict[str, Any] = {
+                "source": source,
+                "inferred": inferred,
+            }
+            if entity_id:
+                update_kwargs["entity_id"] = entity_id
             if update_fact(
                 str(target.get("id") or ""),
                 text,
-                source=source,
-                inferred=inferred,
+                **update_kwargs,
             ):
                 # 以磁盘内容为准刷新内存视图（updated_at 由 update_fact 写入）。
                 entries[:] = list_facts()
@@ -371,7 +444,11 @@ def _apply_candidate(candidate: dict, entries: list[dict]) -> dict | None:
     if is_duplicate(text, existing_texts):
         logger.info("事实已存在，跳过：%s", text[:60])
         return None
-    entry = add_fact(text, source=source, inferred=inferred)
+    entity_id = str(candidate.get("entity_id") or "").strip()
+    add_kwargs: dict[str, Any] = {"source": source, "inferred": inferred}
+    if entity_id:
+        add_kwargs["entity_id"] = entity_id
+    entry = add_fact(text, **add_kwargs)
     entries.append(entry)
     return entry
 
@@ -428,7 +505,42 @@ def extract_facts(
     ]
     reply = llm_call(request, model=model, tools=None, stream=False)
 
-    candidates = _parse_facts(reply, limit)
+    candidates, entity_candidates = _parse_extraction(reply, limit)
+
+    # M11：先 upsert 实体（按 name 去重），再把 entity_id 挂到相关事实上。
+    for entity in entity_candidates:
+        try:
+            upsert_entity(
+                entity.get("type") or "",
+                entity.get("name") or "",
+                entity.get("aliases") or [],
+            )
+        except Exception as exc:  # noqa: BLE001 - 单实体失败不影响其余事实
+            logger.warning("实体写入失败（已忽略）：%s", exc)
+    entity_ids: dict[str, str] = {}
+    valid_entity_ids: set[str] = set()
+    if entity_candidates or candidates:
+        try:
+            for entity in list_entities():
+                entity_key = str(entity.get("name") or "").strip().lower()
+                entity_value = str(entity.get("id") or "").strip()
+                if not entity_key or not entity_value:
+                    continue
+                entity_ids[entity_key] = entity_value
+                valid_entity_ids.add(entity_value)
+                for alias in entity.get("aliases") or []:
+                    alias_key = str(alias).strip().lower()
+                    if alias_key:
+                        entity_ids.setdefault(alias_key, entity_value)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("读取实体列表失败（已忽略）：%s", exc)
+    for candidate in candidates:
+        ref = str(candidate.get("entity_name") or "").strip().lower()
+        if ref and ref in entity_ids:
+            candidate["entity_id"] = entity_ids[ref]
+        elif candidate.get("entity_id") and str(candidate["entity_id"]) not in valid_entity_ids:
+            candidate["entity_id"] = ""
+
     if not candidates:
         return []
 

@@ -182,7 +182,7 @@ class BriefingTriageFilterTests(MailTriageCase):
             briefing_tools, "mail_list", return_value=_mail_ok(self.messages)
         ), patch.object(briefing_tools, "calendar_list", return_value={"ok": True, "data": {"events": []}}), patch.object(
             briefing_tools, "calendar_remind_due", return_value={"ok": True, "data": {"events": []}}
-        ):
+        ), patch("agent.llm.chat", side_effect=RuntimeError("offline in tests")):
             result = briefing_tools.daily_briefing({"date": "2026-12-15", "include_mail": True})
 
         self.assertTrue(result["ok"], result)

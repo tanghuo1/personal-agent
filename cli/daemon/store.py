@@ -319,6 +319,17 @@ class Store:
             );
             CREATE INDEX IF NOT EXISTS notifications_unread_idx
                 ON notifications(read, created_at);
+            CREATE TABLE IF NOT EXISTS contacts (
+                name TEXT,
+                email TEXT UNIQUE,
+                last_contacted REAL,
+                count INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS followup_reminders (
+                item_key TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                last_notified REAL NOT NULL
+            );
             """
         )
         if had_tables:

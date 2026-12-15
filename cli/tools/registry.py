@@ -26,6 +26,7 @@ from .mail_contacts import known_recipients
 from .untrusted import source_for_tool, wrap_untrusted
 from .attachment_tool import read_attachment
 from .calendar_tools import (
+    calendar_accept_invite,
     calendar_add,
     calendar_export_ics,
     calendar_import_ics,
@@ -56,6 +57,7 @@ from .file_index_tools import (
 )
 from .file_tools import edit_file, list_dir, write_file
 from .gateway_health_tools import gateway_health
+from .contact_tools import contact_lookup
 from .mail_tools import (
     mail_accounts,
     mail_archive,
@@ -1286,9 +1288,59 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         mutating=True,
         confirm_required=False,
     ),
+    "calendar_accept_invite": ToolSpec(
+        name="calendar_accept_invite",
+        description=(
+            "接受邮件中的日历邀请（mutating，需用户确认）：读取指定 uid 邮件里的 "
+            "text/calendar 附件（ICS），解析 VEVENT 并写入本地 calendar.json（按 UID 去重）。"
+            "当用户要求接受会议邀请、把邮件里的日程加入日历的时候使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "account": {
+                    "type": "string",
+                    "description": "可选：MAIL_ACCOUNTS 中的账号 name；省略时用第一个账号",
+                },
+                "uid": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "包含日历邀请的邮件 uid",
+                },
+                "folder": {
+                    "type": "string",
+                    "description": "可选：邮件所在文件夹，默认 INBOX",
+                },
+            },
+            ["uid"],
+        ),
+        handler=calendar_accept_invite,
+        mutating=True,
+        confirm_required=True,
+    ),
     # B11：仅限用户已授权本地 fixture 的浏览器能力。默认本机无 Chrome/Node 时
     # 返回可读错误，不下载/安装任何依赖；精确 origin 白名单、Fetch 拦截、
     # 管道传输与审批第二层都在 tools/browser_tool.py 内强制。
+    "contact_lookup": ToolSpec(
+        name="contact_lookup",
+        description=(
+            "按名字模糊查询联系人（只读）：从 events.db 的 contacts 表返回候选列表"
+            "（name / email / last_contacted / count）。"
+            "当需要确认联系人邮箱或重名候选人时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "联系人名字（支持模糊匹配）",
+                },
+            },
+            ["name"],
+        ),
+        handler=contact_lookup,
+        mutating=False,
+        confirm_required=False,
+    ),
     "browser_open": ToolSpec(
         name="browser_open",
         description=(

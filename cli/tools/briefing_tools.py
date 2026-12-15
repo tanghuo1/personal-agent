@@ -11,7 +11,9 @@
 """
 from __future__ import annotations
 
+import json
 import logging
+import threading
 from datetime import date, datetime
 
 from agent import memory
@@ -30,6 +32,8 @@ DEFAULT_MAIL_LIMIT = 5
 MAX_MAIL_LIMIT = 200
 # 即将到期提醒的窗口。
 REMIND_WINDOW_MINUTES = 30
+# M9：早报成文调用模型的总超时（秒）；超时或失败退回模板版。
+BRIEFING_LLM_TIMEOUT = 20.0
 
 _WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
@@ -89,6 +93,241 @@ def _coerce_mail_limit(value: object) -> int:
     if number is None:
         number = DEFAULT_MAIL_LIMIT
     return max(1, min(number, MAX_MAIL_LIMIT))
+
+
+# ---------------------------------------------------------------------------
+# M9：早报成文（模型叙事 + 今天最该做的 1–3 件事，失败退回模板）
+# ---------------------------------------------------------------------------
+def _lines_to_actions(section: str) -> list[str]:
+    """从模板段落里提取 ``- ...`` 条目，用作模型不可用时的兜底行动项。"""
+    actions: list[str] = []
+    for raw_line in str(section or "").splitlines():
+        line = raw_line.strip()
+        if not line.startswith("-"):
+            continue
+        item = line[1:].strip()
+        if not item or item.startswith("…"):
+            continue
+        actions.append(item)
+    return actions
+
+
+def _fallback_top_actions(
+    todos_text: str, events_text: str, remind_text: str
+) -> list[str]:
+    """按「马上到期 → 待办 → 日程」的顺序生成 1–3 条兜底行动项。"""
+    ordered: list[str] = []
+    for section in (remind_text, todos_text, events_text):
+        for item in _lines_to_actions(section):
+            if item not in ordered:
+                ordered.append(item)
+            if len(ordered) >= 3:
+                return ordered
+    if not ordered:
+        return ["查看今天的日程与待办"]
+    return ordered
+
+
+def _normalize_actions(value: object, fallback: list[str]) -> list[str]:
+    """把模型给的 top_actions 规整成 1–3 条非空字符串。"""
+    actions: list[str] = []
+    if isinstance(value, str):
+        candidates = value.splitlines()
+    elif isinstance(value, (list, tuple)):
+        candidates = list(value)
+    else:
+        candidates = []
+    for item in candidates:
+        if not isinstance(item, str):
+            continue
+        text = item.strip().lstrip("-•*").strip()
+        # 去掉「1. 」「2)」之类的前缀。
+        if len(text) > 2 and text[0].isdigit():
+            index = 1
+            while index < len(text) and text[index].isdigit():
+                index += 1
+            if index < len(text) and text[index] in ".)、":
+                text = text[index + 1 :].strip()
+        if text and text not in actions:
+            actions.append(text)
+        if len(actions) >= 3:
+            break
+    if not actions:
+        actions = list(fallback)
+    return actions[:3] or ["查看今天的日程与待办"]
+
+
+def _extract_plain_actions(text: str) -> list[str]:
+    """从纯文本里尝试抽取「今天最该做的」后面的条目（没有则返回空列表）。"""
+    marker = "今天最该做"
+    position = text.find(marker)
+    if position < 0:
+        return []
+    tail = text[position:]
+    lines = tail.splitlines()
+    actions: list[str] = []
+    if lines:
+        first = lines[0]
+        for sep in ("：", ":"):
+            if sep in first:
+                head = first.split(sep, 1)[1].strip()
+                if head:
+                    actions.append(head)
+                break
+    for line in lines[1:]:
+        stripped = line.strip()
+        if stripped.startswith(("-", "•", "*")) or (
+            stripped and stripped[0].isdigit()
+        ):
+            actions.append(stripped)
+    return actions
+
+
+def _strip_code_fence(text: str) -> str:
+    stripped = text.strip()
+    if not stripped.startswith("```"):
+        return stripped
+    lines = stripped.splitlines()
+    if lines and lines[0].startswith("```"):
+        lines = lines[1:]
+    if lines and lines[-1].strip().startswith("```"):
+        lines = lines[:-1]
+    return "\n".join(lines).strip()
+
+
+def _parse_model_output(
+    raw: str, fallback_actions: list[str]
+) -> tuple[str, list[str]] | None:
+    """解析模型输出：优先 JSON，退而把整段文本当 narrative。"""
+    text = _strip_code_fence(str(raw or ""))
+    if not text:
+        return None
+    payload: object = None
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if 0 <= start < end:
+            try:
+                payload = json.loads(text[start : end + 1])
+            except ValueError:
+                payload = None
+    if isinstance(payload, dict):
+        narrative_value = (
+            payload.get("narrative")
+            or payload.get("summary")
+            or payload.get("text")
+        )
+        if isinstance(narrative_value, str) and narrative_value.strip():
+            actions_value = (
+                payload.get("top_actions")
+                if payload.get("top_actions") is not None
+                else payload.get("actions")
+            )
+            actions = _normalize_actions(actions_value, fallback_actions)
+            return narrative_value.strip(), actions
+        if "narrative" in payload or "top_actions" in payload:
+            return None
+    # 非 JSON：把整段当 narrative，行动项优先解析显式列表，否则用兜底。
+    plain_actions = _extract_plain_actions(text)
+    actions = _normalize_actions(plain_actions, fallback_actions)
+    return text, actions
+
+
+def _extract_model_text(result: object) -> str | None:
+    """从 llm.chat 返回值里取正文；失败兜底对象 / 空内容返回 None。"""
+    if result is None:
+        return None
+    if isinstance(result, str):
+        return result.strip() or None
+    if isinstance(result, dict):
+        value = result.get("content")
+        return value.strip() if isinstance(value, str) and value.strip() else None
+    # agent.llm.ChatMessage 失败兜底会带 attempted_models / error_detail。
+    if hasattr(result, "attempted_models") or hasattr(result, "error_detail"):
+        return None
+    value = getattr(result, "content", None)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _call_chat_with_timeout(
+    messages: list[dict[str, str]], timeout: float
+) -> object:
+    """在 daemon 线程里调用 agent.llm.chat，并强制总超时。"""
+    box: dict[str, object] = {}
+    done = threading.Event()
+
+    def worker() -> None:
+        try:
+            from agent import llm as agent_llm
+
+            try:
+                box["result"] = agent_llm.chat(messages, timeout=timeout)
+            except TypeError as exc:
+                # 兼容只接受 messages 的旧测试替身。
+                if "timeout" not in str(exc):
+                    raise
+                box["result"] = agent_llm.chat(messages)
+        except BaseException as exc:  # noqa: BLE001 - 传给调用方统一兜底
+            box["error"] = exc
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=worker, name="briefing-llm", daemon=True)
+    thread.start()
+    if not done.wait(timeout):
+        raise TimeoutError(f"早报模型调用超时（{timeout} 秒）")
+    if "error" in box:
+        error = box["error"]
+        if isinstance(error, BaseException):
+            raise error
+        raise RuntimeError(str(error))
+    return box.get("result")
+
+
+def _generate_narrative(
+    template_text: str,
+    counts: dict[str, int],
+    date_iso: str,
+    fallback_actions: list[str],
+) -> tuple[str, list[str]] | None:
+    """调用模型把结构化早报写成一段话；失败 / 超时 / 解析失败返回 None。"""
+    system_prompt = (
+        "你是用户的个人助理。请根据给定的今日结构化信息，用中文写一段简洁自然、"
+        "重点突出的早报（一段话，不要分点罗列），并在 top_actions 中标出"
+        "「今天最该做的 1–3 件事」。不要编造信息。"
+        '只输出 JSON：{"narrative": "一段话", "top_actions": ["事项1", "事项2"]}'
+    )
+    user_prompt = (
+        f"日期：{date_iso}\n"
+        f"统计：{counts.get('todos', 0)} 件待办、"
+        f"{counts.get('events', 0)} 个日程、{counts.get('unread', 0)} 封未读邮件\n\n"
+        f"结构化信息：\n{template_text}"
+    )
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    try:
+        result = _call_chat_with_timeout(messages, BRIEFING_LLM_TIMEOUT)
+    except TimeoutError as exc:
+        logger.warning("早报模型调用超时，退回模板版：%s", exc)
+        return None
+    except Exception as exc:  # noqa: BLE001 - 模型异常一律退回模板
+        logger.warning("早报模型调用失败，退回模板版：%s", exc)
+        return None
+    raw = _extract_model_text(result)
+    if raw is None:
+        logger.warning("早报模型返回空内容或错误兜底，退回模板版")
+        return None
+    parsed = _parse_model_output(raw, fallback_actions)
+    if parsed is None:
+        logger.warning("早报模型输出无法解析，退回模板版")
+        return None
+    return parsed
 
 
 # ---------------------------------------------------------------------------
@@ -273,22 +512,36 @@ def daily_briefing(params: dict) -> dict:
     )
     sections.append(summary)
     text = "\n\n".join(section for section in sections if section)
+    counts = {
+        "todos": todos_count,
+        "events": events_count,
+        "unread": unread_count,
+    }
+
+    fallback_actions = _fallback_top_actions(todos_text, events_text, remind_text)
+    generated = _generate_narrative(
+        text, counts, target.isoformat(), fallback_actions
+    )
+    if generated is None:
+        narrative = text
+        top_actions = fallback_actions[:3]
+    else:
+        narrative, top_actions = generated
 
     return ok(
         {
             "text": text,
+            "narrative": narrative,
+            "top_actions": top_actions,
             "date": target.isoformat(),
-            "counts": {
-                "todos": todos_count,
-                "events": events_count,
-                "unread": unread_count,
-            },
+            "counts": counts,
         },
         summary,
     )
 
 
 __all__ = [
+    "BRIEFING_LLM_TIMEOUT",
     "DEFAULT_MAIL_LIMIT",
     "MAX_TODOS",
     "daily_briefing",

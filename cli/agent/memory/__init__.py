@@ -10,8 +10,11 @@ from .facts import (
     add_fact,
     facts_path,
     forget_fact,
+    list_entities,
     list_facts,
     prompt_block as facts_prompt_block,
+    upsert_entity,
+    vectors_path,
 )
 from .compaction import CompactionResult, compact_history
 from .extract import (
@@ -53,6 +56,9 @@ __all__ = [
     "forget_fact",
     "facts_path",
     "facts_prompt_block",
+    "list_entities",
+    "upsert_entity",
+    "vectors_path",
     # 自动事实提炼
     "maybe_extract_facts",
     "extract_facts",

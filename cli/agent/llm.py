@@ -975,14 +975,20 @@ def _chat_once(
     callbacks: Any | None,
     is_local: bool,
     caller_id: str,
+    timeout: float | None = None,
 ) -> tuple[Any, _AttemptFailure | None]:
     """尝试一次模型调用：成功返回 ``(message, None)``，失败返回 ``(None, failure)``。"""
+    effective_timeout = (
+        float(timeout)
+        if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0
+        else settings.request_timeout
+    )
     kwargs: dict[str, Any] = {
         "model": use_model,
         "messages": messages,
         "temperature": settings.temperature,
         "max_tokens": settings.max_tokens,
-        "timeout": settings.request_timeout,
+        "timeout": effective_timeout,
     }
     if tools:
         kwargs["tools"] = tools
@@ -1138,6 +1144,7 @@ def chat(
     tool_choice: Any | None = None,
     stream: bool = False,
     callbacks: Any | None = None,
+    timeout: float | None = None,
 ) -> Any:
     """调用 ``chat.completions.create`` 并返回原始 ``message`` 对象。
 
@@ -1152,6 +1159,8 @@ def chat(
         callbacks: 流式回调集合；支持 :class:`StreamCallbacks`、字典
             ``{"on_chunk", "on_first_content", "on_tool_state", "on_reasoning"}``
             或带同名属性的对象。本函数只调用回调，不持有任何 UI 引用。
+        timeout: 本次请求的超时秒数（可选）；为 ``None`` 时使用
+            ``REQUEST_TIMEOUT`` 配置。M9 早报成文用它限制为 20 秒。
 
     返回：
         成功时为原始 ``message``（可读 ``content`` / ``tool_calls`` /
@@ -1189,6 +1198,7 @@ def chat(
             callbacks=callbacks,
             is_local=is_local,
             caller_id=caller_id,
+            timeout=timeout,
         )
         if failure is None:
             if explicit:

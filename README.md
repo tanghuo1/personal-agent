@@ -54,6 +54,8 @@ python -m pip install -e cli
 
 依赖里还包含 `prompt-toolkit>=3.0,<4`（阶段 I-A 新增），用于斜杠命令补全下拉与输入历史；未安装或初始化失败时自动降级为裸 `input()`，功能不受影响。PDF 抓取用**可选**依赖 `pypdf`（故意不写进 `requirements.txt`）：需要时执行 `python -m pip install pypdf`；未安装时 `fetch_url` 返回「未安装 pypdf，无法提取 PDF 文本」的可读提示，不抛栈。
 
+事实记忆的混合检索（向量余弦 × 0.6 + 关键词 × 0.4）使用**可选**依赖 `fastembed`（同样故意不写进 `requirements.txt`）：需要时执行 `python -m pip install fastembed`，首次使用会自动下载 `bge-small-zh-v1.5` 模型并把向量缓存到 `DATA_DIR/fact_vectors.sqlite`；未安装时自动退回纯关键词检索，不报错。
+
 macOS/Linux：
 
 ```sh

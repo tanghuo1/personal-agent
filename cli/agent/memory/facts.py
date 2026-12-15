@@ -19,8 +19,12 @@
 
 from __future__ import annotations
 
+import importlib
 import logging
+import math
 import re
+import sqlite3
+import struct
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +35,18 @@ logger = logging.getLogger(__name__)
 # 事实文件固定名（与 preferences.json / todos.json / history.json 同级）。
 FACTS_FILENAME = "memory.json"
 
-# 事实 id 形态：``fact_001``。
+# 事实 id 形态：``fact_001``；实体 id 形态：``ent_001``。
 _FACT_ID_PATTERN = re.compile(r"^fact_(\d+)$")
+_ENTITY_ID_PATTERN = re.compile(r"^ent_(\d+)$")
+
+# M11：实体类型白名单。
+ENTITY_TYPES = ("person", "place", "project")
+
+# M12：可选语义向量检索（fastembed 未安装时退回关键词排序）。
+VECTORS_FILENAME = "fact_vectors.sqlite"
+EMBEDDING_MODEL = "BAAI/bge-small-zh-v1.5"
+HYBRID_VECTOR_WEIGHT = 0.6
+HYBRID_KEYWORD_WEIGHT = 0.4
 
 # 相关性打分用的字符/词切分：中文按连续汉字取字符 bigram，英文按字母数字词。
 _CJK_RUN_PATTERN = re.compile(r"[一-鿿]+")
@@ -79,7 +93,7 @@ def _normalize_inferred(value: Any, default: bool = False) -> bool:
 def _normalize(items: Any) -> list[dict]:
     """把原始 JSON 规整为事实条目数组：丢弃非 dict 与空正文条目。
 
-    老格式条目缺少 ``source`` / ``inferred`` 时按 ``user`` / ``False`` 处理，
+    老格式条目缺少 ``source`` / ``inferred`` / ``entity_id`` 时按原语义处理，
     保持既有行为；读取本身不写回文件（不迁移）。
     """
     if not isinstance(items, list):
@@ -92,17 +106,89 @@ def _normalize(items: Any) -> list[dict]:
         text = str(item.get("text") or "").strip()
         if not text:
             continue
-        facts.append(
+        entry = {
+            "id": str(item.get("id") or ""),
+            "text": text,
+            "created_at": str(item.get("created_at") or ""),
+            "updated_at": str(item.get("updated_at") or ""),
+            "source": _normalize_source(item.get("source")),
+            "inferred": _normalize_inferred(item.get("inferred")),
+        }
+        entity_id = str(item.get("entity_id") or "").strip()
+        if entity_id:
+            entry["entity_id"] = entity_id
+        facts.append(entry)
+    return facts
+
+
+def _normalize_entities(items: Any) -> list[dict]:
+    """规整实体数组：保留 person / place / project 且 name 非空的条目。"""
+    if not isinstance(items, list):
+        return []
+    entities: list[dict] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        entity_type = str(item.get("type") or "").strip().lower()
+        name = str(item.get("name") or "").strip()
+        if entity_type not in ENTITY_TYPES or not name:
+            continue
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        raw_aliases = item.get("aliases")
+        aliases: list[str] = []
+        if isinstance(raw_aliases, list):
+            for alias in raw_aliases:
+                text = str(alias).strip()
+                if text and text != name and text not in aliases:
+                    aliases.append(text)
+        entities.append(
             {
-                "id": str(item.get("id") or ""),
-                "text": text,
-                "created_at": str(item.get("created_at") or ""),
-                "updated_at": str(item.get("updated_at") or ""),
-                "source": _normalize_source(item.get("source")),
-                "inferred": _normalize_inferred(item.get("inferred")),
+                "id": str(item.get("id") or "").strip(),
+                "type": entity_type,
+                "name": name,
+                "aliases": aliases,
             }
         )
-    return facts
+    return entities
+
+
+def _load_store() -> tuple[list[dict], list[dict]]:
+    """读取 memory.json，兼容旧数组格式与 {facts, entities} 对象格式。"""
+    raw = read_json(facts_path(), None)
+    if raw is None:
+        return [], []
+    if isinstance(raw, list):
+        return _normalize(raw), []
+    if isinstance(raw, dict):
+        if "facts" not in raw and "entities" not in raw:
+            logger.warning("事实记忆文件结构异常，按空列表处理")
+            return [], []
+        facts = _normalize(raw.get("facts", []))
+        entities = _normalize_entities(raw.get("entities", []))
+        return facts, entities
+    logger.warning("事实记忆文件结构异常，按空列表处理")
+    return [], []
+
+
+def _save_store(facts: list[dict], entities: list[dict]) -> None:
+    """写回 memory.json；无实体时保持旧数组格式，有实体时写顶层对象。"""
+    if entities:
+        write_json_atomic(facts_path(), {"facts": facts, "entities": entities})
+    else:
+        write_json_atomic(facts_path(), facts)
+
+
+def _next_entity_id(entities: list[dict]) -> str:
+    max_number = 0
+    for item in entities:
+        match = _ENTITY_ID_PATTERN.match(str(item.get("id") or "").lower())
+        if match:
+            max_number = max(max_number, int(match.group(1)))
+    return f"ent_{max_number + 1:03d}"
 
 
 def _normalize_id(fact_id: Any) -> str:
@@ -140,11 +226,266 @@ def _next_fact_id(facts: list[dict]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# M11：实体读写
+# ---------------------------------------------------------------------------
+def list_entities() -> list[dict]:
+    """读取全部实体（老数据无 entities 字段时返回空列表）。"""
+    return _load_store()[1]
+
+
+def upsert_entity(
+    entity_type: str, name: str, aliases: list[str] | None = None
+) -> dict:
+    """按 name（忽略大小写）去重插入或更新实体，返回实体条目。"""
+    kind = str(entity_type or "").strip().lower()
+    if kind not in ENTITY_TYPES:
+        raise ValueError(
+            f"实体类型必须是 {' / '.join(ENTITY_TYPES)}：{entity_type!r}"
+        )
+    clean_name = str(name or "").strip()
+    if not clean_name:
+        raise ValueError("实体名称不能为空")
+    clean_aliases: list[str] = []
+    if isinstance(aliases, list):
+        for alias in aliases:
+            text = str(alias).strip()
+            if text and text != clean_name and text not in clean_aliases:
+                clean_aliases.append(text)
+
+    facts, entities = _load_store()
+    key = clean_name.lower()
+    for existing in entities:
+        if str(existing.get("name") or "").strip().lower() == key:
+            merged = list(existing.get("aliases") or [])
+            for alias in clean_aliases:
+                if alias not in merged:
+                    merged.append(alias)
+            existing["aliases"] = merged
+            existing["type"] = kind
+            _save_store(facts, entities)
+            return existing
+    entity = {
+        "id": _next_entity_id(entities),
+        "type": kind,
+        "name": clean_name,
+        "aliases": clean_aliases,
+    }
+    entities.append(entity)
+    _save_store(facts, entities)
+    return entity
+
+
+# ---------------------------------------------------------------------------
+# M12：可选向量缓存（fastembed；未安装时完全跳过）
+# ---------------------------------------------------------------------------
+_EMBEDDER_CACHE: dict[str, Any] = {}
+
+
+def vectors_path() -> Path:
+    """向量缓存数据库路径：``<DATA_DIR>/fact_vectors.sqlite``。"""
+    return data_dir() / VECTORS_FILENAME
+
+
+def _vectors_conn() -> sqlite3.Connection:
+    path = vectors_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=30.0)
+    conn.execute("PRAGMA busy_timeout = 30000")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS fact_vectors ("
+        "fact_id TEXT PRIMARY KEY, vector BLOB)"
+    )
+    return conn
+
+
+def _pack_vector(values: list[float]) -> bytes:
+    return struct.pack(f"<{len(values)}f", *[float(item) for item in values])
+
+
+def _unpack_vector(blob: Any) -> list[float] | None:
+    if not isinstance(blob, (bytes, bytearray)) or not blob or len(blob) % 4:
+        return None
+    count = len(blob) // 4
+    return list(struct.unpack(f"<{count}f", bytes(blob)))
+
+
+def _get_embedder() -> Any | None:
+    """惰性加载 fastembed 模型；未安装或加载失败返回 None。
+
+    fastembed 是可选依赖（不写入 requirements.txt），这里用变量名动态导入，
+    避免被依赖静态检查当成必装第三方包。
+    """
+    module_name = "fastembed"
+    try:
+        module = importlib.import_module(module_name)
+    except Exception:  # noqa: BLE001 - 可选依赖缺失
+        return None
+    text_embedding_cls = getattr(module, "TextEmbedding", None)
+    if not callable(text_embedding_cls):
+        return None
+    cached_cls = _EMBEDDER_CACHE.get("cls")
+    cached_model = _EMBEDDER_CACHE.get("model")
+    if cached_cls is text_embedding_cls and cached_model is not None:
+        return cached_model
+    try:
+        model = text_embedding_cls(model_name=EMBEDDING_MODEL)
+    except Exception as exc:  # noqa: BLE001 - 模型加载失败按未安装处理
+        logger.warning("加载 fastembed 模型失败（已退回关键词检索）：%s", exc)
+        return None
+    _EMBEDDER_CACHE["cls"] = text_embedding_cls
+    _EMBEDDER_CACHE["model"] = model
+    return model
+
+
+def _embed_texts(texts: list[str]) -> list[list[float]] | None:
+    """把文本列表转成向量；fastembed 不可用或失败时返回 None。"""
+    if not texts:
+        return []
+    embedder = _get_embedder()
+    if embedder is None:
+        return None
+    try:
+        raw_vectors = list(embedder.embed(list(texts)))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("计算事实向量失败（已退回关键词检索）：%s", exc)
+        return None
+    vectors: list[list[float]] = []
+    for vector in raw_vectors:
+        try:
+            if hasattr(vector, "tolist"):
+                vector = vector.tolist()
+            vectors.append([float(value) for value in vector])
+        except Exception:  # noqa: BLE001
+            return None
+    if len(vectors) != len(texts):
+        return None
+    return vectors
+
+
+def _store_fact_vectors(mapping: dict[str, list[float]]) -> None:
+    if not mapping:
+        return
+    conn = None
+    try:
+        conn = _vectors_conn()
+        with conn:
+            for fact_id, vector in mapping.items():
+                conn.execute(
+                    "INSERT OR REPLACE INTO fact_vectors(fact_id, vector) VALUES(?, ?)",
+                    (str(fact_id), _pack_vector(vector)),
+                )
+    except Exception as exc:  # noqa: BLE001 - 向量缓存失败不影响事实读写
+        logger.warning("写入事实向量缓存失败：%s", exc)
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _load_fact_vectors(fact_ids: list[str]) -> dict[str, list[float]]:
+    if not fact_ids:
+        return {}
+    path = vectors_path()
+    if not path.is_file():
+        return {}
+    conn = None
+    try:
+        conn = sqlite3.connect(str(path), timeout=30.0)
+        placeholders = ",".join("?" for _ in fact_ids)
+        rows = conn.execute(
+            f"SELECT fact_id, vector FROM fact_vectors WHERE fact_id IN ({placeholders})",
+            fact_ids,
+        ).fetchall()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("读取事实向量缓存失败：%s", exc)
+        return {}
+    finally:
+        if conn is not None:
+            conn.close()
+    vectors: dict[str, list[float]] = {}
+    for fact_id, blob in rows:
+        vector = _unpack_vector(blob)
+        if vector is not None:
+            vectors[str(fact_id)] = vector
+    return vectors
+
+
+def _delete_fact_vector(fact_id: str) -> None:
+    path = vectors_path()
+    if not path.is_file():
+        return
+    conn = None
+    try:
+        conn = sqlite3.connect(str(path), timeout=30.0)
+        with conn:
+            conn.execute("DELETE FROM fact_vectors WHERE fact_id = ?", (str(fact_id),))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("删除事实向量缓存失败：%s", exc)
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _index_fact_vector(fact_id: str, text: str) -> None:
+    """为单条事实增量计算并缓存向量；未安装 fastembed 时静默跳过。"""
+    try:
+        vectors = _embed_texts([str(text or "")])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("事实向量计算失败（已忽略）：%s", exc)
+        return
+    if vectors:
+        _store_fact_vectors({str(fact_id): vectors[0]})
+
+
+def _ensure_fact_vectors(items: list[dict]) -> dict[str, list[float]] | None:
+    """加载已缓存向量，并对缺向量的旧事实懒补；fastembed 不可用返回 None。"""
+    ids = [
+        str(item.get("id") or "").strip()
+        for item in items
+        if str(item.get("id") or "").strip()
+    ]
+    cached = _load_fact_vectors(ids) if ids else {}
+    missing = [
+        (str(item.get("id") or "").strip(), str(item.get("text") or ""))
+        for item in items
+        if str(item.get("id") or "").strip()
+        and str(item.get("id") or "").strip() not in cached
+    ]
+    if not missing:
+        if not cached:
+            # 没有任何可缓存 id 时也探测一次依赖是否可用。
+            probe = _embed_texts(["probe"])
+            return {} if probe is None else cached
+        return cached
+    texts = [text for _, text in missing]
+    vectors = _embed_texts(texts)
+    if vectors is None:
+        return None
+    fresh = {
+        fact_id: vector for (fact_id, _), vector in zip(missing, vectors)
+    }
+    _store_fact_vectors(fresh)
+    cached.update(fresh)
+    return cached
+
+
+def _cosine_similarity(left: list[float], right: list[float]) -> float:
+    if not left or not right or len(left) != len(right):
+        return 0.0
+    dot = sum(a * b for a, b in zip(left, right))
+    left_norm = math.sqrt(sum(a * a for a in left))
+    right_norm = math.sqrt(sum(b * b for b in right))
+    if left_norm == 0.0 or right_norm == 0.0:
+        return 0.0
+    value = dot / (left_norm * right_norm)
+    return max(0.0, min(1.0, value))
+
+
+# ---------------------------------------------------------------------------
 # 对外接口
 # ---------------------------------------------------------------------------
 def list_facts() -> list[dict]:
     """读取全部事实条目；文件缺失或损坏时返回空列表。"""
-    facts = _normalize(read_json(facts_path(), []))
+    facts, _entities = _load_store()
     logger.info("读取事实记忆：%d 条", len(facts))
     return facts
 
@@ -154,6 +495,7 @@ def add_fact(
     *,
     source: str = "user",
     inferred: bool = False,
+    entity_id: str | None = None,
 ) -> dict:
     """新增一条事实并持久化，返回新条目。
 
@@ -166,7 +508,7 @@ def add_fact(
     if not content:
         raise ValueError("事实内容不能为空")
 
-    facts = list_facts()
+    facts, entities = _load_store()
     entry = {
         "id": _next_fact_id(facts),
         "text": content,
@@ -174,8 +516,12 @@ def add_fact(
         "source": _normalize_source(source),
         "inferred": _normalize_inferred(inferred),
     }
+    clean_entity = str(entity_id or "").strip()
+    if clean_entity:
+        entry["entity_id"] = clean_entity
     facts.append(entry)
-    write_json_atomic(facts_path(), facts)
+    _save_store(facts, entities)
+    _index_fact_vector(entry["id"], content)
     logger.info("新增事实：id=%s 共 %d 条", entry["id"], len(facts))
     return entry
 
@@ -186,6 +532,7 @@ def update_fact(
     *,
     source: str | None = None,
     inferred: bool | None = None,
+    entity_id: str | None = None,
 ) -> bool:
     """就地改写指定 id 的事实正文，返回是否命中。
 
@@ -202,7 +549,7 @@ def update_fact(
     if not content:
         raise ValueError("事实内容不能为空")
 
-    facts = list_facts()
+    facts, entities = _load_store()
     for item in facts:
         if str(item.get("id") or "").lower() != target:
             continue
@@ -212,7 +559,14 @@ def update_fact(
             item["source"] = _normalize_source(source, default="assistant")
         if inferred is not None:
             item["inferred"] = _normalize_inferred(inferred, default=True)
-        write_json_atomic(facts_path(), facts)
+        if entity_id is not None:
+            clean_entity = str(entity_id).strip()
+            if clean_entity:
+                item["entity_id"] = clean_entity
+            else:
+                item.pop("entity_id", None)
+        _save_store(facts, entities)
+        _index_fact_vector(target, content)
         logger.info("更新事实：id=%s", target)
         return True
 
@@ -229,7 +583,7 @@ def forget_fact(fact_id: str) -> bool:
     if not target:
         return False
 
-    facts = list_facts()
+    facts, entities = _load_store()
     remaining = [
         item for item in facts if str(item.get("id") or "").lower() != target
     ]
@@ -237,7 +591,8 @@ def forget_fact(fact_id: str) -> bool:
         logger.info("删除事实未命中：id=%s", target)
         return False
 
-    write_json_atomic(facts_path(), remaining)
+    _save_store(remaining, entities)
+    _delete_fact_vector(target)
     logger.info("删除事实：id=%s 剩余 %d 条", target, len(remaining))
     return True
 
@@ -286,10 +641,30 @@ def _select_items(
         return items[-max_items:]
 
     features = _text_features(query)
-    scored = [
-        (_relevance_score(features, item.get("text")), index)
-        for index, item in enumerate(items)
-    ]
+    fact_vectors = _ensure_fact_vectors(items)
+    query_vector: list[float] | None = None
+    if fact_vectors:
+        query_vectors = _embed_texts([str(query)])
+        if query_vectors:
+            query_vector = query_vectors[0]
+    scored: list[tuple[float, int]] = []
+    for index, item in enumerate(items):
+        keyword_score = _relevance_score(features, item.get("text"))
+        fact_id = str(item.get("id") or "").strip()
+        vector = (
+            fact_vectors.get(fact_id)
+            if fact_vectors is not None and query_vector is not None
+            else None
+        )
+        if vector is not None and query_vector is not None:
+            semantic = _cosine_similarity(query_vector, vector)
+            score = (
+                semantic * HYBRID_VECTOR_WEIGHT
+                + keyword_score * HYBRID_KEYWORD_WEIGHT
+            )
+        else:
+            score = keyword_score
+        scored.append((score, index))
     matched = sorted(
         ((score, index) for score, index in scored if score > 0),
         key=lambda pair: (-pair[0], -pair[1]),
