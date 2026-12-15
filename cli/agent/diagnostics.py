@@ -445,6 +445,21 @@ def _skills_injected_check() -> dict[str, Any]:
     }
 
 
+def _mobile_host_detail() -> dict[str, Any]:
+    """手机端启用时的监听地址诊断；未启用只报告 enabled=false。"""
+    raw_enabled = os.getenv("MOBILE_ENABLED", "").strip().lower()
+    if raw_enabled not in {"1", "true", "yes", "on"}:
+        return {"enabled": False}
+    raw_host = os.getenv("MOBILE_HOST", "").strip() or "auto"
+    try:
+        from daemon import mobile as mobile_ui
+
+        host = mobile_ui.resolve_mobile_host(raw_host, warn_on_wildcard=False)
+    except Exception as exc:  # noqa: BLE001 - 诊断要把配置问题转成可读错误
+        return {"enabled": True, "host": raw_host, "error": str(exc)}
+    return {"enabled": True, "host": host}
+
+
 def _daemon_check(protocol_version: int | None) -> dict[str, Any]:
     """报告 CLI 版本、pid 与桌面协议版本。"""
     version = _package_version()
@@ -454,7 +469,16 @@ def _daemon_check(protocol_version: int | None) -> dict[str, Any]:
         "version": version,
         "pid": os.getpid(),
         "protocolVersion": protocol_version,
+        "mobile": _mobile_host_detail(),
     }
+    mobile_error = detail["mobile"].get("error")
+    if mobile_error:
+        return {
+            "id": "daemon",
+            "status": "warn",
+            "summary": f"守护进程运行中；手机端配置异常：{mobile_error}",
+            "detail": detail,
+        }
     if protocol_version is None:
         return {
             "id": "daemon",

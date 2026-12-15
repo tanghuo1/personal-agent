@@ -190,6 +190,25 @@ def _mail_section(limit: int) -> tuple[str, int]:
     messages = [
         item for item in data.get("messages") or [] if isinstance(item, dict)
     ]
+    # M5：若 mail_triage 有 24 小时内的缓存，早报只列「要回 / 要看」两类。
+    try:
+        from .mail_tools import cached_triage_categories
+
+        triage_cache = cached_triage_categories()
+    except Exception:  # noqa: BLE001 - 缓存不可用时不过滤
+        triage_cache = {}
+    if triage_cache:
+        kept: list[dict] = []
+        for message in messages:
+            try:
+                uid = int(message.get("uid"))
+            except (TypeError, ValueError):
+                kept.append(message)
+                continue
+            category = triage_cache.get(uid)
+            if category is None or category in ("reply", "read"):
+                kept.append(message)
+        messages = kept
     if not messages:
         return "没有未读邮件", 0
 

@@ -19,3 +19,5 @@ keyring>=24,<26
 starlette>=0.37,<2.0
 # [standard] 明确保证 WebSocket backend（websockets/wsproto）随声明安装。
 uvicorn[standard]>=0.30,<1.0
+# M6：重复事件 RRULE 展开（ICS 导入导出）。
+python-dateutil>=2.9,<3

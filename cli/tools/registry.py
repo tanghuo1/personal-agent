@@ -27,6 +27,8 @@ from .untrusted import source_for_tool, wrap_untrusted
 from .attachment_tool import read_attachment
 from .calendar_tools import (
     calendar_add,
+    calendar_export_ics,
+    calendar_import_ics,
     calendar_list,
     calendar_remove,
     calendar_remind_due,
@@ -54,7 +56,18 @@ from .file_index_tools import (
 )
 from .file_tools import edit_file, list_dir, write_file
 from .gateway_health_tools import gateway_health
-from .mail_tools import mail_accounts, mail_list, mail_read, mail_send
+from .mail_tools import (
+    mail_accounts,
+    mail_archive,
+    mail_list,
+    mail_list_folders,
+    mail_mark,
+    mail_move,
+    mail_read,
+    mail_search,
+    mail_send,
+    mail_triage,
+)
 from .ooxml_tool import read_office_document, write_office_document
 from .shell_tool import dangerous_command_reason, is_readonly_command, run_shell
 from .summarize import summarize_items
@@ -832,6 +845,10 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
                     "type": "string",
                     "description": "可选：备注",
                 },
+                "rrule": {
+                    "type": "string",
+                    "description": "可选：RFC 5545 重复规则（如 FREQ=WEEKLY;COUNT=3），可空",
+                },
             },
             ["title", "start"],
         ),
@@ -945,6 +962,10 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
                     "type": "string",
                     "description": "可选：MAIL_ACCOUNTS 中的账号 name；省略时用第一个账号",
                 },
+                "folder": {
+                    "type": "string",
+                    "description": "可选：文件夹名（Unicode 显示名，默认 INBOX；可先用 mail_list_folders 查看）",
+                },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
@@ -984,7 +1005,11 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
                 "uid": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "要读取的邮件 uid（由 mail_list 返回）",
+                    "description": "要读取的邮件 uid（由 mail_list 或 mail_search 返回）",
+                },
+                "folder": {
+                    "type": "string",
+                    "description": "可选：文件夹名（Unicode 显示名，默认 INBOX）",
                 },
             },
             ["uid"],
@@ -1029,6 +1054,95 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         mutating=True,
         confirm_required=True,
     ),
+    "mail_mark": ToolSpec(
+        name="mail_mark",
+        description=(
+            "标记邮件（mutating，需用户确认）：支持 read（已读）、unread（未读）、"
+            "flagged（加星标）、unflagged（取消星标），通过 IMAP STORE 增删对应标志。"
+            "当用户要求把邮件标为已读/未读或加/取消星标时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "account": {
+                    "type": "string",
+                    "description": "可选：MAIL_ACCOUNTS 中的账号 name；省略时用第一个账号",
+                },
+                "folder": {
+                    "type": "string",
+                    "description": "可选：邮件所在文件夹，默认 INBOX",
+                },
+                "uid": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "要标记的邮件 uid",
+                },
+                "flag": {
+                    "type": "string",
+                    "enum": ["read", "unread", "flagged", "unflagged"],
+                    "description": "目标状态：read / unread / flagged / unflagged",
+                },
+            },
+            ["uid", "flag"],
+        ),
+        handler=mail_mark,
+        mutating=True,
+        confirm_required=True,
+    ),
+    "mail_move": ToolSpec(
+        name="mail_move",
+        description=(
+            "移动邮件（mutating，需用户确认）：把 INBOX 中指定 uid 的邮件 COPY 到目标"
+            "文件夹，再在原处标记 \\Deleted 并 EXPUNGE。当用户要求把邮件移到某个"
+            "文件夹时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "account": {
+                    "type": "string",
+                    "description": "可选：MAIL_ACCOUNTS 中的账号 name；省略时用第一个账号",
+                },
+                "uid": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "要移动的邮件 uid",
+                },
+                "folder": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "目标文件夹名（Unicode 显示名，如 Archive、已发送）",
+                },
+            },
+            ["uid", "folder"],
+        ),
+        handler=mail_move,
+        mutating=True,
+        confirm_required=True,
+    ),
+    "mail_archive": ToolSpec(
+        name="mail_archive",
+        description=(
+            "归档邮件（mutating，需用户确认）：把 INBOX 中指定 uid 的邮件移动到 "
+            "Archive 文件夹；目标文件夹不存在时先 IMAP CREATE，再 COPY + 标记删除 + EXPUNGE。"
+            "当用户要求归档邮件时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "account": {
+                    "type": "string",
+                    "description": "可选：MAIL_ACCOUNTS 中的账号 name；省略时用第一个账号",
+                },
+                "uid": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "要归档的邮件 uid",
+                },
+            },
+            ["uid"],
+        ),
+        handler=mail_archive,
+        mutating=True,
+        confirm_required=True,
+    ),
     "mail_accounts": ToolSpec(
         name="mail_accounts",
         description=(
@@ -1039,6 +1153,137 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         parameters=_object_schema({}, []),
         handler=mail_accounts,
         mutating=False,
+        confirm_required=False,
+    ),
+    "mail_list_folders": ToolSpec(
+        name="mail_list_folders",
+        description=(
+            "列出邮箱全部文件夹（只读）：调用 IMAP LIST \"\" \"*\"，"
+            "按 IMAP modified UTF-7 解码文件夹名（如网易「已发送」等中文文件夹），"
+            "返回 name / raw / delimiter / flags。当用户要找某个文件夹、"
+            "或 mail_list / mail_search 需要指定 folder 时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "account": {
+                    "type": "string",
+                    "description": "可选：MAIL_ACCOUNTS 中的账号 name；省略时用第一个账号",
+                },
+            },
+            [],
+        ),
+        handler=mail_list_folders,
+        mutating=False,
+        confirm_required=False,
+    ),
+    "mail_search": ToolSpec(
+        name="mail_search",
+        description=(
+            "搜索邮件（只读）：先尝试 IMAP SEARCH CHARSET UTF-8（FROM/SUBJECT/SINCE/TEXT），"
+            "服务器报错时自动退回本地 SQLite FTS5（trigram）索引，拉最近 500 封邮件建立索引后本地搜索。"
+            "支持关键词 query、发件人 from_addr、主题 subject、起始日期 since（YYYY-MM-DD）"
+            "与 folder（默认 INBOX），limit 默认 50、最大 200。返回 source=imap 或 local 及 messages。"
+            "当用户要求按关键词/发件人/主题/日期查找邮件时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "query": {
+                    "type": "string",
+                    "description": "搜索关键词（匹配正文/主题/发件人）；可省略但需至少给出其他条件之一",
+                },
+                "from_addr": {
+                    "type": "string",
+                    "description": "可选：发件人过滤（IMAP FROM）",
+                },
+                "subject": {
+                    "type": "string",
+                    "description": "可选：主题过滤（IMAP SUBJECT）",
+                },
+                "since": {
+                    "type": "string",
+                    "description": "可选：起始日期，YYYY-MM-DD（IMAP SINCE）",
+                },
+                "folder": {
+                    "type": "string",
+                    "description": "可选：文件夹名（默认 INBOX）",
+                },
+                "account": {
+                    "type": "string",
+                    "description": "可选：MAIL_ACCOUNTS 中的账号 name；省略时用第一个账号",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "可选：最多返回多少封，默认 50，最大 200",
+                },
+            },
+            [],
+        ),
+        handler=mail_search,
+        mutating=False,
+        confirm_required=False,
+        returns_untrusted=True,
+    ),
+    "mail_triage": ToolSpec(
+        name="mail_triage",
+        description=(
+            "邮件分拣（只读邮件 + 模型分类）：取未读邮件，把每封正文用 <untrusted> 包裹后交给模型，"
+            "分为 reply（要回）/ read（要看）/ ignore（可忽略）三组返回。"
+            "模型不可用或超时全部归 read。结果缓存到 events.db（同 uid 24 小时内不重判），"
+            "早报会按缓存只列前两类。当用户要求整理收件箱、判断哪些邮件要回时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "可选：最多分拣多少封未读邮件，默认 20",
+                },
+                "account": {
+                    "type": "string",
+                    "description": "可选：MAIL_ACCOUNTS 中的账号 name；省略时用第一个账号",
+                },
+            },
+            [],
+        ),
+        handler=mail_triage,
+        mutating=False,
+        confirm_required=False,
+        returns_untrusted=True,
+    ),
+    "calendar_import_ics": ToolSpec(
+        name="calendar_import_ics",
+        description=(
+            "从本地 ICS 文件导入日程（VEVENT：DTSTART/DTEND/SUMMARY/LOCATION/RRULE/UID），"
+            "支持 TZID= 与 UTC Z 时间；按 UID 去重，已存在则跳过。"
+            "当用户要求导入 .ics 日历文件时使用。"
+        ),
+        parameters=_object_schema(
+            {"path": {"type": "string", "minLength": 1, "description": "ICS 文件路径"}},
+            ["path"],
+        ),
+        handler=calendar_import_ics,
+        mutating=True,
+        confirm_required=False,
+    ),
+    "calendar_export_ics": ToolSpec(
+        name="calendar_export_ics",
+        description=(
+            "把本地日程导出为 ICS 文件；带 rrule 的重复事件按 from-to 范围展开成多条 VEVENT。"
+            "from/to 可选，支持 YYYY-MM-DD 或 ISO 时间。当用户要求导出日历、生成 .ics 文件时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "path": {"type": "string", "minLength": 1, "description": "输出的 ICS 文件路径"},
+                "from": {"type": "string", "description": "可选：起始时间"},
+                "to": {"type": "string", "description": "可选：结束时间"},
+            },
+            ["path"],
+        ),
+        handler=calendar_export_ics,
+        mutating=True,
         confirm_required=False,
     ),
     # B11：仅限用户已授权本地 fixture 的浏览器能力。默认本机无 Chrome/Node 时

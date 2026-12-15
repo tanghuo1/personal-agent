@@ -15,9 +15,12 @@ app 一律 401。没有任何发消息、改会话、删会话、checkpoint、MC
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
+import logging
 import os
 import secrets
+import socket
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -28,8 +31,16 @@ from starlette.responses import HTMLResponse, JSONResponse
 from starlette.routing import Route
 
 from . import protocol
+from .mobile_auth import AuthTracker
+
+logger = logging.getLogger(__name__)
 
 MOBILE_TOKEN_FILENAME = "mobile-token"
+MOBILE_HOST_AUTO = "auto"
+TAILSCALE_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+MOBILE_HOST_NO_TAILSCALE_MESSAGE = (
+    "未找到 Tailscale 地址，请显式设置 MOBILE_HOST"
+)
 MAX_APPROVAL_PARAMS_CHARS = 2000
 DEFAULT_TRANSCRIPT_LIMIT = 50
 MAX_TRANSCRIPT_LIMIT = 100
@@ -41,6 +52,66 @@ def _mobile_html_path() -> Path:
     if override:
         return Path(override) / "index.html"
     return Path(__file__).resolve().parents[2] / "desktop" / "mobile" / "index.html"
+
+
+def list_local_ipv4_addresses() -> list[str]:
+    """枚举本机 IPv4 地址（标准库实现；测试可替换此函数）。"""
+    addresses: list[str] = []
+    try:
+        infos = socket.getaddrinfo(
+            socket.gethostname(), None, socket.AF_INET, socket.SOCK_STREAM
+        )
+    except OSError:
+        infos = []
+    for info in infos:
+        try:
+            addr = info[4][0]
+        except (IndexError, TypeError):
+            continue
+        if isinstance(addr, str) and addr not in addresses:
+            addresses.append(addr)
+    return addresses
+
+
+def resolve_mobile_host(
+    raw: str | None = None, *, warn_on_wildcard: bool = True
+) -> str:
+    """解析手机端监听地址。
+
+    ``auto``（默认）只选择本机 Tailscale 网段（100.64.0.0/10）地址；
+    找不到时抛 :class:`ValueError`，消息提示显式设置 MOBILE_HOST。
+    显式 ``0.0.0.0`` 允许监听，但启动时记一次 warning。
+    """
+    value = (
+        raw if raw is not None else os.getenv("MOBILE_HOST", "")
+    ).strip() or MOBILE_HOST_AUTO
+    if value.lower() == MOBILE_HOST_AUTO:
+        for addr in list_local_ipv4_addresses():
+            try:
+                parsed = ipaddress.ip_address(addr)
+            except ValueError:
+                continue
+            if parsed in TAILSCALE_NETWORK:
+                return addr
+        raise ValueError(MOBILE_HOST_NO_TAILSCALE_MESSAGE)
+    if value == "0.0.0.0" and warn_on_wildcard:
+        logger.warning(
+            "MOBILE_HOST=0.0.0.0：手机端将监听所有网络接口，请确保仅在可信网络使用"
+        )
+    return value
+
+
+def build_mobile_pair_url(
+    host: str, port: int, token: str, *, fallback_address: str = "127.0.0.1"
+) -> str:
+    """生成配对 URL：``http://<地址>:<端口>/#token=<token>``。"""
+    value = str(host or "").strip()
+    address = (
+        str(fallback_address or "127.0.0.1")
+        if value in {"", "0.0.0.0", "::", MOBILE_HOST_AUTO}
+        else value
+    )
+    return f"http://{address}:{int(port)}/#token={token}"
 
 
 def load_or_create_mobile_token(
@@ -129,6 +200,12 @@ def _truncate_params(params: Any) -> tuple[str, bool]:
 def create_mobile_app(daemon: Any, token: str) -> Starlette:
     """创建只读手机端 app；``daemon`` 为主 daemon 实例。"""
     expected = str(token or "")
+    auth_tracker = AuthTracker()
+
+    def _client_ip(request: Request) -> str:
+        client = request.client
+        host = getattr(client, "host", None) if client is not None else None
+        return str(host or "unknown")
 
     def authorized(request: Request) -> bool:
         if not expected:
@@ -144,9 +221,24 @@ def create_mobile_app(daemon: Any, token: str) -> Starlette:
                 return True
         return False
 
+    def auth_error(request: Request) -> JSONResponse | None:
+        """通过返回 None；失败按来源 IP 计数，锁定时回 429。"""
+        ip = _client_ip(request)
+        if auth_tracker.is_locked(ip):
+            return JSONResponse(
+                {"error": "too many failed attempts, try again later"},
+                status_code=429,
+            )
+        if authorized(request):
+            auth_tracker.reset(ip)
+            return None
+        auth_tracker.record_failure(ip)
+        return _unauthorized()
+
     async def index(request: Request) -> Any:
-        if not authorized(request):
-            return _unauthorized()
+        denied = auth_error(request)
+        if denied is not None:
+            return denied
         path = _mobile_html_path()
         try:
             html = path.read_text(encoding="utf-8")
@@ -157,8 +249,9 @@ def create_mobile_app(daemon: Any, token: str) -> Starlette:
         return HTMLResponse(html)
 
     async def summary(request: Request) -> Any:
-        if not authorized(request):
-            return _unauthorized()
+        denied = auth_error(request)
+        if denied is not None:
+            return denied
         active_by_session = _active_payloads(daemon)
         sessions: list[dict[str, Any]] = []
         try:
@@ -186,8 +279,9 @@ def create_mobile_app(daemon: Any, token: str) -> Starlette:
         )
 
     async def transcript(request: Request) -> Any:
-        if not authorized(request):
-            return _unauthorized()
+        denied = auth_error(request)
+        if denied is not None:
+            return denied
         raw_session_id = request.path_params.get("session_id", "")
         try:
             from .runtime import validate_session_id
@@ -235,8 +329,9 @@ def create_mobile_app(daemon: Any, token: str) -> Starlette:
         return JSONResponse({"sessionId": session_id, "turns": items})
 
     async def approvals(request: Request) -> Any:
-        if not authorized(request):
-            return _unauthorized()
+        denied = auth_error(request)
+        if denied is not None:
+            return denied
         items: list[dict[str, Any]] = []
         for item in daemon.approvals.pending(None):
             denial = item.get("denial") if isinstance(item.get("denial"), dict) else {}
@@ -256,8 +351,9 @@ def create_mobile_app(daemon: Any, token: str) -> Starlette:
         return JSONResponse({"approvals": items, "count": len(items)})
 
     async def decide_approval(request: Request) -> Any:
-        if not authorized(request):
-            return _unauthorized()
+        denied = auth_error(request)
+        if denied is not None:
+            return denied
         try:
             body = await request.json()
         except Exception:  # noqa: BLE001
@@ -291,7 +387,7 @@ def create_mobile_app(daemon: Any, token: str) -> Starlette:
             {"ok": True, "id": approval_id, "decision": decision}
         )
 
-    return Starlette(
+    app = Starlette(
         routes=[
             Route("/", index, methods=["GET"]),
             Route("/api/summary", summary, methods=["GET"]),
@@ -308,11 +404,19 @@ def create_mobile_app(daemon: Any, token: str) -> Starlette:
             ),
         ]
     )
+    app.state.auth_tracker = auth_tracker
+    return app
 
 
 __all__ = [
     "MAX_APPROVAL_PARAMS_CHARS",
+    "MOBILE_HOST_AUTO",
+    "MOBILE_HOST_NO_TAILSCALE_MESSAGE",
     "MOBILE_TOKEN_FILENAME",
+    "TAILSCALE_NETWORK",
+    "build_mobile_pair_url",
     "create_mobile_app",
+    "list_local_ipv4_addresses",
     "load_or_create_mobile_token",
+    "resolve_mobile_host",
 ]

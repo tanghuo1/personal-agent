@@ -689,6 +689,12 @@ def set_active_model(model: str) -> None:
     _active_model = model.strip()
 
 
+def clear_active_model() -> None:
+    """清除进程内会话模型覆盖，回退到持久化默认模型。"""
+    global _active_model
+    _active_model = None
+
+
 def resolve_model() -> str:
     """按 会话模型 → 持久化默认模型 → AGENT_MODEL 顺序解析最终模型名。
 

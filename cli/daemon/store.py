@@ -308,6 +308,17 @@ class Store:
             );
             CREATE INDEX IF NOT EXISTS session_checkpoints_session_idx
                 ON session_checkpoints(session_id, created_at);
+            CREATE TABLE IF NOT EXISTS notifications (
+                id TEXT PRIMARY KEY,
+                created_at REAL,
+                title TEXT,
+                body TEXT,
+                source TEXT,
+                session_id TEXT,
+                read INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS notifications_unread_idx
+                ON notifications(read, created_at);
             """
         )
         if had_tables:

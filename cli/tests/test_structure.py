@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-REQUIREMENT_TO_IMPORT = {"python-dotenv": "dotenv", "httpx": "httpx"}
+REQUIREMENT_TO_IMPORT = {"python-dotenv": "dotenv", "httpx": "httpx", "python-dateutil": "dateutil"}
 PROJECT_PACKAGES = {"agent", "tools"}
 
 

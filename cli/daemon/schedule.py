@@ -153,6 +153,17 @@ def next_run(expr: str | CronSpec, after_ts: float) -> float | None:
     return None
 
 
+def default_db_path() -> Path:
+    """daemon 与工具共用的调度数据库路径：``DATA_DIR/daemon/events.db``。
+
+    与 :class:`daemon.store.Store` 的 ``db_path`` 保持一致，保证工具写入的
+    定时任务能被 daemon 的 tick 循环看到。
+    """
+    from agent.memory.paths import data_dir
+
+    return data_dir() / "daemon" / "events.db"
+
+
 class ScheduleStore:
     """SQLite persistence for cron schedules (table ``schedules``)."""
 
@@ -186,12 +197,22 @@ class ScheduleStore:
                     enabled INTEGER NOT NULL DEFAULT 1,
                     created_at REAL NOT NULL,
                     last_run_at REAL,
-                    next_run_at REAL
+                    next_run_at REAL,
+                    name TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS schedules_due_idx
                     ON schedules(enabled, next_run_at);
                 """
             )
+            # 旧库迁移：schedules 表早期没有 name 列，缺失时补上。
+            columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(schedules)").fetchall()
+            }
+            if "name" not in columns:
+                connection.execute(
+                    "ALTER TABLE schedules ADD COLUMN name TEXT NOT NULL DEFAULT ''"
+                )
 
     @staticmethod
     def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -202,6 +223,7 @@ class ScheduleStore:
             "session_id": str(row["session_id"]),
             "prompt": str(row["prompt"]),
             "cron": str(row["cron"]),
+            "name": str(row["name"] or ""),
             "enabled": bool(row["enabled"]),
             "created_at": float(row["created_at"]),
             "last_run_at": (
@@ -239,6 +261,7 @@ class ScheduleStore:
         *,
         enabled: bool = True,
         now: float | None = None,
+        name: str | None = None,
     ) -> dict[str, Any]:
         if not isinstance(session_id, str) or not session_id.strip():
             raise ValueError("session_id 不能为空")
@@ -250,13 +273,14 @@ class ScheduleStore:
         created_at = float(now if now is not None else time.time())
         next_at = next_run(cron, created_at) if enabled else None
         identifier = uuid.uuid4().hex
+        label = str(name).strip() if isinstance(name, str) else ""
         with self._lock, self._connection() as connection:
             connection.execute(
                 """
                 INSERT INTO schedules(
                     id, session_id, prompt, cron, enabled, created_at,
-                    last_run_at, next_run_at
-                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+                    last_run_at, next_run_at, name
+                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
                 """,
                 (
                     identifier,
@@ -266,6 +290,7 @@ class ScheduleStore:
                     1 if enabled else 0,
                     created_at,
                     next_at,
+                    label,
                 ),
             )
             row = connection.execute(
