@@ -28,6 +28,10 @@
 | M6 | 完成 | `b3bdf62` | +6 | rrule 字段；ICS 自实现解析导入导出；UID 去重 |
 | M7 | 完成 | `df55f78` | +6 | CALENDAR_ICS_URLS 每 30 分钟同步；external_events.json；text/calendar 标出；accept_invite |
 | M8 | 完成 | `df55f78` | +6 | contacts 表自动建；lookup 唯一/多/无命中；mail_send 名字解析；地址簿切换 |
+| M9 | 完成 | `ac978af` | +4 | daily_briefing 先结构化后交模型成文 + top_actions；失败/超时回退模板 |
+| M10 | 完成 | `ac978af` | +5 | followup_check 每 15 分钟：3 天未回邮件/30 分钟内日程/过期待办，24h 去重 |
+| M11 | 完成 | `ac978af` | +5 | entities 数组 + entity_id；提炼输出实体；老数据可读 |
+| M12 | 完成 | `ac978af` | +5 | 可选 fastembed 向量 + 关键词加权；未装回退关键词；向量存 SQLite |
 
 ## 待人工验证
 
