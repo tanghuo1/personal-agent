@@ -499,6 +499,17 @@ class Runtime:
                         "subRound": round_index,
                     },
                 )
+                # L7：达到用量上限时在对话入口直接返回可读提示，不调用模型。
+                try:
+                    from agent import usage_limits
+
+                    blocked = usage_limits.check_before_chat()
+                except Exception:  # noqa: BLE001 - 用量检查失败不阻止对话
+                    blocked = None
+                if blocked:
+                    reply = blocked
+                    status = "done"
+                    break
                 reply = run_agent(
                     round_text,
                     context=context,

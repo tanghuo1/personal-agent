@@ -61,7 +61,10 @@ MCP_COMMAND_PREFIX = "mcp__"
 _HISTORY_COUNT_LIMIT = 1_000_000
 
 # 子命令用法提示（非法/缺失参数时展示）。
-_MEMORY_USAGE = "用法：/memory | /memory add <内容> | /memory list | /memory forget <id>"
+_MEMORY_USAGE = (
+    "用法：/memory | /memory add <内容> | /memory list | /memory forget <id>"
+    " | /memory export [文件路径]"
+)
 _CHAT_USAGE = "用法：/chat save <标签> | /chat list（标签限字母、数字、下划线、短横线，1-32 位）"
 _RESUME_USAGE = "用法：/resume <标签>（标签见 /chat list）"
 _MCP_USAGE = "用法：/mcp | /mcp tools | /mcp prompts | /mcp reload [server]"
@@ -1374,7 +1377,8 @@ def cmd_memory(ctx: CommandContext, args: str = "") -> CommandOutcome:
     - ``/memory``：偏好 + 各类记忆条目计数（旧行为）；
     - ``/memory add <内容>``：新增一条事实；
     - ``/memory list``：列出全部事实（id + 时间 + 正文）；
-    - ``/memory forget <id>``：按 id 删除一条事实。
+    - ``/memory forget <id>``：按 id 删除一条事实；
+    - ``/memory export [文件路径]``：把全部事实导出为 Markdown 文件。
     """
     from agent import memory
 
@@ -1388,6 +1392,8 @@ def cmd_memory(ctx: CommandContext, args: str = "") -> CommandOutcome:
         return _memory_list()
     if sub == "forget":
         return _memory_forget(rest)
+    if sub == "export":
+        return _memory_export(rest)
     if sub:
         return CommandOutcome(output=_MEMORY_USAGE)
 
@@ -1424,7 +1430,8 @@ def cmd_memory(ctx: CommandContext, args: str = "") -> CommandOutcome:
         f"  待办：{_count(todos_count)} 条",
         f"  历史：{_count(history_count)} 条",
         f"  事实：{_count(facts_count)} 条",
-        "用 /memory list 查看事实，/memory add <内容> 新增，/memory forget <id> 删除。",
+        "用 /memory list 查看事实，/memory add <内容> 新增，/memory forget <id> 删除，"
+        "/memory export [文件] 导出 Markdown。",
     ]
     return CommandOutcome(output="\n".join(lines))
 
@@ -1485,6 +1492,63 @@ def _memory_forget(fact_id: str) -> CommandOutcome:
             output=f"未找到事实 {target}（用 /memory list 查看现有 id）。"
         )
     return CommandOutcome(output=f"已忘记：{target}")
+
+
+def _facts_markdown(facts: list[dict[str, Any]], *, exported_at: str) -> str:
+    """把事实列表渲染为 Markdown 文本（/memory export 用）。"""
+    lines = [
+        "# 记忆事实导出",
+        "",
+        f"- 导出时间：{exported_at}",
+        f"- 事实条数：{len(facts)}",
+        "",
+        "## 事实列表",
+        "",
+    ]
+    if not facts:
+        lines.append("（暂无事实记忆）")
+        return "\n".join(lines) + "\n"
+    for item in facts:
+        fact_id = str(item.get("id") or "")
+        text = " ".join(str(item.get("text") or "").splitlines()).strip()
+        created = _fmt_time(item.get("created_at"))
+        source = str(item.get("source") or "user")
+        inferred = "是" if item.get("inferred") else "否"
+        lines.append(
+            f"- **{fact_id}**（{created}，来源：{source}，推断：{inferred}）：{text}"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def _memory_export(target: str) -> CommandOutcome:
+    """/memory export [文件路径]：把全部事实导出为 Markdown 文件。"""
+    from datetime import datetime
+
+    from agent import memory
+
+    try:
+        facts = memory.list_facts()
+    except Exception as exc:  # noqa: BLE001 - 读取失败转可读提示
+        return CommandOutcome(output=f"读取事实失败：{_error_text(exc)}")
+
+    raw = (target or "").strip().strip('"').strip("'")
+    if raw:
+        path = Path(raw).expanduser()
+    else:
+        path = Path(memory.data_dir()) / "memory-export.md"
+    if path.exists() and path.is_dir():
+        path = path / "memory-export.md"
+
+    exported_at = datetime.now().isoformat(timespec="seconds")
+    content = _facts_markdown(facts, exported_at=exported_at)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    except OSError as exc:
+        return CommandOutcome(output=f"导出事实失败：{_error_text(exc)}")
+    return CommandOutcome(
+        output=f"已导出 {len(facts)} 条事实到：{path}"
+    )
 
 
 def cmd_chat(ctx: CommandContext, args: str = "") -> CommandOutcome:

@@ -1339,7 +1339,7 @@ def build_tool_specs() -> tuple[Any, Any]:
     注册表集成方（或测试）可循环调用 ``registry.register_tool(spec)``；
     本模块不修改 ``TOOL_REGISTRY``，避免与注册表模块产生导入环。
     """
-    from .registry import ToolSpec
+    from .specs.base import ToolSpec
 
     patch_property = {
         "type": "string",

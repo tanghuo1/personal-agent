@@ -28,8 +28,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install pinned dependencies
+        run: python -m pip install --require-hashes -r cli/requirements.lock
+
       - name: Install Python package
-        run: python -m pip install -e cli
+        run: python -m pip install -e cli --no-deps
 
       - name: Byte-compile
         run: python -m compileall -q cli/agent cli/tools cli/cli cli/daemon cli/tests cli/main.py

@@ -1,0 +1,43 @@
+name: Monthly dependency lock
+
+on:
+  schedule:
+    # 每月 1 日 03:00 UTC 重新生成锁文件。
+    - cron: "0 3 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  refresh-lock:
+    name: Regenerate cli/requirements.lock
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pip-tools
+        run: python -m pip install --upgrade pip pip-tools
+
+      - name: Regenerate hash-pinned lock file
+        working-directory: cli
+        run: python -m piptools compile --generate-hashes --output-file=requirements.lock requirements.txt
+
+      - name: Open pull request
+        uses: peter-evans/create-pull-request@v6
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: chore/update-requirements-lock
+          title: "chore: refresh cli/requirements.lock"
+          commit-message: "chore: refresh cli/requirements.lock"
+          body: |
+            Monthly automated refresh of `cli/requirements.lock` generated with
+            `pip-compile --generate-hashes`.
+          add-paths: |
+            cli/requirements.lock
+          delete-branch: true

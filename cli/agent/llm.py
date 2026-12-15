@@ -315,6 +315,17 @@ def _record_usage(response: Any) -> None:
         value = usage.get(key)
         if value is not None:
             _session_usage[key] += value
+    # L7：把本次 token 累加到本地日/月用量台账（配置了上限时生效）。
+    try:
+        tokens = usage.get("total")
+        if tokens is None:
+            tokens = (usage.get("input") or 0) + (usage.get("output") or 0)
+        if tokens:
+            from . import usage_limits
+
+            usage_limits.record_usage(int(tokens))
+    except Exception as exc:  # noqa: BLE001 - 用量统计失败不影响对话
+        logger.debug("记录本地用量上限台账失败（已忽略）：%s", exc)
 
 
 def get_last_usage() -> dict[str, int | None] | None:

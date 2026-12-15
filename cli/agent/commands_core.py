@@ -49,8 +49,8 @@ COMMANDS: list[CommandDef] = [
     ),
     CommandDef(
         "memory",
-        "查看偏好与记忆计数；/memory add|list|forget 管理事实记忆",
-        "/memory | /memory add <内容> | /memory list | /memory forget <id>",
+        "查看偏好与记忆计数；/memory add|list|forget|export 管理事实记忆",
+        "/memory | /memory add <内容> | /memory list | /memory forget <id> | /memory export [文件路径]",
         "cmd_memory",
     ),
     CommandDef(

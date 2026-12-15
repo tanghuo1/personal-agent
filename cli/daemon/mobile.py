@@ -157,6 +157,10 @@ def load_or_create_mobile_token(
         path.chmod(0o600)
     except OSError:
         pass
+    # L6：Windows 上收紧 token 文件 ACL（非 Windows 跳过，失败只警告）。
+    from .token_perms import restrict_token_file
+
+    restrict_token_file(path)
     return token
 
 

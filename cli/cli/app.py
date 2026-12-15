@@ -1513,6 +1513,17 @@ def _run_once(text: str, style: Style) -> int:
         print(command_module.first_run_hint() or CONFIG_HELP)
         return 0
 
+    # L7：用量达到上限时在对话入口返回可读提示，不发起模型请求。
+    try:
+        from agent import usage_limits
+
+        blocked = usage_limits.check_before_chat()
+    except Exception:  # noqa: BLE001 - 用量检查失败不阻断入口
+        blocked = None
+    if blocked:
+        print(blocked)
+        return 1
+
     # 一次性模式不打印 splash，也不打印 footer：只处理输入并输出回复。
     session = Session(config.get_settings().history_limit)
 
@@ -2008,6 +2019,19 @@ class _ScreenRepl:
         （``agent.graph.set_tool_observer``），同时跑两轮会互相覆盖；串行也是
         UI 上“先来先答”的语义。锁在外层，保证消息顺序稳定。
         """
+        # L7：达到用量上限时在对话入口返回可读提示，不发起模型请求。
+        try:
+            from agent import usage_limits
+
+            blocked = usage_limits.check_before_chat()
+        except Exception:  # noqa: BLE001 - 用量检查失败不阻断入口
+            blocked = None
+        if blocked:
+            from .messages import Message
+
+            self.transcript.append(Message(role="system", text=blocked))
+            self.refresh()
+            return blocked
         with self._turn_lock:
             return self._run_turn_locked(text)
 
@@ -2518,6 +2542,17 @@ def _run_repl(style: Style) -> int:
                 _reset_metrics()
             if outcome.exit_requested:
                 return 0
+            continue
+
+        # L7：用量达到上限时在对话入口返回可读提示，不发起模型请求。
+        try:
+            from agent import usage_limits
+
+            blocked = usage_limits.check_before_chat()
+        except Exception:  # noqa: BLE001 - 用量检查失败不阻断入口
+            blocked = None
+        if blocked:
+            print(blocked)
             continue
 
         # 用户消息靠右 + [Copy]（7.4）；助手回复靠左，性能条跟在其下。

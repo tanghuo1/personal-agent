@@ -52,6 +52,7 @@ from .runtime import (
     validate_session_id,
 )
 from .store import HistoryRestoreError, Store
+from .token_perms import restrict_token_file
 from .schedule import ScheduleStore, parse_cron
 from .automation import AutomationRunner
 from . import transcribe
@@ -64,6 +65,7 @@ def _package_version() -> str:
     try:
         return importlib.metadata.version("personal-agent-cli")
     except Exception:  # noqa: BLE001 - version metadata damage must not break serve
+        logger.exception("读取安装版本失败，回退 0.0.0")
         return "0.0.0"
 
 
@@ -185,6 +187,60 @@ def _token_matches(supplied: str, expected: str) -> bool:
     return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
 
 
+#: 显式列出的公开路径：无需 x-pa-token 即可访问。
+#: 其余 /api/* 路径（含 /api/health）一律由 TokenAuthMiddleware 鉴权；
+#: 非 /api 路径是桌面端静态资源与占位页，同样放行。
+PUBLIC_AUTH_PATHS: frozenset[str] = frozenset(
+    {
+        "/",
+        "/api/commands",
+        "/api/mail/presets",
+    }
+)
+
+
+class TokenAuthMiddleware:
+    """HTTP 请求的 x-pa-token 鉴权中间件（ASGI，WebSocket 走 hello 握手鉴权）。"""
+
+    def __init__(
+        self,
+        app: Any,
+        *,
+        token: str,
+        public_paths: frozenset[str] = PUBLIC_AUTH_PATHS,
+    ) -> None:
+        self.app = app
+        self.token = token
+        self.public_paths = frozenset(public_paths)
+
+    def _is_public(self, path: str) -> bool:
+        if path in self.public_paths:
+            return True
+        if path.startswith("/api/"):
+            return False
+        # 非 /api 路径：前端静态资源 / 占位页；含 .. 的路径不放行。
+        return ".." not in path.split("/")
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = str(scope.get("path") or "/")
+        if self._is_public(path):
+            await self.app(scope, receive, send)
+            return
+        supplied = ""
+        for name, value in scope.get("headers") or []:
+            if name.lower() == b"x-pa-token":
+                supplied = value.decode("latin-1")
+                break
+        if not _token_matches(supplied, self.token):
+            response = JSONResponse({"error": "unauthorized"}, status_code=401)
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 def _include_archived(request: Request) -> bool:
     """Read the ``includeArchived`` query flag.
 
@@ -236,6 +292,8 @@ def _load_or_create_token(daemon_dir: Path, supplied: str | None) -> str:
         if not token:
             token = secrets.token_urlsafe(32)
     _atomic_write(path, token + "\n")
+    # L6：Windows 上收紧 token 文件 ACL（非 Windows 跳过，失败只警告）。
+    restrict_token_file(path)
     return token
 
 
@@ -568,6 +626,14 @@ class Daemon:
             data_dir=config.data_dir,
             approval_timeout=config.approval_timeout,
         )
+        # L5：每天首次启动把 DATA_DIR 打包到 backups/YYYY-MM-DD.zip（保留 7 份）。
+        try:
+            from .backups import create_daily_backup
+
+            self.backup_path = create_daily_backup(config.data_dir)
+        except Exception as exc:  # noqa: BLE001 - 备份失败不能阻止 daemon 启动
+            self.backup_path = None
+            logger.warning("每日备份启动钩子失败（已忽略）：%s", exc)
 
     def model_catalog(self) -> list[dict[str, Any]]:
         """P1: normalized Magpie catalog, cached for 60 seconds."""
@@ -1045,6 +1111,7 @@ class Connection:
                 except protocol.ProtocolError as exc:
                     self.send(protocol.error(exc.code, str(exc)))
                 except Exception as exc:  # noqa: BLE001 - keep the transport alive
+                    logger.exception("处理 WebSocket 消息失败")
                     self.send(protocol.error(protocol.ERROR_INTERNAL, str(exc)))
         except WebSocketDisconnect:
             pass
@@ -1264,9 +1331,6 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         数据库迁移失败时额外带 ``migrations_warning``（可读提示），
         成功启动的响应形状保持不变。
         """
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         payload = {
             "ok": True,
             "pid": os.getpid(),
@@ -1279,9 +1343,6 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         return JSONResponse(payload)
 
     async def list_sessions_endpoint(request: Request) -> JSONResponse:
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         include_archived = _include_archived(request)
         active_by_session = _session_active_payloads(daemon)
         sessions = [
@@ -1302,22 +1363,17 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         return JSONResponse({"sessions": sessions})
 
     async def models_endpoint(request: Request) -> JSONResponse:
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             models = await asyncio.to_thread(daemon.model_catalog)
         except provider.ProviderError as exc:
             return JSONResponse({"error": str(exc)}, status_code=502)
         except Exception as exc:  # noqa: BLE001 - provider failure must not crash the app
+            logger.exception("读取模型目录失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse({"models": models, "source": "magpie"})
 
     async def tasks_endpoint(request: Request) -> JSONResponse:
         """P3-3: background tasks known to the in-process task manager."""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from agent import tasks as agent_tasks
 
         def _collect() -> tuple[list[dict[str, Any]], int]:
@@ -1328,6 +1384,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         try:
             records, active = await asyncio.to_thread(_collect)
         except Exception as exc:  # noqa: BLE001 - the task manager must not crash the app
+            logger.exception("读取后台任务失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse({"tasks": records, "active": active})
 
@@ -1338,9 +1395,6 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         its terminal status, reply/error, timestamps and tool budget. The
         endpoint is token-authenticated and returns no transport secrets.
         """
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         raw_session_id = request.query_params.get("sessionId", "").strip()
         if not raw_session_id:
             return JSONResponse({"error": "sessionId is required"}, status_code=400)
@@ -1363,6 +1417,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         try:
             turns = await asyncio.to_thread(daemon.store.list_turns, session_id, limit)
         except Exception as exc:  # noqa: BLE001 - the store must not crash the app
+            logger.exception("读取运行记录失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         # Tool sequences are read in one batch (chunked inside the store);
         # missing event history must degrade to [] instead of failing the list.
@@ -1388,23 +1443,19 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     async def list_schedules_endpoint(request: Request) -> JSONResponse:
         """P4-3: all cron schedules (newest creation order from the store)."""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             rows = await asyncio.to_thread(daemon.schedules.list)
         except Exception as exc:  # noqa: BLE001 - schedule DB must not crash the app
+            logger.exception("读取定时任务失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse({"schedules": [_schedule_payload(row) for row in rows]})
 
     async def create_schedule_endpoint(request: Request) -> JSONResponse:
         """P4-3: create a schedule; malformed cron returns 400 with the field."""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             body = await request.json()
         except Exception:  # noqa: BLE001 - malformed JSON is a client error
+            logger.exception("创建定时任务请求体解析失败")
             return JSONResponse({"error": "请求体不是合法的 JSON"}, status_code=400)
         if not isinstance(body, dict):
             return JSONResponse({"error": "请求体必须是 JSON 对象"}, status_code=400)
@@ -1428,18 +1479,17 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception as exc:  # noqa: BLE001 - store failure is a 502
+            logger.exception("创建定时任务失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse({"schedule": _schedule_payload(row)}, status_code=201)
 
     async def patch_schedule_endpoint(request: Request) -> JSONResponse:
         """P4-3: update enabled/prompt/cron; cron validation happens in the store."""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         schedule_id = request.path_params["schedule_id"]
         try:
             body = await request.json()
         except Exception:  # noqa: BLE001 - malformed JSON is a client error
+            logger.exception("更新定时任务请求体解析失败")
             return JSONResponse({"error": "请求体不是合法的 JSON"}, status_code=400)
         if not isinstance(body, dict):
             return JSONResponse({"error": "请求体必须是 JSON 对象"}, status_code=400)
@@ -1467,6 +1517,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception as exc:  # noqa: BLE001 - store failure is a 502
+            logger.exception("更新定时任务失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         if row is None:
             return JSONResponse({"error": "schedule not found"}, status_code=404)
@@ -1474,15 +1525,13 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     async def delete_schedule_endpoint(request: Request) -> JSONResponse:
         """P4-3: delete one schedule; unknown id is 404."""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         schedule_id = request.path_params["schedule_id"]
         try:
             deleted = await asyncio.to_thread(
                 daemon.schedules.delete, schedule_id
             )
         except Exception as exc:  # noqa: BLE001 - store failure is a 502
+            logger.exception("删除定时任务失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         if not deleted:
             return JSONResponse({"error": "schedule not found"}, status_code=404)
@@ -1490,9 +1539,6 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     async def transcribe_endpoint(request: Request) -> JSONResponse:
         """P4-5: raw audio -> text via the configured OpenAI-compatible upstream."""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         if not transcribe.is_configured():
             return JSONResponse(
                 {"error": transcribe.NOT_CONFIGURED_MESSAGE}, status_code=503
@@ -1500,6 +1546,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         try:
             data = await request.body()
         except Exception as exc:  # noqa: BLE001 - bad body is a client error
+            logger.exception("读取音频请求体失败")
             return JSONResponse(
                 {"error": f"读取音频失败：{exc}"}, status_code=400
             )
@@ -1524,22 +1571,17 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     async def mcp_status_endpoint(request: Request) -> JSONResponse:
         """P3-3: MCP server status (tools, prompts, errors)."""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from agent import mcp_bridge
 
         try:
             status = await asyncio.to_thread(mcp_bridge.get_mcp_status)
         except Exception as exc:  # noqa: BLE001 - a broken MCP bridge must not crash the app
+            logger.exception("读取 MCP 状态失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse(_mcp_payload(status))
 
     async def mcp_reload_endpoint(request: Request) -> JSONResponse:
         """P3-3: restart the MCP bridge and report the resulting status."""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from agent import mcp_bridge
 
         def _reload() -> dict[str, Any]:
@@ -1550,14 +1592,12 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         try:
             status = await asyncio.to_thread(_reload)
         except Exception as exc:  # noqa: BLE001 - a broken MCP bridge must not crash the app
+            logger.exception("重载 MCP 失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse(_mcp_payload(status))
 
     async def mcp_servers_endpoint(request: Request) -> JSONResponse:
         """P4-4: list MCP server declarations (``mcp.json``)."""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from daemon import mcp_admin
 
         try:
@@ -1567,19 +1607,18 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         except mcp_admin.McpAdminError as exc:
             return JSONResponse({"error": str(exc)}, status_code=exc.status)
         except Exception as exc:  # noqa: BLE001 - a broken config must not crash the app
+            logger.exception("读取 MCP 服务器列表失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse({"servers": servers})
 
     async def create_mcp_server_endpoint(request: Request) -> JSONResponse:
         """P4-4: add one MCP server declaration."""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from daemon import mcp_admin
 
         try:
             body = await request.json()
         except Exception:  # noqa: BLE001 - invalid JSON is a client error
+            logger.exception("新增 MCP 服务器请求体解析失败")
             return JSONResponse({"error": "请求体必须是合法 JSON"}, status_code=400)
         try:
             entry = await asyncio.to_thread(
@@ -1588,19 +1627,18 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         except mcp_admin.McpAdminError as exc:
             return JSONResponse({"error": str(exc)}, status_code=exc.status)
         except Exception as exc:  # noqa: BLE001
+            logger.exception("新增 MCP 服务器失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse({"server": entry}, status_code=201)
 
     async def update_mcp_server_endpoint(request: Request) -> JSONResponse:
         """P4-4: update one MCP server declaration (no rename)."""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from daemon import mcp_admin
 
         try:
             body = await request.json()
         except Exception:  # noqa: BLE001
+            logger.exception("更新 MCP 服务器请求体解析失败")
             return JSONResponse({"error": "请求体必须是合法 JSON"}, status_code=400)
         name = request.path_params["name"]
         try:
@@ -1610,14 +1648,12 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         except mcp_admin.McpAdminError as exc:
             return JSONResponse({"error": str(exc)}, status_code=exc.status)
         except Exception as exc:  # noqa: BLE001
+            logger.exception("更新 MCP 服务器失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse({"server": entry})
 
     async def delete_mcp_server_endpoint(request: Request) -> JSONResponse:
         """P4-4: delete one MCP server declaration."""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from daemon import mcp_admin
 
         name = request.path_params["name"]
@@ -1628,14 +1664,12 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         except mcp_admin.McpAdminError as exc:
             return JSONResponse({"error": str(exc)}, status_code=exc.status)
         except Exception as exc:  # noqa: BLE001
+            logger.exception("删除 MCP 服务器失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse({"deleted": removed.get("name") or name})
 
     async def test_mcp_server_endpoint(request: Request) -> JSONResponse:
         """P4-4: connect exactly one configured server and report tools."""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from daemon import mcp_admin
 
         name = request.path_params["name"]
@@ -1646,6 +1680,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         except mcp_admin.McpAdminError as exc:
             return JSONResponse({"error": str(exc)}, status_code=exc.status)
         except Exception as exc:  # noqa: BLE001 - a failed probe is not a 500
+            logger.exception("测试 MCP 服务器失败")
             return JSONResponse(
                 {
                     "name": name,
@@ -1659,9 +1694,6 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     async def tools_endpoint(request: Request) -> JSONResponse:
         """阶段 3：工具 / 技能 / 提示词清单（仅摘要，不下发正文与 handler）。"""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from agent import skills as agent_skills
         from tools import registry as tool_registry
 
@@ -1708,14 +1740,12 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         try:
             payload = await asyncio.to_thread(_collect)
         except Exception as exc:  # noqa: BLE001 - a broken registry must not crash the app
+            logger.exception("读取工具清单失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse(payload)
 
     async def diagnostics_endpoint(request: Request) -> JSONResponse:
         """CLI-P0-01/05: read-only self-check report for the desktop."""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from agent import diagnostics as agent_diagnostics
 
         def _collect() -> dict[str, Any]:
@@ -1727,14 +1757,12 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         try:
             report = await asyncio.to_thread(_collect)
         except Exception as exc:  # noqa: BLE001 - a broken self-check must not crash the app
+            logger.exception("读取诊断报告失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse(report)
 
     async def memory_endpoint(request: Request) -> JSONResponse:
         """阶段 3：长期记忆事实与用户偏好。"""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from agent import memory as agent_memory
 
         def _collect() -> dict[str, Any]:
@@ -1756,14 +1784,12 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         try:
             payload = await asyncio.to_thread(_collect)
         except Exception as exc:  # noqa: BLE001 - memory storage must not crash the app
+            logger.exception("读取记忆失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse(payload)
 
     async def confirm_memory_fact_endpoint(request: Request) -> JSONResponse:
         """M13：确认一条推断事实（inferred 置 False）。"""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from agent.memory import facts as facts_module
 
         fact_id = request.path_params.get("fact_id", "")
@@ -1780,6 +1806,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         try:
             fact = await asyncio.to_thread(_confirm)
         except Exception as exc:  # noqa: BLE001 - memory storage must not crash the app
+            logger.exception("确认记忆事实失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         if fact is None:
             return JSONResponse({"error": "事实不存在"}, status_code=404)
@@ -1787,15 +1814,13 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     async def delete_memory_fact_endpoint(request: Request) -> JSONResponse:
         """M13：删除一条事实记忆。"""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from agent.memory import facts as facts_module
 
         fact_id = request.path_params.get("fact_id", "")
         try:
             deleted = await asyncio.to_thread(facts_module.forget_fact, fact_id)
         except Exception as exc:  # noqa: BLE001 - memory storage must not crash the app
+            logger.exception("删除记忆事实失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         if not deleted:
             return JSONResponse({"error": "事实不存在"}, status_code=404)
@@ -1803,12 +1828,10 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     async def patch_preferences_endpoint(request: Request) -> JSONResponse:
         """阶段 3：局部更新用户偏好，合并后写回偏好文件。"""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             body = await request.json()
         except Exception:  # noqa: BLE001 - 非法 JSON 由接口回成 400，而不是 500
+            logger.exception("更新偏好请求体解析失败")
             return JSONResponse({"error": "请求体不是合法的 JSON"}, status_code=400)
         if not isinstance(body, dict):
             return JSONResponse({"error": "请求体必须是 JSON 对象"}, status_code=400)
@@ -1826,22 +1849,17 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     async def project_rules_endpoint(request: Request) -> JSONResponse:
         """阶段 3：工作区根目录下固定名称的规则文件（只读，正文有上限）。"""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             files, warnings = await asyncio.to_thread(
                 _read_project_rules, agent_config.workspace_base()
             )
         except Exception as exc:  # noqa: BLE001 - unreadable workspace must not crash the app
+            logger.exception("读取项目规则失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse({"files": files, "warnings": warnings})
 
     async def logs_endpoint(request: Request) -> JSONResponse:
         """P3-3: tail the agent log or the desktop shell log."""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         name = request.query_params.get("name", "")
         if name not in LOG_NAMES:
             return JSONResponse(
@@ -1868,9 +1886,6 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         return JSONResponse({"name": name, "path": str(path), "lines": lines})
 
     async def patch_session_endpoint(request: Request) -> JSONResponse:
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             session_id = validate_session_id(request.path_params["session_id"])
         except ValueError as exc:
@@ -1878,6 +1893,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         try:
             body = await request.json()
         except Exception:
+            logger.exception("更新会话请求体解析失败")
             return JSONResponse({"error": "invalid JSON body"}, status_code=400)
         if not isinstance(body, dict):
             return JSONResponse({"error": "body must be an object"}, status_code=400)
@@ -1946,9 +1962,6 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         )
 
     async def delete_session_endpoint(request: Request) -> JSONResponse:
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             session_id = validate_session_id(request.path_params["session_id"])
         except ValueError as exc:
@@ -1986,9 +1999,6 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         return JSONResponse({"deleted": session_id})
 
     async def list_checkpoints_endpoint(request: Request) -> JSONResponse:
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             session_id = validate_session_id(request.path_params["session_id"])
         except ValueError as exc:
@@ -2001,9 +2011,6 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         return JSONResponse({"checkpoints": checkpoints})
 
     async def create_checkpoint_endpoint(request: Request) -> JSONResponse:
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             session_id = validate_session_id(request.path_params["session_id"])
         except ValueError as exc:
@@ -2057,9 +2064,6 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         return JSONResponse({"checkpoint": checkpoint}, status_code=201)
 
     async def restore_checkpoint_endpoint(request: Request) -> JSONResponse:
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             session_id = validate_session_id(request.path_params["session_id"])
         except ValueError as exc:
@@ -2135,12 +2139,10 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     async def run_command_endpoint(request: Request) -> JSONResponse:
         """POST /api/command：执行斜杠命令并返回纯文本输出。"""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             body = await request.json()
         except Exception:
+            logger.exception("执行命令请求体解析失败")
             return JSONResponse({"error": "invalid json"}, status_code=400)
         text = body.get("text") if isinstance(body, dict) else None
         if not isinstance(text, str) or not text.strip():
@@ -2159,9 +2161,6 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     async def today_endpoint(request: Request) -> JSONResponse:
         """GET /api/today：早报汇总（只读工具，不经过模型）。"""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from tools import briefing_tools
 
         try:
@@ -2175,9 +2174,6 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     async def inbox_endpoint(request: Request) -> JSONResponse:
         """GET /api/inbox：邮件列表（只读工具，不经过模型）。"""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from tools import mail_tools
 
         folder = request.query_params.get("folder") or "INBOX"
@@ -2208,12 +2204,10 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     async def mail_test_endpoint(request: Request) -> JSONResponse:
         """POST /api/mail/test：测试账号 IMAP 连接（需要 token）。"""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             body = await request.json()
         except Exception:  # noqa: BLE001 - malformed JSON is a client error
+            logger.exception("测试邮箱请求体解析失败")
             return JSONResponse({"error": "请求体不是合法的 JSON"}, status_code=400)
         if not isinstance(body, dict):
             return JSONResponse({"error": "请求体必须是账号 JSON 对象"}, status_code=400)
@@ -2228,9 +2222,6 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     async def calendar_endpoint(request: Request) -> JSONResponse:
         """GET /api/calendar：日程列表（只读工具，不经过模型）。"""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from tools import calendar_tools
 
         params: dict[str, Any] = {}
@@ -2251,9 +2242,6 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     async def watches_endpoint(request: Request) -> JSONResponse:
         """GET /api/watches：监控项列表（只读工具，不经过模型）。"""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         from tools import watch_tools
 
         try:
@@ -2267,9 +2255,6 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
     async def mobile_pair_endpoint(request: Request) -> JSONResponse:
         """GET /api/mobile/pair：生成手机端配对 URL（含手机端 token）。"""
-        supplied = request.headers.get("x-pa-token", "")
-        if not _token_matches(supplied, daemon.token):
-            return JSONResponse({"error": "unauthorized"}, status_code=401)
         host = getattr(daemon, "mobile_host", None)
         port = getattr(daemon, "mobile_port", None)
         mobile_token = getattr(daemon, "mobile_token", None)
@@ -2400,6 +2385,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
 
         routes.append(Route("/", placeholder))
     app = Starlette(routes=routes, lifespan=lifespan)
+    app.add_middleware(TokenAuthMiddleware, token=daemon.token)
     app.state.daemon = daemon
     app.state.store = daemon.store
     app.state.runtime = daemon.runtime

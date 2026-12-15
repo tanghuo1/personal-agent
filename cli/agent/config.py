@@ -1089,6 +1089,16 @@ def get_context_window() -> int | None:
     return DEFAULT_CONTEXT_WINDOW
 
 
+def get_usage_daily_limit() -> int | None:
+    """L7 每日 token 用量上限（``USAGE_DAILY_LIMIT``）；空/非法 = 不限。"""
+    return _env_optional_positive_int("USAGE_DAILY_LIMIT")
+
+
+def get_usage_monthly_limit() -> int | None:
+    """L7 每月 token 用量上限（``USAGE_MONTHLY_LIMIT``）；空/非法 = 不限。"""
+    return _env_optional_positive_int("USAGE_MONTHLY_LIMIT")
+
+
 def get_thinking_level() -> str:
     """返回当前推理档位（thinking level）。
 
@@ -1418,6 +1428,9 @@ class Settings:
     followup_cron: str = DEFAULT_FOLLOWUP_CRON
     # S5：显式出站代理（空字符串 = 直连；不读系统代理变量）。
     outbound_proxy: str = DEFAULT_OUTBOUND_PROXY
+    # L7：本地用量上限（token）；None 表示不限。
+    usage_daily_limit: int | None = None
+    usage_monthly_limit: int | None = None
 
     @property
     def persisted_config_file(self) -> Path:
@@ -1561,6 +1574,8 @@ def get_settings() -> Settings:
         followup_days=get_followup_days(),
         followup_cron=get_followup_cron(),
         outbound_proxy=get_outbound_proxy(),
+        usage_daily_limit=get_usage_daily_limit(),
+        usage_monthly_limit=get_usage_monthly_limit(),
     )
 
 

@@ -96,8 +96,11 @@ class FunctionCallingTests(unittest.TestCase):
             "structure": "conclusion-first",
             "extra": {"note": "延续自定义偏好"},
         }
-        save_preferences(preferences)
-        self.assertEqual(load_preferences(), preferences)
+        with tempfile.TemporaryDirectory(
+            prefix="personal-agent-prefs-"
+        ) as data_dir, patch.dict(os.environ, {"DATA_DIR": data_dir}):
+            save_preferences(preferences)
+            self.assertEqual(load_preferences(), preferences)
 
     def test_default_preferences_expose_companion_fields(self) -> None:
         """覆盖 CLI v2 5.4：默认偏好中存在完整 companion 字段。"""
