@@ -269,10 +269,18 @@ class McpOfflineTests(McpCase):
         handler = self.registry.get_handler(full_name)
         self.assertTrue(callable(handler))
         result = handler({"text": "你好"})
-        self.assertEqual(set(result), {"ok", "data", "message"})
+        # S2：MCP 远端结果统一标记不可信并包裹正文。
+        self.assertEqual(set(result), {"ok", "data", "message", "untrusted_content"})
         self.assertIs(result["ok"], True)
-        self.assertEqual(result["data"]["content"], [{"type": "text", "text": "回显内容"}])
-        self.assertEqual(result["data"]["structured"], {"echoed": "回显内容"})
+        self.assertIs(result["untrusted_content"], True)
+        self.assertEqual(
+            result["data"]["content"],
+            [{"type": "text", "text": '<untrusted source="mcp:good">回显内容</untrusted>'}],
+        )
+        self.assertEqual(
+            result["data"]["structured"],
+            {"echoed": '<untrusted source="mcp:good">回显内容</untrusted>'},
+        )
         self.assertEqual(fake_session.calls, [("echo", {"text": "你好"})])
 
     def test_error_result_is_normalized_to_failure(self) -> None:
@@ -334,7 +342,7 @@ class McpRuntimeRegistrationTests(McpCase):
         names = {schema["function"]["name"] for schema in self.registry.get_tool_schemas()}
         self.assertIn(spec.name, names, "运行时登记的工具未下发给模型")
         handler = self.registry.get_handler(spec.name)
-        self.assertIs(handler, spec.handler)
+        self.assertTrue(callable(handler))
         self.assertEqual(handler({"text": "hi"})["data"], {"text": "hi"})
 
     def test_duplicate_name_is_not_replaced_by_default(self) -> None:
@@ -349,10 +357,14 @@ class McpRuntimeRegistrationTests(McpCase):
 
         self.assertIs(self.registry.register_tool(first), True)
         self.assertIs(self.registry.register_tool(second), False)
-        self.assertIs(self.registry.get_handler(first.name), first.handler)
+        self.assertEqual(
+            self.registry.get_handler(first.name)({"text": "hi"})["message"], "完成"
+        )
 
         self.assertIs(self.registry.register_tool(second, overwrite=True), True)
-        self.assertIs(self.registry.get_handler(first.name), second.handler)
+        self.assertEqual(
+            self.registry.get_handler(first.name)({"text": "hi"})["message"], "第二个"
+        )
 
     def test_invalid_spec_is_rejected(self) -> None:
         """P0 #8：非 ToolSpec / 空工具名直接报错，不污染注册表。"""

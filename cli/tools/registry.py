@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from . import fail, ok
+from .mail_contacts import known_recipients
 from .untrusted import source_for_tool, wrap_untrusted
 from .attachment_tool import read_attachment
 from .calendar_tools import (
@@ -156,6 +157,32 @@ _APPROVED_CALLS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar
 _APPROVAL_TOKENS: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
     "approval_tokens", default=None
 )
+
+# S3：本轮是否已读过外部不可信内容。由 graph.tool_node 按 AgentState.tainted
+# 在执行工具时设置作用域；get_handler 的包装层据此强制外发/写操作需确认。
+_TAINTED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "tool_result_tainted", default=False
+)
+
+
+def is_tainted() -> bool:
+    """当前工具执行作用域是否处于「已读外部内容」状态。"""
+    return bool(_TAINTED.get())
+
+
+def set_tainted(value: bool) -> None:
+    """直接设置当前上下文的外部内容污染标记（测试/直接调用用）。"""
+    _TAINTED.set(bool(value))
+
+
+@contextlib.contextmanager
+def tainted_scope(value: bool = True):
+    """在 ``with`` 作用域内设置 tainted 标记，退出时恢复原值。"""
+    token = _TAINTED.set(bool(value))
+    try:
+        yield
+    finally:
+        _TAINTED.reset(token)
 
 
 @contextlib.contextmanager
@@ -1867,28 +1894,64 @@ def get_tool_schemas(
     ]
 
 
+# 需要在 tainted 状态下强制确认的工具（无论权限模式）。
+_TAINT_GUARDED_NAMES = frozenset(
+    {
+        "mail_send",
+        "run_shell",
+        "download_url",
+        "browser_click",
+        "browser_fill",
+    }
+)
+
+
+def _spec_declares_path(spec: ToolSpec) -> bool:
+    """该工具的 schema 是否有 ``path`` 参数（写文件类工具）。"""
+    parameters = spec.parameters if isinstance(spec.parameters, dict) else {}
+    properties = parameters.get("properties")
+    return isinstance(properties, dict) and "path" in properties
+
+
+def _spec_needs_taint_guard(spec: ToolSpec) -> bool:
+    """该工具是否需要经写/外发守卫包装（tainted 或未知收件人）。"""
+    if spec.name in _TAINT_GUARDED_NAMES:
+        return True
+    if spec.name.startswith("mcp__") and spec.mutating:
+        return True
+    if spec.mutating and _spec_declares_path(spec):
+        return True
+    return False
+
+
 def get_handler(name: str) -> Callable[[dict], dict] | None:
     """按工具名取执行函数。
 
     参数：name 为注册表中的工具名。
     返回：对应的 func(params: dict) -> dict 执行函数；未知工具名返回 None。
+
+    S2/S3：``returns_untrusted`` 工具的结果统一用 :func:`wrap_untrusted`
+    包裹正文；写/外发类工具在进入 handler 前做 tainted 与未知收件人守卫
+    （被拦截时返回 ``data.needs_confirmation=True`` 与 ``reason``）。
     """
     spec = TOOL_REGISTRY.get(name) if isinstance(name, str) else None
     if spec is None:
         return None
-    if not spec.returns_untrusted:
+    if not (spec.returns_untrusted or _spec_needs_taint_guard(spec)):
         return spec.handler
 
-    def untrusted_handler(params: dict) -> dict:
+    def guarded_handler(params: dict) -> dict:
+        values = params if isinstance(params, dict) else {}
+        denial = _tainted_guard_denial(spec, values)
+        if denial is not None:
+            return denial
         result = spec.handler(params)
-        if isinstance(result, dict):
-            source = source_for_tool(
-                spec.name, params if isinstance(params, dict) else {}, result
-            )
+        if spec.returns_untrusted and isinstance(result, dict):
+            source = source_for_tool(spec.name, values, result)
             return wrap_untrusted(result, source)
         return result
 
-    return untrusted_handler
+    return guarded_handler
 
 
 # ---------------------------------------------------------------------------
@@ -1923,6 +1986,122 @@ def _call_is_readonly(spec: ToolSpec, params: dict[str, Any]) -> bool:
     except Exception as exc:  # noqa: BLE001 - 判定异常按「非只读」保守处理
         logger.warning("工具只读判定异常 name=%s：%s", spec.name, exc)
         return False
+
+
+def _parse_mail_recipients(raw: Any) -> list[str]:
+    """粗略解析 mail_send 的收件人列表（与 mail_tools 的参数口径一致）。"""
+    if isinstance(raw, str):
+        parts = [item.strip() for item in raw.split(",")]
+    elif isinstance(raw, (list, tuple)):
+        parts = [str(item).strip() for item in raw]
+    else:
+        return []
+    return [item for item in parts if item and "@" in item]
+
+
+def _path_outside_workspace(raw_path: str) -> bool:
+    """全盘模式下目标路径是否在工作区 root 之外。"""
+    try:
+        from pathlib import Path
+
+        from agent import config as _config
+
+        if not _config.workspace_unrestricted():
+            return False
+        raw = raw_path.strip()
+        if not raw:
+            return False
+        root = Path(_config.workspace_root()).resolve()
+        target = Path(raw)
+        if not target.is_absolute():
+            target = Path(_config.workspace_base()) / target
+        target = target.resolve()
+        try:
+            return not target.is_relative_to(root)
+        except ValueError:
+            return True
+    except Exception:  # noqa: BLE001 - 判定异常按工作区内处理，交给工具自身校验
+        return False
+
+
+def _requires_tainted_confirmation(spec: ToolSpec, values: dict[str, Any]) -> bool:
+    """tainted 状态下该工具调用是否必须返回 needs_confirmation。"""
+    name = spec.name
+    if name == "mail_send":
+        return True
+    if name == "run_shell":
+        return not _call_is_readonly(spec, values)
+    if name in ("download_url", "browser_click", "browser_fill"):
+        return True
+    if name.startswith("mcp__") and spec.mutating:
+        return True
+    if spec.mutating and isinstance(values.get("path"), str):
+        return _path_outside_workspace(values["path"])
+    return False
+
+
+def _tainted_guard_denial(
+    spec: ToolSpec, values: dict[str, Any]
+) -> dict[str, Any] | None:
+    """S3 守卫：返回 needs_confirmation 拒绝结果，或 None（放行）。
+
+    - tainted 状态下，写/外发类调用无论权限模式都需要确认（reason=tainted）；
+    - mail_send 的任一收件人不在本地发送日志地址簿中，任何状态都需要确认
+      （reason=unknown_recipient）；
+    - 已获真实用户/UI 审批（approved_tool_call 作用域）时放行。
+    """
+    if is_tool_call_approved(spec.name):
+        return None
+    reason = ""
+    recipients = (
+        _parse_mail_recipients(values.get("to"))
+        if spec.name == "mail_send"
+        else []
+    )
+    if is_tainted() and _requires_tainted_confirmation(spec, values):
+        reason = "tainted"
+    elif spec.name == "mail_send" and recipients:
+        try:
+            known = {
+                str(item).strip().lower()
+                for item in known_recipients()
+                if isinstance(item, str)
+            }
+        except Exception as exc:  # noqa: BLE001 - 地址簿不可读按空集合处理
+            logger.warning("读取收件人地址簿失败，按空集合处理：%s", exc)
+            known = set()
+        if any(address.lower() not in known for address in recipients):
+            reason = "unknown_recipient"
+    if not reason:
+        return None
+
+    data: dict[str, Any] = {
+        "needs_confirmation": True,
+        "reason": reason,
+        "tool": spec.name,
+        "action": spec.name,
+        "side_effect_state": "none",
+    }
+    if isinstance(values.get("path"), str):
+        data["path"] = values["path"]
+    if isinstance(values.get("command"), str):
+        data["command"] = values["command"]
+    if recipients:
+        data["recipients"] = recipients
+
+    if reason == "tainted":
+        message = (
+            f"读过外部内容后，{spec.name} 需要用户确认后才能执行（reason=tainted）："
+            "请先向用户说明动作、目标与影响，等待用户在终端/界面确认；"
+            "不要自行补 confirm 或反复重试。"
+        )
+    else:
+        message = (
+            f"收件人不在本地已发送地址簿中，{spec.name} 需要用户确认后才能执行"
+            "（reason=unknown_recipient）：请让用户确认收件人；"
+            "不要自行补 confirm 或反复重试。"
+        )
+    return {"ok": False, "data": data, "message": message}
 
 
 def check_tool_permission(

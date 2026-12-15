@@ -40,6 +40,13 @@ class AgentState(TypedDict, total=False):
     tool_results: list[dict[str, Any]]
     """工具执行结果：[{"tool": str, "params": dict, "result": dict}]。"""
 
+    tainted: bool
+    """本轮是否已读过外部不可信内容（邮件/网页/MCP 等，S3）。
+
+    工具结果带 ``untrusted_content: True`` 时置 True；新一轮用户输入开始时
+    重置为 False。为 True 时外发与写操作强制需要确认。
+    """
+
     error: str | None
     """本轮可读错误信息；正常为 None。"""
 

@@ -39,6 +39,7 @@ READ_ONLY_COMMANDS: frozenset[str] = frozenset(
         "where",
         "which",
         "echo",
+        "whoami",
     }
 )
 # ask 模式下允许的只读 git 子命令。
@@ -365,7 +366,7 @@ def _run_shell_impl(params: dict) -> dict:
         return fail(
             f"命令不在只读白名单内，已拒绝：{command!r}；"
             "当前权限模式为 ask，只允许 dir/ls/cat/type/head/tail/git status/git log/"
-            "git diff/python --version/where/which/echo；"
+            "git diff/python --version/where/which/echo/whoami；"
             "其他命令需要用户在终端/界面审批，或把权限模式切换为 auto"
         )
 

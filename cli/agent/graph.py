@@ -21,6 +21,7 @@ W2-B：thinking / reasoning 透传。
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import json
 import logging
@@ -72,10 +73,12 @@ try:
         get_handler,
         get_tool_schemas,
         release_approval_token,
+        tainted_scope,
         validate_params,
     )
 except Exception:  # noqa: BLE001 - 注册表缺失属于并行开发期的预期状态
     get_handler = None  # type: ignore[assignment]
+    tainted_scope = None  # type: ignore[assignment]
     get_tool_schemas = None  # type: ignore[assignment]
     validate_params = None  # type: ignore[assignment]
     check_tool_permission = None  # type: ignore[assignment]
@@ -1295,6 +1298,7 @@ def load_state(state: AgentState) -> dict[str, Any]:
         "tool_results": [],
         "error": None,
         "reply": "",
+        "tainted": False,
     }
 
 
@@ -1553,6 +1557,7 @@ def tool_node(state: AgentState) -> dict[str, Any]:
     # 阶段 III：计划模式与工具子集限制随 state 传到分发入口。
     mode = _normalize_mode(state.get("mode"))
     allowed_tools = state.get("allowed_tools")
+    tainted = bool(state.get("tainted"))
 
     # P2-6：单批多工具调用在进入循环前先按剩余额度截断。
     # limit <= 0 表示本轮不允许执行任何工具（与旧版循环内守卫一致）。
@@ -1616,10 +1621,16 @@ def tool_node(state: AgentState) -> dict[str, Any]:
             call_id = call.get("id")
             if call_id:
                 extra["call_id"] = call_id
-            if callbacks is None:
-                result = _execute_tool(name, params, **extra)
-            else:
-                result = _execute_tool(name, params, callbacks=callbacks, **extra)
+            scope = (
+                tainted_scope(tainted)
+                if tainted_scope is not None
+                else contextlib.nullcontext()
+            )
+            with scope:
+                if callbacks is None:
+                    result = _execute_tool(name, params, **extra)
+                else:
+                    result = _execute_tool(name, params, callbacks=callbacks, **extra)
 
         results.append(
             {
@@ -1630,6 +1641,8 @@ def tool_node(state: AgentState) -> dict[str, Any]:
                 "result": result,
             }
         )
+        if isinstance(result, dict) and result.get("untrusted_content") is True:
+            tainted = True
         if not result.get("ok") and not error:
             error = result.get("message") or "工具执行失败"
 
@@ -1638,6 +1651,7 @@ def tool_node(state: AgentState) -> dict[str, Any]:
         "tool_results": results,
         "error": error,
         "budget_exhausted": budget_exhausted,
+        "tainted": tainted,
     }
 
 
@@ -1897,6 +1911,7 @@ def run_agent(
         "tool_observer": tool_observer,
         "approval_handler": approval_handler,
         "budget_exhausted": False,
+        "tainted": False,
     }
     if history is not None:
         initial["history"] = history

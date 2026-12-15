@@ -27,6 +27,7 @@ from typing import Any
 from agent import config as _config
 
 from . import fail, ok, validate_params
+from .mail_contacts import record_sent
 
 logger = logging.getLogger(__name__)
 
@@ -667,6 +668,7 @@ def mail_send(params: dict) -> dict:
         if server is not None:
             _close_smtp(server)
 
+    record_sent(recipients)
     return ok(
         {"message_id": message_id, "to": recipients},
         f"邮件已发送到 {len(recipients)} 个收件人",
