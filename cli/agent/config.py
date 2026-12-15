@@ -207,6 +207,13 @@ DEFAULT_AUTOMATION_TICK_SECONDS = 60
 DEFAULT_BRIEFING_CRON = "0 8 * * *"
 DEFAULT_WATCH_CHECK_CRON = "0 * * * *"
 DEFAULT_GATEWAY_CHECK_CRON = "30 * * * *"
+# M7：外部 ICS 日历订阅（逗号分隔 URL，默认空）与同步周期（每 30 分钟）。
+CALENDAR_ICS_URLS_ENV = "CALENDAR_ICS_URLS"
+DEFAULT_CALENDAR_SYNC_CRON = "*/30 * * * *"
+# M10：跟进提醒——每 15 分钟检查一次，发出 N 天（默认 3）未回复的邮件跟进。
+FOLLOWUP_DAYS_ENV = "FOLLOWUP_DAYS"
+DEFAULT_FOLLOWUP_DAYS = 3
+DEFAULT_FOLLOWUP_CRON = "*/15 * * * *"
 
 # ---------------------------------------------------------------------------
 # 阶段 D′ D1：邮箱接入（IMAP / SMTP）
@@ -1029,6 +1036,27 @@ def get_gateway_check_cron() -> str:
     return _env_str("GATEWAY_CHECK_CRON", DEFAULT_GATEWAY_CHECK_CRON)
 
 
+def get_calendar_ics_urls() -> tuple[str, ...]:
+    """外部日历 ICS 订阅地址（``CALENDAR_ICS_URLS``，逗号分隔，默认空）。"""
+    return _env_csv(CALENDAR_ICS_URLS_ENV)
+
+
+def get_calendar_sync_cron() -> str:
+    """外部日历同步定时表达式（``CALENDAR_SYNC_CRON``，默认每 30 分钟）。"""
+    return _env_str("CALENDAR_SYNC_CRON", DEFAULT_CALENDAR_SYNC_CRON)
+
+
+def get_followup_days() -> int:
+    """邮件跟进天数阈值（``FOLLOWUP_DAYS``，默认 3）；非正数回退默认。"""
+    value = _env_int(FOLLOWUP_DAYS_ENV, DEFAULT_FOLLOWUP_DAYS)
+    return value if value > 0 else DEFAULT_FOLLOWUP_DAYS
+
+
+def get_followup_cron() -> str:
+    """跟进提醒定时表达式（``FOLLOWUP_CRON``，默认 ``*/15 * * * *``）。"""
+    return _env_str("FOLLOWUP_CRON", DEFAULT_FOLLOWUP_CRON)
+
+
 def get_session_history_file() -> Path | None:
     """返回历史文件覆盖路径（``HISTORY_FILE``）；未设置时返回 ``None``。
 
@@ -1382,6 +1410,12 @@ class Settings:
     briefing_cron: str = DEFAULT_BRIEFING_CRON
     watch_check_cron: str = DEFAULT_WATCH_CHECK_CRON
     gateway_check_cron: str = DEFAULT_GATEWAY_CHECK_CRON
+    # M7：外部日历 ICS 订阅与同步周期。
+    calendar_ics_urls: tuple[str, ...] = ()
+    calendar_sync_cron: str = DEFAULT_CALENDAR_SYNC_CRON
+    # M10：跟进提醒窗口（N 天）与周期。
+    followup_days: int = DEFAULT_FOLLOWUP_DAYS
+    followup_cron: str = DEFAULT_FOLLOWUP_CRON
     # S5：显式出站代理（空字符串 = 直连；不读系统代理变量）。
     outbound_proxy: str = DEFAULT_OUTBOUND_PROXY
 
@@ -1522,6 +1556,10 @@ def get_settings() -> Settings:
         briefing_cron=get_briefing_cron(),
         watch_check_cron=get_watch_check_cron(),
         gateway_check_cron=get_gateway_check_cron(),
+        calendar_ics_urls=get_calendar_ics_urls(),
+        calendar_sync_cron=get_calendar_sync_cron(),
+        followup_days=get_followup_days(),
+        followup_cron=get_followup_cron(),
         outbound_proxy=get_outbound_proxy(),
     )
 

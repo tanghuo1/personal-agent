@@ -23,7 +23,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
+import threading
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -31,8 +34,9 @@ from agent import config as agent_config
 from agent import provider as agent_provider
 
 from .notifications import add_notification
-from .schedule import next_run, parse_cron
+from .schedule import default_db_path, next_run, parse_cron
 from tools.briefing_tools import daily_briefing
+from tools.calendar_tools import calendar_sync_external
 from tools.gateway_health_tools import gateway_health
 from tools.watch_tools import watch_check
 
@@ -44,6 +48,98 @@ WATCHES_FILENAME = "watches.json"
 KIND_BRIEFING = "briefing"
 KIND_WATCH_CHECK = "watch_check"
 KIND_GATEWAY_CHECK = "gateway_check"
+KIND_CALENDAR_SYNC = "calendar_sync"
+KIND_FOLLOWUP_CHECK = "followup_check"
+
+# M10：跟进提醒去重窗口（同一项 24 小时内只提醒一次）。
+FOLLOWUP_DEDUPE_SECONDS = 24 * 3600
+FOLLOWUP_WINDOW_MINUTES = 30
+_FOLLOWUP_SCHEMA_LOCK = threading.RLock()
+_FOLLOWUP_SCHEMA_READY: set[str] = set()
+
+
+def _ensure_followup_table(db_path: Path | None = None) -> Path:
+    """确保 events.db 里有 ``followup_reminders`` 表（懒初始化）。"""
+    path = Path(db_path) if db_path is not None else default_db_path()
+    key = str(path.resolve())
+    with _FOLLOWUP_SCHEMA_LOCK:
+        if key in _FOLLOWUP_SCHEMA_READY and path.exists():
+            return path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(str(path), timeout=30.0)
+        try:
+            connection.execute("PRAGMA busy_timeout = 30000")
+            with connection:
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS followup_reminders (
+                        item_key TEXT PRIMARY KEY,
+                        kind TEXT NOT NULL,
+                        last_notified REAL NOT NULL
+                    )
+                    """
+                )
+        finally:
+            connection.close()
+        _FOLLOWUP_SCHEMA_READY.add(key)
+    return path
+
+
+def _claim_followup_reminder(
+    item_key: str,
+    kind: str,
+    now_ts: float,
+    window_seconds: float = FOLLOWUP_DEDUPE_SECONDS,
+) -> bool:
+    """尝试占用一条提醒的去重名额；24 小时内已被提醒过返回 False。"""
+    if not item_key:
+        return False
+    path = _ensure_followup_table()
+    with _FOLLOWUP_SCHEMA_LOCK:
+        connection = sqlite3.connect(str(path), timeout=30.0)
+        try:
+            connection.execute("PRAGMA busy_timeout = 30000")
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT last_notified FROM followup_reminders WHERE item_key = ?",
+                (item_key,),
+            ).fetchone()
+            if row is not None and now_ts - float(row[0] or 0.0) < window_seconds:
+                connection.rollback()
+                return False
+            connection.execute(
+                """
+                INSERT INTO followup_reminders(item_key, kind, last_notified)
+                VALUES (?, ?, ?)
+                ON CONFLICT(item_key) DO UPDATE SET
+                    kind = excluded.kind,
+                    last_notified = excluded.last_notified
+                """,
+                (item_key, kind, float(now_ts)),
+            )
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+    return True
+
+
+def _parse_local_datetime(value: object) -> datetime | None:
+    """解析 ISO 时间 / 仅日期字符串为本地 naive datetime；失败返回 None。"""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        if len(text) == 10 and text[4] == "-" and text[7] == "-":
+            return datetime.strptime(text, "%Y-%m-%d")
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return parsed
 
 # H6：主模型连续探测失败多少次后自动切到 FALLBACK_MODELS。
 GATEWAY_FAILURE_THRESHOLD = 3
@@ -82,6 +178,8 @@ class AutomationRunner:
         briefing_cron: str | None = None,
         watch_check_cron: str | None = None,
         gateway_check_cron: str | None = None,
+        calendar_sync_cron: str | None = None,
+        followup_cron: str | None = None,
     ) -> None:
         import time as _time
 
@@ -110,11 +208,15 @@ class AutomationRunner:
         briefing_expr = briefing_cron or agent_config.get_briefing_cron()
         watch_expr = watch_check_cron or agent_config.get_watch_check_cron()
         gateway_expr = gateway_check_cron or agent_config.get_gateway_check_cron()
+        calendar_expr = calendar_sync_cron or agent_config.get_calendar_sync_cron()
+        followup_expr = followup_cron or agent_config.get_followup_cron()
 
         self._tasks: list[_Task] = [
             _Task(KIND_BRIEFING, briefing_expr, self._run_briefing),
             _Task(KIND_WATCH_CHECK, watch_expr, self._run_watch_check),
             _Task(KIND_GATEWAY_CHECK, gateway_expr, self._run_gateway_check),
+            _Task(KIND_CALENDAR_SYNC, calendar_expr, self._run_calendar_sync),
+            _Task(KIND_FOLLOWUP_CHECK, followup_expr, self._run_followup_check),
         ]
         now = float(self._now_fn())
         for task in self._tasks:
@@ -327,6 +429,207 @@ class AutomationRunner:
             "message": str(result.get("message") or ""),
         }
 
+    def _run_calendar_sync(self) -> tuple[str, dict[str, Any]] | None:
+        """M7：每 30 分钟拉取 CALENDAR_ICS_URLS，写入 external_events.json。"""
+        urls = list(agent_config.get_calendar_ics_urls())
+        if not urls:
+            logger.debug("未配置 CALENDAR_ICS_URLS，跳过 calendar_sync")
+            return None
+        result = calendar_sync_external(urls=urls, data_dir=self._data_dir)
+        if not isinstance(result, dict) or not result.get("ok"):
+            logger.warning(
+                "外部日历同步失败：%s",
+                (result or {}).get("message") if isinstance(result, dict) else result,
+            )
+            return None
+        data = result.get("data") or {}
+        return KIND_CALENDAR_SYNC, {
+            "urls": list(data.get("urls") or []),
+            "count": int(data.get("count") or 0),
+            "skipped": int(data.get("skipped") or 0),
+            "errors": list(data.get("errors") or []),
+            "message": str(result.get("message") or ""),
+        }
+
+    # ------------------------------------------------------------------
+    # M10：跟进提醒
+    # ------------------------------------------------------------------
+    def _now_datetime(self) -> datetime:
+        """把注入的 now_fn（epoch 秒）转成本地 naive datetime。"""
+        try:
+            return datetime.fromtimestamp(float(self._now_fn()))
+        except (OverflowError, OSError, ValueError, TypeError):
+            return datetime.now()
+
+    def _followup_mail_items(self, now_dt: datetime) -> list[dict[str, Any]]:
+        """M10-1：发出 N 天（FOLLOWUP_DAYS）未回复的邮件（按收件人取最近一次发送）。"""
+        items: list[dict[str, Any]] = []
+        try:
+            from tools.mail_contacts import load_sent_log
+
+            entries = load_sent_log()
+        except Exception as exc:  # noqa: BLE001 - 读日志失败只跳过本类提醒
+            logger.warning("读取发送日志失败，跳过邮件跟进检查：%s", exc)
+            return items
+        latest: dict[str, datetime] = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            sent_at = _parse_local_datetime(entry.get("at"))
+            if sent_at is None:
+                continue
+            recipients = entry.get("to")
+            if isinstance(recipients, str):
+                recipients = [recipients]
+            if not isinstance(recipients, (list, tuple)):
+                continue
+            for raw in recipients:
+                if not isinstance(raw, str):
+                    continue
+                address = raw.strip().lower()
+                if not address:
+                    continue
+                if address not in latest or sent_at > latest[address]:
+                    latest[address] = sent_at
+        days = agent_config.get_followup_days()
+        cutoff = now_dt - timedelta(days=days)
+        for address, sent_at in sorted(latest.items()):
+            if sent_at > cutoff:
+                continue
+            days_ago = max(days, (now_dt - sent_at).days)
+            items.append(
+                {
+                    "key": f"mail:{address}",
+                    "kind": "mail_followup",
+                    "title": "邮件跟进提醒",
+                    "body": (
+                        f"发给 {address} 的邮件已 {days_ago} 天未收到回复"
+                        f"（最后发送于 {sent_at.strftime('%Y-%m-%d %H:%M')}）"
+                    ),
+                    "data": {"email": address, "sent_at": sent_at.isoformat(timespec="seconds")},
+                }
+            )
+        return items
+
+    def _followup_calendar_items(self, now_dt: datetime) -> list[dict[str, Any]]:
+        """M10-2：30 分钟内开始的日程（复用 calendar_remind_due）。"""
+        items: list[dict[str, Any]] = []
+        try:
+            from tools.calendar_tools import calendar_remind_due
+
+            result = calendar_remind_due(
+                {
+                    "now": now_dt.isoformat(timespec="seconds"),
+                    "window_minutes": FOLLOWUP_WINDOW_MINUTES,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - 日程读取失败只跳过本类提醒
+            logger.warning("读取待到期日程失败，跳过日程提醒：%s", exc)
+            return items
+        if not isinstance(result, dict) or not result.get("ok"):
+            logger.warning(
+                "读取待到期日程失败：%s",
+                (result or {}).get("message") if isinstance(result, dict) else result,
+            )
+            return items
+        events = (result.get("data") or {}).get("events") or []
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            event_id = str(event.get("id") or "").strip()
+            title = str(event.get("title") or "").strip() or "（无标题）"
+            start = str(event.get("start") or "").strip()
+            key = f"calendar:{event_id or f'{title}@{start}'}"
+            start_time = start
+            parsed = _parse_local_datetime(start)
+            if parsed is not None:
+                start_time = parsed.strftime("%H:%M")
+            items.append(
+                {
+                    "key": key,
+                    "kind": "calendar_remind",
+                    "title": "日程提醒",
+                    "body": f"{start_time} {title} 将在 {FOLLOWUP_WINDOW_MINUTES} 分钟内开始",
+                    "data": {"event_id": event_id, "title": title, "start": start},
+                }
+            )
+        return items
+
+    def _followup_todo_items(self, now_dt: datetime) -> list[dict[str, Any]]:
+        """M10-3：已过期的待办（due < now 且未完成）。"""
+        items: list[dict[str, Any]] = []
+        try:
+            from agent.memory.todos import load_todos
+
+            todos = load_todos()
+        except Exception as exc:  # noqa: BLE001 - 待办读取失败只跳过本类提醒
+            logger.warning("读取待办失败，跳过过期待办检查：%s", exc)
+            return items
+        for todo in todos:
+            if not isinstance(todo, dict):
+                continue
+            if str(todo.get("status") or "pending") == "done":
+                continue
+            due_raw = todo.get("due")
+            if due_raw is None:
+                due_raw = todo.get("due_at") or todo.get("deadline")
+            due = _parse_local_datetime(due_raw)
+            if due is None or due >= now_dt:
+                continue
+            todo_id = str(todo.get("id") or "").strip()
+            text = str(todo.get("text") or "").strip() or "（无内容）"
+            items.append(
+                {
+                    "key": f"todo:{todo_id or text}",
+                    "kind": "todo_overdue",
+                    "title": "待办过期提醒",
+                    "body": f"待办「{text}」已过期（截止 {str(due_raw).strip()}）",
+                    "data": {"id": todo_id, "text": text, "due": str(due_raw).strip()},
+                }
+            )
+        return items
+
+    def _run_followup_check(self) -> tuple[str, dict[str, Any]] | None:
+        """M10：每 15 分钟检查邮件跟进 / 即将开始的日程 / 过期待办。"""
+        now_dt = self._now_datetime()
+        now_ts = float(self._now_fn())
+        items: list[dict[str, Any]] = []
+        items.extend(self._followup_mail_items(now_dt))
+        items.extend(self._followup_calendar_items(now_dt))
+        items.extend(self._followup_todo_items(now_dt))
+        notified: list[dict[str, Any]] = []
+        for item in items:
+            try:
+                claimed = _claim_followup_reminder(
+                    str(item["key"]), str(item["kind"]), now_ts
+                )
+            except Exception as exc:  # noqa: BLE001 - 去重表异常跳过该条
+                logger.warning("跟进提醒去重检查失败（%s）：%s", item.get("key"), exc)
+                continue
+            if not claimed:
+                continue
+            try:
+                add_notification(
+                    str(item["title"]), str(item["body"]), "followup"
+                )
+            except Exception:  # noqa: BLE001 - 通知失败不拖垮自动化
+                logger.exception("写入跟进提醒通知失败：%s", item.get("key"))
+            notified.append(
+                {
+                    "key": item["key"],
+                    "kind": item["kind"],
+                    "title": item["title"],
+                    "body": item["body"],
+                }
+            )
+        if not notified:
+            return None
+        return KIND_FOLLOWUP_CHECK, {
+            "count": len(notified),
+            "items": notified,
+            "message": f"跟进提醒 {len(notified)} 条",
+        }
+
     # ------------------------------------------------------------------
     # 调度
     # ------------------------------------------------------------------
@@ -387,6 +690,8 @@ class AutomationRunner:
 __all__ = [
     "AutomationRunner",
     "KIND_BRIEFING",
+    "KIND_CALENDAR_SYNC",
+    "KIND_FOLLOWUP_CHECK",
     "KIND_GATEWAY_CHECK",
     "KIND_WATCH_CHECK",
     "WATCHES_FILENAME",

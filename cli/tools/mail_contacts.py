@@ -27,38 +27,43 @@ def sent_log_path() -> Path:
     return data_dir() / SENT_LOG_FILENAME
 
 
-def known_recipients() -> set[str]:
-    """读取本地发送日志，返回所有出现过的收件人地址。
+def load_sent_log() -> list[dict]:
+    """读取发送日志的全部条目（M10 跟进提醒用）。
 
-    返回：去空白后的地址集合；文件缺失、损坏或不可读时返回空集合。
+    文件不存在返回空列表；单行损坏跳过并记日志，不抛异常。
     """
     path = sent_log_path()
-    if not path.is_file():
-        return set()
-    recipients: set[str] = set()
     try:
-        with path.open("r", encoding="utf-8") as handle:
-            for line in handle:
-                text = line.strip()
-                if not text:
-                    continue
-                try:
-                    entry = json.loads(text)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(entry, dict):
-                    continue
-                raw_to = entry.get("to")
-                if isinstance(raw_to, str):
-                    raw_to = [raw_to]
-                if not isinstance(raw_to, list):
-                    continue
-                for item in raw_to:
-                    if isinstance(item, str) and item.strip():
-                        recipients.add(item.strip())
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
     except OSError as exc:
-        logger.warning("读取发送日志失败（%s），按空地址簿处理：%s", exc, path)
-    return recipients
+        logger.warning("读取发送日志失败（%s）：%s", path, exc)
+        return []
+    entries: list[dict] = []
+    for line in lines:
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            item = json.loads(raw)
+        except ValueError:
+            logger.warning("跳过无法解析的发送日志行：%s", raw[:80])
+            continue
+        if isinstance(item, dict):
+            entries.append(item)
+    return entries
+
+
+def known_recipients() -> set[str]:
+    """从 contacts 表（events.db）读取已知收件人地址集合。"""
+    try:
+        from .contact_tools import known_contact_emails
+
+        return known_contact_emails()
+    except Exception as exc:  # noqa: BLE001 - 地址簿不可读按空集合处理
+        logger.warning("读取联系人地址簿失败，按空集合处理：%s", exc)
+        return set()
 
 
 def record_sent(to: list[str]) -> None:
@@ -74,6 +79,15 @@ def record_sent(to: list[str]) -> None:
         "to": recipients,
         "at": datetime.now().isoformat(timespec="seconds"),
     }
+    # M8：联系人地址簿改存 events.db 的 contacts 表；jsonl 日志保留兼容。
+    try:
+        from .contact_tools import upsert_contact
+
+        for address in recipients:
+            upsert_contact("", address)
+    except Exception as exc:  # noqa: BLE001 - 联系人写入失败不影响发送
+        logger.warning("写入联系人表失败：%s", exc)
+
     path = sent_log_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -30,7 +30,7 @@ from typing import Any
 from agent import config as _config
 from agent.secrets import resolve_secret
 
-from . import fail, ok, validate_params
+from . import contact_tools, fail, ok, validate_params
 from .imap_utf7 import decode_utf7, encode_utf7
 from .mail_contacts import record_sent
 from .untrusted import wrap_untrusted
@@ -540,6 +540,10 @@ def mail_list(params: dict) -> dict:
             if unread_only and seen:
                 continue
             message = email.message_from_bytes(raw)
+            try:
+                contact_tools.record_message_contacts(message)
+            except Exception as exc:  # noqa: BLE001 - 联系人收集失败不影响列信
+                logger.warning("收集邮件联系人失败（uid=%s）：%s", uid, exc)
             messages.append(
                 {
                     "uid": uid,
@@ -570,6 +574,31 @@ def mail_list(params: dict) -> dict:
     finally:
         if conn is not None:
             _close_imap(conn)
+
+
+def _message_attachments(message: email.message.Message) -> list[dict[str, Any]]:
+    """提取附件元信息（文件名 / mimeType / 大小）；text/calendar 也标出。"""
+    attachments: list[dict[str, Any]] = []
+    for part in message.walk():
+        if part.is_multipart():
+            continue
+        disposition = (part.get("Content-Disposition") or "").lower()
+        raw_filename = part.get_filename()
+        filename = _decode_header_value(raw_filename) if raw_filename else ""
+        content_type = (part.get_content_type() or "").lower()
+        is_calendar = content_type == "text/calendar"
+        if "attachment" not in disposition and not filename and not is_calendar:
+            continue
+        payload = part.get_payload(decode=True)
+        if isinstance(payload, (bytes, bytearray)):
+            size = len(payload)
+        else:
+            raw = part.get_payload()
+            size = len(str(raw or ""))
+        attachments.append(
+            {"filename": filename, "mimeType": content_type, "size": size}
+        )
+    return attachments
 
 
 # ---------------------------------------------------------------------------
@@ -629,6 +658,7 @@ def mail_read(params: dict) -> dict:
                 ),
                 "text": _truncate(text, MAX_BODY_CHARS),
                 "truncated": len(text) > MAX_BODY_CHARS,
+                "attachments": _message_attachments(message),
             },
             f"已读取邮件 uid={uid}",
         )
@@ -643,23 +673,85 @@ def mail_read(params: dict) -> dict:
 # ---------------------------------------------------------------------------
 # 工具 3：mail_send（mutating，需确认）
 # ---------------------------------------------------------------------------
-def _parse_recipients(value: Any) -> tuple[list[str], str | None]:
-    """解析逗号分隔的收件人列表并做最小格式校验（必须含 @）。"""
+def _resolve_recipients(
+    value: Any,
+) -> tuple[list[str], list[tuple[str, str]], dict | None]:
+    """解析收件人：支持邮箱地址、``名字 <邮箱>``，以及按联系人名字解析。
+
+    返回：(邮箱列表, [(联系人显示名, 邮箱)], 失败结果或 None)。
+    """
     if isinstance(value, str):
         candidates = [item.strip() for item in value.split(",")]
     elif isinstance(value, list):
         candidates = [str(item).strip() for item in value]
     else:
-        return [], "to 必须是逗号分隔的邮箱地址字符串"
+        return [], [], fail("to 必须是逗号分隔的邮箱地址字符串")
 
-    recipients = [item for item in candidates if item]
-    if not recipients:
-        return [], "收件人 to 不能为空"
-    for address in recipients:
-        local, sep, domain = address.rpartition("@")
-        if not sep or not local or not domain:
-            return [], f"收件人地址格式不正确：{address}"
-    return recipients, None
+    entries = [item for item in candidates if item]
+    if not entries:
+        return [], [], fail("收件人 to 不能为空")
+
+    recipients: list[str] = []
+    contacts: list[tuple[str, str]] = []
+    for entry in entries:
+        if "@" in entry:
+            parsed = email.utils.getaddresses([entry])
+            if len(parsed) != 1:
+                return [], [], fail(f"收件人地址格式不正确：{entry}")
+            display_name, address = parsed[0]
+            address = address.strip()
+            local, sep, domain = address.rpartition("@")
+            if (
+                not sep
+                or not local
+                or not domain
+                or any(ch.isspace() for ch in address)
+            ):
+                return [], [], fail(f"收件人地址格式不正确：{entry}")
+            recipients.append(address)
+            contacts.append((str(display_name or "").strip(), address))
+            continue
+
+        # M8：不含 @ 视为联系人名字，先查 contacts 表。
+        candidates_found = contact_tools.lookup_contacts(entry)
+        if not candidates_found:
+            return [], [], fail(
+                f"收件人地址格式不正确或未找到联系人：{entry}",
+                {"reason": "contact_not_found", "candidates": []},
+            )
+        lowered = entry.strip().lower()
+        exact = [
+            item
+            for item in candidates_found
+            if str(item.get("name") or "").strip().lower() == lowered
+        ]
+        if len(exact) == 1:
+            chosen = exact[0]
+        elif len(exact) > 1:
+            candidates_found = exact
+            chosen = None
+        elif len(candidates_found) == 1:
+            chosen = candidates_found[0]
+        else:
+            chosen = None
+        if chosen is None:
+            described = "；".join(
+                f"{item.get('name') or item.get('email')} <{item.get('email')}>"
+                for item in candidates_found[:10]
+            )
+            return [], [], fail(
+                f"联系人「{entry}」有多个匹配，请让用户从候选中选择：{described}",
+                {
+                    "reason": "ambiguous_contact",
+                    "needs_contact_choice": True,
+                    "candidates": candidates_found,
+                },
+            )
+        address = str(chosen.get("email") or "").strip()
+        display_name = str(chosen.get("name") or entry).strip()
+        recipients.append(address)
+        contacts.append((display_name, address))
+    return recipients, contacts, None
 
 
 _REPLY_SUBJECT_RE = re.compile(r"^\s*re\s*:", re.IGNORECASE)
@@ -771,9 +863,11 @@ def mail_send(params: dict) -> dict:
         return account_error
     assert account is not None
 
-    recipients, recipient_error = _parse_recipients(checked.get("to"))
-    if recipient_error is not None:
-        return fail(recipient_error)
+    recipients, recipient_contacts, recipient_error_result = _resolve_recipients(
+        checked.get("to")
+    )
+    if recipient_error_result is not None:
+        return recipient_error_result
 
     subject = checked.get("subject", "")
     if not isinstance(subject, str):
@@ -853,6 +947,12 @@ def mail_send(params: dict) -> dict:
             _close_smtp(server)
 
     record_sent(recipients)
+    try:
+        for display_name, address in recipient_contacts:
+            if display_name:
+                contact_tools.set_contact_name(address, display_name)
+    except Exception as exc:  # noqa: BLE001 - 联系人名字更新失败不影响发送
+        logger.warning("更新联系人名字失败：%s", exc)
     data: dict[str, Any] = {"message_id": message_id, "to": recipients}
     if reply_uid is not None:
         data["reply_to_uid"] = reply_uid
