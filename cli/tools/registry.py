@@ -58,6 +58,7 @@ from .mail_tools import mail_accounts, mail_list, mail_read, mail_send
 from .ooxml_tool import read_office_document, write_office_document
 from .shell_tool import dangerous_command_reason, is_readonly_command, run_shell
 from .summarize import summarize_items
+from .schedule_tools import schedule_create, schedule_delete, schedule_list
 from .todo_tools import add_todo, complete_todo, list_todos
 from .triage_tools import (
     triage_disk,
@@ -1556,6 +1557,79 @@ TOOL_REGISTRY["daily_briefing"] = ToolSpec(
     handler=daily_briefing,
     mutating=False,
     confirm_required=False,
+)
+
+
+# ---------------------------------------------------------------------------
+# 定时任务入口（H2）：创建 / 列出 / 删除 cron 定时任务（与 daemon 共用数据库）。
+# ---------------------------------------------------------------------------
+TOOL_REGISTRY["schedule_create"] = ToolSpec(
+    name="schedule_create",
+    description=(
+        "创建一个 cron 定时任务，到点后由 daemon 自动让指定会话执行 prompt。"
+        "cron 使用 5 段格式（分 时 日 月 周，本地时区），例如："
+        "「0 8 * * * 每天 8 点」「*/30 * * * * 每 30 分钟」「0 9 * * 1 每周一 9 点」。"
+        "name 可选，用一句话标注任务用途。"
+        "属于 mutating 操作：readonly 一律拒绝；ask（默认）必须由真实用户/UI 审批后执行，"
+        "工具结果带 needs_confirmation 时等待用户决定，不要自行补 confirm；auto 无需确认。"
+        "当用户要求定时提醒、每天/每周/每隔一段时间自动执行某个任务时使用。"
+    ),
+    parameters=_object_schema(
+        {
+            "cron": {
+                "type": "string",
+                "minLength": 1,
+                "description": (
+                    "5 段 cron 表达式（分 时 日 月 周，本地时区），例如 "
+                    "\"0 8 * * *\"（每天 8 点）、\"*/30 * * * *\"（每 30 分钟）、"
+                    "\"0 9 * * 1\"（每周一 9 点）"
+                ),
+            },
+            "prompt": {
+                "type": "string",
+                "minLength": 1,
+                "description": "到点后交给会话执行的提示词（要做什么、输出什么）",
+            },
+            "name": {
+                "type": "string",
+                "description": "可选：任务名称，便于在列表中识别",
+            },
+        },
+        ["cron", "prompt"],
+    ),
+    handler=schedule_create,
+    mutating=True,
+    confirm_required=True,
+)
+
+TOOL_REGISTRY["schedule_list"] = ToolSpec(
+    name="schedule_list",
+    description=(
+        "列出所有定时任务（只读）：返回每个任务的 id、name、cron、enabled、"
+        "next_run_at 与 last_run_at。当用户询问有哪些定时任务、下次什么时候触发时使用。"
+    ),
+    parameters=_object_schema({}, []),
+    handler=schedule_list,
+    mutating=False,
+    confirm_required=False,
+)
+
+TOOL_REGISTRY["schedule_delete"] = ToolSpec(
+    name="schedule_delete",
+    description=(
+        "按 id 删除一条定时任务；id 不存在时返回可读错误。"
+        "属于 mutating 操作：readonly 一律拒绝；ask（默认）必须由真实用户/UI "
+        "审批后执行，工具结果带 needs_confirmation 时等待用户决定，"
+        "不要自行补 confirm；auto 无需确认。"
+        "当用户明确要求取消、删除某个定时任务时使用。"
+    ),
+    parameters=_object_schema(
+        {"id": {"type": "string", "minLength": 1, "description": "要删除的定时任务 id"}},
+        ["id"],
+    ),
+    handler=schedule_delete,
+    mutating=True,
+    confirm_required=True,
 )
 
 
