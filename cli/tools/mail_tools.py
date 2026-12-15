@@ -25,6 +25,7 @@ from html.parser import HTMLParser
 from typing import Any
 
 from agent import config as _config
+from agent.secrets import resolve_secret
 
 from . import fail, ok, validate_params
 from .mail_contacts import record_sent
@@ -84,11 +85,19 @@ def _coerce_int(value: Any, default: int) -> int:
     return default
 
 
+def _account_password(account: dict[str, Any]) -> str:
+    """读取账号密码；以 ``secret://`` 开头时从系统凭据库解析。"""
+    raw = account.get(_config.MAIL_PASSWORD_KEY)
+    if not isinstance(raw, str) or not raw:
+        return ""
+    return resolve_secret(raw)
+
+
 def _sanitize_error(exc: BaseException, account: dict[str, Any]) -> str:
     """把异常转成可读文本，并确保密码不会随异常消息泄漏。"""
     text = str(exc).strip() or exc.__class__.__name__
-    password = account.get(_config.MAIL_PASSWORD_KEY)
-    if isinstance(password, str) and password and password in text:
+    password = _account_password(account)
+    if password and password in text:
         text = text.replace(password, "***")
     return text
 
@@ -294,8 +303,8 @@ def _close_imap(conn: Any) -> None:
 def _imap_login(conn: Any, account: dict[str, Any]) -> None:
     """用账号密码登录；密码缺失时给出明确错误（不回显密码）。"""
     user = str(account.get("user") or "")
-    password = account.get(_config.MAIL_PASSWORD_KEY)
-    if not isinstance(password, str) or not password:
+    password = _account_password(account)
+    if not password:
         raise RuntimeError("账号未配置密码")
     conn.login(user, password)
     _send_imap_id(conn)
@@ -641,8 +650,8 @@ def mail_send(params: dict) -> dict:
     body = checked.get("body", "")
     if not isinstance(body, str):
         return fail("body 必须是字符串")
-    password = account.get(_config.MAIL_PASSWORD_KEY)
-    if not isinstance(password, str) or not password:
+    password = _account_password(account)
+    if not password:
         return fail(f"邮箱账号 {account.get('name')} 未配置密码")
 
     user = str(account.get("user") or "")

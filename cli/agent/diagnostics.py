@@ -7,8 +7,9 @@
 - 工作区：工具可访问的沙箱根、来源（覆盖 / 打包默认 / cwd）与可写性；
 - 模型网关：地址、是否配置密钥、是否可达、HTTP 状态；
 - 搜索：提供商、是否配置密钥、``web_search`` / ``fetch_url`` 是否注册；
-- 出站工具：``fetch_url`` / ``download_url`` 固定直连，探测会被忽略的
-  代理环境变量（只报变量名与布尔值，不报代理 URL / 凭据）；
+- 出站工具：``fetch_url`` / ``download_url`` 默认直连，配置 ``OUTBOUND_PROXY``
+  时走显式代理（凭据打码）；探测会被忽略的代理环境变量（只报变量名与
+  布尔值，不报代理 URL / 凭据）；
 - 工具：可见工具数量与名称（不含 handler / 参数）；
 - 技能：系统提示注入钩子（``skills-injected``）是否已安装；
 - 守护进程：版本、pid、协议版本。
@@ -84,7 +85,7 @@ def collect_diagnostics(
             lambda: _gateway_check(settings, timeout=gateway_timeout),
         ),
         _run_check("search", _search_check),
-        _run_check("outbound", _outbound_check),
+        _run_check("outbound", lambda: _outbound_check(settings)),
         _run_check("tools", _tools_check),
         _run_check("skills-injected", _skills_injected_check),
         _run_check("daemon", lambda: _daemon_check(protocol_version)),
@@ -347,15 +348,38 @@ def _search_check() -> dict[str, Any]:
     }
 
 
-def _outbound_check() -> dict[str, Any]:
-    """检查联网工具的代理策略：固定直连，环境代理不会生效。"""
+def _outbound_check(
+    settings: agent_config.Settings | None = None,
+) -> dict[str, Any]:
+    """检查联网工具的代理策略：默认直连；显式 OUTBOUND_PROXY 时走代理。"""
     proxy_env = outbound_policy.proxy_environment()
     configured = [name for name, present in proxy_env.items() if present]
+    proxy = (
+        settings.outbound_proxy
+        if settings is not None
+        else agent_config.get_outbound_proxy()
+    ).strip()
+    masked = outbound_policy.mask_proxy_url(proxy)
+    mode_line = f"出站方式 = 代理（{masked}）" if proxy else "出站方式 = 直连"
     detail: dict[str, Any] = {
-        "mode": outbound_policy.OUTBOUND_MODE,
+        "mode": (
+            outbound_policy.OUTBOUND_MODE_PROXY
+            if proxy
+            else outbound_policy.OUTBOUND_MODE
+        ),
+        "outbound": mode_line,
+        "proxyConfigured": bool(proxy),
+        "proxy": masked,
         "proxyEnv": proxy_env,
         "proxyEnvConfigured": configured,
     }
+    if proxy:
+        return {
+            "id": "outbound",
+            "status": "ok",
+            "summary": mode_line,
+            "detail": detail,
+        }
     if configured:
         detail["guidance"] = outbound_policy.PROXY_GUIDANCE
         return {

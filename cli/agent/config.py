@@ -14,6 +14,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from .secrets import resolve_secret
+
 logger = logging.getLogger(__name__)
 
 APP_NAME = "personal-agent"
@@ -232,6 +234,14 @@ MIN_MAIL_TIMEOUT = 1.0
 MAX_MAIL_TIMEOUT = 300.0
 MAIL_IMAP_DEFAULT_PORT = 993
 MAIL_SMTP_DEFAULT_PORT = 465
+
+# ---------------------------------------------------------------------------
+# 显式出站代理（S5）
+# ---------------------------------------------------------------------------
+# OUTBOUND_PROXY：联网工具使用的显式 HTTP 代理；默认空字符串 = 直连。
+# 只读这个变量，继续不读 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY 等系统变量。
+OUTBOUND_PROXY_ENV = "OUTBOUND_PROXY"
+DEFAULT_OUTBOUND_PROXY = ""
 
 
 # ---------------------------------------------------------------------------
@@ -888,6 +898,18 @@ def get_mail_timeout() -> float:
     return value
 
 
+def get_outbound_proxy() -> str:
+    """返回联网工具显式出站代理（``OUTBOUND_PROXY``）；留空表示直连。
+
+    只读 ``OUTBOUND_PROXY``，不读取 ``HTTP_PROXY`` 等系统代理环境变量。
+    每次调用重新读环境变量，便于测试切换。
+
+    参数：无。
+    返回：去掉首尾空白的代理 URL；未设置或为空时返回空字符串。
+    """
+    return _env_str(OUTBOUND_PROXY_ENV, DEFAULT_OUTBOUND_PROXY)
+
+
 def get_automation_enabled() -> bool:
     """返回是否启用本地自动化循环（``AUTOMATION_ENABLED``，默认开）。
 
@@ -1282,6 +1304,8 @@ class Settings:
     briefing_cron: str = DEFAULT_BRIEFING_CRON
     watch_check_cron: str = DEFAULT_WATCH_CHECK_CRON
     gateway_check_cron: str = DEFAULT_GATEWAY_CHECK_CRON
+    # S5：显式出站代理（空字符串 = 直连；不读系统代理变量）。
+    outbound_proxy: str = DEFAULT_OUTBOUND_PROXY
 
     @property
     def persisted_config_file(self) -> Path:
@@ -1363,7 +1387,7 @@ def get_settings() -> Settings:
     if transcribe_timeout <= 0:
         transcribe_timeout = DEFAULT_TRANSCRIBE_TIMEOUT
     return Settings(
-        api_key=_env_str("OPENAI_API_KEY", ""),
+        api_key=resolve_secret(_env_str("OPENAI_API_KEY", "")),
         base_url=_env_str("OPENAI_BASE_URL", DEFAULT_BASE_URL),
         model=_env_str("AGENT_MODEL", DEFAULT_MODEL),
         temperature=_env_float("AGENT_TEMPERATURE", DEFAULT_TEMPERATURE),
@@ -1378,7 +1402,9 @@ def get_settings() -> Settings:
         log_level=_env_str("LOG_LEVEL", DEFAULT_LOG_LEVEL),
         data_dir=data_dir,
         magpie_base_url=_env_str("MAGPIE_BASE_URL", DEFAULT_MAGPIE_BASE_URL),
-        magpie_api_key=_env_str("MAGPIE_API_KEY", DEFAULT_MAGPIE_API_KEY),
+        magpie_api_key=resolve_secret(
+            _env_str("MAGPIE_API_KEY", DEFAULT_MAGPIE_API_KEY)
+        ),
         default_model=default_model,
         magpie_caller_id=_env_str("MAGPIE_CALLER_ID", DEFAULT_MAGPIE_CALLER_ID),
         default_model_source=model_source,
@@ -1397,7 +1423,7 @@ def get_settings() -> Settings:
         task_timeout=_env_float("TASK_TIMEOUT", DEFAULT_TASK_TIMEOUT),
         model_fallbacks=_env_csv("MODEL_FALLBACKS"),
         transcribe_base_url=_env_str("TRANSCRIBE_BASE_URL", ""),
-        transcribe_api_key=_env_str("TRANSCRIBE_API_KEY", ""),
+        transcribe_api_key=resolve_secret(_env_str("TRANSCRIBE_API_KEY", "")),
         transcribe_model=_env_str(
             "TRANSCRIBE_MODEL", DEFAULT_TRANSCRIBE_MODEL
         )
@@ -1412,6 +1438,7 @@ def get_settings() -> Settings:
         briefing_cron=get_briefing_cron(),
         watch_check_cron=get_watch_check_cron(),
         gateway_check_cron=get_gateway_check_cron(),
+        outbound_proxy=get_outbound_proxy(),
     )
 
 

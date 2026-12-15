@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import getpass
 import json
 import math
 import os
@@ -22,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from agent import config
+from agent import secrets as secret_store
 from agent.logging_setup import get_logger
 
 # v4 P1 #9/#10：技能目录与提示词模板。缺失时命令降级为可读提示，不崩启动。
@@ -56,6 +58,7 @@ COMMAND_HELP: list[tuple[str, str]] = [
     ("mcp", "MCP 面板：/mcp 看 server 状态，/mcp tools、/mcp prompts 细分，/mcp reload [server] 重连"),
     ("tasks", "后台任务：/tasks 列任务，/tasks show <id> 看输出尾部"),
     ("session", "多会话：/session new [名称] | /session list | /session switch <id|名称>"),
+    ("secret", "系统凭据库：/secret set <名称> | /secret list | /secret delete <名称>"),
     ("plan", "进入计划模式：只读规划，写文件与执行命令被禁用（/apply 退出）"),
     ("apply", "退出计划模式，恢复写文件与执行命令"),
     ("clear", "清空当前会话上下文（保留 data/history.json）"),
@@ -83,6 +86,10 @@ _MCP_USAGE = "用法：/mcp | /mcp tools | /mcp prompts | /mcp reload [server]"
 _TASKS_USAGE = "用法：/tasks | /tasks show <id>"
 _SESSION_USAGE = (
     "用法：/session | /session new [名称] | /session list | /session switch <id|名称>"
+)
+_SECRET_USAGE = (
+    "用法：/secret set <名称> | /secret list | /secret delete <名称>"
+    "（名称形如 mail/qq，也可写完整 secret://mail/qq）"
 )
 
 # ---------------------------------------------------------------------------
@@ -626,6 +633,57 @@ def _usage_requests(tokens_list: list[str]) -> CommandOutcome:
         duration = _fmt_duration(row.get("duration_ms"))
         lines.append(f"  {ts:<19} {model:<30} {status_text:<5} {io_text:<13} {duration}")
     return CommandOutcome(output="\n".join(lines))
+
+
+def cmd_secret(ctx: CommandContext, args: str = "") -> CommandOutcome:
+    """/secret：系统凭据库管理（set / list / delete）。
+
+    - ``/secret set <名称>``：用 getpass 不回显读取凭据值并存入 keyring；
+    - ``/secret list``：只列出已保存的名称，不输出任何凭据值；
+    - ``/secret delete <名称>``：二次确认后删除。
+    """
+    parts = (args or "").strip().split(maxsplit=1)
+    if not parts:
+        return CommandOutcome(output=_SECRET_USAGE)
+    sub = parts[0].lower()
+    name = parts[1].strip() if len(parts) > 1 else ""
+
+    if sub == "list":
+        names = secret_store.list_secret_names()
+        if not names:
+            return CommandOutcome(output="凭据库中暂无已保存的凭据名称。")
+        lines = ["已保存的凭据（仅名称）："] + [f"  {item}" for item in names]
+        return CommandOutcome(output="\n".join(lines))
+
+    if sub == "set":
+        if not name:
+            return CommandOutcome(output=_SECRET_USAGE)
+        try:
+            value = getpass.getpass(f"请输入 {name} 的凭据值（不回显）：")
+        except (EOFError, KeyboardInterrupt):
+            return CommandOutcome(output="已取消。")
+        if not value:
+            return CommandOutcome(output="凭据值不能为空，未保存。")
+        if not secret_store.set_secret(name, value):
+            return CommandOutcome(output="保存失败：系统凭据库不可用。")
+        return CommandOutcome(
+            output=f"已保存凭据：{name}（值不会显示；在 .env 中用 secret://{name} 引用）"
+        )
+
+    if sub == "delete":
+        if not name:
+            return CommandOutcome(output=_SECRET_USAGE)
+        try:
+            answer = input(f"确认删除凭据 {name}？[y/N] ")
+        except (EOFError, KeyboardInterrupt):
+            return CommandOutcome(output="已取消。")
+        if answer.strip().lower() not in {"y", "yes", "是", "确认"}:
+            return CommandOutcome(output="已取消，未删除。")
+        if not secret_store.delete_secret(name):
+            return CommandOutcome(output="删除失败：凭据不存在或系统凭据库不可用。")
+        return CommandOutcome(output=f"已删除凭据：{name}")
+
+    return CommandOutcome(output=_SECRET_USAGE)
 
 
 def cmd_usage(ctx: CommandContext, args: str = "") -> CommandOutcome:
@@ -1801,6 +1859,7 @@ _HANDLERS = {
     "briefing": cmd_briefing,
     "approvals": cmd_approvals,
     "memory": cmd_memory,
+    "secret": cmd_secret,
     "skills": cmd_skills,
     "prompts": cmd_prompts,
     "mcp": cmd_mcp,
@@ -2133,6 +2192,7 @@ __all__ = [
     "cmd_exit",
     "cmd_help",
     "cmd_memory",
+    "cmd_secret",
     "cmd_chat",
     "cmd_resume",
     "cmd_model",

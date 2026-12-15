@@ -11,9 +11,10 @@
 - ``SEARCH_API_KEY``：搜索服务密钥；留空时按提供商回退到
   ``TAVILY_API_KEY`` / ``BRAVE_API_KEY``。
 
-代理语义：搜索请求沿用 ``agent/provider.py`` 的环境代理配置；``fetch_url``
-使用共享出站策略，禁用自动重定向与环境代理，逐跳校验目标并固定已校验
-IP，拒绝本机/内网/链路本地/保留地址。
+代理语义：默认直连并禁用环境代理；配置 ``OUTBOUND_PROXY`` 后显式走该代理
+（``trust_env`` 仍为 False）。``fetch_url`` 使用共享出站策略，禁用自动重定向
+与环境代理，逐跳校验目标并固定已校验 IP，拒绝本机/内网/链路本地/保留地址；
+走代理时 SSRF 校验照做。
 
 可选依赖：PDF 文本提取使用 ``pypdf``，未安装时 ``fetch_url`` 返回
 “未安装 pypdf” 的可读提示，不写入 ``requirements.txt``。
@@ -30,6 +31,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx  # pyright: ignore[reportMissingImports]
+
+from agent.secrets import resolve_secret
 
 from . import fail, ok, outbound_policy, validate_params
 
@@ -166,6 +169,16 @@ def _is_local_host(host: str) -> bool:
     return lowered in _LOCAL_HOSTNAMES or lowered.endswith(".localhost")
 
 
+def _outbound_proxy() -> str:
+    """读取显式出站代理（``OUTBOUND_PROXY``）；未配置返回空字符串。"""
+    try:
+        from agent import config as _config
+
+        return _config.get_outbound_proxy()
+    except Exception:  # noqa: BLE001 - 配置不可用时按直连处理
+        return ""
+
+
 def _client_options(
     url: str,
     timeout: float,
@@ -173,10 +186,12 @@ def _client_options(
     follow_redirects: bool = True,
     strict_transport: bool = False,
 ) -> dict[str, Any]:
-    """按 URL 主机决定 httpx 客户端参数（本机地址直连，不走代理）。
+    """按 URL 主机与显式出站代理决定 httpx 客户端参数。
 
-    ``fetch_url`` 传 ``follow_redirects=False`` 与 ``strict_transport=True``：
-    重定向由工具逐跳校验，连接固定到已校验 IP，不能交给环境代理重新解析。
+    默认本机地址与严格出站直连并绕过系统代理；配置 ``OUTBOUND_PROXY`` 时
+    使用 ``proxy=`` 显式代理，``trust_env`` 仍为 False。``fetch_url`` 传
+    ``follow_redirects=False`` 与 ``strict_transport=True``：重定向由工具
+    逐跳校验，连接固定到已校验 IP，不交给环境代理重新解析。
     """
     host = urlsplit(url).hostname or ""
     options: dict[str, Any] = {
@@ -184,7 +199,11 @@ def _client_options(
         "headers": {"User-Agent": _USER_AGENT},
         "follow_redirects": follow_redirects,
     }
-    if strict_transport or _is_local_host(host):
+    proxy = _outbound_proxy()
+    if proxy:
+        options["proxy"] = proxy
+        options["trust_env"] = False
+    elif strict_transport or _is_local_host(host):
         # 本机地址/严格出站直连，绕过系统代理。
         options["trust_env"] = False
     return options
@@ -228,9 +247,9 @@ def _strip_markup(text: str) -> str:
 def _search_config() -> tuple[str, str]:
     """解析搜索提供商与密钥：提供商缺省 tavily，密钥可回退到提供商专属变量。"""
     provider = (_env("SEARCH_PROVIDER") or "tavily").lower()
-    key = _env("SEARCH_API_KEY")
+    key = resolve_secret(_env("SEARCH_API_KEY"))
     if not key and provider in SUPPORTED_PROVIDERS:
-        key = _env(f"{provider.upper()}_API_KEY")
+        key = resolve_secret(_env(f"{provider.upper()}_API_KEY"))
     return provider, key
 
 
@@ -633,15 +652,18 @@ def fetch_url(params: dict) -> dict:
     final_url = url
     response: httpx.Response | None = None
     try:
-        with httpx.Client(
-            transport=_make_transport(),
-            **_client_options(
-                url,
-                FETCH_TIMEOUT,
-                follow_redirects=False,
-                strict_transport=True,
-            ),
-        ) as client:
+        client_options = _client_options(
+            url,
+            FETCH_TIMEOUT,
+            follow_redirects=False,
+            strict_transport=True,
+        )
+        if "proxy" in client_options:
+            # 显式代理：由 httpx 按 proxy= 建传输层（trust_env 仍为 False）。
+            client_kwargs = client_options
+        else:
+            client_kwargs = {"transport": _make_transport(), **client_options}
+        with httpx.Client(**client_kwargs) as client:
             while True:
                 # 每一跳（含首跳）都先校验目标，拒绝本机/内网/保留地址。
                 target = _resolve_target(current_url, previous_scheme=previous_scheme)

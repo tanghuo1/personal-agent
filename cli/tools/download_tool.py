@@ -106,14 +106,32 @@ def _make_transport() -> httpx.BaseTransport:
     return outbound_policy.make_transport()
 
 
+def _outbound_proxy() -> str:
+    """读取显式出站代理（``OUTBOUND_PROXY``）；未配置返回空字符串。"""
+    try:
+        from agent import config as _config
+
+        return _config.get_outbound_proxy()
+    except Exception:  # noqa: BLE001 - 配置不可用时按直连处理
+        return ""
+
+
 def _client_options() -> dict:
-    """构造 httpx 客户端参数：禁止自动重定向，由本模块逐跳手动校验。"""
-    return {
+    """构造 httpx 客户端参数：禁止自动重定向，由本模块逐跳手动校验。
+
+    配置 ``OUTBOUND_PROXY`` 时使用 ``proxy=`` 显式代理；``trust_env`` 仍为
+    False，系统代理变量继续不生效。
+    """
+    options: dict = {
         "timeout": httpx.Timeout(DOWNLOAD_TIMEOUT, connect=CONNECT_TIMEOUT),
         "headers": {"User-Agent": _USER_AGENT},
         "follow_redirects": False,
         "trust_env": False,
     }
+    proxy = _outbound_proxy()
+    if proxy:
+        options["proxy"] = proxy
+    return options
 
 
 def _approved() -> bool:
@@ -355,7 +373,13 @@ def _download(
     existed_before = False
 
     try:
-        with httpx.Client(transport=_make_transport(), **_client_options()) as client:
+        client_options = _client_options()
+        if "proxy" in client_options:
+            # 显式代理：由 httpx 按 proxy= 建传输层（trust_env 仍为 False）。
+            client_kwargs = client_options
+        else:
+            client_kwargs = {"transport": _make_transport(), **client_options}
+        with httpx.Client(**client_kwargs) as client:
             while True:
                 # 每一跳（含首跳）都先校验目标，拒绝本机/内网/保留地址。
                 target = _resolve_target(current_url, previous_scheme=previous_scheme)

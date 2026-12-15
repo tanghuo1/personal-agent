@@ -11,10 +11,11 @@ http/https 目标执行同一套严格策略：
 - 请求连接固定到已校验的 IP，并保留原始 Host 与 SNI，避免校验后再次
   DNS 解析造成重绑定。
 
-出站传输固定为 **direct-only**：环境代理（``HTTP_PROXY`` /
+出站传输默认 **direct-only**：环境代理（``HTTP_PROXY`` /
 ``HTTPS_PROXY`` / ``ALL_PROXY`` / ``NO_PROXY``，大小写均不生效）不会参与
-``fetch_url`` / ``download_url`` 的连接。本模块只负责把这一事实暴露给
-诊断，不提供环境变量绕过开关；测试通过替换 ``resolver`` / transport
+``fetch_url`` / ``download_url`` 的连接。只有显式配置 ``OUTBOUND_PROXY``
+时才走该代理（``trust_env`` 仍为 False）；SSRF 校验在走代理时同样逐跳执行。
+本模块只负责把这一事实暴露给诊断；测试通过替换 ``resolver`` / transport
 注入本地夹具，生产策略始终保持严格。
 """
 from __future__ import annotations
@@ -24,7 +25,7 @@ import os
 import socket
 from dataclasses import dataclass
 from typing import Callable
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx  # pyright: ignore[reportMissingImports]
 
@@ -38,8 +39,10 @@ USER_AGENT = (
     "+https://github.com/tanghuo1/personal-agent)"
 )
 
-#: 联网工具的固定出站模式：直连已校验 IP，不读取环境代理。
+#: 联网工具的默认出站模式：直连已校验 IP，不读取环境代理。
 OUTBOUND_MODE = "direct-only"
+#: 显式配置 OUTBOUND_PROXY 后的出站模式。
+OUTBOUND_MODE_PROXY = "proxy"
 
 #: 可能让 httpx 走代理的环境变量；检测时大小写不敏感。
 PROXY_ENV_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
@@ -282,8 +285,34 @@ def proxy_environment() -> dict[str, bool]:
     return configured
 
 
-def make_transport() -> httpx.BaseTransport:
-    """生产传输层：直连，禁用环境代理与 netrc（策略为 direct-only）。"""
+def mask_proxy_url(proxy: str) -> str:
+    """把代理地址中的密码打码，形如 ``http://user:***@host:port``。
+
+    诊断与日志只能展示返回值，避免凭据泄漏。没有用户信息的地址原样返回；
+    解析失败且含 ``@`` 时整体打码。
+    """
+    raw = (proxy or "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return "***" if "@" in raw else raw
+    netloc = parts.netloc
+    if "@" in netloc:
+        userinfo, _, hostport = netloc.rpartition("@")
+        username = userinfo.split(":", 1)[0]
+        netloc = f"{username}:***@{hostport}" if username else f"***@{hostport}"
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
+def make_transport(proxy: str | None = None) -> httpx.BaseTransport:
+    """生产传输层：默认直连，禁用环境代理与 netrc（策略为 direct-only）。
+
+    传入显式 ``proxy`` 时走该代理，但仍禁用环境代理（``trust_env=False``）。
+    """
+    if proxy:
+        return httpx.HTTPTransport(proxy=proxy, trust_env=False)
     return httpx.HTTPTransport(trust_env=False)
 
 
@@ -293,6 +322,7 @@ __all__ = [
     "REDIRECT_STATUSES",
     "USER_AGENT",
     "OUTBOUND_MODE",
+    "OUTBOUND_MODE_PROXY",
     "PROXY_ENV_VARS",
     "PROXY_GUIDANCE",
     "OutboundPolicyError",
@@ -305,5 +335,6 @@ __all__ = [
     "pinned_url",
     "host_header",
     "proxy_environment",
+    "mask_proxy_url",
     "make_transport",
 ]
