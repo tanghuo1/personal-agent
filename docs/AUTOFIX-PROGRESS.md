@@ -10,6 +10,9 @@
 | S3 | 完成 | `1434580` | +6 | tainted 状态拦截外发/写操作；收件人地址簿；drill 19/19 |
 | S4 | 完成 | `bc66476` | +6 | keyring 存密码；/secret 命令；迁移脚本；明文密钥扫描测试 |
 | S5 | 完成 | `bc66476` | +4 | OUTBOUND_PROXY 显式代理；SSRF 校验不变；诊断打码 |
+| S6 | 完成 | `bd00782` | +3 | RotatingFileHandler 5×5MB；RedactFilter 全局脱敏；轮转失败不丢日志 |
+| S7 | 完成 | 待填 | +1 | 删 e2e_offline；test_ws_backend proxy=None；test_zz_repo_untouched 守卫 |
+| S8 | 完成 | `bd00782` | +3 | 提炼输入丢弃 role=tool；事实带 source/inferred；推断标注 |
 
 ## 待人工验证
 
