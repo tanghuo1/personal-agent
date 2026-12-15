@@ -16,7 +16,6 @@ jobs:
     name: CLI tests + Windows bundle
     runs-on: windows-latest
     steps:
-    steps:
       - name: Point DATA_DIR away from repo
         run: echo "DATA_DIR=$RUNNER_TEMP/pa-data" >> "$GITHUB_ENV"
 
