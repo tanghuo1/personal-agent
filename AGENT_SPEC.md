@@ -363,7 +363,7 @@ agent/memory/
 | `AGENT_TEMPERATURE` | 否 | `0.7` | 模型温度 |
 | `AGENT_MAX_TOKENS` | 否 | `1024` | 单次回复最大 token |
 | `HISTORY_LIMIT` | 否 | `10` | 带入上下文的历史条数 |
-| `TOOL_CALL_LIMIT` | 否 | `12` | 单轮工具调用预算（B06 试用值）；耗尽时本轮以 `paused_budget` 结束，不自动重放 |
+| `TOOL_CALL_LIMIT` | 否 | `12` | 单轮工具调用预算（默认值）；耗尽时本轮以 `paused_budget` 结束，不自动重放 |
 | `REQUEST_TIMEOUT` | 否 | `30` | 模型请求超时（秒） |
 
 ### 4.2 JSON 文件格式

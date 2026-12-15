@@ -41,6 +41,29 @@ jobs:
       - name: Packaging dry-run
         run: python scripts/build_exe.py --dry-run
 
+  test-linux:
+    name: Python tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Point DATA_DIR away from repo
+        run: echo "DATA_DIR=$RUNNER_TEMP/pa-data" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python package
+        run: python -m pip install -e cli
+
+      - name: Byte-compile
+        run: python -m compileall -q cli/agent cli/tools cli/cli cli/daemon cli/tests cli/main.py
+
+      - name: Unit tests
+        working-directory: cli
+        run: python -m unittest discover -s tests -q
+
   e2e:
     name: Offline E2E daily drill
     runs-on: windows-latest

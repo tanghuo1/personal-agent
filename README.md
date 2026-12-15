@@ -94,6 +94,7 @@ CLI 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先使
 | `TAVILY_API_KEY` | 否 | 空 | Tavily 专用密钥（`SEARCH_API_KEY` 留空时使用） |
 | `BRAVE_API_KEY` | 否 | 空 | Brave 专用密钥（`SEARCH_API_KEY` 留空时使用） |
 | `PERSONAL_AGENT_BROWSER_ORIGINS` | 是（使用浏览器工具时） | 空 | 逗号分隔的精确 fixture origin，例如 `http://127.0.0.1:8765`；仅允许 http + 回环主机 + 显式端口。未配置时 `browser_open` 返回 `browser_origins_unconfigured`，无宽松回退 |
+| `BROWSER_ALLOWED_ORIGINS` | 否 | 空 | 逗号分隔的真实网页域名白名单（如 `example.com,https://docs.example.org`）。默认空 = 维持只允许本地 fixture；设置后允许只读 `browser_open`/`browser_read`/`browser_screenshot`（独立临时 profile，不复用用户 Chrome 资料）；真实域名上的 `browser_click`/`browser_fill` 一律返回 `needs_confirmation`；页面出现登录/验证码/支付字样返回 `needs_human` 并停止。登录与低风险写属后续计划，尚未开放 |
 | `BROWSER_TOOL_CHROME` | 否 | 空 | 指定 Chrome 可执行文件路径；留空自动查找系统 Chrome |
 | `BROWSER_TOOL_NODE` | 否 | 空 | 指定 Node 可执行文件路径；留空从 `PATH` 查找。浏览器工具只经 Node helper 的 `--remote-debugging-pipe` 管道连接，不用调试 TCP 端口 |
 | `PERSONAL_AGENT_INPUT` | 否 | 空 | 交互输入模式：`plain`（或 `0/off/false/no/input/basic`）强制裸 `input()`；`prompt`（或 `1/on/true/yes`）强制 prompt_toolkit；留空按 TTY 自动判断 |
@@ -559,7 +560,8 @@ CLI 注册表包含：`summarize_items`、`add_todo`、`list_todos`、`complete_
 | `browser_open` | 无头 Chrome 打开**用户已授权的本地 fixture** 页面：origin 必须精确出现在 `PERSONAL_AGENT_BROWSER_ORIGINS`（http + 回环主机 + 显式端口）；未配置返回 `browser_origins_unconfigured`。CDP Fetch 按精确 origin 拦截文档/重定向/子资源，Chrome 只走 `--remote-debugging-pipe` 私有管道 | `url`、`max_chars?` | `title`、`url`、`final_url`、`text`、`truncated`、`untrusted_content=true` |
 | `browser_read` | 读取当前已授权 fixture 页面（只读、有界） | `max_chars?` | `title`、`url`、`text`、`truncated`、`untrusted_content=true` |
 | `browser_click` | 按 CSS 选择器点击已授权 fixture 页面（mutating + confirm_required；CAPTCHA/登录/支付标记 → `needs_human`） | `selector` | `selector`、`url`、`side_effect_state=clicked` |
-| `browser_fill` | 填写非密码文本输入框（mutating + confirm_required；密码框/登录标记 → `needs_human`） | `selector`、`text` | `selector`、`chars`、`url`、`side_effect_state=filled` |
+| `browser_fill` | 填写非密码文本输入框（mutating + confirm_required；密码框/登录标记 → `needs_human`；真实域名一律 `needs_confirmation`） | `selector`、`text` | `selector`、`chars`、`url`、`side_effect_state=filled` |
+| `browser_screenshot` | 当前页面截图保存到 `artifacts/`（只读页面；授权 fixture 或 `BROWSER_ALLOWED_ORIGINS` 真实域名；登录/验证码/支付标记 → `needs_human`） | `filename?` | `path`、`bytes`、`sha256`、`url`、`untrusted_content=true` |
 
 工具参数由 registry schema 在 handler 前校验，非法参数不会进入 handler。新增工具须新增 handler 并登记 `ToolSpec`，不需要改 graph 节点。`save_note` 与待办写入重叠，已移除，由 `add_todo` 统一处理。
 
@@ -959,3 +961,7 @@ CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本
 - [v4 阶段 III Plan 模式 / 权限分级 / 子代理验收](docs/acceptance-phaseIII.md)
 - [v4 阶段 V 后台任务 / 多会话 / 通知 / 浏览器 MCP / 模型元数据验收](docs/acceptance-phaseV.md)
 - [W1–W2 附加验收（权限闸门 / MCP prompts / Skills 自动加载 / L3）](docs/acceptance-extra.md)
+
+## 许可证
+
+本项目采用 MIT 许可证，详见 [LICENSE](LICENSE)。
