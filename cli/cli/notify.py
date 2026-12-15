@@ -177,12 +177,19 @@ def notify(title: str, body: str = "", *, force: bool = False) -> bool:
         force 为 True 时忽略 ``NOTIFY_DESKTOP``（自检用）。
     返回：任一通道成功返回 True；``NOTIFY_DESKTOP`` 关闭时返回 False。
     """
+    head = _clean(title, 80) or "私人助理"
+    tail = _clean(body, 200)
+    # H3：写入通知中心表（并触发外部推送）；失败不影响桌面 toast。
+    try:
+        from daemon.notifications import add_notification
+
+        add_notification(head, tail, "toast")
+    except Exception as exc:  # noqa: BLE001 - 通知中心不可用时降级
+        logger.debug("写入通知中心失败：%s", exc)
+
     if not force and not desktop_notifications_enabled():
         logger.debug("NOTIFY_DESKTOP 已关闭，跳过桌面通知")
         return False
-
-    head = _clean(title, 80) or "私人助理"
-    tail = _clean(body, 200)
 
     try:
         if os.name == "nt":

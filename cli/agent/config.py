@@ -721,6 +721,64 @@ def get_notify_desktop() -> bool:
     return True
 
 
+# ---------------------------------------------------------------------------
+# H3：通知中心外部推送渠道与免打扰
+# ---------------------------------------------------------------------------
+PUSH_CHANNELS_ENV = "PUSH_CHANNELS"
+QUIET_HOURS_ENV = "QUIET_HOURS"
+BARK_KEY_ENV = "BARK_KEY"
+NTFY_TOPIC_ENV = "NTFY_TOPIC"
+FEISHU_WEBHOOK_URL_ENV = "FEISHU_WEBHOOK_URL"
+DEFAULT_PUSH_TIMEOUT = 5.0
+
+
+def get_push_channels() -> tuple[str, ...]:
+    """返回启用的外部推送渠道列表（``PUSH_CHANNELS``，逗号分隔，默认空）。
+
+    参数：无。
+    返回：小写渠道名元组，去空白、去重并保持原顺序；未配置时为空元组。
+    """
+    raw = _env_str(PUSH_CHANNELS_ENV, "")
+    channels: list[str] = []
+    for part in raw.split(","):
+        name = part.strip().lower()
+        if name and name not in channels:
+            channels.append(name)
+    return tuple(channels)
+
+
+def get_quiet_hours() -> str:
+    """返回免打扰时段配置（``QUIET_HOURS``，形如 ``23:00-08:00``，默认空）。
+
+    参数：无。
+    返回：原始配置字符串；未配置时为空字符串（表示不启用）。
+    """
+    return _env_str(QUIET_HOURS_ENV, "")
+
+
+def get_bark_key() -> str:
+    """返回 Bark 推送 key（``BARK_KEY``，默认空）。"""
+    return _env_str(BARK_KEY_ENV, "")
+
+
+def get_ntfy_topic() -> str:
+    """返回 ntfy 推送 topic（``NTFY_TOPIC``，默认空）。"""
+    return _env_str(NTFY_TOPIC_ENV, "")
+
+
+def get_feishu_webhook_url() -> str:
+    """返回飞书机器人 Webhook 地址（``FEISHU_WEBHOOK_URL``，默认空）。"""
+    return _env_str(FEISHU_WEBHOOK_URL_ENV, "")
+
+
+def get_push_timeout() -> float:
+    """返回外部推送单次 HTTP 请求超时秒数（``PUSH_TIMEOUT``，默认 5）。"""
+    value = _env_float("PUSH_TIMEOUT", DEFAULT_PUSH_TIMEOUT)
+    if value <= 0 or value > 60:
+        return DEFAULT_PUSH_TIMEOUT
+    return value
+
+
 def get_memory_autoextract_enabled() -> bool:
     """返回是否启用每轮结束后的自动事实提炼（``MEMORY_AUTOEXTRACT_ENABLED``，默认开）。
 

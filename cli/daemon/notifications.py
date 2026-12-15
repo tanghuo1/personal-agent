@@ -1,0 +1,195 @@
+"""通知中心持久化（H3）：读写 ``events.db`` 的 ``notifications`` 表。
+
+表结构::
+
+    notifications(
+        id TEXT PRIMARY KEY,
+        created_at REAL,
+        title TEXT,
+        body TEXT,
+        source TEXT,
+        session_id TEXT,
+        read INTEGER DEFAULT 0
+    )
+
+写入后若不在免打扰时段且配置了 ``PUSH_CHANNELS``，会尽力推送到外部渠道
+（见 :mod:`daemon.pushers`）；推送失败不影响入库。
+"""
+from __future__ import annotations
+
+import logging
+import sqlite3
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from .pushers import dispatch_push, in_quiet_hours
+from .schedule import default_db_path
+
+logger = logging.getLogger(__name__)
+
+_SCHEMA_LOCK = threading.RLock()
+_INITIALIZED: set[str] = set()
+
+
+@contextmanager
+def _connection(db_path: Path | None = None):
+    path = Path(db_path) if db_path is not None else default_db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(str(path), timeout=30.0)
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("PRAGMA busy_timeout = 30000")
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
+
+def _ensure_schema(db_path: Path | None = None) -> None:
+    path = Path(db_path) if db_path is not None else default_db_path()
+    key = str(path.resolve())
+    with _SCHEMA_LOCK:
+        if key in _INITIALIZED and path.exists():
+            return
+        with _connection(path) as connection:
+            connection.execute("PRAGMA journal_mode = WAL")
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS notifications (
+                    id TEXT PRIMARY KEY,
+                    created_at REAL,
+                    title TEXT,
+                    body TEXT,
+                    source TEXT,
+                    session_id TEXT,
+                    read INTEGER DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS notifications_unread_idx
+                    ON notifications(read, created_at);
+                """
+            )
+        _INITIALIZED.add(key)
+
+
+def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    return {
+        "id": str(row["id"]),
+        "created_at": float(row["created_at"] or 0.0),
+        "title": str(row["title"] or ""),
+        "body": str(row["body"] or ""),
+        "source": str(row["source"] or ""),
+        "session_id": (
+            str(row["session_id"]) if row["session_id"] is not None else None
+        ),
+        "read": bool(row["read"]),
+    }
+
+
+def add_notification(
+    title: str,
+    body: str,
+    source: str,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    """写入一条通知并触发外部推送（免打扰/未配置渠道时不推送）。"""
+    db_path = default_db_path()
+    _ensure_schema(db_path)
+    notification_id = uuid.uuid4().hex
+    created_at = time.time()
+    title_text = str(title or "")
+    body_text = str(body or "")
+    source_text = str(source or "")
+    session_text = (
+        str(session_id).strip()
+        if isinstance(session_id, str) and session_id.strip()
+        else None
+    )
+    with _SCHEMA_LOCK, _connection(db_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO notifications(
+                id, created_at, title, body, source, session_id, read
+            ) VALUES (?, ?, ?, ?, ?, ?, 0)
+            """,
+            (
+                notification_id,
+                created_at,
+                title_text,
+                body_text,
+                source_text,
+                session_text,
+            ),
+        )
+    try:
+        dispatch_push(title_text, body_text, source=source_text)
+    except Exception as exc:  # noqa: BLE001 - 推送失败不能影响通知入库
+        logger.warning("通知外部推送失败：%s", exc)
+    return {
+        "id": notification_id,
+        "created_at": created_at,
+        "title": title_text,
+        "body": body_text,
+        "source": source_text,
+        "session_id": session_text,
+        "read": False,
+    }
+
+
+def list_notifications(
+    limit: int = 50,
+    unread_only: bool = False,
+) -> list[dict[str, Any]]:
+    """按创建时间倒序列出通知；``unread_only=True`` 只返回未读。"""
+    db_path = default_db_path()
+    _ensure_schema(db_path)
+    try:
+        bound = max(1, min(int(limit), 500))
+    except (TypeError, ValueError):
+        bound = 50
+    query = "SELECT * FROM notifications"
+    params: list[Any] = []
+    if unread_only:
+        query += " WHERE read = 0"
+    query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+    params.append(bound)
+    with _connection(db_path) as connection:
+        rows = connection.execute(query, params).fetchall()
+    return [item for item in (_row(row) for row in rows) if item is not None]
+
+
+def mark_read(notification_id: str) -> bool:
+    """把指定通知标记为已读；id 不存在时返回 False。"""
+    db_path = default_db_path()
+    _ensure_schema(db_path)
+    with _SCHEMA_LOCK, _connection(db_path) as connection:
+        cursor = connection.execute(
+            "UPDATE notifications SET read = 1 WHERE id = ?",
+            (str(notification_id),),
+        )
+        return int(cursor.rowcount or 0) > 0
+
+
+def unread_count() -> int:
+    """返回未读通知数量。"""
+    db_path = default_db_path()
+    _ensure_schema(db_path)
+    with _connection(db_path) as connection:
+        row = connection.execute(
+            "SELECT COUNT(*) AS count FROM notifications WHERE read = 0"
+        ).fetchone()
+    return int(row["count"]) if row is not None else 0
+
+
+__all__ = [
+    "add_notification",
+    "in_quiet_hours",
+    "list_notifications",
+    "mark_read",
+    "unread_count",
+]
