@@ -19,6 +19,10 @@ jobs:
     name: Python tests
     runs-on: windows-latest
     steps:
+    steps:
+      - name: Point DATA_DIR away from repo
+        run: echo "DATA_DIR=$RUNNER_TEMP/pa-data" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -44,6 +48,10 @@ jobs:
     needs: test
     timeout-minutes: 15
     steps:
+    steps:
+      - name: Point DATA_DIR away from repo
+        run: echo "DATA_DIR=$RUNNER_TEMP/pa-data" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -61,6 +69,10 @@ jobs:
     runs-on: windows-latest
     needs: test
     steps:
+    steps:
+      - name: Point DATA_DIR away from repo
+        run: echo "DATA_DIR=$RUNNER_TEMP/pa-data" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5

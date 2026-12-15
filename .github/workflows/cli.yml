@@ -15,11 +15,11 @@ jobs:
   build:
     name: CLI tests + Windows bundle
     runs-on: windows-latest
-    env:
-      # 测试/脚本不准写仓库目录：数据目录指到 runner 临时目录。
-      # 顶层 env 不能引用 runner 上下文，所以放在 job 级。
-      DATA_DIR: ${{ runner.temp }}/pa-data
     steps:
+    steps:
+      - name: Point DATA_DIR away from repo
+        run: echo "DATA_DIR=$RUNNER_TEMP/pa-data" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
