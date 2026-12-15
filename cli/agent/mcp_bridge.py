@@ -935,6 +935,8 @@ def _register_server_tools(connection: "_ServerConnection") -> int:
             handler=_make_handler(connection, remote_name, full_name),
             mutating=True,
             confirm_required=True,
+            # 所有远端 MCP 返回内容默认视为不可信外部数据。
+            returns_untrusted=True,
         )
         try:
             if register_tool(spec, overwrite=True):

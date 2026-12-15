@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from . import fail, ok
+from .untrusted import source_for_tool, wrap_untrusted
 from .attachment_tool import read_attachment
 from .calendar_tools import (
     calendar_add,
@@ -120,6 +121,10 @@ class ToolSpec:
     - ``readonly_call``：可选判定函数，返回 True 表示「这一次调用等价于只读」
       （run_shell 复用它豁免 ask 模式下白名单内的只读命令确认）。
 
+    ``returns_untrusted``：True 表示工具结果包含外部不可信内容（邮件正文、
+    网页、搜索结果、下载内容、浏览器页面、MCP 远端返回等）。``get_handler``
+    统一在返回前用 :func:`tools.untrusted.wrap_untrusted` 标注并包裹正文。
+
     注意：``params["confirm"]`` 不是授权来源。模型可以自行编造该字段，
     因此权限判定只认 ``check_tool_permission(approved=True)``（由真实用户
     审批回调驱动）或 ``readonly_call``。
@@ -133,6 +138,7 @@ class ToolSpec:
     mutating: bool = True
     confirm_required: bool = True
     readonly_call: Callable[[dict], bool] | None = None
+    returns_untrusted: bool = False
 
 
 # 本次调用是否已经获得真实用户/UI 批准。
@@ -731,6 +737,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         ),
         handler=_WEB_SEARCH_HANDLER,
         mutating=False,
+        returns_untrusted=True,
     ),
     "fetch_url": ToolSpec(
         name="fetch_url",
@@ -755,6 +762,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         ),
         handler=_FETCH_URL_HANDLER,
         mutating=False,
+        returns_untrusted=True,
     ),
     # ------------------------------------------------------------------
     # 阶段 D′ D2：本地日历（DATA_DIR/calendar.json，不依赖在线服务）
@@ -929,6 +937,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         handler=mail_list,
         mutating=False,
         confirm_required=False,
+        returns_untrusted=True,
     ),
     "mail_read": ToolSpec(
         name="mail_read",
@@ -955,6 +964,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         handler=mail_read,
         mutating=False,
         confirm_required=False,
+        returns_untrusted=True,
     ),
     "mail_send": ToolSpec(
         name="mail_send",
@@ -1048,6 +1058,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         # 会改动浏览器状态，但打开本地 fixture 属低风险，ask 模式不打断对话。
         mutating=True,
         confirm_required=False,
+        returns_untrusted=True,
     ),
     "browser_read": ToolSpec(
         name="browser_read",
@@ -1076,6 +1087,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         handler=browser_read,
         mutating=False,
         confirm_required=False,
+        returns_untrusted=True,
     ),
     "browser_click": ToolSpec(
         name="browser_click",
@@ -1101,6 +1113,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         handler=browser_click,
         mutating=True,
         confirm_required=True,
+        returns_untrusted=True,
     ),
     "browser_fill": ToolSpec(
         name="browser_fill",
@@ -1129,6 +1142,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         handler=browser_fill,
         mutating=True,
         confirm_required=True,
+        returns_untrusted=True,
     ),
     "propose_patch": _PROPOSE_PATCH_SPEC,
     "apply_patch": _APPLY_PATCH_SPEC,
@@ -1174,6 +1188,7 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         # 会写入 artifacts/，属 mutating；ask 模式必须经真实用户审批。
         mutating=True,
         confirm_required=True,
+        returns_untrusted=True,
     ),
     "load_skill": ToolSpec(
         name="load_skill",
@@ -1859,7 +1874,21 @@ def get_handler(name: str) -> Callable[[dict], dict] | None:
     返回：对应的 func(params: dict) -> dict 执行函数；未知工具名返回 None。
     """
     spec = TOOL_REGISTRY.get(name) if isinstance(name, str) else None
-    return spec.handler if spec is not None else None
+    if spec is None:
+        return None
+    if not spec.returns_untrusted:
+        return spec.handler
+
+    def untrusted_handler(params: dict) -> dict:
+        result = spec.handler(params)
+        if isinstance(result, dict):
+            source = source_for_tool(
+                spec.name, params if isinstance(params, dict) else {}, result
+            )
+            return wrap_untrusted(result, source)
+        return result
+
+    return untrusted_handler
 
 
 # ---------------------------------------------------------------------------
