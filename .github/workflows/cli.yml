@@ -20,9 +20,9 @@ jobs:
       # 顶层 env 不能引用 runner 上下文，所以放在 job 级。
       DATA_DIR: ${{ runner.temp }}/pa-data
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
