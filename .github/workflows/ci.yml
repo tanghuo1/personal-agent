@@ -9,9 +9,6 @@ on:
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: "utf-8"
-  # 测试/脚本不准写仓库目录：数据目录指到 runner 临时目录。
-  # 不设置时默认会落到 cli/data/，跑完 git status 不干净。
-  DATA_DIR: ${{ runner.temp }}/pa-data
 
 permissions:
   # Needed on desktop-v* tags: `gh release create` + `gh release upload`.
@@ -21,6 +18,10 @@ jobs:
   test:
     name: Python tests
     runs-on: windows-latest
+    env:
+      # 测试/脚本不准写仓库目录：数据目录指到 runner 临时目录。
+      # 顶层 env 不能引用 runner 上下文，所以放在 job 级。
+      DATA_DIR: ${{ runner.temp }}/pa-data
     steps:
       - uses: actions/checkout@v5
 
@@ -44,6 +45,10 @@ jobs:
   e2e:
     name: Offline E2E daily drill
     runs-on: windows-latest
+    env:
+      # 测试/脚本不准写仓库目录：数据目录指到 runner 临时目录。
+      # 顶层 env 不能引用 runner 上下文，所以放在 job 级。
+      DATA_DIR: ${{ runner.temp }}/pa-data
     needs: test
     timeout-minutes: 15
     steps:
@@ -62,6 +67,10 @@ jobs:
   desktop:
     name: Desktop shell + installer
     runs-on: windows-latest
+    env:
+      # 测试/脚本不准写仓库目录：数据目录指到 runner 临时目录。
+      # 顶层 env 不能引用 runner 上下文，所以放在 job 级。
+      DATA_DIR: ${{ runner.temp }}/pa-data
     needs: test
     steps:
       - uses: actions/checkout@v5
