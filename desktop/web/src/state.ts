@@ -74,6 +74,17 @@ export type Block =
       tools: ToolCard[];
       usage?: UsageInfo;
       turnError?: string;
+    }
+  | {
+      kind: "command";
+      id: string;
+      /** 原始斜杠命令文本，例如 ``/briefing``。 */
+      command: string;
+      /** 命令输出；执行中为空串。 */
+      text: string;
+      pending: boolean;
+      /** 命令执行失败（网络/鉴权/后端错误）。 */
+      error?: boolean;
     };
 
 /** 最近一次失败的回合；用于把「重试」精确绑定到这一轮。 */
@@ -197,6 +208,8 @@ export type Action =
   | { type: "approval"; sessionId: string; payload: ApprovalPayload }
   | { type: "approval-decided"; sessionId: string; id: string; decision: string }
   | { type: "local-user"; sessionId: string; text: string; requestId?: string; mode?: SessionMode; permission?: PermissionMode | null; model?: string }
+  | { type: "local-command"; sessionId: string; id: string; command: string }
+  | { type: "command-result"; sessionId: string; id: string; text: string; error?: boolean }
   | { type: "abort-intent"; sessionId: string }
   | { type: "new-session"; sessionId: string }
   | { type: "switch"; sessionId: string }
@@ -505,6 +518,35 @@ export function reducer(state: AppState, action: Action): AppState {
       s.failedTurn = undefined;
       s.info.updatedAt = Date.now() / 1000;
       next.activeId = s.info.id;
+      return next;
+    }
+
+    case "local-command": {
+      const next = { ...state, sessions: state.sessions.map(cloneSession), lastError: undefined };
+      const s = upsertSession(next, action.sessionId);
+      s.blocks.push({
+        kind: "command",
+        id: action.id,
+        command: action.command,
+        text: "",
+        pending: true,
+      });
+      s.failedTurn = undefined;
+      next.activeId = s.info.id;
+      return next;
+    }
+
+    case "command-result": {
+      const next = { ...state, sessions: state.sessions.map(cloneSession) };
+      const s = findSession(next, action.sessionId);
+      const block = s?.blocks.find(
+        (b) => b.kind === "command" && b.id === action.id,
+      );
+      if (block && block.kind === "command") {
+        block.text = action.text;
+        block.pending = false;
+        block.error = action.error;
+      }
       return next;
     }
 
