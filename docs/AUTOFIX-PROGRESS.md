@@ -17,6 +17,8 @@
 | H2 | 完成 | `b9f24cf` | +5 | schedule_create/list/delete 工具；cron 校验含段名；时钟推进测试 |
 | H3 | 完成 | `82bc923` | +9 | notifications 表；4 个 pusher；QUIET_HOURS；notify() 同时写表 |
 | H4 | 完成 | `94390ff` | +6 | /api/today /api/inbox /api/calendar /api/watches，直接调工具不经过模型；桌面端页签待做 |
+| H5 | 完成 | 待填 | +4 | POST /api/mail/test；GET /api/mail/presets 5 家；桌面端表单待做 |
+| H6 | 完成 | 待填 | +5 | gateway 连续 3 败切备用；install_windows_tasks.ps1 幂等 + -Uninstall + -WhatIf；SETUP-WINDOWS.md |
 
 ## 待人工验证
 
