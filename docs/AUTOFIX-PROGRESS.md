@@ -53,3 +53,10 @@
 | L3 | 完成 | `3a7101c` | SPEC/REVIEW/PLAN 类文档移到 docs/archive/；PROGRESS 基线改口径；B06 措辞改正式 |
 | L4 | 完成 | `3a7101c` | ci.yml 加 test-linux job（不阻塞 desktop） |
 | L10 | 完成 | `3a7101c` | 根目录 MIT LICENSE，README 加许可证说明 |
+| L1 | 完成 | `da0ccfb` | tools/specs/ 按领域拆 9 个模块；registry.py 1980→748 行；key 集合不变 |
+| L2 | 完成 | `da0ccfb` | TokenAuthMiddleware；白名单 /api/health；每个受保护接口 401 测试；logger.exception |
+| L5 | 完成 | `da0ccfb` | 每天首次启动备份 DATA_DIR 到 backups/YYYY-MM-DD.zip 保留 7 份；/memory export |
+| L6 | 完成 | `da0ccfb` | token 文件 icacls 去继承只授当前用户；失败仅警告 |
+| L7 | 完成 | `da0ccfb` | USAGE_DAILY_LIMIT / USAGE_MONTHLY_LIMIT；80% 通知；100% 新对话提示 |
+| L8 | 文档 | `da0ccfb` | 不做签名，RELEASES.md 写 SignPath 与 Azure Trusted Signing 两条路（待人工） |
+| L9 | 完成 | `da0ccfb` | requirements.lock --generate-hashes；CI --require-hashes；每月 workflow 重生成开 PR |
