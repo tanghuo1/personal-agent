@@ -134,11 +134,13 @@ class NotificationStoreTests(NotificationCase):
 # ---------------------------------------------------------------------------
 class NotifyWritesStoreTests(NotificationCase):
     def test_notify_writes_notification_row(self) -> None:
-        with patch.object(notify_module, "notify_windows", return_value=True) as win:
+        with patch.object(notify_module, "notify_windows", return_value=True) as win, patch.object(
+            notify_module, "notify_linux", return_value=True
+        ) as lin, patch.object(notify_module, "notify_macos", return_value=True) as mac:
             with patch.dict(os.environ, {"NOTIFY_DESKTOP": "1"}):
                 sent = notify_module.notify("任务完成", "后台任务已结束")
         self.assertTrue(sent)
-        self.assertTrue(win.called)
+        self.assertTrue(win.called or lin.called or mac.called)
 
         rows = notifications.list_notifications()
         self.assertEqual(len(rows), 1)
