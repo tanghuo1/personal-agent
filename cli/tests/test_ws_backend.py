@@ -57,7 +57,11 @@ class WebSocketBackendTest(unittest.TestCase):
             self.assertTrue(server.started, "uvicorn server 未在 10 秒内启动")
             assert server.servers and server.servers[0].sockets
             port = server.servers[0].sockets[0].getsockname()[1]
-            with connect(f"ws://127.0.0.1:{port}/ws", open_timeout=5) as socket:
+            # 回环地址不走代理：默认 proxy=True 会读 HTTP_PROXY 等环境变量，
+            # 在配了代理的机器上连本地 daemon 会被代理拦截。
+            with connect(
+                f"ws://127.0.0.1:{port}/ws", open_timeout=5, proxy=None
+            ) as socket:
                 hello = protocol.hello(token)
                 hello.update(sessionId="ws-fixture", lastSeq=0)
                 socket.send(json.dumps(hello, ensure_ascii=False))
