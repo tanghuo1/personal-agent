@@ -2110,11 +2110,125 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             {"output": output if isinstance(output, str) else str(output)}
         )
 
+    async def today_endpoint(request: Request) -> JSONResponse:
+        """GET /api/today：早报汇总（只读工具，不经过模型）。"""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from tools import briefing_tools
+
+        try:
+            payload = await asyncio.to_thread(briefing_tools.daily_briefing, {})
+        except Exception as exc:  # noqa: BLE001 - 工具异常转可读 500
+            logger.warning("今日早报读取失败：%s", exc)
+            return JSONResponse(
+                {"error": f"今日早报读取失败：{exc}"}, status_code=500
+            )
+        return JSONResponse(payload)
+
+    async def inbox_endpoint(request: Request) -> JSONResponse:
+        """GET /api/inbox：邮件列表（只读工具，不经过模型）。"""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from tools import mail_tools
+
+        folder = request.query_params.get("folder") or "INBOX"
+        raw_limit = request.query_params.get("limit")
+        limit = 20
+        if raw_limit is not None and raw_limit.strip():
+            try:
+                limit = int(raw_limit)
+            except ValueError:
+                return JSONResponse(
+                    {"error": "limit must be an integer"}, status_code=400
+                )
+        params = {"folder": folder, "limit": limit}
+        try:
+            payload = await asyncio.to_thread(mail_tools.mail_list, params)
+        except Exception as exc:  # noqa: BLE001 - 工具异常转可读 500
+            logger.warning("收件箱读取失败：%s", exc)
+            return JSONResponse(
+                {"error": f"收件箱读取失败：{exc}"}, status_code=500
+            )
+        return JSONResponse(payload)
+
+    async def mail_presets_endpoint(request: Request) -> JSONResponse:
+        """GET /api/mail/presets：邮箱服务商预设（公开，不需要 token）。"""
+        from tools import mail_tools
+
+        return JSONResponse(mail_tools.MAIL_PROVIDER_PRESETS)
+
+    async def mail_test_endpoint(request: Request) -> JSONResponse:
+        """POST /api/mail/test：测试账号 IMAP 连接（需要 token）。"""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 - malformed JSON is a client error
+            return JSONResponse({"error": "请求体不是合法的 JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "请求体必须是账号 JSON 对象"}, status_code=400)
+        from tools import mail_tools
+
+        try:
+            payload = await asyncio.to_thread(mail_tools.mail_test, body)
+        except Exception as exc:  # noqa: BLE001 - 工具异常转可读 500
+            logger.warning("邮箱连接测试失败：%s", type(exc).__name__)
+            return JSONResponse({"error": "邮箱连接测试失败"}, status_code=500)
+        return JSONResponse(payload)
+
+    async def calendar_endpoint(request: Request) -> JSONResponse:
+        """GET /api/calendar：日程列表（只读工具，不经过模型）。"""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from tools import calendar_tools
+
+        params: dict[str, Any] = {}
+        from_value = request.query_params.get("from")
+        to_value = request.query_params.get("to")
+        if from_value:
+            params["from"] = from_value
+        if to_value:
+            params["to"] = to_value
+        try:
+            payload = await asyncio.to_thread(calendar_tools.calendar_list, params)
+        except Exception as exc:  # noqa: BLE001 - 工具异常转可读 500
+            logger.warning("日程读取失败：%s", exc)
+            return JSONResponse(
+                {"error": f"日程读取失败：{exc}"}, status_code=500
+            )
+        return JSONResponse(payload)
+
+    async def watches_endpoint(request: Request) -> JSONResponse:
+        """GET /api/watches：监控项列表（只读工具，不经过模型）。"""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from tools import watch_tools
+
+        try:
+            payload = await asyncio.to_thread(watch_tools.watch_list, {})
+        except Exception as exc:  # noqa: BLE001 - 工具异常转可读 500
+            logger.warning("监控列表读取失败：%s", exc)
+            return JSONResponse(
+                {"error": f"监控列表读取失败：{exc}"}, status_code=500
+            )
+        return JSONResponse(payload)
+
     routes: list[Any] = [
         WebSocketRoute("/ws", websocket_endpoint),
         Route("/api/health", health_endpoint, methods=["GET"]),
         Route("/api/commands", list_commands_endpoint, methods=["GET"]),
         Route("/api/command", run_command_endpoint, methods=["POST"]),
+        Route("/api/today", today_endpoint, methods=["GET"]),
+        Route("/api/inbox", inbox_endpoint, methods=["GET"]),
+        Route("/api/mail/presets", mail_presets_endpoint, methods=["GET"]),
+        Route("/api/mail/test", mail_test_endpoint, methods=["POST"]),
+        Route("/api/calendar", calendar_endpoint, methods=["GET"]),
+        Route("/api/watches", watches_endpoint, methods=["GET"]),
         Route("/api/sessions", list_sessions_endpoint, methods=["GET"]),
         Route("/api/models", models_endpoint, methods=["GET"]),
         Route("/api/tasks", tasks_endpoint, methods=["GET"]),
