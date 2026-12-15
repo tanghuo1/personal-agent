@@ -712,11 +712,87 @@ def mail_accounts(params: dict) -> dict:
     return ok({"accounts": items, "count": len(items)}, f"已配置 {len(items)} 个邮箱账号")
 
 
+# ---------------------------------------------------------------------------
+# H5：邮箱配置向导（服务商预设 + 连接测试）
+# ---------------------------------------------------------------------------
+MAIL_PROVIDER_PRESETS: dict[str, dict[str, Any]] = {
+    "163": {
+        "imap_host": "imap.163.com",
+        "imap_port": 993,
+        "smtp_host": "smtp.163.com",
+        "smtp_port": 465,
+        "hint": "网页版 163 邮箱 → 设置 → POP3/SMTP/IMAP → 开启 IMAP/SMTP 服务并获取授权码",
+    },
+    "126": {
+        "imap_host": "imap.126.com",
+        "imap_port": 993,
+        "smtp_host": "smtp.126.com",
+        "smtp_port": 465,
+        "hint": "网页版 126 邮箱 → 设置 → POP3/SMTP/IMAP → 开启 IMAP/SMTP 服务并获取授权码",
+    },
+    "qq": {
+        "imap_host": "imap.qq.com",
+        "imap_port": 993,
+        "smtp_host": "smtp.qq.com",
+        "smtp_port": 465,
+        "hint": "QQ 邮箱 → 设置 → 账户 → 开启 POP3/SMTP 服务 → 生成授权码",
+    },
+    "gmail": {
+        "imap_host": "imap.gmail.com",
+        "imap_port": 993,
+        "smtp_host": "smtp.gmail.com",
+        "smtp_port": 465,
+        "hint": "Google 账号 → 安全性 → 开启两步验证后生成应用专用密码",
+    },
+    "outlook": {
+        "imap_host": "outlook.office365.com",
+        "imap_port": 993,
+        "smtp_host": "smtp.office365.com",
+        "smtp_port": 587,
+        "hint": "Microsoft 账号 → 安全性 → 高级安全选项 → 创建应用密码（SMTP 用 STARTTLS，ssl=false）",
+    },
+}
+
+
+def mail_test(account_dict: dict) -> dict:
+    """测试一份邮箱账号配置的 IMAP 连接（不写入任何配置，密码不落日志）。
+
+    流程：建立 IMAP 连接 → 登录 → 发 IMAP ID → SELECT INBOX（只读）→ 立即 LOGOUT。
+    参数：account_dict 为账号字典（user / imap_host / imap_port / password / ssl 等）。
+    返回：成功 {"ok": True, "data": {"account"}, "message": "连接成功"}；
+          失败为可读错误（已脱敏，绝不包含密码）。
+    """
+    if not isinstance(account_dict, dict):
+        return fail("账号配置必须是 JSON 对象")
+    prepared = dict(account_dict)
+    if not prepared.get("smtp_host"):
+        # mail_test 只测 IMAP；补齐 smtp_host 只为复用统一归一化逻辑。
+        prepared["smtp_host"] = prepared.get("imap_host")
+    account = _config._normalize_mail_account(prepared, 0)
+    if account is None:
+        return fail("邮箱账号配置不完整：需要 user 与 imap_host")
+
+    conn = None
+    try:
+        conn = _open_imap(account)
+        _imap_login(conn, account)
+        _open_inbox(conn)
+        return ok({"account": str(account.get("name") or "")}, "连接成功")
+    except Exception as exc:  # noqa: BLE001 - 连接/认证失败统一转可读错误
+        reason = _sanitize_error(exc, account)
+        return fail(f"IMAP 连接失败：{reason}")
+    finally:
+        if conn is not None:
+            _close_imap(conn)
+
+
 __all__ = [
+    "MAIL_PROVIDER_PRESETS",
     "mail_accounts",
     "mail_list",
     "mail_read",
     "mail_send",
+    "mail_test",
     "MAX_BODY_CHARS",
     "MAX_HEADER_CHARS",
     "MAX_LIST_LIMIT",

@@ -1006,6 +1006,24 @@ def get_watch_check_cron() -> str:
     return _env_str("WATCH_CHECK_CRON", DEFAULT_WATCH_CHECK_CRON)
 
 
+FALLBACK_MODELS_ENV = "FALLBACK_MODELS"
+
+
+def get_fallback_models() -> tuple[str, ...]:
+    """返回自愈切备用模型列表（``FALLBACK_MODELS``，逗号分隔，默认空）。
+
+    参数：无。
+    返回：去空白、去重并按原顺序排列的模型 id 元组；未配置时为空元组（不切）。
+    """
+    raw = _env_str(FALLBACK_MODELS_ENV, "")
+    models: list[str] = []
+    for part in raw.split(","):
+        name = part.strip()
+        if name and name not in models:
+            models.append(name)
+    return tuple(models)
+
+
 def get_gateway_check_cron() -> str:
     """网关巡检定时表达式（``GATEWAY_CHECK_CRON``，默认 ``30 * * * *``）。"""
     return _env_str("GATEWAY_CHECK_CRON", DEFAULT_GATEWAY_CHECK_CRON)
@@ -1343,6 +1361,8 @@ class Settings:
     task_timeout: float = DEFAULT_TASK_TIMEOUT
     # P3-3：候选模型链（MODEL_FALLBACKS，逗号分隔，去空去重；可为空）。
     model_fallbacks: tuple[str, ...] = ()
+    # H6：自愈备用模型（FALLBACK_MODELS，逗号分隔；空 = 不自动切换）。
+    fallback_models: tuple[str, ...] = ()
     # P4-1：历史压缩预算（估算 token；<=0 关闭）与保留最近原文条数。
     history_token_budget: int = DEFAULT_HISTORY_TOKEN_BUDGET
     history_keep_recent: int = DEFAULT_HISTORY_KEEP_RECENT
@@ -1485,6 +1505,7 @@ def get_settings() -> Settings:
         task_tool_budget=_env_int("TASK_TOOL_BUDGET", DEFAULT_TASK_TOOL_BUDGET),
         task_timeout=_env_float("TASK_TIMEOUT", DEFAULT_TASK_TIMEOUT),
         model_fallbacks=_env_csv("MODEL_FALLBACKS"),
+        fallback_models=_env_csv("FALLBACK_MODELS"),
         transcribe_base_url=_env_str("TRANSCRIBE_BASE_URL", ""),
         transcribe_api_key=resolve_secret(_env_str("TRANSCRIBE_API_KEY", "")),
         transcribe_model=_env_str(

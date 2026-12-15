@@ -2218,6 +2218,33 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             )
         return JSONResponse(payload)
 
+    async def mobile_pair_endpoint(request: Request) -> JSONResponse:
+        """GET /api/mobile/pair：生成手机端配对 URL（含手机端 token）。"""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        host = getattr(daemon, "mobile_host", None)
+        port = getattr(daemon, "mobile_port", None)
+        mobile_token = getattr(daemon, "mobile_token", None)
+        if not host:
+            try:
+                host = mobile_ui.resolve_mobile_host(warn_on_wildcard=False)
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=503)
+        if not mobile_token:
+            mobile_token = mobile_ui.load_or_create_mobile_token(
+                daemon.daemon_dir, main_token=daemon.token
+            )
+        if port is None:
+            port = _mobile_port(None)
+        url = mobile_ui.build_mobile_pair_url(
+            host,
+            int(port),
+            mobile_token,
+            fallback_address=_lan_ip(),
+        )
+        return JSONResponse({"url": url})
+
     routes: list[Any] = [
         WebSocketRoute("/ws", websocket_endpoint),
         Route("/api/health", health_endpoint, methods=["GET"]),
@@ -2229,6 +2256,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         Route("/api/mail/test", mail_test_endpoint, methods=["POST"]),
         Route("/api/calendar", calendar_endpoint, methods=["GET"]),
         Route("/api/watches", watches_endpoint, methods=["GET"]),
+        Route("/api/mobile/pair", mobile_pair_endpoint, methods=["GET"]),
         Route("/api/sessions", list_sessions_endpoint, methods=["GET"]),
         Route("/api/models", models_endpoint, methods=["GET"]),
         Route("/api/tasks", tasks_endpoint, methods=["GET"]),
@@ -2419,9 +2447,7 @@ def serve(
                 mobile_token = mobile_ui.load_or_create_mobile_token(
                     daemon.daemon_dir, main_token=daemon.token
                 )
-                mobile_host = (
-                    os.getenv("MOBILE_HOST", "0.0.0.0").strip() or "0.0.0.0"
-                )
+                mobile_host = mobile_ui.resolve_mobile_host()
                 requested_port = _mobile_port(mobile_port)
                 mobile_app = mobile_ui.create_mobile_app(daemon, mobile_token)
                 mobile_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -2431,6 +2457,10 @@ def serve(
                 mobile_sock.bind((mobile_host, requested_port))
                 mobile_sock.listen(128)
                 actual_mobile_port = int(mobile_sock.getsockname()[1])
+                daemon.mobile_host = mobile_host
+                daemon.mobile_port = actual_mobile_port
+                daemon.mobile_token = mobile_token
+                daemon.mobile_error = None
                 mobile_server = uvicorn.Server(
                     uvicorn.Config(
                         mobile_app,
@@ -2445,12 +2475,18 @@ def serve(
                     daemon=True,
                     name="mobile-http",
                 ).start()
-                print(
-                    "手机只读端已启用："
-                    f"http://{_lan_ip()}:{actual_mobile_port}/?t={mobile_token}",
-                    flush=True,
+                pair_url = mobile_ui.build_mobile_pair_url(
+                    mobile_host,
+                    actual_mobile_port,
+                    mobile_token,
+                    fallback_address=_lan_ip(),
                 )
+                print(f"手机只读端已启用：{pair_url}", flush=True)
             except Exception as exc:  # noqa: BLE001 - 手机端失败不影响主 daemon
+                daemon.mobile_error = str(exc)
+                daemon.mobile_host = None
+                daemon.mobile_port = None
+                daemon.mobile_token = None
                 logger.warning("手机只读端启动失败（已忽略）：%s", exc)
                 print(f"手机只读端启动失败：{exc}", flush=True)
                 if mobile_sock is not None:

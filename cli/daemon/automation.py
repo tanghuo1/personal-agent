@@ -28,7 +28,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from agent import config as agent_config
+from agent import provider as agent_provider
 
+from .notifications import add_notification
 from .schedule import next_run, parse_cron
 from tools.briefing_tools import daily_briefing
 from tools.gateway_health_tools import gateway_health
@@ -42,6 +44,9 @@ WATCHES_FILENAME = "watches.json"
 KIND_BRIEFING = "briefing"
 KIND_WATCH_CHECK = "watch_check"
 KIND_GATEWAY_CHECK = "gateway_check"
+
+# H6：主模型连续探测失败多少次后自动切到 FALLBACK_MODELS。
+GATEWAY_FAILURE_THRESHOLD = 3
 
 
 @dataclass
@@ -96,6 +101,11 @@ class AutomationRunner:
         self._gateway_best: str | None = None
         self._gateway_failed: set[str] = set()
         self._gateway_seen = False
+        # H6：自愈切换状态。
+        self._gateway_primary_model: str | None = None
+        self._gateway_fail_streak = 0
+        self._gateway_switched_to: str | None = None
+        self._gateway_previous_active: str | None = None
 
         briefing_expr = briefing_cron or agent_config.get_briefing_cron()
         watch_expr = watch_check_cron or agent_config.get_watch_check_cron()
@@ -186,6 +196,97 @@ class AutomationRunner:
             "message": str(result.get("message") or ""),
         }
 
+    def _resolve_gateway_primary(self) -> str | None:
+        """解析并缓存主模型名（不随自愈切换变化）。"""
+        if self._gateway_primary_model:
+            return self._gateway_primary_model
+        try:
+            model = agent_provider.resolve_model()
+        except Exception:  # noqa: BLE001 - 未配置模型时不启用自愈
+            return None
+        if isinstance(model, str) and model.strip():
+            self._gateway_primary_model = model.strip()
+            return self._gateway_primary_model
+        return None
+
+    def _notify_gateway_fallback(self, title: str, body: str) -> None:
+        """写入通知中心（H3 会按配置触发外部推送）；失败不影响巡检。"""
+        try:
+            add_notification(title, body, "gateway_fallback")
+        except Exception:  # noqa: BLE001 - 通知失败不拖垮自动化
+            logger.exception("写入模型自愈通知失败")
+
+    def _handle_gateway_fallback(
+        self, ok_names: set[str], failed_names: set[str]
+    ) -> dict[str, Any]:
+        """主模型连续 3 次探测失败时切到 FALLBACK_MODELS 的第一个可用模型，恢复后切回。"""
+        info: dict[str, Any] = {"switched_to": self._gateway_switched_to, "restored": False}
+        primary = self._resolve_gateway_primary()
+        if not primary:
+            return info
+        fallbacks = agent_config.get_fallback_models()
+
+        if self._gateway_switched_to:
+            if primary in ok_names:
+                previous = self._gateway_previous_active
+                try:
+                    if previous:
+                        agent_provider.set_active_model(previous)
+                    else:
+                        agent_provider.clear_active_model()
+                except Exception:  # noqa: BLE001
+                    logger.exception("切回主模型失败：%s", primary)
+                    return info
+                from_model = self._gateway_switched_to
+                self._gateway_switched_to = None
+                self._gateway_previous_active = None
+                self._gateway_fail_streak = 0
+                info["switched_to"] = None
+                info["restored"] = True
+                self._notify_gateway_fallback(
+                    "模型已恢复",
+                    f"主模型 {primary} 已恢复可用，已从备用模型 {from_model} 切回",
+                )
+            return info
+
+        if primary in failed_names:
+            self._gateway_fail_streak += 1
+        elif primary in ok_names:
+            self._gateway_fail_streak = 0
+            return info
+        else:
+            return info
+
+        if self._gateway_fail_streak < GATEWAY_FAILURE_THRESHOLD:
+            return info
+        if not fallbacks:
+            return info
+        fallback = next(
+            (name for name in fallbacks if name in ok_names and name != primary),
+            None,
+        )
+        if fallback is None:
+            logger.warning(
+                "主模型 %s 连续 %d 次探测失败，但 FALLBACK_MODELS 中没有可用模型",
+                primary,
+                self._gateway_fail_streak,
+            )
+            return info
+        self._gateway_previous_active = agent_provider.get_active_model()
+        try:
+            agent_provider.set_active_model(fallback)
+        except Exception:  # noqa: BLE001
+            logger.exception("切换到备用模型失败：%s", fallback)
+            return info
+        self._gateway_switched_to = fallback
+        info["switched_to"] = fallback
+        self._notify_gateway_fallback(
+            "模型已自动切换",
+            f"主模型 {primary} 连续 {GATEWAY_FAILURE_THRESHOLD} 次探测失败，"
+            f"已切换到备用模型 {fallback}",
+        )
+        return info
+
     def _run_gateway_check(self) -> tuple[str, dict[str, Any]] | None:
         result = gateway_health({})
         if not isinstance(result, dict) or not result.get("ok"):
@@ -203,12 +304,16 @@ class AutomationRunner:
         best = str(best) if isinstance(best, str) and best else None
         failed_names = {str(item.get("model") or "") for item in failed}
         failed_names.discard("")
+        ok_names = {str(item.get("model") or "") for item in available}
+        ok_names.discard("")
 
         new_failures = failed_names - self._gateway_failed
         best_changed = self._gateway_seen and best != self._gateway_best
         self._gateway_seen = True
         self._gateway_best = best
         self._gateway_failed = failed_names
+
+        fallback_info = self._handle_gateway_fallback(ok_names, failed_names)
 
         if not best_changed and not new_failures:
             return None
@@ -217,6 +322,8 @@ class AutomationRunner:
             "ok": available,
             "failed": failed,
             "new_failures": sorted(new_failures),
+            "fallback_model": fallback_info.get("switched_to"),
+            "restored": bool(fallback_info.get("restored")),
             "message": str(result.get("message") or ""),
         }
 
