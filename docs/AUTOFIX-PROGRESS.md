@@ -4,8 +4,9 @@
 
 | 编号 | 状态 | 提交 | 新增测试 | 备注 |
 |---|---|---|---|---|
-| S0 | 完成 | `eb3c139` `1555a37` | +5 | 8.3 短名导致 CI 6 失败 1 错误，已修；checkout@v5 / setup-python@v6；DATA_DIR 改 job 级 env（顶层不能用 runner 上下文，首次推送 0 job） |
+| S0 | 完成 | `eb3c139` `1555a37` `d1e8f9c` | +5 | 8.3 短名导致 CI 6 失败 1 错误，已修；checkout@v5 / setup-python@v6；DATA_DIR 改 job 级 env（顶层不能用 runner 上下文，首次推送 0 job） |
 | S1 | 完成 | `469f5fc` | +2 | IMAP ID 在 SELECT 之前；假服务器测试验证顺序 |
+| S2 | 完成 | `d4cbb7c` | +5 | 10 个工具标 untrusted；正文包裹 + 伪闭合转义；系统提示硬规则 |
 
 ## 待人工验证
 
