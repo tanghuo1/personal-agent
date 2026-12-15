@@ -7,11 +7,14 @@
 | S0 | 完成 | `eb3c139` `1555a37` `d1e8f9c` | +5 | 8.3 短名导致 CI 6 失败 1 错误，已修；checkout@v5 / setup-python@v6；DATA_DIR 改 job 级 env（顶层不能用 runner 上下文，首次推送 0 job） |
 | S1 | 完成 | `469f5fc` | +2 | IMAP ID 在 SELECT 之前；假服务器测试验证顺序 |
 | S2 | 完成 | `d4cbb7c` | +5 | 10 个工具标 untrusted；正文包裹 + 伪闭合转义；系统提示硬规则 |
-| S3 | 完成 | 待填 | +6 | tainted 状态拦截外发/写操作；收件人地址簿；drill 19/19 |
+| S3 | 完成 | `1434580` | +6 | tainted 状态拦截外发/写操作；收件人地址簿；drill 19/19 |
+| S4 | 完成 | `bc66476` | +6 | keyring 存密码；/secret 命令；迁移脚本；明文密钥扫描测试 |
+| S5 | 完成 | `bc66476` | +4 | OUTBOUND_PROXY 显式代理；SSRF 校验不变；诊断打码 |
 
 ## 待人工验证
 
 - S1：用真实 163 授权码跑一次 mail_list
+- S4：在 Windows 上跑 scripts/migrate_secrets.py 并替换 .env 后邮箱照常收发
 
 ## 阻塞
 
