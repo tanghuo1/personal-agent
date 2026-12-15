@@ -22,6 +22,10 @@
 | H6 | 完成 | `95e7af2` | +5 | gateway 连续 3 败切备用；install_windows_tasks.ps1 幂等 + -Uninstall + -WhatIf；SETUP-WINDOWS.md |
 | M1 | 完成 | `36019f0` | +6 | mail_list_folders；folder 参数；自实现 IMAP UTF-7 |
 | M2 | 完成 | `36019f0` | +4 | mail_search IMAP 优先，失败退回 SQLite FTS5 本地搜 |
+| M3 | 完成 | `b3bdf62` | +8 | reply_to_uid 带 In-Reply-To；附件限工作区 ≤20MB；html_body 双部分 |
+| M4 | 完成 | `b3bdf62` | +5 | mail_mark/move/archive 全部需确认 |
+| M5 | 完成 | `b3bdf62` | +4 | mail_triage 三分类；events 缓存 24h；模型失败归「要看」 |
+| M6 | 完成 | `b3bdf62` | +6 | rrule 字段；ICS 自实现解析导入导出；UID 去重 |
 
 ## 待人工验证
 
