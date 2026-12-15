@@ -4,11 +4,12 @@
 
 | 编号 | 状态 | 提交 | 新增测试 | 备注 |
 |---|---|---|---|---|
-| S0 | 完成 | `eb3c139` | +5 | Windows 8.3 短名导致 CI 6 失败 1 错误，已修；checkout@v5 / setup-python@v6；CI 加 DATA_DIR 隔离 |
+| S0 | 完成 | `eb3c139` `1555a37` | +5 | 8.3 短名导致 CI 6 失败 1 错误，已修；checkout@v5 / setup-python@v6；DATA_DIR 改 job 级 env（顶层不能用 runner 上下文，首次推送 0 job） |
+| S1 | 完成 | `469f5fc` | +2 | IMAP ID 在 SELECT 之前；假服务器测试验证顺序 |
 
 ## 待人工验证
 
-（暂无）
+- S1：用真实 163 授权码跑一次 mail_list
 
 ## 阻塞
 
