@@ -26,6 +26,8 @@
 | M4 | 完成 | `b3bdf62` | +5 | mail_mark/move/archive 全部需确认 |
 | M5 | 完成 | `b3bdf62` | +4 | mail_triage 三分类；events 缓存 24h；模型失败归「要看」 |
 | M6 | 完成 | `b3bdf62` | +6 | rrule 字段；ICS 自实现解析导入导出；UID 去重 |
+| M7 | 完成 | `df55f78` | +6 | CALENDAR_ICS_URLS 每 30 分钟同步；external_events.json；text/calendar 标出；accept_invite |
+| M8 | 完成 | `df55f78` | +6 | contacts 表自动建；lookup 唯一/多/无命中；mail_send 名字解析；地址簿切换 |
 
 ## 待人工验证
 
