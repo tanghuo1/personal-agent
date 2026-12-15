@@ -15,6 +15,7 @@
 | S8 | 完成 | `bd00782` | +3 | 提炼输入丢弃 role=tool；事实带 source/inferred；推断标注 |
 | H1 | 完成 | `26255fe` | +3 后端 +2 前端 | commands_core 注册表；GET /api/commands + POST /api/command；桌面端 / 补全 |
 | H2 | 完成 | `b9f24cf` | +5 | schedule_create/list/delete 工具；cron 校验含段名；时钟推进测试 |
+| H3 | 完成 | 待填 | +9 | notifications 表；4 个 pusher；QUIET_HOURS；notify() 同时写表 |
 
 ## 待人工验证
 
