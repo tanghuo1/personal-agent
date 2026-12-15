@@ -6,10 +6,12 @@ import { redactSecrets } from "./markdown";
 import type { ConnectionInfo } from "./protocol";
 import type { ContextSnapshot } from "./state";
 import {
+  confirmMemoryFact,
   createCheckpoint,
   classifyRunOutcome,
   createMcpServer,
   deleteMcpServer,
+  deleteMemoryFact,
   diagnosticsOverallStatus,
   fetchCheckpoints,
   fetchDiagnostics,
@@ -40,6 +42,7 @@ import {
   type McpServersPayload,
   type McpServerTestResult,
   type McpStatus,
+  type MemoryFact,
   type MemoryPayload,
   type MemoryPreferences,
   type PreferencesPatch,
@@ -282,6 +285,9 @@ export default function OpsDrawer({
   const [prefError, setPrefError] = useState<string | null>(null);
   // 保存期间到达的 GET /api/memory 不能重置表单，否则会覆盖用户输入。
   const prefSavingRef = useRef(false);
+  // M13：记忆事实筛选（all / pending=仅 inferred 待确认）与操作中的事实 id。
+  const [memoryFilter, setMemoryFilter] = useState<"all" | "pending">("all");
+  const [memoryBusyId, setMemoryBusyId] = useState<string | null>(null);
 
   const [checkpoints, setCheckpoints] = useState<Checkpoint[] | null>(null);
   const [checkpointsError, setCheckpointsError] = useState<string | null>(null);
@@ -524,6 +530,41 @@ export default function OpsDrawer({
   };
 
   // PATCH /api/preferences：成功时把返回值合并进记忆，并只回填用户没再改过的字段。
+  // M13：确认推断事实（POST /api/memory/{id}/confirm）。
+  const handleConfirmFact = async (fact: MemoryFact) => {
+    if (memoryBusyId) return;
+    setMemoryBusyId(fact.id);
+    setMemoryError(null);
+    const result = await confirmMemoryFact(conn, fact.id);
+    setMemoryBusyId(null);
+    if (result.data) {
+      const updated = result.data.fact ?? { ...fact, inferred: false };
+      setMemory((prev) =>
+        prev
+          ? { ...prev, facts: prev.facts.map((item) => (item.id === fact.id ? updated : item)) }
+          : prev,
+      );
+    } else if (result.error) {
+      setMemoryError(result.error);
+    }
+  };
+
+  // M13：删除事实（DELETE /api/memory/{id}）。
+  const handleDeleteFact = async (fact: MemoryFact) => {
+    if (memoryBusyId) return;
+    setMemoryBusyId(fact.id);
+    setMemoryError(null);
+    const result = await deleteMemoryFact(conn, fact.id);
+    setMemoryBusyId(null);
+    if (result.data) {
+      setMemory((prev) =>
+        prev ? { ...prev, facts: prev.facts.filter((item) => item.id !== fact.id) } : prev,
+      );
+    } else if (result.error) {
+      setMemoryError(result.error);
+    }
+  };
+
   const handleSavePreferences = async () => {
     if (prefSaving) return;
     const snapshot = prefDraft;
@@ -1293,6 +1334,22 @@ export default function OpsDrawer({
                       ? "加载中…"
                       : ""}
                 </span>
+                <button
+                  type="button"
+                  className="ops-btn"
+                  aria-pressed={memoryFilter === "all"}
+                  onClick={() => setMemoryFilter("all")}
+                >
+                  全部
+                </button>
+                <button
+                  type="button"
+                  className="ops-btn"
+                  aria-pressed={memoryFilter === "pending"}
+                  onClick={() => setMemoryFilter("pending")}
+                >
+                  待确认
+                </button>
               </div>
               {memoryError && (
                 <div className="ops-error" role="alert">
@@ -1368,21 +1425,55 @@ export default function OpsDrawer({
               {memory && memory.facts.length > 0 && (
                 <section className="ops-group">
                   <h3 className="ops-group-title">记忆事实</h3>
-                  <ul className="task-list">
-                    {memory.facts.map((fact) => (
-                      <li key={fact.id} className="mcp-item">
-                        <div className="mcp-head">
-                          <span className="mcp-name">{redactSecrets(fact.id)}</span>
-                          <span className="mcp-meta">
-                            {fact.created_at ? redactSecrets(fact.created_at) : "—"}
-                          </span>
-                        </div>
-                        <div className="memory-fact-text">
-                          {fact.text ? redactSecrets(fact.text) : "（空）"}
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
+                  {(() => {
+                    const visibleFacts =
+                      memoryFilter === "pending"
+                        ? memory.facts.filter((fact) => fact.inferred === true)
+                        : memory.facts;
+                    if (visibleFacts.length === 0) {
+                      return <div className="ops-empty">暂无待确认的推断事实。</div>;
+                    }
+                    return (
+                      <ul className="task-list">
+                        {visibleFacts.map((fact) => (
+                          <li key={fact.id} className="mcp-item" data-inferred={fact.inferred === true}>
+                            <div className="mcp-head">
+                              <span className="mcp-name">{redactSecrets(fact.id)}</span>
+                              {fact.inferred && (
+                                <span className="ops-source">（推断，未确认）</span>
+                              )}
+                              <span className="mcp-meta">
+                                {fact.created_at ? redactSecrets(fact.created_at) : "—"}
+                              </span>
+                              {fact.inferred && (
+                                <button
+                                  type="button"
+                                  className="ops-btn"
+                                  aria-label={`确认 ${fact.id}`}
+                                  onClick={() => void handleConfirmFact(fact)}
+                                  disabled={memoryBusyId !== null}
+                                >
+                                  确认
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="ops-btn"
+                                aria-label={`删除 ${fact.id}`}
+                                onClick={() => void handleDeleteFact(fact)}
+                                disabled={memoryBusyId !== null}
+                              >
+                                删除
+                              </button>
+                            </div>
+                            <div className="memory-fact-text">
+                              {fact.text ? redactSecrets(fact.text) : "（空）"}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    );
+                  })()}
                 </section>
               )}
               {memory && !memoryEmpty && (

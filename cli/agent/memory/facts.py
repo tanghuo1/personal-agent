@@ -25,6 +25,7 @@ import math
 import re
 import sqlite3
 import struct
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,11 @@ PROMPT_TEXT_LIMIT = 200
 
 # 注入段落的标题（规格：``[长期记忆] …``）。
 PROMPT_HEADER = "[长期记忆]"
+
+# M13：推断事实超过该天数未使用则在注入时降权（排到已确认/近期使用的事实后面）。
+STALE_INFERRED_DAYS = 90
+# 降权系数：命中的旧推断事实得分乘以该系数，且排序时放到非降权条目之后。
+STALE_INFERRED_PENALTY = 0.5
 
 
 # ---------------------------------------------------------------------------
@@ -113,6 +119,7 @@ def _normalize(items: Any) -> list[dict]:
             "updated_at": str(item.get("updated_at") or ""),
             "source": _normalize_source(item.get("source")),
             "inferred": _normalize_inferred(item.get("inferred")),
+            "last_used_at": str(item.get("last_used_at") or ""),
         }
         entity_id = str(item.get("entity_id") or "").strip()
         if entity_id:
@@ -515,6 +522,7 @@ def add_fact(
         "created_at": now_iso(),
         "source": _normalize_source(source),
         "inferred": _normalize_inferred(inferred),
+        "last_used_at": "",
     }
     clean_entity = str(entity_id or "").strip()
     if clean_entity:
@@ -574,6 +582,30 @@ def update_fact(
     return False
 
 
+def confirm_fact(fact_id: str) -> bool:
+    """确认一条推断事实：把 ``inferred`` 置为 False 并写入 ``updated_at``。
+
+    参数：fact_id 支持 ``fact_001`` / ``001`` / ``1``（见 :func:`_normalize_id`）。
+    返回：是否命中并已确认；id 不存在时返回 False，不新增条目。
+    """
+    target = _normalize_id(fact_id)
+    if not target:
+        return False
+
+    facts, entities = _load_store()
+    for item in facts:
+        if str(item.get("id") or "").lower() != target:
+            continue
+        item["inferred"] = False
+        item["updated_at"] = now_iso()
+        _save_store(facts, entities)
+        logger.info("确认事实：id=%s", target)
+        return True
+
+    logger.info("确认事实未命中：id=%s", target)
+    return False
+
+
 def forget_fact(fact_id: str) -> bool:
     """删除指定 id 的事实，返回是否真的删除了条目。
 
@@ -629,6 +661,37 @@ def _relevance_score(query_features: tuple[set[str], set[str]], text: Any) -> fl
     return min(1.0, score)
 
 
+def _parse_timestamp(value: Any) -> datetime | None:
+    """解析 ISO8601 时间字符串；带时区的转成本地 naive 时间，非法返回 None。"""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return parsed
+
+
+def _is_stale_inferred(item: dict, now: datetime | None = None) -> bool:
+    """M13：inferred=True 且超过 90 天未使用（或从未使用过）的事实。"""
+    if not _normalize_inferred(item.get("inferred")):
+        return False
+    reference = (
+        _parse_timestamp(item.get("last_used_at"))
+        or _parse_timestamp(item.get("updated_at"))
+        or _parse_timestamp(item.get("created_at"))
+    )
+    if reference is None:
+        return False
+    current = now or datetime.now()
+    return current - reference > timedelta(days=STALE_INFERRED_DAYS)
+
+
 def _select_items(
     items: list[dict], max_items: int, query: str | None
 ) -> list[dict]:
@@ -637,8 +700,22 @@ def _select_items(
     ``query`` 为空（None / 纯空白）时保持旧行为：直接取最近 ``max_items`` 条。
     返回结果按 ``created_at`` 升序排列（后者更新），可读性更好。
     """
+    now = datetime.now()
+    stale = [_is_stale_inferred(item, now) for item in items]
     if not query or not str(query).strip():
-        return items[-max_items:]
+        fresh = [index for index in range(len(items)) if not stale[index]]
+        old = [index for index in range(len(items)) if stale[index]]
+        chosen = fresh[-max_items:]
+        if len(chosen) < max_items and old:
+            chosen = old[-(max_items - len(chosen)):] + chosen
+        chosen.sort(
+            key=lambda index: (
+                stale[index],
+                str(items[index].get("created_at") or ""),
+                index,
+            )
+        )
+        return [items[index] for index in chosen]
 
     features = _text_features(query)
     fact_vectors = _ensure_fact_vectors(items)
@@ -664,22 +741,34 @@ def _select_items(
             )
         else:
             score = keyword_score
+        if stale[index]:
+            score *= STALE_INFERRED_PENALTY
         scored.append((score, index))
     matched = sorted(
         ((score, index) for score, index in scored if score > 0),
-        key=lambda pair: (-pair[0], -pair[1]),
+        key=lambda pair: (-pair[0], stale[pair[1]], -pair[1]),
     )
     chosen = [index for _, index in matched[:max_items]]
     if len(chosen) < max_items:
         taken = set(chosen)
-        for index in range(len(items) - 1, -1, -1):
-            if index in taken:
-                continue
-            chosen.append(index)
-            taken.add(index)
+        # 补满名额时优先未过期的近期条目，过期推断事实排到最后。
+        for want_stale in (False, True):
+            for index in range(len(items) - 1, -1, -1):
+                if len(chosen) >= max_items:
+                    break
+                if index in taken or stale[index] != want_stale:
+                    continue
+                chosen.append(index)
+                taken.add(index)
             if len(chosen) >= max_items:
                 break
-    chosen.sort(key=lambda index: (str(items[index].get("created_at") or ""), index))
+    chosen.sort(
+        key=lambda index: (
+            stale[index],
+            str(items[index].get("created_at") or ""),
+            index,
+        )
+    )
     return [items[index] for index in chosen]
 
 

@@ -1738,14 +1738,19 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         from agent import memory as agent_memory
 
         def _collect() -> dict[str, Any]:
-            facts = [
-                {
+            facts = []
+            for fact in agent_memory.list_facts():
+                row: dict[str, Any] = {
                     "id": str(fact.get("id") or ""),
                     "text": str(fact.get("text") or ""),
                     "created_at": str(fact.get("created_at") or ""),
                 }
-                for fact in agent_memory.list_facts()
-            ]
+                # M13：仅在需要时附带新字段，保持旧客户端/旧测试的响应形状兼容。
+                if fact.get("inferred"):
+                    row["inferred"] = True
+                if fact.get("last_used_at"):
+                    row["last_used_at"] = str(fact.get("last_used_at") or "")
+                facts.append(row)
             return {"facts": facts, "preferences": agent_memory.load_preferences()}
 
         try:
@@ -1753,6 +1758,48 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         except Exception as exc:  # noqa: BLE001 - memory storage must not crash the app
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse(payload)
+
+    async def confirm_memory_fact_endpoint(request: Request) -> JSONResponse:
+        """M13：确认一条推断事实（inferred 置 False）。"""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from agent.memory import facts as facts_module
+
+        fact_id = request.path_params.get("fact_id", "")
+
+        def _confirm() -> dict[str, Any] | None:
+            if not facts_module.confirm_fact(fact_id):
+                return None
+            target = facts_module._normalize_id(fact_id)
+            for fact in facts_module.list_facts():
+                if str(fact.get("id") or "").lower() == target:
+                    return fact
+            return {"id": target, "inferred": False}
+
+        try:
+            fact = await asyncio.to_thread(_confirm)
+        except Exception as exc:  # noqa: BLE001 - memory storage must not crash the app
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        if fact is None:
+            return JSONResponse({"error": "事实不存在"}, status_code=404)
+        return JSONResponse({"ok": True, "fact": fact})
+
+    async def delete_memory_fact_endpoint(request: Request) -> JSONResponse:
+        """M13：删除一条事实记忆。"""
+        supplied = request.headers.get("x-pa-token", "")
+        if not _token_matches(supplied, daemon.token):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        from agent.memory import facts as facts_module
+
+        fact_id = request.path_params.get("fact_id", "")
+        try:
+            deleted = await asyncio.to_thread(facts_module.forget_fact, fact_id)
+        except Exception as exc:  # noqa: BLE001 - memory storage must not crash the app
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        if not deleted:
+            return JSONResponse({"error": "事实不存在"}, status_code=404)
+        return JSONResponse({"ok": True, "deleted": fact_id})
 
     async def patch_preferences_endpoint(request: Request) -> JSONResponse:
         """阶段 3：局部更新用户偏好，合并后写回偏好文件。"""
@@ -2277,6 +2324,16 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         Route("/api/tools", tools_endpoint, methods=["GET"]),
         Route("/api/diagnostics", diagnostics_endpoint, methods=["GET"]),
         Route("/api/memory", memory_endpoint, methods=["GET"]),
+        Route(
+            "/api/memory/{fact_id}/confirm",
+            confirm_memory_fact_endpoint,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/memory/{fact_id}",
+            delete_memory_fact_endpoint,
+            methods=["DELETE"],
+        ),
         Route(
             "/api/preferences",
             patch_preferences_endpoint,

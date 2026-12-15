@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from .facts import (
     add_fact,
+    confirm_fact,
     facts_path,
     forget_fact,
     list_entities,
@@ -52,6 +53,7 @@ __all__ = [
     "DEFAULT_PREFERENCES",
     # 事实记忆
     "add_fact",
+    "confirm_fact",
     "list_facts",
     "forget_fact",
     "facts_path",

@@ -1148,3 +1148,116 @@ describe("ops drawer diagnostics tab", () => {
     }
   });
 });
+
+describe("ops drawer memory confirm (M13)", () => {
+  it("filters pending inferred facts and confirms via POST /api/memory/{id}/confirm", async () => {
+    const mock = stubFetch((url, init) => {
+      if (url.endsWith("/api/memory")) {
+        return json({
+          facts: [
+            {
+              id: "f1",
+              text: "已经确认的事实",
+              created_at: "2026-12-01T08:00:00Z",
+              inferred: false,
+            },
+            {
+              id: "f2",
+              text: "推断出来待确认的事实",
+              created_at: "2026-12-02T08:00:00Z",
+              inferred: true,
+            },
+          ],
+          preferences: {},
+        });
+      }
+      if (url.endsWith("/api/memory/f2/confirm") && init?.method === "POST") {
+        return json({
+          ok: true,
+          fact: {
+            id: "f2",
+            text: "推断出来待确认的事实",
+            created_at: "2026-12-02T08:00:00Z",
+            inferred: false,
+          },
+        });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("记忆");
+    await flush();
+
+    expect(scope!.textContent).toContain("已经确认的事实");
+    expect(scope!.textContent).toContain("推断出来待确认的事实");
+
+    clickButton("待确认");
+    await flush();
+    expect(scope!.textContent).toContain("推断出来待确认的事实");
+    expect(scope!.textContent).not.toContain("已经确认的事实");
+
+    const confirmBtn = scope!.querySelector<HTMLButtonElement>(
+      'button[aria-label="确认 f2"]',
+    );
+    expect(confirmBtn).toBeTruthy();
+    await act(async () => {
+      confirmBtn!.click();
+    });
+    await flush();
+
+    const confirmCall = mock.mock.calls.find(([url]) =>
+      String(url).endsWith("/api/memory/f2/confirm"),
+    );
+    expect(confirmCall).toBeTruthy();
+    expect(confirmCall![1]).toMatchObject({
+      method: "POST",
+      headers: { "X-PA-Token": "tk" },
+    });
+    expect(scope!.textContent).toContain("暂无待确认的推断事实。");
+  });
+
+  it("deletes a fact via DELETE /api/memory/{id}", async () => {
+    const mock = stubFetch((url, init) => {
+      if (url.endsWith("/api/memory")) {
+        return json({
+          facts: [
+            {
+              id: "f9",
+              text: "要删掉的事实",
+              created_at: "2026-12-03T08:00:00Z",
+              inferred: false,
+            },
+          ],
+          preferences: {},
+        });
+      }
+      if (url.endsWith("/api/memory/f9") && init?.method === "DELETE") {
+        return json({ ok: true, deleted: "f9" });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("记忆");
+    await flush();
+
+    const deleteBtn = scope!.querySelector<HTMLButtonElement>(
+      'button[aria-label="删除 f9"]',
+    );
+    expect(deleteBtn).toBeTruthy();
+    await act(async () => {
+      deleteBtn!.click();
+    });
+    await flush();
+
+    const deleteCall = mock.mock.calls.find(([url]) =>
+      String(url).endsWith("/api/memory/f9"),
+    );
+    expect(deleteCall).toBeTruthy();
+    expect(deleteCall![1]).toMatchObject({ method: "DELETE" });
+    expect(scope!.textContent).not.toContain("要删掉的事实");
+  });
+});

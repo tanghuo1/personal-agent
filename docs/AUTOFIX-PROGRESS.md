@@ -32,6 +32,8 @@
 | M10 | 完成 | `ac978af` | +5 | followup_check 每 15 分钟：3 天未回邮件/30 分钟内日程/过期待办，24h 去重 |
 | M11 | 完成 | `ac978af` | +5 | entities 数组 + entity_id；提炼输出实体；老数据可读 |
 | M12 | 完成 | `ac978af` | +5 | 可选 fastembed 向量 + 关键词加权；未装回退关键词；向量存 SQLite |
+| M15 | 完成 | 待提交 | +5 | `BROWSER_ALLOWED_ORIGINS` 真实域名只读第一步（open/read/screenshot、独立临时 profile、click/fill 一律确认、登录/验证码/支付 needs_human）；第 2/3 步写入后续计划 |
+| M16 | 完成 | 待提交 | +7 | `scripts/harvest_bench.py` 从日志收集失败/超预算/中断会话并复用 RedactFilter 规则脱敏导出 `bench/candidates/`；`task_bench.py` 追加 `bench/history.csv`，成功率下降 >10% 非零退出 |
 
 ## 待人工验证
 

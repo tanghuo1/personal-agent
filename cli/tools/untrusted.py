@@ -32,6 +32,13 @@ _SKIP_KEYS = frozenset(
         "count",
         "type",
         "mimeType",
+        # M14：子代理结果里的结构化元数据不做正文包裹（仅 reply/message 等正文值包裹）。
+        "allowed_tools",
+        "task",
+        "tasks",
+        "depth",
+        "duration_ms",
+        "timeout_s",
     }
 )
 

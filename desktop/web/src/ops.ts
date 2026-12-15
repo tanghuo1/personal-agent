@@ -152,6 +152,10 @@ export interface MemoryFact {
   id: string;
   text: string;
   created_at: string;
+  /** M13：是否为模型推断（未确认）的事实。 */
+  inferred?: boolean;
+  /** M13：最近一次被注入使用的时间。 */
+  last_used_at?: string;
 }
 
 export interface MemoryPreferences {
@@ -546,20 +550,31 @@ export function normalizePreferences(raw: unknown): MemoryPreferences {
   return preferences;
 }
 
+/** 单条事实归一化：必须带 id，推断/使用时间字段存在时才保留。 */
+export function normalizeMemoryFact(raw: unknown): MemoryFact | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const row = raw as Record<string, unknown>;
+  const id = asString(row.id).trim();
+  if (!id) return null;
+  const fact: MemoryFact = {
+    id,
+    text: asString(row.text),
+    created_at: asString(row.created_at),
+  };
+  if (typeof row.inferred === "boolean") fact.inferred = row.inferred;
+  if (typeof row.last_used_at === "string" && row.last_used_at) {
+    fact.last_used_at = row.last_used_at;
+  }
+  return fact;
+}
+
 /** 记忆归一化：facts 必须带 id，偏好只保留字符串字段。 */
 export function normalizeMemory(raw: unknown): MemoryPayload {
   const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
   const facts: MemoryFact[] = [];
   for (const entry of Array.isArray(body.facts) ? body.facts : []) {
-    if (typeof entry !== "object" || entry === null) continue;
-    const row = entry as Record<string, unknown>;
-    const id = asString(row.id).trim();
-    if (!id) continue;
-    facts.push({
-      id,
-      text: asString(row.text),
-      created_at: asString(row.created_at),
-    });
+    const fact = normalizeMemoryFact(entry);
+    if (fact) facts.push(fact);
   }
   return { facts, preferences: normalizePreferences(body.preferences) };
 }
@@ -887,6 +902,44 @@ export function fetchTools(conn: ConnectionInfo, signal?: AbortSignal): Promise<
 
 export function fetchMemory(conn: ConnectionInfo, signal?: AbortSignal): Promise<Fetched<MemoryPayload>> {
   return request(conn, "/api/memory", { method: "GET", signal }, normalizeMemory, "记忆获取");
+}
+
+/** M13：POST /api/memory/{id}/confirm：确认推断事实（inferred 置 False）。 */
+export function confirmMemoryFact(
+  conn: ConnectionInfo,
+  factId: string,
+  signal?: AbortSignal,
+): Promise<Fetched<{ ok: boolean; fact: MemoryFact | null }>> {
+  return request(
+    conn,
+    `/api/memory/${encodeURIComponent(factId)}/confirm`,
+    { method: "POST", signal },
+    (raw) => {
+      const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+      return { ok: body.ok !== false, fact: normalizeMemoryFact(body.fact) };
+    },
+    "事实确认",
+    { 404: "事实不存在" },
+  );
+}
+
+/** M13：DELETE /api/memory/{id}：删除指定事实。 */
+export function deleteMemoryFact(
+  conn: ConnectionInfo,
+  factId: string,
+  signal?: AbortSignal,
+): Promise<Fetched<{ deleted: string }>> {
+  return request(
+    conn,
+    `/api/memory/${encodeURIComponent(factId)}`,
+    { method: "DELETE", signal },
+    (raw) => {
+      const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+      return { deleted: asString(body.deleted) || factId };
+    },
+    "事实删除",
+    { 404: "事实不存在" },
+  );
 }
 
 function checkpointPath(sessionId: string, suffix = ""): string {

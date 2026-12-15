@@ -157,10 +157,10 @@ DEFAULT_TRANSCRIBE_MAX_BYTES = 25 * 1024 * 1024
 # ---------------------------------------------------------------------------
 # 阶段 III：轻量子代理（MASTER-PLAN P1 #13）
 # ---------------------------------------------------------------------------
-# 子代理一次对话的最长等待时间（秒）：规格要求「最长 60s」，因此上限就是 60。
+# M14：子代理一次对话的最长等待时间（秒）：默认 60s，可配上限 300s。
 DEFAULT_SUBAGENT_TIMEOUT = 60.0
 MIN_SUBAGENT_TIMEOUT = 1.0
-MAX_SUBAGENT_TIMEOUT = 60.0
+MAX_SUBAGENT_TIMEOUT = 300.0
 # 子代理最大嵌套深度（层）：1 表示子代理内不能再派生新的子代理。
 DEFAULT_SUBAGENT_MAX_DEPTH = 1
 MIN_SUBAGENT_MAX_DEPTH = 0
@@ -1126,11 +1126,11 @@ def get_show_thinking() -> bool:
 def get_subagent_timeout() -> float:
     """返回子代理一次对话的最长等待秒数。
 
-    取值来自环境变量 ``SUBAGENT_TIMEOUT``，默认 60 秒；非数字或超出允许区间时
-    回退默认值。上限硬限在 60 秒（规格要求「最长 60s」）。
+    取值来自环境变量 ``SUBAGENT_TIMEOUT``，默认 60 秒；非数字或低于下限时
+    回退默认值，超过上限时截断到 300 秒。
 
     参数：无。
-    返回：超时秒数（float，1–60）。
+    返回：超时秒数（float，1–300）。
     """
     value = _env_float("SUBAGENT_TIMEOUT", DEFAULT_SUBAGENT_TIMEOUT)
     if value < MIN_SUBAGENT_TIMEOUT:

@@ -599,6 +599,11 @@ class Runtime:
                 self._emit(active, protocol.EVENT_USAGE, usage)
         except TurnCancelled:
             status = "aborted"
+            logger.info(
+                "Daemon turn aborted by user: session=%s turn=%s",
+                active.session_id,
+                active.id,
+            )
         except Exception as exc:  # noqa: BLE001 - transport must outlive a failed turn
             status = "error"
             error_code = "internal"

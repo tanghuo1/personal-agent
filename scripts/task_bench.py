@@ -13,6 +13,7 @@ import the agent/daemon packages.
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -26,6 +27,22 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TASKS = REPO_ROOT / "scripts" / "bench-tasks.json"
 EXAMPLE_TASKS = REPO_ROOT / "scripts" / "bench-tasks.example.json"
 DEFAULT_DATA_DIR = REPO_ROOT / "cli" / "data"
+# M16：每次跑分结果追加到这里，并与上一次比较成功率。
+DEFAULT_HISTORY = REPO_ROOT / "bench" / "history.csv"
+HISTORY_FIELDS = (
+    "timestamp",
+    "ok",
+    "total",
+    "success_rate",
+    "failed",
+    "avg_duration_seconds",
+    "needs_manual_continue",
+    "timeouts",
+    "tasks_file",
+    "permission",
+    "report_path",
+)
+HISTORY_REGRESSION_THRESHOLD = 0.10
 PROTOCOL_VERSION = 1
 DEFAULT_TIMEOUT = 300.0
 DEFAULT_PERMISSION = "auto"
@@ -474,6 +491,73 @@ def write_report(report: dict[str, Any], directory: Path, stamp: str) -> Path:
 
 
 # ---------------------------------------------------------------------------
+# M16：历史成功率与回归检测
+# ---------------------------------------------------------------------------
+def read_last_history_row(path: Path) -> dict[str, str] | None:
+    """读取历史 CSV 的最后一行；文件缺失/为空/损坏时返回 None。"""
+    history_path = Path(path)
+    try:
+        if not history_path.is_file() or history_path.stat().st_size == 0:
+            return None
+        with history_path.open("r", encoding="utf-8-sig", newline="") as handle:
+            rows = [row for row in csv.DictReader(handle) if any((v or "").strip() for v in row.values())]
+    except (OSError, UnicodeError, csv.Error):
+        return None
+    return rows[-1] if rows else None
+
+
+def detect_regression(
+    previous_rate: float | str | None,
+    current_rate: float | str,
+    *,
+    threshold: float = HISTORY_REGRESSION_THRESHOLD,
+) -> bool:
+    """成功率相对上次下降超过 ``threshold``（默认 10%）时返回 True。"""
+    if previous_rate is None:
+        return False
+    try:
+        previous = float(previous_rate)
+        current = float(current_rate)
+    except (TypeError, ValueError):
+        return False
+    if previous <= 0:
+        return False
+    drop = previous - current
+    return drop > 0 and drop > previous * threshold
+
+
+def append_history_row(
+    report: dict[str, Any],
+    history_path: Path,
+    report_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """把本次报告摘要追加到 ``bench/history.csv``（不存在时写表头）。"""
+    summary = report.get("summary") or {}
+    row = {
+        "timestamp": report.get("generated_at") or time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "ok": summary.get("ok", 0),
+        "total": summary.get("total", 0),
+        "success_rate": f"{float(summary.get('success_rate') or 0.0):.4f}",
+        "failed": summary.get("failed", 0),
+        "avg_duration_seconds": summary.get("avg_duration_seconds", 0.0),
+        "needs_manual_continue": summary.get("needs_manual_continue", 0),
+        "timeouts": summary.get("timeouts", 0),
+        "tasks_file": report.get("tasks_file", ""),
+        "permission": report.get("permission", ""),
+        "report_path": str(report_path) if report_path is not None else "",
+    }
+    path = Path(history_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    needs_header = not path.is_file() or path.stat().st_size == 0
+    with path.open("a", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(HISTORY_FIELDS))
+        if needs_header:
+            writer.writeheader()
+        writer.writerow({key: row.get(key, "") for key in HISTORY_FIELDS})
+    return row
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
@@ -508,6 +592,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--report-dir",
         default=".",
         help="报告输出目录（默认当前目录）",
+    )
+    parser.add_argument(
+        "--history",
+        default=str(DEFAULT_HISTORY),
+        help=(
+            "历史结果 CSV 路径（默认 bench/history.csv）；每次跑分追加一行，"
+            "成功率相对上次下降超过 10% 时非零退出"
+        ),
     )
     parser.add_argument(
         "--dry-run",
@@ -597,7 +689,22 @@ def main(argv: list[str] | None = None) -> int:
         flush=True,
     )
     print(f"report: {report_path}", flush=True)
-    return 0 if summary["failed"] == 0 else 1
+
+    history_path = Path(args.history)
+    previous = read_last_history_row(history_path)
+    previous_rate = previous.get("success_rate") if previous else None
+    append_history_row(report, history_path, report_path)
+    print(f"history: {history_path}", flush=True)
+    regressed = detect_regression(previous_rate, summary["success_rate"])
+    if regressed:
+        print(
+            f"regression: success_rate {float(previous_rate):.2%} -> "
+            f"{summary['success_rate']:.2%}（下降超过 "
+            f"{HISTORY_REGRESSION_THRESHOLD:.0%}）",
+            file=sys.stderr,
+            flush=True,
+        )
+    return 0 if summary["failed"] == 0 and not regressed else 1
 
 
 if __name__ == "__main__":
