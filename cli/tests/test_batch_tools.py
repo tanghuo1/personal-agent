@@ -20,7 +20,7 @@ from tools.registry import TOOL_REGISTRY, get_handler, get_tool_schemas
 
 class BatchToolCase(unittest.TestCase):
     def setUp(self) -> None:
-        self.root = Path(tempfile.mkdtemp(prefix="agent-batch-tools-"))
+        self.root = Path(tempfile.mkdtemp(prefix="agent-batch-tools-")).resolve()
         self.addCleanup(shutil.rmtree, str(self.root), True)
 
         env = patch.dict(
@@ -145,7 +145,7 @@ class BatchToolCase(unittest.TestCase):
         self.assertEqual([item["file"] for item in result["data"]["matches"]], ["text.txt"])
 
     def test_grep_rejects_path_outside_the_workspace(self) -> None:
-        outside = Path(tempfile.mkdtemp(prefix="agent-batch-outside-"))
+        outside = Path(tempfile.mkdtemp(prefix="agent-batch-outside-")).resolve()
         self.addCleanup(shutil.rmtree, str(outside), True)
         (outside / "secret.py").write_text("needle\n", encoding="utf-8")
 

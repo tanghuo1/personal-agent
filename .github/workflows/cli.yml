@@ -7,6 +7,7 @@ on:
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: "utf-8"
+  DATA_DIR: ${{ runner.temp }}/pa-data
 
 permissions:
   contents: write
@@ -16,9 +17,9 @@ jobs:
     name: CLI tests + Windows bundle
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 

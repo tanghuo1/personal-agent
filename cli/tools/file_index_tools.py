@@ -25,6 +25,7 @@ from typing import Any, Iterator
 from agent.memory.paths import data_dir, now_iso
 
 from . import fail, ok, validate_params
+from .path_safety import canonical
 
 logger = logging.getLogger(__name__)
 
@@ -191,9 +192,12 @@ def _iter_files(root: Path) -> Iterator[Path]:
 
 
 def _is_under(path: Path, root: Path) -> bool:
-    """判断 path 是否位于 root 目录内（含 root 自身）。"""
+    """判断 path 是否位于 root 目录内（含 root 自身）。
+
+    两边先 ``canonical()``：Windows 8.3 短名与长名混用时直接比较会误判。
+    """
     try:
-        path.relative_to(root)
+        canonical(path).relative_to(canonical(root))
     except ValueError:
         return False
     return True

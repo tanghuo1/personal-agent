@@ -9,6 +9,9 @@ on:
 env:
   PYTHONUTF8: "1"
   PYTHONIOENCODING: "utf-8"
+  # 测试/脚本不准写仓库目录：数据目录指到 runner 临时目录。
+  # 不设置时默认会落到 cli/data/，跑完 git status 不干净。
+  DATA_DIR: ${{ runner.temp }}/pa-data
 
 permissions:
   # Needed on desktop-v* tags: `gh release create` + `gh release upload`.
@@ -19,9 +22,9 @@ jobs:
     name: Python tests
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -44,9 +47,9 @@ jobs:
     needs: test
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -61,9 +64,9 @@ jobs:
     runs-on: windows-latest
     needs: test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 

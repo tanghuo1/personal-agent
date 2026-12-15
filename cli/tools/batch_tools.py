@@ -27,7 +27,7 @@ from agent import config as _config
 
 from . import fail, ok, validate_params
 from .file_tools import _resolve_in_root
-from .path_safety import is_link_like
+from .path_safety import display_relative, is_link_like
 
 #: read_many 一次最多读取的文件数。
 MAX_PATHS = 20
@@ -55,11 +55,12 @@ _MAX_ERRORS = 20
 
 
 def _display_path(path: Path) -> str:
-    """返回相对工作区的 posix 路径；无法相对时退回绝对路径字符串。"""
-    try:
-        return path.relative_to(_config.workspace_base()).as_posix()
-    except Exception:  # noqa: BLE001 - 全盘模式下路径可能在工作区外
-        return str(path)
+    """返回相对工作区的 posix 路径；无法相对时退回绝对路径字符串。
+
+    两边都走 ``canonical()``：Windows 临时目录的 8.3 短名与 ``resolve()``
+    展开后的长名不一致时，``relative_to`` 会误判为「不在工作区内」。
+    """
+    return display_relative(path, _config.workspace_base())
 
 
 def _glob_parts(pattern: str) -> tuple[str, ...]:
@@ -240,10 +241,7 @@ def grep_files(params: dict) -> dict:
             file_path = Path(dirpath) / filename
             if is_link_like(file_path):
                 continue
-            try:
-                relative_to_root = file_path.relative_to(root).as_posix()
-            except ValueError:
-                relative_to_root = str(file_path)
+            relative_to_root = display_relative(file_path, root)
             if not _matches_glob(relative_to_root, glob):
                 continue
             if _is_binary(file_path):

@@ -31,7 +31,7 @@ from pathlib import Path
 from agent import config as _config
 
 from . import fail, ok, validate_params
-from .path_safety import is_link_like
+from .path_safety import canonical, is_link_like
 
 # 目录树递归的最大深度（list_dir 的 depth 参数上限）。
 MAX_TREE_DEPTH = 3
@@ -199,8 +199,12 @@ def _resolve_in_root(raw_path: str) -> tuple[Path | None, str | None]:
     if unrestricted:
         # 全盘模式：允许工作区外的绝对路径；``..`` 穿越已在上面拒绝。
         return target, None
+    # 比较两边都走 canonical()：Windows 临时目录的 8.3 短名 root 与
+    # resolve() 展开后的长名 target 字面不同，但指向同一目录。
+    # 这里只是「是否同一目录」的比较；junction/符号链接的拒绝已在
+    # 上面的 _lexical_link_error 按字面路径独立完成，不受影响。
     try:
-        inside = target.is_relative_to(root)
+        inside = canonical(target).is_relative_to(canonical(root))
     except (OSError, RuntimeError):
         inside = False
     if not inside:
@@ -232,7 +236,8 @@ def _inside_root(path: Path) -> bool:
         return True
     root = _workspace_root()
     try:
-        return path.resolve().is_relative_to(root)
+        # 同上：canonical 只用于比较，不改变安全语义。
+        return canonical(path.resolve()).is_relative_to(canonical(root))
     except (OSError, RuntimeError, ValueError):
         return False
 
@@ -447,7 +452,7 @@ def write_file(params: dict) -> dict:
     written = len(content.encode("utf-8"))
     # P0-1：必须回绝对路径。此前回相对路径，模型据此拼接出
     # C:\Users\aaa\... 这种不存在的"完整路径"报给用户。
-    absolute = str(target)
+    absolute = str(canonical(target))
     data = {
         "path": absolute,
         "relativePath": _relative(target),
@@ -532,7 +537,7 @@ def edit_file(params: dict) -> dict:
         return fail(f"写入文件失败：{exc}")
 
     # P0-1：同 write_file，回绝对路径。
-    absolute = str(target)
+    absolute = str(canonical(target))
     data = {
         "path": absolute,
         "relativePath": _relative(target),

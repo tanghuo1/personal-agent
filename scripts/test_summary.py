@@ -42,6 +42,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -52,6 +53,11 @@ from typing import Any, Iterable
 # 该功能会在每轮对话结束后多发一次 LLM 请求，既拉长跑分时间，也会让
 # 「断言上游调用次数」的用例失真。专项用例自己在 setUp 里 patch.dict 打开即可。
 os.environ.setdefault("MEMORY_AUTOEXTRACT_ENABLED", "0")
+
+# 测试不准写仓库目录：未显式设置 DATA_DIR 时指到临时目录，
+# 否则 agent.log / preferences.json 会落到 cli/data/ 弄脏工作区。
+if not os.environ.get("DATA_DIR"):
+    os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="pa-test-data-")
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent

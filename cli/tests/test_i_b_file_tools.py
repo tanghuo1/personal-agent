@@ -44,7 +44,7 @@ class FileToolCase(unittest.TestCase):
         self.file_tools = require_module(self, "tools.file_tools")
         self.file_reader = require_module(self, "tools.file_reader")
 
-        self.root = Path(tempfile.mkdtemp(prefix="agent-i-b-files-"))
+        self.root = Path(tempfile.mkdtemp(prefix="agent-i-b-files-")).resolve()
         self.addCleanup(shutil.rmtree, str(self.root), True)
 
         env = patch.dict(
@@ -123,7 +123,7 @@ class WriteFileTests(FileToolCase):
     @unittest.skipUnless(sys.platform == "win32", "Windows-only: mklink 目录 junction")
     def test_parent_junction_created_after_verify_is_rejected_by_lstat(self) -> None:
         """_verify_write_parent 通过后父目录被换成 junction，open 前 lstat 必须拒绝。"""
-        outside = Path(tempfile.mkdtemp(prefix="agent-i-b-outside-verify-"))
+        outside = Path(tempfile.mkdtemp(prefix="agent-i-b-outside-verify-")).resolve()
         self.addCleanup(shutil.rmtree, str(outside), True)
         parent = self.root / "race-verify"
 
@@ -167,10 +167,15 @@ class WriteFileTests(FileToolCase):
     @unittest.skipUnless(sys.platform == "win32", "Windows-only: mklink 目录 junction")
     def test_parent_junction_created_after_resolve_is_rejected(self) -> None:
         """_resolve_in_root 之后父目录被换成 junction 时，写盘前复核必须拒绝。"""
-        outside = Path(tempfile.mkdtemp(prefix="agent-i-b-outside-"))
+        outside = Path(tempfile.mkdtemp(prefix="agent-i-b-outside-")).resolve()
+        # addCleanup 是后进先出：junction 必须先于它指向的目录被删，
+        # 否则 rmtree(outside) 会穿过 junction 触发 WinError 145（目录非空）。
+        # 所以先注册 outside 的清理、再注册 parent 的，执行时 parent 先删。
         self.addCleanup(shutil.rmtree, str(outside), True)
         parent = self.root / "race"
-        self.addCleanup(lambda: parent.exists() and os.rmdir(parent))
+        self.addCleanup(
+            lambda: parent.exists() and os.rmdir(parent)  # rmdir 不跟随 junction
+        )
         original = self.file_tools._resolve_in_root
         created = {"value": False}
 
@@ -430,7 +435,7 @@ class UnrestrictedWorkspaceTests(FileToolCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.outside = Path(tempfile.mkdtemp(prefix="agent-i-b-outside-"))
+        self.outside = Path(tempfile.mkdtemp(prefix="agent-i-b-outside-")).resolve()
         self.addCleanup(shutil.rmtree, str(self.outside), True)
         env = patch.dict(os.environ, {"AGENT_WORKSPACE": "*"}, clear=False)
         env.start()
