@@ -14,12 +14,30 @@ from __future__ import annotations
 
 import copy
 import logging
+import logging.handlers
 import os
+import re
+import traceback
+from pathlib import Path
 
 from . import config
+from . import secrets
 
 LOG_FORMAT = "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+# 日志文件轮转：单文件 5MB，保留 5 个备份（连同当前文件最多 6 个）。
+LOG_MAX_BYTES = 5 * 1024 * 1024
+LOG_BACKUP_COUNT = 5
+
+# 全局脱敏正则：命中片段整体替换为 ***。
+_REDACT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"Bearer\s+\S+", re.IGNORECASE),
+    re.compile(r"x-pa-token[:=]\s*\S+", re.IGNORECASE),
+    re.compile(r"sk-\w{20,}"),
+    re.compile(r"ghp_\w{30,}"),
+    re.compile(r"tvly-\w{10,}"),
+)
 
 _LEVELS = {
     "DEBUG": logging.DEBUG,
@@ -76,19 +94,89 @@ class _ConsoleFormatter(logging.Formatter):
         return super().format(record)
 
 
-def setup_logging(level: int | str | None = None) -> logging.Logger:
-    """初始化根日志器：控制台 + 文件双输出，按级别分流。
+def redact_text(value: str) -> str:
+    """把文本里的密钥形态与运行期登记的密钥值替换为 ``***``。"""
+    if not isinstance(value, str) or not value:
+        return value
+    text = value
+    for pattern in _REDACT_PATTERNS:
+        text = pattern.sub("***", text)
+    for secret in sorted(secrets.known_secret_values(), key=len, reverse=True):
+        if secret and secret != "***":
+            text = text.replace(secret, "***")
+    return text
+
+
+class RedactFilter(logging.Filter):
+    """全局日志脱敏过滤器：挂在根日志器所有 handler 上。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:  # noqa: BLE001 - 格式化异常时不拦截日志
+            message = str(record.msg)
+        redacted = redact_text(message)
+        if redacted != message or not isinstance(record.msg, str):
+            record.msg = redacted
+            record.args = ()
+        if record.exc_info:
+            try:
+                exc_text = "".join(traceback.format_exception(*record.exc_info))
+            except Exception:  # noqa: BLE001 - 异常文本不可格式化时保留原样
+                exc_text = record.exc_text or ""
+            record.exc_text = redact_text(exc_text)
+        if record.stack_info:
+            record.stack_info = redact_text(record.stack_info)
+        return True
+
+
+def install_redact_filter(target: logging.Logger | None = None) -> None:
+    """把 :class:`RedactFilter` 挂到目标日志器所有 handler 上（不重复挂）。"""
+    logger_obj = target if target is not None else logging.getLogger()
+    for handler in logger_obj.handlers:
+        if not any(isinstance(item, RedactFilter) for item in handler.filters):
+            handler.addFilter(RedactFilter())
+
+
+class SafeRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """轮转失败（如 Windows 多进程占用文件）时继续追加当前文件，不丢日志。"""
+
+    def doRollover(self) -> None:  # noqa: N802 - 覆盖标准库方法名
+        try:
+            super().doRollover()
+        except OSError:  # 含 PermissionError：文件被其他进程占用
+            if self.stream is not None:
+                try:
+                    self.stream.close()
+                except Exception:  # noqa: BLE001 - 清理失败不影响后续写
+                    pass
+                self.stream = None
+            try:
+                self.stream = self._open()
+            except Exception:  # noqa: BLE001 - 打开失败交由 emit 继续尝试
+                self.stream = None
+
+
+def setup_logging(
+    level: int | str | None = None,
+    log_file: Path | str | None = None,
+) -> logging.Logger:
+    """初始化根日志器：控制台 + 轮转文件双输出，按级别分流。
 
     参数：
         level: 日志级别（int 或 DEBUG/INFO/WARNING/ERROR）；``None`` 时读取
             ``config.get_settings().log_level``（环境变量 ``LOG_LEVEL``）。
+        log_file: 日志文件路径；``None`` 时用 ``settings.log_file``
+            （``agent.log``），daemon 进程传 ``settings.daemon_log_file``。
 
     返回：
         ``agent`` 日志器。重复调用只生效一次；文件创建失败时降级为仅控制台。
     """
     global _INITIALIZED
     logger = logging.getLogger("agent")
+    root = logging.getLogger()
     if _INITIALIZED:
+        install_redact_filter(root)
         return logger
 
     if level is None:
@@ -96,7 +184,6 @@ def setup_logging(level: int | str | None = None) -> logging.Logger:
     resolved = resolve_level(level)
     debug = debug_enabled()
 
-    root = logging.getLogger()
     # 根级别恒为配置值（默认 INFO）。调试模式只放开 agent 命名空间，
     # 避免 openai/httpx/httpcore 的 DEBUG 日志把消息正文或请求体写入日志。
     root.setLevel(resolved)
@@ -114,18 +201,27 @@ def setup_logging(level: int | str | None = None) -> logging.Logger:
     console.setFormatter(_ConsoleFormatter(LOG_FORMAT, datefmt=DATE_FORMAT))
     root.addHandler(console)
 
-    # 文件：INFO 及以下（DEBUG）完整落盘，保留异常堆栈。
+    # 文件：INFO 及以下（DEBUG）完整落盘，保留异常堆栈；5MB × 5 备份轮转。
     file_formatter = logging.Formatter(LOG_FORMAT, datefmt=DATE_FORMAT)
     try:
-        settings = config.get_settings()
-        settings.data_dir.mkdir(parents=True, exist_ok=True)
-        file_handler = logging.FileHandler(settings.log_file, encoding="utf-8")
+        if log_file is None:
+            path = config.get_settings().log_file
+        else:
+            path = Path(log_file)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = SafeRotatingFileHandler(
+            path,
+            maxBytes=LOG_MAX_BYTES,
+            backupCount=LOG_BACKUP_COUNT,
+            encoding="utf-8",
+        )
         file_handler.setLevel(file_level)
         file_handler.setFormatter(file_formatter)
         root.addHandler(file_handler)
     except Exception:  # 例如目录无写权限：降级为控制台输出
         logger.warning("无法写入日志文件，已降级为仅控制台输出", exc_info=True)
 
+    install_redact_filter(root)
     _INITIALIZED = True
     return logger
 

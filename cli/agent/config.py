@@ -1345,6 +1345,11 @@ class Settings:
         return self.data_dir / "agent.log"
 
     @property
+    def daemon_log_file(self) -> Path:
+        """daemon 进程日志路径（与 CLI 的 agent.log 分开，避免多进程轮转冲突）。"""
+        return self.data_dir / "daemon.log"
+
+    @property
     def is_configured(self) -> bool:
         """是否具备可发起请求的网关配置（P2-4）。
 

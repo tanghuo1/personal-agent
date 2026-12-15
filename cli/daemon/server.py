@@ -2229,6 +2229,13 @@ def serve(
 ) -> None:
     if host != "127.0.0.1":
         raise ValueError("The daemon only binds to 127.0.0.1")
+    from agent.logging_setup import setup_logging
+
+    if data_dir is not None:
+        daemon_log_path = Path(data_dir) / "daemon.log"
+    else:
+        daemon_log_path = agent_config.get_settings().daemon_log_file
+    setup_logging(log_file=daemon_log_path)
     hook_state = "true" if install_skills_prompt_hook() else "false"
     logger.info("system prompt hook: installed=%s", hook_state)
     # daemon 进程没有初始化根日志器（uvicorn 只配置自己的 logger），

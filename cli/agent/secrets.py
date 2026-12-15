@@ -31,6 +31,19 @@ _INDEX_USERNAME = "__secrets_index__"
 
 # 模块级标记：后端不可用时只警告一次，避免每次读取都刷日志。
 _warned_backend = False
+# 运行期登记过的已解析密钥值：日志脱敏过滤器据此把明文替换成 ***。
+_KNOWN_VALUES: set[str] = set()
+
+
+def register_secret_value(value: str) -> None:
+    """登记一个已解析的密钥值，供日志全局脱敏使用（空值忽略）。"""
+    if isinstance(value, str) and value:
+        _KNOWN_VALUES.add(value)
+
+
+def known_secret_values() -> tuple[str, ...]:
+    """返回运行期登记过的全部密钥值（副本元组）。"""
+    return tuple(_KNOWN_VALUES)
 
 
 def _warn_backend_once(exc: object) -> None:
@@ -90,10 +103,13 @@ def get_secret(ref: str) -> str | None:
         _warn_backend_once("未安装 keyring")
         return None
     try:
-        return keyring.get_password(SERVICE_NAME, username)
+        value = keyring.get_password(SERVICE_NAME, username)
     except Exception as exc:  # noqa: BLE001 - 后端异常降级为未配置
         _warn_backend_once(exc)
         return None
+    if value:
+        register_secret_value(value)
+    return value
 
 
 def set_secret(ref: str, value: str) -> bool:
@@ -164,4 +180,6 @@ __all__ = [
     "delete_secret",
     "list_secret_names",
     "resolve_secret",
+    "register_secret_value",
+    "known_secret_values",
 ]

@@ -9,6 +9,15 @@ provider/model 发起一次非流式 LLM 调用，让模型输出：
 提炼范围只包括：用户偏好、明确决定、项目上下文、约定；
 临时状态（正在读哪个文件、下一步做什么）不提炼。
 
+防投毒（S8）：
+- 提炼输入只保留 ``role=user`` / ``role=assistant`` 的文本，``role=tool``
+  等工具消息全部丢弃；
+- 助理文本里的 ``<untrusted ...>...</untrusted>`` 块先剥离，避免外部内容
+  污染长期记忆；
+- 每条事实带 ``source``（user / assistant）与 ``inferred``（bool）：模型缺失
+  时默认 ``source=assistant, inferred=True``，用户原话直接陈述应为
+  ``source=user, inferred=False``。
+
 约束：
 - 失败一律静默（``try/except`` + ``logger.warning``），绝不影响主对话；
 - 去重：与 ``memory.json`` 现有事实按「去空白 + 去标点 + 转小写」比较，
@@ -47,14 +56,20 @@ _EXTRACT_SYSTEM_PROMPT = (
     "不要提炼临时状态：正在读哪个文件、下一步要做什么、一次性的命令输出、\n"
     "寒暄和闲聊内容。每条事实用一句话完整表述，不要带“用户说/模型说”前缀。\n"
     "只输出 JSON，不要解释，格式为：\n"
-    '{"facts": [{"text": "事实1", "action": "add"}, '
-    '{"text": "更新后的完整事实", "action": "update", "target_id": "fact_003"}]}\n'
+    '{"facts": [{"text": "事实1", "action": "add", '
+    '"source": "user", "inferred": false}, '
+    '{"text": "更新后的完整事实", "action": "update", "target_id": "fact_003", '
+    '"source": "assistant", "inferred": true}]}\n'
     "规则：\n"
     "- 全新信息用 action=add；\n"
     "- 若新事实与现有清单里某条是同一件事的新取值/新结论（例如\n"
     "  「默认模型是 A」变为「默认模型是 B」），用 action=update，target_id\n"
     "  填清单中对应的 fact_id，text 写更新后的完整事实；\n"
     "- target_id 只能取自下方现有事实清单；\n"
+    "- source 取 user 或 assistant：仅当事实来自用户本人消息的直接陈述时填 user，\n"
+    "  否则填 assistant；\n"
+    "- inferred 为布尔值：用户原话直接陈述的事实填 false；由助理总结、归纳或\n"
+    "  推断得出的事实填 true；\n"
     "没有可提炼内容时输出 {\"facts\": []}。"
 )
 
@@ -75,6 +90,12 @@ _CONVERSATION_CHAR_LIMIT = 6000
 
 # JSON 代码围栏（```json ... ```）。
 _FENCE_PATTERN = re.compile(r"^```[a-zA-Z]*\s*|\s*```$", re.MULTILINE)
+
+# 助理文本里的不可信块（S2 包裹格式：<untrusted source="...">...</untrusted>）。
+_UNTRUSTED_BLOCK_PATTERN = re.compile(
+    r"<untrusted(?:\s[^>]*)?>.*?</untrusted>",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def normalize_fact_text(text: Any) -> str:
@@ -120,8 +141,17 @@ def _message_text(message: Any) -> str:
     return ""
 
 
+def _strip_untrusted(text: str) -> str:
+    """剥掉文本里的 ``<untrusted>...</untrusted>`` 块（含带属性的开标签）。"""
+    return _UNTRUSTED_BLOCK_PATTERN.sub("", text or "")
+
+
 def _conversation_block(messages: list[dict[str, Any]]) -> str:
-    """把本轮消息压成提炼用的对话文本（逐条截断、整体截断）。"""
+    """把本轮消息压成提炼用的对话文本（逐条截断、整体截断）。
+
+    只保留 ``role=user`` / ``role=assistant`` 的文本；``role=tool`` 等工具
+    消息全部丢弃。助理文本中的 ``<untrusted>...</untrusted>`` 块先剥离。
+    """
     lines: list[str] = []
     for message in messages:
         if not isinstance(message, dict):
@@ -129,7 +159,10 @@ def _conversation_block(messages: list[dict[str, Any]]) -> str:
         role = str(message.get("role") or "")
         if role not in ("user", "assistant"):
             continue
-        text = _message_text(message).strip()
+        text = _message_text(message)
+        if role == "assistant":
+            text = _strip_untrusted(text)
+        text = text.strip()
         if not text:
             continue
         if len(text) > _MESSAGE_CHAR_LIMIT:
@@ -177,16 +210,44 @@ def _covered_by_rules(text: str, rules_normalized: str) -> bool:
     return target in rules_normalized or rules_normalized in target
 
 
-def _parse_candidate(item: Any) -> dict | None:
-    """把 ``facts`` 数组中的一项规整为 ``{text, action, target_id}``。
+def _parse_source(value: Any) -> str:
+    """解析候选事实来源：仅明确 ``user`` 时为用户，其余默认助理。"""
+    if isinstance(value, str) and value.strip().lower() == "user":
+        return "user"
+    return "assistant"
 
-    - 纯字符串（老格式）按 ``action=add``；
-    - 字典缺 ``text`` 时丢弃；``update`` 缺 ``target_id`` 时按 ``add`` 处理。
+
+def _parse_inferred(value: Any) -> bool:
+    """解析候选事实是否推断；缺失或非布尔字符串默认 True（保守）。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        raw = value.strip().lower()
+        if raw in ("false", "0", "no"):
+            return False
+        if raw in ("true", "1", "yes"):
+            return True
+    return True
+
+
+def _parse_candidate(item: Any) -> dict | None:
+    """把 ``facts`` 数组中的一项规整为候选事实字典。
+
+    - 纯字符串（老格式）按 ``action=add``、``source=assistant``、
+      ``inferred=True``；
+    - 字典缺 ``text`` 时丢弃；``update`` 缺 ``target_id`` 时按 ``add`` 处理；
+    - ``source`` 缺失默认 ``assistant``；``inferred`` 缺失默认 ``True``。
     """
     if isinstance(item, str):
         text = item.strip()
         if text:
-            return {"text": text, "action": "add", "target_id": ""}
+            return {
+                "text": text,
+                "action": "add",
+                "target_id": "",
+                "source": "assistant",
+                "inferred": True,
+            }
         return None
     if not isinstance(item, dict):
         return None
@@ -201,7 +262,13 @@ def _parse_candidate(item: Any) -> dict | None:
     if action == "update" and not target_id:
         logger.info("更新缺少 target_id，按新增处理：%s", text[:60])
         action = "add"
-    return {"text": text, "action": action, "target_id": target_id}
+    return {
+        "text": text,
+        "action": action,
+        "target_id": target_id,
+        "source": _parse_source(item.get("source")),
+        "inferred": _parse_inferred(item.get("inferred")),
+    }
 
 
 def _parse_facts(reply: Any, max_facts: int) -> list[dict]:
@@ -265,6 +332,8 @@ def _apply_candidate(candidate: dict, entries: list[dict]) -> dict | None:
     if not text:
         return None
     action = str(candidate.get("action") or "add").strip().lower()
+    source = _parse_source(candidate.get("source"))
+    inferred = _parse_inferred(candidate.get("inferred"))
 
     if action == "update":
         target_id = str(candidate.get("target_id") or "").strip()
@@ -286,7 +355,12 @@ def _apply_candidate(candidate: dict, entries: list[dict]) -> dict | None:
                 logger.info("更新后的事实与另一条重复，跳过：%s", text[:60])
                 return None
 
-            if update_fact(str(target.get("id") or ""), text):
+            if update_fact(
+                str(target.get("id") or ""),
+                text,
+                source=source,
+                inferred=inferred,
+            ):
                 # 以磁盘内容为准刷新内存视图（updated_at 由 update_fact 写入）。
                 entries[:] = list_facts()
                 return _find_entry(entries, target_id)
@@ -297,7 +371,7 @@ def _apply_candidate(candidate: dict, entries: list[dict]) -> dict | None:
     if is_duplicate(text, existing_texts):
         logger.info("事实已存在，跳过：%s", text[:60])
         return None
-    entry = add_fact(text)
+    entry = add_fact(text, source=source, inferred=inferred)
     entries.append(entry)
     return entry
 

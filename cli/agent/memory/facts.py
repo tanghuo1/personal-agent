@@ -2,10 +2,14 @@
 
 数据文件：``DATA_DIR/memory.json``，结构为条目数组，每条：
 
-    {"id": "fact_001", "text": "正文", "created_at": "2026-12-01T10:00:00"}
+    {"id": "fact_001", "text": "正文", "created_at": "2026-12-01T10:00:00",
+     "source": "user", "inferred": false}
 
 被 :func:`update_fact` 改写过的条目会额外带 ``updated_at``（id 与 created_at
-保持不变）。约定：
+保持不变）。``source``（user / assistant）与 ``inferred``（bool）用于区分
+用户直接陈述与模型推断；老数据缺少这两个字段时读取按 user / False 处理，
+不迁移文件。``inferred=True`` 的事实注入上下文时会标注「（推断，未确认）」。
+约定：
 - 写入走 :func:`agent.memory.paths.write_json_atomic`（临时文件 + 原子替换）；
 - 文件缺失或 JSON 损坏时降级为空列表，不向调用方抛异常；
 - 条目按写入顺序追加，``id`` 取「现存最大编号 + 1」（保证新 id 不与现存条目
@@ -50,8 +54,34 @@ def facts_path() -> Path:
     return data_dir() / FACTS_FILENAME
 
 
+def _normalize_source(value: Any, default: str = "user") -> str:
+    """把来源规整为 ``user`` / ``assistant``；缺失或非法时回退默认值。"""
+    if isinstance(value, str):
+        raw = value.strip().lower()
+        if raw in ("user", "assistant"):
+            return raw
+    return default
+
+
+def _normalize_inferred(value: Any, default: bool = False) -> bool:
+    """把 ``inferred`` 规整为 bool；缺失时按默认值（老数据为 False）。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        raw = value.strip().lower()
+        if raw in ("true", "1", "yes"):
+            return True
+        if raw in ("false", "0", "no"):
+            return False
+    return default
+
+
 def _normalize(items: Any) -> list[dict]:
-    """把原始 JSON 规整为事实条目数组：丢弃非 dict 与空正文条目。"""
+    """把原始 JSON 规整为事实条目数组：丢弃非 dict 与空正文条目。
+
+    老格式条目缺少 ``source`` / ``inferred`` 时按 ``user`` / ``False`` 处理，
+    保持既有行为；读取本身不写回文件（不迁移）。
+    """
     if not isinstance(items, list):
         logger.warning("事实记忆文件结构异常，按空列表处理")
         return []
@@ -68,6 +98,8 @@ def _normalize(items: Any) -> list[dict]:
                 "text": text,
                 "created_at": str(item.get("created_at") or ""),
                 "updated_at": str(item.get("updated_at") or ""),
+                "source": _normalize_source(item.get("source")),
+                "inferred": _normalize_inferred(item.get("inferred")),
             }
         )
     return facts
@@ -117,10 +149,18 @@ def list_facts() -> list[dict]:
     return facts
 
 
-def add_fact(text: str) -> dict:
-    """新增一条事实并持久化，返回新条目 ``{id, text, created_at}``。
+def add_fact(
+    text: str,
+    *,
+    source: str = "user",
+    inferred: bool = False,
+) -> dict:
+    """新增一条事实并持久化，返回新条目。
 
-    参数：text 为事实正文；空正文抛 :class:`ValueError`（调用方转可读提示）。
+    参数：
+        text 为事实正文；空正文抛 :class:`ValueError`（调用方转可读提示）；
+        source 为来源（``user`` / ``assistant``，默认 ``user``）；
+        inferred 为是否推断（默认 ``False``）。
     """
     content = str(text or "").strip()
     if not content:
@@ -131,6 +171,8 @@ def add_fact(text: str) -> dict:
         "id": _next_fact_id(facts),
         "text": content,
         "created_at": now_iso(),
+        "source": _normalize_source(source),
+        "inferred": _normalize_inferred(inferred),
     }
     facts.append(entry)
     write_json_atomic(facts_path(), facts)
@@ -138,10 +180,17 @@ def add_fact(text: str) -> dict:
     return entry
 
 
-def update_fact(fact_id: str, text: str) -> bool:
+def update_fact(
+    fact_id: str,
+    text: str,
+    *,
+    source: str | None = None,
+    inferred: bool | None = None,
+) -> bool:
     """就地改写指定 id 的事实正文，返回是否命中。
 
     保留原有 ``id`` 与 ``created_at``，只替换 ``text`` 并写入 ``updated_at``；
+    给出 ``source`` / ``inferred`` 时一并更新，未给出则保留原值。
     ``fact_id`` 不存在时返回 ``False``（不新增条目，调用方自行决定是否降级
     为 :func:`add_fact`）。``fact_id`` 支持 ``fact_001`` / ``001`` / ``1``；
     空正文抛 :class:`ValueError`（与 :func:`add_fact` 一致）。
@@ -159,6 +208,10 @@ def update_fact(fact_id: str, text: str) -> bool:
             continue
         item["text"] = content
         item["updated_at"] = now_iso()
+        if source is not None:
+            item["source"] = _normalize_source(source, default="assistant")
+        if inferred is not None:
+            item["inferred"] = _normalize_inferred(inferred, default=True)
         write_json_atomic(facts_path(), facts)
         logger.info("更新事实：id=%s", target)
         return True
@@ -286,5 +339,6 @@ def prompt_block(
         text = item["text"]
         if len(text) > max_chars:
             text = text[:max_chars] + "…"
-        lines.append(f"- {item['id']} {text}")
+        marker = "（推断，未确认）" if item.get("inferred") else ""
+        lines.append(f"- {item['id']} {marker}{text}")
     return "\n".join(lines)
