@@ -21,7 +21,9 @@ class FileIndexCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="agent-file-index-")
         self.addCleanup(self._tmp.cleanup)
-        base = Path(self._tmp.name)
+        # resolve()：Windows 临时目录可能是 8.3 短名，而工具内部 resolve()
+        # 后是长名；不统一会让 is_relative_to 断言在 CI 上失败。
+        base = Path(self._tmp.name).resolve()
         self.data_dir = base / "data"
         self.data_dir.mkdir()
         self.root = base / "docs"
