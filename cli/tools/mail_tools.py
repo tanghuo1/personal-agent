@@ -297,6 +297,29 @@ def _imap_login(conn: Any, account: dict[str, Any]) -> None:
     if not isinstance(password, str) or not password:
         raise RuntimeError("账号未配置密码")
     conn.login(user, password)
+    _send_imap_id(conn)
+
+
+def _send_imap_id(conn: Any) -> None:
+    """登录后、任何 SELECT 之前发 RFC 2971 的 IMAP ID。
+
+    网易 163/126 要求客户端在 SELECT 前声明身份，否则返回
+    ``Unsafe Login. Please contact kefu@188.com``。其它服务器会忽略
+    这条命令。内容不能为空——空 ``ID ()`` 网易照样拒绝。
+    失败只记 warning，不中断登录。
+    """
+    import imaplib
+
+    # 把 ID 登记为 AUTH / SELECTED 状态下可用的命令，否则 _simple_command
+    # 会因为不在 imaplib.Commands 里而抛异常。
+    imaplib.Commands.setdefault("ID", ("AUTH", "SELECTED"))
+    from agent import __version__
+
+    fields = ("name", "personal-agent", "version", __version__, "vendor", "personal-agent")
+    try:
+        conn._simple_command("ID", '("' + '" "'.join(fields) + '")')
+    except Exception as exc:  # noqa: BLE001 - ID 失败不影响后续操作
+        logger.warning("IMAP ID 发送失败（已忽略）：%s", exc)
 
 
 def _open_smtp(account: dict[str, Any]) -> smtplib.SMTP:
