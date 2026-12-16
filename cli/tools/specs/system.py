@@ -4,7 +4,7 @@ from __future__ import annotations
 from .. import fail
 from ..example_tool import echo_params
 from ..gateway_health_tools import gateway_health
-from ..shell_tool import is_readonly_command, run_shell
+from ..shell_tool import is_readonly_command
 from .base import ToolSpec, _object_schema
 
 
@@ -16,6 +16,19 @@ def _shell_readonly_call(params: dict) -> bool:
     """
     command = params.get("command") if isinstance(params, dict) else None
     return isinstance(command, str) and is_readonly_command(command)
+
+
+def _shell_capabilities(params: dict) -> frozenset[str]:
+    """run_shell 按调用判定能力：只读白名单内视为 read_local，其余 execute。"""
+    if _shell_readonly_call(params):
+        return frozenset({"read_local"})
+    return frozenset({"execute"})
+
+
+def _run_shell_handler(params: dict) -> dict:
+    """run_shell 的注册表包装：延迟导入，保持与测试/调用方的模块函数同一入口。"""
+    from ..shell_tool import run_shell as _impl
+    return _impl(params)
 
 
 def _spawn_subagent_handler(params: dict) -> dict:
@@ -55,6 +68,8 @@ def build_specs() -> dict[str, ToolSpec]:
     return {
     "run_shell": ToolSpec(
         name="run_shell",
+        capabilities=frozenset({"execute"}),
+        capabilities_for=_shell_capabilities,
         description=(
             "在受控权限模式下执行一条命令。权限模式 readonly 一律拒绝；"
             "ask 仅放行只读白名单命令（dir/ls/cat/type/head/tail/git status/git log/"
@@ -79,7 +94,7 @@ def build_specs() -> dict[str, ToolSpec]:
             },
             ["command"],
         ),
-        handler=run_shell,
+        handler=_run_shell_handler,
         # 阶段 III（P1 #12）：shell 可能改动工作区，属 mutating；
         # 白名单内的只读命令由 readonly_call 豁免，不必每次问用户。
         mutating=True,
@@ -88,6 +103,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "load_skill": ToolSpec(
         name="load_skill",
+        capabilities=frozenset({"read_local"}),
         description=(
             "按名称载入一个技能的完整说明（步骤、约束、输出格式）。"
             "当系统提示的 [可用技能] 段里某个技能的描述与当前任务匹配时调用它，"
@@ -109,6 +125,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "spawn_subagent": ToolSpec(
         name="spawn_subagent",
+        capabilities=frozenset({"read_local", "read_external"}),
         description=(
             "派生一个轻量子代理：在独立上下文里完成一段研究/整理类子任务，"
             "只把它的最终结论带回主对话。子代理只能用只读与汇总类工具"
@@ -148,6 +165,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "run_in_background": ToolSpec(
         name="run_in_background",
+        capabilities=frozenset({"execute"}),
         description=(
             "把一条命令放到后台线程池执行（最多 3 个并发，可配 BG_MAX_TASKS；"
             "超时默认 600 秒），立即返回 task_id，不阻塞当前对话；"
@@ -174,6 +192,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "echo_params": ToolSpec(
         name="echo_params",
+        capabilities=frozenset({"read_local"}),
         description=(
             "示例工具：原样回显传入参数，用于验证工具注册表插拔是否生效，无业务副作用。"
             "仅在需要演示或测试工具注册时使用。"
@@ -192,6 +211,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "gateway_health": ToolSpec(
     name="gateway_health",
+    capabilities=frozenset({"read_external"}),
     description=(
         "巡检模型网关（只读）：并发探测多个模型是否可用，返回每个模型的耗时、"
         "失败原因（429 限流 / 400 参数 / 401 鉴权 / 超时）以及当前建议使用的模型。"

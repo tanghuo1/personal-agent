@@ -191,7 +191,9 @@ class RegistryTests(unittest.TestCase):
         assert spec is not None
         self.assertFalse(spec.mutating)
         self.assertFalse(spec.hidden)
-        self.assertIs(registry.get_handler("gateway_health"), gh.gateway_health)
+        # R1：带能力标签的工具经 get_handler 守卫包装，spec 内保留原始 handler。
+        self.assertIs(spec.handler, gh.gateway_health)
+        self.assertTrue(callable(registry.get_handler("gateway_health")))
         names = {
             schema["function"]["name"]
             for schema in registry.get_tool_schemas()

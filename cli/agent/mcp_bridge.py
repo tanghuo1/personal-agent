@@ -937,6 +937,8 @@ def _register_server_tools(connection: "_ServerConnection") -> int:
             confirm_required=True,
             # 所有远端 MCP 返回内容默认视为不可信外部数据。
             returns_untrusted=True,
+            # R1：MCP 工具一律视为 execute / send_external / read_external。
+            capabilities=frozenset({"execute", "send_external", "read_external"}),
         )
         try:
             if register_tool(spec, overwrite=True):

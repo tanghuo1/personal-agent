@@ -18,6 +18,7 @@ def build_specs() -> dict[str, ToolSpec]:
     return {
     "calendar_add": ToolSpec(
         name="calendar_add",
+        capabilities=frozenset({"persist"}),
         description=(
             "新增一条本地日程并持久化。start 支持 YYYY-MM-DD 或 "
             "YYYY-MM-DDTHH:MM；只给日期时自动按全天事件处理。"
@@ -67,6 +68,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "calendar_list": ToolSpec(
         name="calendar_list",
+        capabilities=frozenset({"read_local"}),
         description=(
             "按时间范围列出本地日程，按开始时间升序返回 id、标题、起止时间、"
             "是否全天与地点。默认范围为今天 00:00 到 7 天后；"
@@ -98,6 +100,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "calendar_today": ToolSpec(
         name="calendar_today",
+        capabilities=frozenset({"read_local"}),
         description=(
             "返回今天的本地日程（今天 00:00 到明天 00:00），附带"
             "「现在是 HH:MM，今天还有 N 件」的摘要。只读。"
@@ -110,6 +113,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "calendar_remove": ToolSpec(
         name="calendar_remove",
+        capabilities=frozenset({"delete"}),
         description=(
             "按 id 删除一条本地日程；id 不存在时返回可读错误。"
             "属于 mutating 操作：readonly 一律拒绝；ask（默认）必须由真实用户/UI "
@@ -127,6 +131,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "calendar_remind_due": ToolSpec(
         name="calendar_remind_due",
+        capabilities=frozenset({"read_local"}),
         description=(
             "返回从 now 起 window_minutes 分钟内、尚未提醒的本地日程（默认 30 分钟），"
             "供早报或定时任务使用。只读：不会修改 reminded 字段。"
@@ -153,6 +158,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "calendar_import_ics": ToolSpec(
         name="calendar_import_ics",
+        capabilities=frozenset({"persist"}),
         description=(
             "从本地 ICS 文件导入日程（VEVENT：DTSTART/DTEND/SUMMARY/LOCATION/RRULE/UID），"
             "支持 TZID= 与 UTC Z 时间；按 UID 去重，已存在则跳过。"
@@ -168,6 +174,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "calendar_export_ics": ToolSpec(
         name="calendar_export_ics",
+        capabilities=frozenset({"write_workspace", "write_outside"}),
         description=(
             "把本地日程导出为 ICS 文件；带 rrule 的重复事件按 from-to 范围展开成多条 VEVENT。"
             "from/to 可选，支持 YYYY-MM-DD 或 ISO 时间。当用户要求导出日历、生成 .ics 文件时使用。"
@@ -186,6 +193,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "calendar_accept_invite": ToolSpec(
         name="calendar_accept_invite",
+        capabilities=frozenset({"persist", "read_external"}),
         description=(
             "接受邮件中的日历邀请（mutating，需用户确认）：读取指定 uid 邮件里的 "
             "text/calendar 附件（ICS），解析 VEVENT 并写入本地 calendar.json（按 UID 去重）。"

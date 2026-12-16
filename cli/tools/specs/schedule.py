@@ -10,6 +10,7 @@ def build_specs() -> dict[str, ToolSpec]:
     return {
     "daily_briefing": ToolSpec(
     name="daily_briefing",
+    capabilities=frozenset({"read_local", "read_external"}),
     description=(
         "生成一份纯汇总的早报（只读，不调用模型）：日期、未完成待办（最多 10 条）、"
         "指定日期的日程、未来 30 分钟到期提醒、未读邮件，最后给出一句话总结。"
@@ -41,6 +42,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "schedule_create": ToolSpec(
     name="schedule_create",
+    capabilities=frozenset({"persist"}),
     description=(
         "创建一个 cron 定时任务，到点后由 daemon 自动让指定会话执行 prompt。"
         "cron 使用 5 段格式（分 时 日 月 周，本地时区），例如："
@@ -79,6 +81,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "schedule_list": ToolSpec(
     name="schedule_list",
+    capabilities=frozenset({"read_local"}),
     description=(
         "列出所有定时任务（只读）：返回每个任务的 id、name、cron、enabled、"
         "next_run_at 与 last_run_at。当用户询问有哪些定时任务、下次什么时候触发时使用。"
@@ -90,6 +93,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "schedule_delete": ToolSpec(
     name="schedule_delete",
+    capabilities=frozenset({"delete"}),
     description=(
         "按 id 删除一条定时任务；id 不存在时返回可读错误。"
         "属于 mutating 操作：readonly 一律拒绝；ask（默认）必须由真实用户/UI "

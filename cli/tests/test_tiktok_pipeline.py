@@ -274,8 +274,11 @@ class RegistryTests(unittest.TestCase):
             self.assertTrue(spec.mutating, name)
             self.assertFalse(spec.confirm_required, name)
 
-        self.assertIs(registry.get_handler("pipeline_add"), tp.pipeline_add)
-        self.assertIs(registry.get_handler("pipeline_ledger"), tp.pipeline_ledger)
+        # R1：带能力标签的工具经 get_handler 守卫包装，spec 内保留原始 handler。
+        self.assertIs(registry.TOOL_REGISTRY["pipeline_add"].handler, tp.pipeline_add)
+        self.assertIs(registry.TOOL_REGISTRY["pipeline_ledger"].handler, tp.pipeline_ledger)
+        self.assertTrue(callable(registry.get_handler("pipeline_add")))
+        self.assertTrue(callable(registry.get_handler("pipeline_ledger")))
 
         names = {schema["function"]["name"] for schema in registry.get_tool_schemas()}
         self.assertLessEqual(

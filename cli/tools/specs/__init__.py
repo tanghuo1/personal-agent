@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from . import browser, calendar, files, mail, notes, pipeline, schedule, system, triage, web
-from .base import ToolSpec
+from .base import CAPABILITIES, ToolSpec
 
 _SPEC_MODULES = (
     notes,
@@ -108,4 +108,4 @@ def build_tool_specs() -> dict[str, ToolSpec]:
     return {name: merged[name] for name in _ORDER}
 
 
-__all__ = ["ToolSpec", "build_tool_specs"]
+__all__ = ["CAPABILITIES", "ToolSpec", "build_tool_specs"]

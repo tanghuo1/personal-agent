@@ -197,18 +197,34 @@ def _timeout_failure(task: str, timeout: float, duration_ms: int) -> dict[str, A
 
 
 def _run_agent_in_thread(
-    task: str, depth: int, allowed: list[str], box: dict[str, Any]
+    task: str,
+    depth: int,
+    allowed: list[str],
+    box: dict[str, Any],
+    *,
+    tainted: bool = False,
+    permission_mode: str | None = None,
 ) -> None:
-    """在当前线程以深度 +1 跑一次独立子对话，结果/异常写入 box。"""
+    """在当前线程以深度 +1 跑一次独立子对话，结果/异常写入 box。
+
+    R1：子线程不继承父线程的 contextvar，显式恢复父会话的 tainted 与权限模式。
+    """
     previous = _set_depth(depth + 1)
     try:
+        from .context import TurnContext
         from .graph import run_agent  # 延迟导入：避免 tools.registry 导入环
 
+        context = TurnContext(
+            session_id="subagent",
+            permission_mode=permission_mode,
+        )
         box["reply"] = run_agent(
             task,
             mode=WORKER_SESSION_MODE,
             allowed_tools=allowed,
             persist_history=False,
+            context=context,
+            tainted=bool(tainted),
         )
     except BaseException as exc:  # noqa: BLE001 - 子线程异常必须转可读结果
         box["error"] = exc
@@ -259,7 +275,13 @@ def _result_from_box(
 
 
 def _run_single(
-    task: str, depth: int, allowed: list[str], timeout: float
+    task: str,
+    depth: int,
+    allowed: list[str],
+    timeout: float,
+    *,
+    tainted: bool = False,
+    permission_mode: str | None = None,
 ) -> dict[str, Any]:
     """跑单个子任务（保持原有线程 + join 超时行为）。"""
     started = time.perf_counter()
@@ -267,6 +289,7 @@ def _run_single(
     thread = threading.Thread(
         target=_run_agent_in_thread,
         args=(task, depth, allowed, box),
+        kwargs={"tainted": tainted, "permission_mode": permission_mode},
         name="agent-subagent",
         daemon=True,
     )
@@ -281,7 +304,13 @@ def _run_single(
 
 
 def _run_parallel(
-    tasks: list[str], depth: int, allowed: list[str], timeout: float
+    tasks: list[str],
+    depth: int,
+    allowed: list[str],
+    timeout: float,
+    *,
+    tainted: bool = False,
+    permission_mode: str | None = None,
 ) -> dict[str, Any]:
     """M14：并发执行多个子任务（并发上限 3），每个任务独立超时。"""
     total = len(tasks)
@@ -307,7 +336,14 @@ def _run_parallel(
                 starts[index] = time.perf_counter()
             item_started = time.perf_counter()
             box: dict[str, Any] = {}
-            _run_agent_in_thread(task, depth, allowed, box)
+            _run_agent_in_thread(
+                task,
+                depth,
+                allowed,
+                box,
+                tainted=tainted,
+                permission_mode=permission_mode,
+            )
             duration_ms = int((time.perf_counter() - item_started) * 1000)
             item = _result_from_box(task, depth + 1, allowed, box, duration_ms)
             with lock:
@@ -426,9 +462,32 @@ def spawn_subagent(params: dict) -> dict:
             _fail("子代理工具集为空（工具注册表不可用），已放弃派生。")
         )
 
+    # R1：子代理继承父会话的 tainted 与权限模式。
+    try:
+        from tools import registry as _registry
+
+        parent_tainted = bool(_registry.is_tainted())
+    except Exception:  # noqa: BLE001 - 注册表不可用时按未污染处理
+        parent_tainted = False
+    parent_permission_mode = config.get_permission_mode()
+
     timeout = config.get_subagent_timeout()
     if len(tasks) == 1:
-        result = _run_single(tasks[0], depth, allowed, timeout)
+        result = _run_single(
+            tasks[0],
+            depth,
+            allowed,
+            timeout,
+            tainted=parent_tainted,
+            permission_mode=parent_permission_mode,
+        )
     else:
-        result = _run_parallel(tasks, depth, allowed, timeout)
+        result = _run_parallel(
+            tasks,
+            depth,
+            allowed,
+            timeout,
+            tainted=parent_tainted,
+            permission_mode=parent_permission_mode,
+        )
     return _wrap_untrusted_result(result)

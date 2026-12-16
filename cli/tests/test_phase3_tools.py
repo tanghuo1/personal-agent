@@ -135,9 +135,11 @@ class Phase3ToolTests(unittest.TestCase):
     def test_registry_exposes_registered_and_example_handlers(self) -> None:
         """覆盖规格 3.3.3 第 3 条：注册工具可插拔且 echo 示例无需改 graph。"""
         from tools.example_tool import echo_params
-        from tools.registry import get_handler, get_tool_schemas
+        from tools.registry import TOOL_REGISTRY, get_handler, get_tool_schemas
 
-        self.assertIs(get_handler("echo_params"), echo_params)
+        # R1：get_handler 对带能力标签的工具做守卫包装，spec 内保留原始 handler。
+        self.assertIs(TOOL_REGISTRY["echo_params"].handler, echo_params)
+        self.assertTrue(callable(get_handler("echo_params")))
         self.assertIsNone(get_handler("unregistered_phase3_tool"))
         names = {schema["function"]["name"] for schema in get_tool_schemas()}
         # P3-12：echo_params 只保留注册与直接调用能力，不再下发给模型。

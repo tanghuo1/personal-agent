@@ -17,6 +17,7 @@ def build_specs() -> dict[str, ToolSpec]:
     return {
     "browser_open": ToolSpec(
         name="browser_open",
+        capabilities=frozenset({"read_external"}),
         description=(
             "在无头 Chrome 中打开一个**仅限本地 fixture（local fixture）** 的测试页面并返回标题、"
             "最终 URL 与有界可见文本。只能访问用户在环境变量 "
@@ -64,6 +65,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "browser_read": ToolSpec(
         name="browser_read",
+        capabilities=frozenset({"read_external"}),
         description=(
             "读取当前无头 Chrome 页面的标题、最终 URL 与有界可见文本（只读）。"
             "页面必须位于用户在 PERSONAL_AGENT_BROWSER_ORIGINS 中显式授权的精确 "
@@ -95,6 +97,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "browser_click": ToolSpec(
         name="browser_click",
+        capabilities=frozenset({"send_external"}),
         description=(
             "在**用户已授权的本地 fixture（local fixture）** 页面上按 CSS 选择器点击元素。"
             "页面 origin 必须精确出现在 PERSONAL_AGENT_BROWSER_ORIGINS 中。属于 mutating + "
@@ -122,6 +125,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "browser_fill": ToolSpec(
         name="browser_fill",
+        capabilities=frozenset({"send_external"}),
         description=(
             "在**用户已授权的本地 fixture（local fixture）** 页面上按 CSS 选择器填写非密码的文本输入框"
             "（text/search/email/tel/url/number 或 textarea；页面 origin 必须精确出现在 "
@@ -152,6 +156,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "browser_screenshot": ToolSpec(
         name="browser_screenshot",
+        capabilities=frozenset({"read_external", "write_workspace"}),
         description=(
             "把当前无头 Chrome 页面截图保存到工作区 artifacts/ 目录（只读页面，不点击/填写）。"
             "页面必须位于 PERSONAL_AGENT_BROWSER_ORIGINS 授权的本地 fixture 或 "

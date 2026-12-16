@@ -88,6 +88,8 @@ class BackgroundTask:
     # 否则环境变量在 with patch 退出后变化会让后台任务按错误模式执行。
     permission_mode: str | None = None
     approved: bool = False
+    # 提交时是否已处于「读过外部不可信内容」状态（R1）：线程内用 tainted_scope 恢复。
+    tainted: bool = False
 
     @property
     def duration_s(self) -> float | None:
@@ -166,6 +168,7 @@ class BackgroundTaskManager:
         task_id: str | None = None,
         permission_mode: str | None = None,
         approved: bool = False,
+        tainted: bool | None = None,
     ) -> BackgroundTask:
         """提交一条命令到后台，立即返回任务记录（状态 ``queued``）。
 
@@ -184,11 +187,19 @@ class BackgroundTaskManager:
             self._ensure_workers()
             if task_id is None:
                 task_id = f"bg_{next(self._counter)}"
+            if tainted is None:
+                try:
+                    from tools import registry as _registry
+
+                    tainted = _registry.is_tainted()
+                except Exception:  # noqa: BLE001 - 注册表不可用时按未污染处理
+                    tainted = False
             task = BackgroundTask(
                 id=task_id,
                 command=body,
                 permission_mode=permission_mode,
                 approved=approved,
+                tainted=bool(tainted),
             )
             self._tasks[task.id] = task
             self._order.append(task.id)
@@ -310,26 +321,27 @@ class BackgroundTaskManager:
         result: dict[str, Any]
         try:
             # 复用受控 shell：argv 直启、权限分级、超时与截断规则完全一致。
-            # 工作线程不继承提交方的 contextvar，因此显式恢复提交时的权限模式
-            # 与审批结果；confirm 字段不再参与授权。
+            # 工作线程不继承提交方的 contextvar，因此显式恢复提交时的权限模式、
+            # tainted 状态与审批结果；工具调用经 registry 分发（含 tainted 守卫），
+            # 不再直接调模块函数。confirm 字段不参与授权。
             from tools import registry
-            from tools.shell_tool import run_shell
 
+            handler = registry.get_handler("run_shell")
             token = (
                 config.set_permission_override(task.permission_mode)
                 if task.permission_mode is not None
                 else None
             )
             try:
-                if task.approved:
-                    with registry.approved_tool_call("run_shell"):
-                        result = run_shell(
-                            {"command": task.command, "timeout": self.timeout_s}
-                        )
-                else:
-                    result = run_shell(
-                        {"command": task.command, "timeout": self.timeout_s}
-                    )
+                with registry.tainted_scope(bool(task.tainted)):
+                    params = {"command": task.command, "timeout": self.timeout_s}
+                    if handler is None:
+                        result = {"ok": False, "data": {}, "message": "run_shell 未注册"}
+                    elif task.approved:
+                        with registry.approved_tool_call("run_shell"):
+                            result = handler(params)
+                    else:
+                        result = handler(params)
             finally:
                 if token is not None:
                     config.reset_permission_override(token)
@@ -419,13 +431,30 @@ def run_in_background(params: dict) -> dict:
           "message": ...}``；被拒绝或命令非法时 ``ok: False``。
     """
     from tools import fail, ok
-    from tools.registry import is_tool_call_approved
+    from tools.registry import is_tool_call_approved, is_tainted
 
     if not isinstance(params, dict):
         return fail("params 必须是 dict 类型")
     command = params.get("command")
     if not isinstance(command, str) or not command.strip():
         return fail("command 必须是非空字符串")
+
+    # R1：run_in_background 标 execute；tainted 下无论权限模式都要确认，
+    # 已获真实审批（approved_tool_call 作用域）时放行。
+    if is_tainted() and not is_tool_call_approved("run_in_background"):
+        return fail(
+            "读过外部内容后，run_in_background 需要用户确认后才能执行（reason=tainted）："
+            "请先向用户说明动作、目标与影响，等待用户在终端/界面确认；"
+            "不要自行补 confirm 或反复重试。",
+            {
+                "needs_confirmation": True,
+                "reason": "tainted",
+                "tool": "run_in_background",
+                "action": "run_in_background",
+                "command": command.strip(),
+                "side_effect_state": "none",
+            },
+        )
 
     mode = config.get_permission_mode()
     if mode == config.PERMISSION_MODE_READONLY:
@@ -446,7 +475,8 @@ def run_in_background(params: dict) -> dict:
         task = manager.submit(
             command,
             permission_mode=mode,
-            approved=mode == config.PERMISSION_MODE_ASK,
+            approved=is_tool_call_approved("run_in_background"),
+            tainted=is_tainted(),
         )
     except (RuntimeError, ValueError) as exc:
         return fail(f"提交后台任务失败：{exc}")

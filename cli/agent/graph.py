@@ -1298,7 +1298,7 @@ def load_state(state: AgentState) -> dict[str, Any]:
         "tool_results": [],
         "error": None,
         "reply": "",
-        "tainted": False,
+        "tainted": bool(state.get("tainted", False)),
     }
 
 
@@ -1857,6 +1857,7 @@ def run_agent(
     tool_observer: Callable[[str, dict[str, Any]], None] | None = None,
     approval_handler: Callable[[str, dict[str, Any], dict[str, Any]], str] | None = None,
     budget_observer: Callable[[dict[str, Any]], None] | None = None,
+    tainted: bool = False,
 ) -> str:
     """内核对外唯一入口：处理一轮用户输入，返回最终回复文本。
 
@@ -1889,6 +1890,7 @@ def run_agent(
             参数为 ``{"limit": int, "used": int, "exhausted": bool}``；
             ``exhausted`` 为 True 表示因 ``TOOL_CALL_LIMIT`` 丢弃了工具调用。
             daemon 据此把轮次结束状态标成 ``paused_budget``。
+        tainted 为初始 tainted 状态（R1：子代理继承父会话使用；普通一轮为 False）。
     """
     # 阶段 II：首次调用前把 MCP 工具挂进注册表（幂等，失败静默降级）。
     # 子代理（allowed_tools 非 None）不触发 MCP 注册，避免多一层网络等待。
@@ -1911,7 +1913,7 @@ def run_agent(
         "tool_observer": tool_observer,
         "approval_handler": approval_handler,
         "budget_exhausted": False,
-        "tainted": False,
+        "tainted": bool(tainted),
     }
     if history is not None:
         initial["history"] = history

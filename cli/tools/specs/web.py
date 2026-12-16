@@ -101,6 +101,7 @@ def build_specs() -> dict[str, ToolSpec]:
     return {
     "web_search": ToolSpec(
         name="web_search",
+        capabilities=frozenset({"read_external"}),
         description=(
             "联网搜索：按查询词返回若干条结果的标题、链接、摘要与时间，可选限定时间范围。"
             "当用户询问需要联网的信息、要求核实最新动态或事实时使用。"
@@ -125,6 +126,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "fetch_url": ToolSpec(
         name="fetch_url",
+        capabilities=frozenset({"read_external"}),
         description=(
             "抓取指定 URL 的正文内容（去除导航与广告，PDF 提取文本），返回标题与可读文本。"
             "当用户给出具体网址并要求阅读、总结该页面内容时使用。"

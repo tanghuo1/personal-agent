@@ -21,6 +21,7 @@ def build_specs() -> dict[str, ToolSpec]:
     return {
     "mail_list": ToolSpec(
         name="mail_list",
+        capabilities=frozenset({"read_external"}),
         description=(
             "列出邮箱 INBOX 的最近若干封邮件（只读，不会把邮件标记为已读）："
             "返回每封的 uid、发件人、主题、日期与是否已读，按 UID 倒序（最新在前）。"
@@ -61,6 +62,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "mail_read": ToolSpec(
         name="mail_read",
+        capabilities=frozenset({"read_external"}),
         description=(
             "读取指定 uid 的整封邮件（只读，不会把邮件标记为已读）："
             "返回主题、发件人、收件人、日期与正文。正文优先 text/plain，"
@@ -92,6 +94,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "mail_send": ToolSpec(
         name="mail_send",
+        capabilities=frozenset({"send_external"}),
         description=(
             "通过 SMTP 发送一封纯文本邮件（UTF-8 编码，支持逗号分隔多个收件人）。"
             "属于 mutating 操作：readonly 一律拒绝；ask（默认）必须由真实用户/UI "
@@ -127,6 +130,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "mail_mark": ToolSpec(
         name="mail_mark",
+        capabilities=frozenset({"delete"}),
         description=(
             "标记邮件（mutating，需用户确认）：支持 read（已读）、unread（未读）、"
             "flagged（加星标）、unflagged（取消星标），通过 IMAP STORE 增删对应标志。"
@@ -161,6 +165,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "mail_move": ToolSpec(
         name="mail_move",
+        capabilities=frozenset({"delete"}),
         description=(
             "移动邮件（mutating，需用户确认）：把 INBOX 中指定 uid 的邮件 COPY 到目标"
             "文件夹，再在原处标记 \\Deleted 并 EXPUNGE。当用户要求把邮件移到某个"
@@ -191,6 +196,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "mail_archive": ToolSpec(
         name="mail_archive",
+        capabilities=frozenset({"delete"}),
         description=(
             "归档邮件（mutating，需用户确认）：把 INBOX 中指定 uid 的邮件移动到 "
             "Archive 文件夹；目标文件夹不存在时先 IMAP CREATE，再 COPY + 标记删除 + EXPUNGE。"
@@ -216,6 +222,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "mail_accounts": ToolSpec(
         name="mail_accounts",
+        capabilities=frozenset({"read_local"}),
         description=(
             "列出已配置的邮箱账号（只读），只返回 name / user / imap_host，"
             "不包含任何密码或授权码。当用户询问当前配置了哪些邮箱、"
@@ -228,6 +235,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "mail_list_folders": ToolSpec(
         name="mail_list_folders",
+        capabilities=frozenset({"read_external"}),
         description=(
             "列出邮箱全部文件夹（只读）：调用 IMAP LIST \"\" \"*\"，"
             "按 IMAP modified UTF-7 解码文件夹名（如网易「已发送」等中文文件夹），"
@@ -249,6 +257,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "mail_search": ToolSpec(
         name="mail_search",
+        capabilities=frozenset({"read_external"}),
         description=(
             "搜索邮件（只读）：先尝试 IMAP SEARCH CHARSET UTF-8（FROM/SUBJECT/SINCE/TEXT），"
             "服务器报错时自动退回本地 SQLite FTS5（trigram）索引，拉最近 500 封邮件建立索引后本地搜索。"
@@ -298,6 +307,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "mail_triage": ToolSpec(
         name="mail_triage",
+        capabilities=frozenset({"read_external"}),
         description=(
             "邮件分拣（只读邮件 + 模型分类）：取未读邮件，把每封正文用 <untrusted> 包裹后交给模型，"
             "分为 reply（要回）/ read（要看）/ ignore（可忽略）三组返回。"
@@ -326,6 +336,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "contact_lookup": ToolSpec(
         name="contact_lookup",
+        capabilities=frozenset({"read_local"}),
         description=(
             "按名字模糊查询联系人（只读）：从 events.db 的 contacts 表返回候选列表"
             "（name / email / last_contacted / count）。"

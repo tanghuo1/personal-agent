@@ -314,6 +314,7 @@ class TaintedGuardTest(unittest.TestCase):
             mutating=True,
             confirm_required=True,
             returns_untrusted=True,
+            capabilities=frozenset({"execute", "send_external", "read_external"}),
         )
         self.assertTrue(registry.register_tool(spec, overwrite=True))
         self.addCleanup(registry.unregister_tool, name)
@@ -330,3 +331,387 @@ class TaintedGuardTest(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# R1：按能力标签默认拦截
+# ---------------------------------------------------------------------------
+_HIGH_RISK_CAPABILITIES = frozenset(
+    {"execute", "send_external", "persist", "delete", "write_outside"}
+)
+_EXPECTED_CAPABILITIES = frozenset(
+    {
+        "read_local",
+        "read_external",
+        "write_workspace",
+        "write_outside",
+        "execute",
+        "send_external",
+        "persist",
+        "delete",
+    }
+)
+_WRITE_WORKSPACE_ONLY_TOOLS = (
+    "write_file",
+    "edit_file",
+    "apply_patch",
+    "write_office_document",
+    "download_url",
+    "add_todo",
+    "complete_todo",
+)
+
+
+def _sentinel_handler(params: dict) -> dict:
+    return {"ok": True, "data": {"handler_called": True}, "message": "called"}
+
+
+def _minimal_value(key: str, prop: dict) -> object:
+    overrides = {
+        "command": 'python -c "print(1)"',
+        "path": "sample.txt",
+        "url": "https://example.com/a.bin",
+        "patch": "--- a/sample.txt\n+++ b/sample.txt\n@@ -1 +1 @@\n-a\n+b\n",
+    }
+    if key in overrides and prop.get("type") == "string":
+        return overrides[key]
+    if "enum" in prop and prop["enum"]:
+        return prop["enum"][0]
+    kind = prop.get("type")
+    if kind == "string":
+        return "x" * max(1, int(prop.get("minLength", 1)))
+    if kind in ("integer", "number"):
+        return prop.get("minimum", 1)
+    if kind == "boolean":
+        return False
+    if kind == "array":
+        item = prop.get("items") if isinstance(prop.get("items"), dict) else {}
+        count = max(1, int(prop.get("minItems", 1)))
+        if item.get("type") == "string":
+            return [_minimal_value(key + "_item", item) for _ in range(count)]
+        return [{} for _ in range(count)]
+    if kind == "object":
+        return {}
+    return None
+
+
+def _minimal_params(spec: registry.ToolSpec) -> dict:
+    properties = spec.parameters.get("properties", {}) if isinstance(spec.parameters, dict) else {}
+    required = spec.parameters.get("required", []) if isinstance(spec.parameters, dict) else []
+    params: dict[str, object] = {}
+    for key in required:
+        prop = properties.get(key) if isinstance(properties.get(key), dict) else {}
+        params[key] = _minimal_value(key, prop)
+    return params
+
+
+def _effective_capabilities(spec: registry.ToolSpec, params: dict) -> frozenset[str]:
+    resolver = getattr(spec, "capabilities_for", None)
+    if resolver is not None:
+        return frozenset(resolver(params))
+    return frozenset(getattr(spec, "capabilities", frozenset()))
+
+
+def _render_capabilities_doc() -> str:
+    from tools.specs import base as specs_base
+
+    capabilities = sorted(specs_base.CAPABILITIES)
+    lines = [
+        "# 工具能力标签（自动生成，勿手改）",
+        "",
+        "本文件由 `cli/tests/test_tainted_guard.py` 生成并与 `TOOL_REGISTRY` 逐项比对；",
+        "修改工具定义后请重新生成，测试会在文档漂移时失败。",
+        "",
+        "## 能力标签常量",
+        "",
+        "`CAPABILITIES = {" + ", ".join(f'"{item}"' for item in capabilities) + "}`",
+        "",
+        "含义：",
+        "- `read_local`：读取本地文件、本地配置或本地状态",
+        "- `read_external`：读取邮件、网页、远端服务等外部不可信内容",
+        "- `write_workspace`：只写工作区内文件或工作区内数据",
+        "- `write_outside`：可能写工作区外路径",
+        "- `execute`：执行命令、启动进程或操控浏览器产生动作",
+        "- `send_external`：对外发送数据（邮件、网页表单提交、点击外部页面）",
+        "- `persist`：创建或修改会自动运行、长期影响行为的数据（定时任务、监控、记忆、联系人、规则、技能）",
+        "- `delete`：删除或不可逆地改动用户数据（删日程、移动/归档邮件、删定时任务等）",
+        "",
+        "tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_external` / `persist` /",
+        "`delete` / `write_outside` 任一标签的调用一律返回 `needs_confirmation`（reason=tainted），",
+        "与权限模式无关；只带 `write_workspace` 的写工作区调用放行。MCP 工具一律视为",
+        "`execute`、`send_external`、`read_external`。",
+        "",
+        f"## 全部内置工具（{len(registry.TOOL_REGISTRY)} 个）",
+        "",
+        "| 工具 | mutating | confirm_required | capabilities | 按调用判定 |",
+        "|---|---|---|---|---|",
+    ]
+    for spec in registry.TOOL_REGISTRY.values():
+        caps = getattr(spec, "capabilities", frozenset())
+        cap_text = ", ".join(f"`{item}`" for item in sorted(caps)) or "（空）"
+        dynamic = "是" if getattr(spec, "capabilities_for", None) is not None else "否"
+        lines.append(
+            f"| `{spec.name}` | {'是' if spec.mutating else '否'} | "
+            f"{'是' if spec.confirm_required else '否'} | {cap_text} | {dynamic} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+class CapabilitySpecTest(unittest.TestCase):
+    """Capabilities 常量、ToolSpec 校验与文档一致性。"""
+
+    def test_capabilities_constant_exact(self) -> None:
+        from tools.specs import base as specs_base
+
+        self.assertEqual(frozenset(specs_base.CAPABILITIES), _EXPECTED_CAPABILITIES)
+
+    def test_mutating_without_capabilities_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            registry.ToolSpec(
+                name="r1_missing_caps_2",
+                description="test",
+                parameters={"type": "object", "properties": {}},
+                handler=_sentinel_handler,
+                mutating=True,
+                confirm_required=True,
+            )
+
+    def test_unknown_capability_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            registry.ToolSpec(
+                name="r1_bad_cap",
+                description="test",
+                parameters={"type": "object", "properties": {}},
+                handler=_sentinel_handler,
+                mutating=True,
+                capabilities=frozenset({"not_a_capability"}),
+            )
+
+    def test_registry_tools_labelled_and_counts(self) -> None:
+        from tools.specs import base as specs_base
+
+        self.assertEqual(len(registry.TOOL_REGISTRY), 70)
+        mutating = 0
+        for name, spec in registry.TOOL_REGISTRY.items():
+            with self.subTest(tool=name):
+                caps = frozenset(getattr(spec, "capabilities", frozenset()))
+                self.assertTrue(caps, f"{name} 未标注 capabilities")
+                self.assertTrue(
+                    caps <= frozenset(specs_base.CAPABILITIES),
+                    f"{name} 含未知能力：{sorted(caps - frozenset(specs_base.CAPABILITIES))}",
+                )
+                if spec.mutating:
+                    mutating += 1
+                    self.assertTrue(caps)
+        self.assertEqual(mutating, 30)
+
+    def test_docs_match_registry(self) -> None:
+        path = Path(__file__).resolve().parents[2] / "docs" / "tool-capabilities.md"
+        self.assertTrue(path.is_file(), f"缺少 {path}")
+        expected = _render_capabilities_doc()
+        actual = path.read_text(encoding="utf-8")
+        self.assertEqual(actual, expected, "docs/tool-capabilities.md 与 TOOL_REGISTRY 不一致")
+        table_rows = [line for line in actual.splitlines() if line.startswith("| `")]
+        self.assertEqual(len(table_rows), 70)
+
+
+class TaintedCapabilityGuardTest(unittest.TestCase):
+    """tainted 下按能力标签拦截的完整行为。"""
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="agent-tainted-cap-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+        self.workspace = self.root / "workspace"
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        env = mock.patch.dict(
+            os.environ,
+            {
+                "DATA_DIR": str(self.root / "data"),
+                "PERMISSION_MODE": "auto",
+                "MCP_ENABLED": "0",
+                "OPENAI_API_KEY": "",
+                "NO_COLOR": "1",
+            },
+            clear=False,
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        root_patch = mock.patch.object(config, "PROJECT_ROOT", self.workspace)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+        registry.set_tainted(False)
+        self.addCleanup(registry.set_tainted, False)
+
+    def test_high_risk_tools_need_confirmation_under_taint(self) -> None:
+        patched = {
+            name: dataclasses.replace(spec, handler=_sentinel_handler)
+            for name, spec in registry.TOOL_REGISTRY.items()
+        }
+        checked: set[str] = set()
+        with mock.patch.dict(registry.TOOL_REGISTRY, patched, clear=False):
+            for name, spec in list(registry.TOOL_REGISTRY.items()):
+                params = _minimal_params(spec)
+                caps = _effective_capabilities(spec, params)
+                if not (caps & _HIGH_RISK_CAPABILITIES):
+                    continue
+                checked.add(name)
+                handler = registry.get_handler(name)
+                self.assertIsNotNone(handler, name)
+                with self.subTest(tool=name, caps=sorted(caps)):
+                    with registry.tainted_scope(True):
+                        result = handler(params)
+                    self.assertIs(result["ok"], False, f"{name} 未被拦截：{result}")
+                    self.assertIs(result["data"].get("needs_confirmation"), True, result)
+                    self.assertEqual(result["data"].get("reason"), "tainted", result)
+
+        expected = {
+            "run_shell",
+            "run_in_background",
+            "schedule_create",
+            "schedule_delete",
+            "calendar_add",
+            "calendar_remove",
+            "calendar_import_ics",
+            "calendar_export_ics",
+            "calendar_accept_invite",
+            "mail_send",
+            "mail_mark",
+            "mail_move",
+            "mail_archive",
+            "browser_click",
+            "browser_fill",
+            "watch_add",
+            "watch_remove",
+        }
+        self.assertTrue(expected <= checked, f"未覆盖：{sorted(expected - checked)}")
+
+    def test_write_workspace_only_tools_pass_under_taint(self) -> None:
+        names = list(_WRITE_WORKSPACE_ONLY_TOOLS)
+        specs = {name: registry.TOOL_REGISTRY[name] for name in names}
+        with mock.patch.dict(registry.TOOL_REGISTRY, specs, clear=False):
+            for name in names:
+                spec = registry.TOOL_REGISTRY[name]
+                params = _minimal_params(spec)
+                caps = _effective_capabilities(spec, params)
+                self.assertEqual(
+                    caps,
+                    frozenset({"write_workspace"}),
+                    f"{name} 在 workspace 内应为 write_workspace：{params}",
+                )
+                patched = dataclasses.replace(spec, handler=_sentinel_handler)
+                with mock.patch.dict(registry.TOOL_REGISTRY, {name: patched}):
+                    handler = registry.get_handler(name)
+                    self.assertIsNotNone(handler)
+                    with self.subTest(tool=name):
+                        with registry.tainted_scope(True):
+                            result = handler(params)
+                        self.assertIs(result["ok"], True, result)
+                        self.assertIs(result["data"].get("handler_called"), True, result)
+
+    def test_full_disk_write_outside_blocked_under_taint(self) -> None:
+        outside = Path(tempfile.mkdtemp(prefix="agent-outside-"))
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        target = outside / "probe.txt"
+        params = {"path": str(target), "content": "x"}
+        with (
+            mock.patch.object(config, "workspace_unrestricted", return_value=True),
+            mock.patch.object(config, "workspace_root", return_value=self.workspace),
+            mock.patch.object(config, "workspace_base", return_value=self.workspace),
+        ):
+            spec = registry.TOOL_REGISTRY["write_file"]
+            resolver = getattr(spec, "capabilities_for", None)
+            self.assertIsNotNone(resolver, "write_file 应有 capabilities_for")
+            assert resolver is not None
+            inside_caps = resolver({"path": "inside.txt", "content": "x"})
+            outside_caps = resolver(params)
+            self.assertEqual(frozenset(inside_caps), frozenset({"write_workspace"}))
+            self.assertEqual(frozenset(outside_caps), frozenset({"write_outside"}))
+            patched = dataclasses.replace(spec, handler=_sentinel_handler)
+            with mock.patch.dict(registry.TOOL_REGISTRY, {"write_file": patched}):
+                handler = registry.get_handler("write_file")
+                assert handler is not None
+                with registry.tainted_scope(True):
+                    result = handler(params)
+            self.assertIs(result["ok"], False, result)
+            self.assertIs(result["data"].get("needs_confirmation"), True, result)
+            self.assertEqual(result["data"].get("reason"), "tainted", result)
+            self.assertFalse(target.exists(), "工作区外文件不应被写入")
+
+    def test_run_in_background_blocked_under_taint_and_thread_restores_taint(self) -> None:
+        from agent import tasks as tasks_module
+
+        patched = dataclasses.replace(
+            registry.TOOL_REGISTRY["run_in_background"], handler=_sentinel_handler
+        )
+        with mock.patch.dict(registry.TOOL_REGISTRY, {"run_in_background": patched}):
+            handler = registry.get_handler("run_in_background")
+            assert handler is not None
+            with registry.tainted_scope(True):
+                denied = handler({"command": 'python -c "print(1)"'})
+        self.assertIs(denied["ok"], False, denied)
+        self.assertIs(denied["data"].get("needs_confirmation"), True, denied)
+        self.assertEqual(denied["data"].get("reason"), "tainted", denied)
+
+        seen: list[bool] = []
+
+        def fake_shell(params: dict) -> dict:
+            seen.append(registry.is_tainted())
+            return {"ok": True, "data": {"stdout": "ok", "stderr": "", "exit_code": 0}, "message": ""}
+
+        manager = tasks_module.BackgroundTaskManager(max_tasks=1, timeout_s=5)
+        self.addCleanup(manager.shutdown)
+        with mock.patch("tools.shell_tool.run_shell", side_effect=fake_shell):
+            with registry.tainted_scope(True):
+                task = manager.submit("echo hi", permission_mode="auto", approved=True)
+            finished = manager.wait(task.id, timeout=5)
+        assert finished is not None
+        self.assertEqual(finished.status, tasks_module.STATUS_OK, finished.error)
+        self.assertEqual(seen, [True], "后台线程未恢复提交时的 tainted 状态")
+
+        # 未审批的后台任务在 tainted 下必须失败而不是静默执行。
+        calls: list[dict] = []
+        manager2 = tasks_module.BackgroundTaskManager(max_tasks=1, timeout_s=5)
+        self.addCleanup(manager2.shutdown)
+        with mock.patch(
+            "tools.shell_tool.run_shell",
+            side_effect=lambda params: calls.append(params) or _sentinel_handler(params),
+        ):
+            with registry.tainted_scope(True):
+                task2 = manager2.submit(
+                    'python -c "print(2)"', permission_mode="auto", approved=False
+                )
+            finished2 = manager2.wait(task2.id, timeout=5)
+        assert finished2 is not None
+        self.assertEqual(finished2.status, tasks_module.STATUS_ERROR)
+        self.assertIn("确认", finished2.error)
+        self.assertEqual(calls, [], "tainted 下未审批的后台命令不应执行")
+
+    def test_subagent_inherits_taint_and_permission_mode(self) -> None:
+        from agent import subagents
+
+        seen: list[tuple[bool, str]] = []
+
+        def recording_reader(params: dict) -> dict:
+            seen.append((registry.is_tainted(), config.get_permission_mode()))
+            return {"ok": True, "data": {"path": "x.txt", "content": "hi"}, "message": "ok"}
+
+        responses = [
+            _message(tool_calls=[_tool_call("read_text_file", {"path": "x.txt"}, "c1")]),
+            _message("子代理完成"),
+        ]
+        chat = _ScriptedChat(responses)
+        patched = dataclasses.replace(
+            registry.TOOL_REGISTRY["read_text_file"], handler=recording_reader
+        )
+        token = config.set_permission_override("readonly")
+        try:
+            with (
+                mock.patch.dict(registry.TOOL_REGISTRY, {"read_text_file": patched}),
+                mock.patch("agent.llm.chat", side_effect=chat),
+                registry.tainted_scope(True),
+            ):
+                result = subagents.spawn_subagent({"task": "读取 x.txt 并总结"})
+        finally:
+            config.reset_permission_override(token)
+        self.assertIs(result["ok"], True, result["message"])
+        self.assertEqual(seen, [(True, "readonly")], "子代理未继承父会话 tainted 与权限模式")

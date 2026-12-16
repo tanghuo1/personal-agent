@@ -1282,8 +1282,15 @@ class PatchRegistryTests(PatchToolCase):
             patch_tool.MAX_PATCH_BYTES,
         )
 
-        self.assertIs(registry.get_handler("propose_patch"), patch_tool.propose_patch)
-        self.assertIs(registry.get_handler("apply_patch"), patch_tool.apply_patch)
+        # R1：所有带能力标签的工具经 get_handler 守卫包装，spec 内保留原始 handler。
+        self.assertIs(
+            registry.TOOL_REGISTRY["propose_patch"].handler, patch_tool.propose_patch
+        )
+        self.assertIs(
+            registry.TOOL_REGISTRY["apply_patch"].handler, patch_tool.apply_patch
+        )
+        self.assertTrue(callable(registry.get_handler("propose_patch")))
+        self.assertTrue(callable(registry.get_handler("apply_patch")))
         names = {item["function"]["name"] for item in registry.get_tool_schemas()}
         self.assertTrue(set(TOOL_NAMES) <= names)
 

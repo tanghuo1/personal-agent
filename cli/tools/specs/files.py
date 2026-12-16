@@ -15,7 +15,13 @@ from ..file_tools import edit_file, list_dir, write_file
 from ..ooxml_tool import read_office_document, write_office_document
 from ..patch_tool import build_tool_specs as _build_patch_tool_specs
 from ..watch_tools import watch_add, watch_check, watch_list, watch_remove
-from .base import ToolSpec, _object_schema
+from .base import (
+    ToolSpec,
+    _object_schema,
+    download_capabilities_for_params,
+    patch_capabilities_for_params,
+    write_capabilities_for_param,
+)
 
 
 # 全部工具按领域集中登记；registry 只负责汇总与分发
@@ -26,6 +32,7 @@ def build_specs() -> dict[str, ToolSpec]:
     return {
     "read_text_file": ToolSpec(
         name="read_text_file",
+        capabilities=frozenset({"read_local"}),
         description=(
             "读取工作目录内的 UTF-8 文本文件（当前工作目录的绝对路径见系统提示），拒绝 ../ 越界，超长内容自动截断。返回值含绝对路径。"
             "当用户要求查看本地文件内容时使用。"
@@ -45,6 +52,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "read_attachment": ToolSpec(
         name="read_attachment",
+        capabilities=frozenset({"read_local"}),
         description=(
             "读取工作区内的小型本地附件（B13 安全子集，只读）："
             "CSV/TSV 按文本表格解析（最多 1000 行，公式不求值）；"
@@ -74,6 +82,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "read_office_document": ToolSpec(
         name="read_office_document",
+        capabilities=frozenset({"read_local"}),
         description=(
             "读取工作区内 DOCX/XLSX 的基本内容（M5 本地安全子集，只读）："
             "DOCX 返回段落与简单表格；XLSX 返回工作表名称和单元格值。"
@@ -90,6 +99,8 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "write_office_document": ToolSpec(
         name="write_office_document",
+        capabilities=frozenset({"write_workspace"}),
+        capabilities_for=write_capabilities_for_param,
         description=(
             "在工作区生成新的 DOCX/XLSX（M5 本地安全子集，不覆盖已有文件）："
             "DOCX 接受 paragraphs/tables；XLSX 接受 sheets/rows。"
@@ -115,6 +126,8 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "write_file": ToolSpec(
         name="write_file",
+        capabilities=frozenset({"write_workspace"}),
+        capabilities_for=write_capabilities_for_param,
         description=(
             "在工作目录内新建或覆盖 UTF-8 文本文件（当前工作目录的绝对路径见系统提示；路径不得超出允许范围）。返回值含绝对路径，回答用户时用它。"
             "写操作受权限模式约束：readonly 一律拒绝；ask（默认）由真实用户审批后执行，"
@@ -153,6 +166,8 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "edit_file": ToolSpec(
         name="edit_file",
+        capabilities=frozenset({"write_workspace"}),
+        capabilities_for=write_capabilities_for_param,
         description=(
             "对工作目录内的文本文件做精确字符串替换（当前工作目录的绝对路径见系统提示；返回值含绝对路径）：old 必须唯一命中，"
             "命中 0 次或多次都直接报错（多次命中时需补充更长且唯一的上下文，不会猜测）。"
@@ -187,6 +202,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "list_dir": ToolSpec(
         name="list_dir",
+        capabilities=frozenset({"read_local"}),
         description=(
             "列出工作目录内的目录树（当前工作目录的绝对路径见系统提示），包含每个条目的类型、字节大小与文本行数"
             "（二进制文件行数显示为 -），最多递归 3 层，并排除 .git/.venv/__pycache__。"
@@ -212,6 +228,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "grep_files": ToolSpec(
         name="grep_files",
+        capabilities=frozenset({"read_local"}),
         description=(
             "在允许的文件范围内按正则搜索文本内容，一次返回多个文件的命中（file/line/text）；"
             "支持 glob 过滤（默认 \"**/*\"，例如 \"**/*.py\"）。"
@@ -262,6 +279,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "read_many": ToolSpec(
         name="read_many",
+        capabilities=frozenset({"read_local"}),
         description=(
             "一次批量读取最多 20 个文本文件，每个内容截断到 max_chars_per_file（默认 2000），"
             "整批返回内容总量受 max_total_chars（默认 20000）限制；"
@@ -302,6 +320,8 @@ def build_specs() -> dict[str, ToolSpec]:
     "apply_patch": _APPLY_PATCH_SPEC,
     "download_url": ToolSpec(
         name="download_url",
+        capabilities=frozenset({"write_workspace"}),
+        capabilities_for=download_capabilities_for_params,
         description=(
             "把 http/https 链接的文件下载到工作区的 artifacts/ 目录，返回本地相对路径、"
             "字节数、sha256、内容类型与最终 URL。只接受 http/https，文件名不允许路径穿越；"
@@ -346,6 +366,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "file_index_build": ToolSpec(
         name="file_index_build",
+        capabilities=frozenset({"persist"}),
         description=(
             "为指定绝对路径目录建立或增量更新本地 SQLite FTS5 全文索引"
             "（索引库 DATA_DIR/file_index.sqlite）。"
@@ -388,6 +409,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "file_index_search": ToolSpec(
         name="file_index_search",
+        capabilities=frozenset({"read_local"}),
         description=(
             "在本地文件索引中按关键词全文搜索文件内容（只读）："
             "返回命中文件的 path、name、命中前后约 80 字的 snippet、mtime 与 size，"
@@ -423,6 +445,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "file_index_status": ToolSpec(
         name="file_index_status",
+        capabilities=frozenset({"read_local"}),
         description=(
             "查看本地文件索引概况（只读）：返回已索引的目录列表 roots、"
             "文件总数 total_files、总字节数 total_bytes 与最近一次构建时间 last_built。"
@@ -435,6 +458,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "file_index_clear": ToolSpec(
         name="file_index_clear",
+        capabilities=frozenset({"delete"}),
         description=(
             "清空本地文件索引：传入 root 时只清该目录的记录，不传则清空全部。"
             "不会删除磁盘上的任何文件，只删除索引数据库里的记录。"
@@ -458,6 +482,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "watch_add": ToolSpec(
         name="watch_add",
+        capabilities=frozenset({"persist"}),
         description=(
             "新增一个本地监控项并立即记录一次当前状态。"
             "kind 支持 file（文件 mtime+size）、dir（直接子文件列表）、"
@@ -495,6 +520,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "watch_check": ToolSpec(
         name="watch_check",
+        capabilities=frozenset({"read_local"}),
         description=(
             "重新检查所有已启用的监控项，比较当前状态与上次记录："
             "返回发生变化的条目 changed（含 id/kind/target/note）与未变化数量 unchanged。"
@@ -518,6 +544,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "watch_list": ToolSpec(
         name="watch_list",
+        capabilities=frozenset({"read_local"}),
         description=(
             "列出所有本地监控项（只读），返回 id、kind、target、note、enabled、"
             "last_state、last_changed 与 created_at。"
@@ -530,6 +557,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "watch_remove": ToolSpec(
         name="watch_remove",
+        capabilities=frozenset({"delete"}),
         description=(
             "按 id 删除一个本地监控项（只删 watches.json 里的记录，"
             "不会删除被监控的文件或目录）。"

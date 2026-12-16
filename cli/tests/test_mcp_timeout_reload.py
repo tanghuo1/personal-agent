@@ -173,6 +173,7 @@ class McpTimeoutReloadTests(unittest.TestCase):
                 handler=lambda params: {"ok": True, "data": {}, "message": ""},
                 mutating=True,
                 confirm_required=True,
+                capabilities=frozenset({"execute", "send_external", "read_external"}),
             ),
             overwrite=True,
         )

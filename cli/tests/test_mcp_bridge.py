@@ -331,6 +331,7 @@ class McpRuntimeRegistrationTests(McpCase):
                 "required": [],
             },
             handler=lambda params: {"ok": True, "data": dict(params), "message": "完成"},
+            capabilities=frozenset({"execute", "send_external", "read_external"}),
         )
 
     def test_register_appears_in_schemas_and_handler(self) -> None:
@@ -353,6 +354,7 @@ class McpRuntimeRegistrationTests(McpCase):
             description="第二个",
             parameters={"type": "object", "properties": {}},
             handler=lambda params: {"ok": True, "data": {}, "message": "第二个"},
+            capabilities=frozenset({"execute", "send_external", "read_external"}),
         )
 
         self.assertIs(self.registry.register_tool(first), True)
@@ -379,6 +381,7 @@ class McpRuntimeRegistrationTests(McpCase):
                     description="空名",
                     parameters={"type": "object", "properties": {}},
                     handler=lambda params: {},
+                    capabilities=frozenset({"execute", "send_external", "read_external"}),
                 )
             )
 

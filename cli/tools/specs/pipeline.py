@@ -15,6 +15,7 @@ def build_specs() -> dict[str, ToolSpec]:
     return {
     "pipeline_add": ToolSpec(
     name="pipeline_add",
+    capabilities=frozenset({"persist"}),
     description=(
         "把一批 TikTok 等平台的视频链接登记进素材队列：解析 video_id，"
         "已存在的按 video_id 跳过，返回新增数 added、重复数 skipped 与新增条目。"
@@ -40,6 +41,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "pipeline_dedup": ToolSpec(
     name="pipeline_dedup",
+    capabilities=frozenset({"read_local"}),
     description=(
         "按 video_id 检查素材队列里的重复条目（只读）：返回重复组，"
         "每组包含 video_id、条目数、id 列表与 URL 列表。"
@@ -52,6 +54,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "pipeline_status": ToolSpec(
     name="pipeline_status",
+    capabilities=frozenset({"read_local"}),
     description=(
         "统计素材队列状态（只读）：返回 pending（待下载）、downloading（下载中）、"
         "done（已完成）、skipped（已跳过）与总数 total。"
@@ -64,6 +67,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "pipeline_group": ToolSpec(
     name="pipeline_group",
+    capabilities=frozenset({"persist"}),
     description=(
         "按平台给素材队列分组，每个平台每 30 条一批，把 group 字段写回队列，"
         "并返回建议的批次名与目录名 directory。只改 DATA_DIR/tiktok_pipeline.json，"
@@ -77,6 +81,7 @@ def build_specs() -> dict[str, ToolSpec]:
     ),
     "pipeline_ledger": ToolSpec(
     name="pipeline_ledger",
+    capabilities=frozenset({"read_local"}),
     description=(
         "查看素材流水线台账（只读）：按添加时间倒序列出最近条目，"
         "可用 status 过滤 pending / downloading / done / skipped，用 limit 控制条数。"

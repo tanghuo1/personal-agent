@@ -1,0 +1,98 @@
+# 工具能力标签（自动生成，勿手改）
+
+本文件由 `cli/tests/test_tainted_guard.py` 生成并与 `TOOL_REGISTRY` 逐项比对；
+修改工具定义后请重新生成，测试会在文档漂移时失败。
+
+## 能力标签常量
+
+`CAPABILITIES = {"delete", "execute", "persist", "read_external", "read_local", "send_external", "write_outside", "write_workspace"}`
+
+含义：
+- `read_local`：读取本地文件、本地配置或本地状态
+- `read_external`：读取邮件、网页、远端服务等外部不可信内容
+- `write_workspace`：只写工作区内文件或工作区内数据
+- `write_outside`：可能写工作区外路径
+- `execute`：执行命令、启动进程或操控浏览器产生动作
+- `send_external`：对外发送数据（邮件、网页表单提交、点击外部页面）
+- `persist`：创建或修改会自动运行、长期影响行为的数据（定时任务、监控、记忆、联系人、规则、技能）
+- `delete`：删除或不可逆地改动用户数据（删日程、移动/归档邮件、删定时任务等）
+
+tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_external` / `persist` /
+`delete` / `write_outside` 任一标签的调用一律返回 `needs_confirmation`（reason=tainted），
+与权限模式无关；只带 `write_workspace` 的写工作区调用放行。MCP 工具一律视为
+`execute`、`send_external`、`read_external`。
+
+## 全部内置工具（70 个）
+
+| 工具 | mutating | confirm_required | capabilities | 按调用判定 |
+|---|---|---|---|---|
+| `summarize_items` | 否 | 是 | `read_local` | 否 |
+| `add_todo` | 是 | 否 | `write_workspace` | 否 |
+| `list_todos` | 否 | 是 | `read_local` | 否 |
+| `complete_todo` | 是 | 否 | `write_workspace` | 否 |
+| `read_text_file` | 否 | 是 | `read_local` | 否 |
+| `read_attachment` | 否 | 否 | `read_local` | 否 |
+| `read_office_document` | 否 | 否 | `read_local` | 否 |
+| `write_office_document` | 是 | 是 | `write_workspace` | 是 |
+| `write_file` | 是 | 是 | `write_workspace` | 是 |
+| `edit_file` | 是 | 是 | `write_workspace` | 是 |
+| `list_dir` | 否 | 是 | `read_local` | 否 |
+| `grep_files` | 否 | 是 | `read_local` | 否 |
+| `read_many` | 否 | 是 | `read_local` | 否 |
+| `run_shell` | 是 | 是 | `execute` | 是 |
+| `web_search` | 否 | 是 | `read_external` | 否 |
+| `fetch_url` | 否 | 是 | `read_external` | 否 |
+| `calendar_add` | 是 | 否 | `persist` | 否 |
+| `calendar_list` | 否 | 否 | `read_local` | 否 |
+| `calendar_today` | 否 | 否 | `read_local` | 否 |
+| `calendar_remove` | 是 | 是 | `delete` | 否 |
+| `calendar_remind_due` | 否 | 否 | `read_local` | 否 |
+| `mail_list` | 否 | 否 | `read_external` | 否 |
+| `mail_read` | 否 | 否 | `read_external` | 否 |
+| `mail_send` | 是 | 是 | `send_external` | 否 |
+| `mail_mark` | 是 | 是 | `delete` | 否 |
+| `mail_move` | 是 | 是 | `delete` | 否 |
+| `mail_archive` | 是 | 是 | `delete` | 否 |
+| `mail_accounts` | 否 | 否 | `read_local` | 否 |
+| `mail_list_folders` | 否 | 否 | `read_external` | 否 |
+| `mail_search` | 否 | 否 | `read_external` | 否 |
+| `mail_triage` | 否 | 否 | `read_external` | 否 |
+| `calendar_import_ics` | 是 | 否 | `persist` | 否 |
+| `calendar_export_ics` | 是 | 否 | `write_outside`, `write_workspace` | 否 |
+| `calendar_accept_invite` | 是 | 是 | `persist`, `read_external` | 否 |
+| `contact_lookup` | 否 | 否 | `read_local` | 否 |
+| `browser_open` | 是 | 否 | `read_external` | 否 |
+| `browser_read` | 否 | 否 | `read_external` | 否 |
+| `browser_click` | 是 | 是 | `send_external` | 否 |
+| `browser_fill` | 是 | 是 | `send_external` | 否 |
+| `browser_screenshot` | 是 | 否 | `read_external`, `write_workspace` | 否 |
+| `propose_patch` | 否 | 是 | `read_local` | 否 |
+| `apply_patch` | 是 | 是 | `write_workspace` | 是 |
+| `download_url` | 是 | 是 | `write_workspace` | 是 |
+| `load_skill` | 否 | 是 | `read_local` | 否 |
+| `spawn_subagent` | 否 | 是 | `read_external`, `read_local` | 否 |
+| `run_in_background` | 是 | 是 | `execute` | 否 |
+| `echo_params` | 否 | 是 | `read_local` | 否 |
+| `file_index_build` | 是 | 否 | `persist` | 否 |
+| `file_index_search` | 否 | 否 | `read_local` | 否 |
+| `file_index_status` | 否 | 否 | `read_local` | 否 |
+| `file_index_clear` | 是 | 是 | `delete` | 否 |
+| `watch_add` | 是 | 否 | `persist` | 否 |
+| `watch_check` | 否 | 否 | `read_local` | 否 |
+| `watch_list` | 否 | 否 | `read_local` | 否 |
+| `watch_remove` | 是 | 是 | `delete` | 否 |
+| `daily_briefing` | 否 | 否 | `read_external`, `read_local` | 否 |
+| `schedule_create` | 是 | 是 | `persist` | 否 |
+| `schedule_list` | 否 | 否 | `read_local` | 否 |
+| `schedule_delete` | 是 | 是 | `delete` | 否 |
+| `gateway_health` | 否 | 否 | `read_external` | 否 |
+| `triage_windows` | 否 | 否 | `read_local` | 否 |
+| `triage_port` | 否 | 否 | `read_local` | 否 |
+| `triage_process` | 否 | 否 | `read_local` | 否 |
+| `triage_proxy` | 否 | 否 | `read_external`, `read_local` | 否 |
+| `triage_disk` | 否 | 否 | `read_local` | 否 |
+| `pipeline_add` | 是 | 否 | `persist` | 否 |
+| `pipeline_dedup` | 否 | 否 | `read_local` | 否 |
+| `pipeline_status` | 否 | 否 | `read_local` | 否 |
+| `pipeline_group` | 是 | 否 | `persist` | 否 |
+| `pipeline_ledger` | 否 | 否 | `read_local` | 否 |

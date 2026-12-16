@@ -1339,7 +1339,7 @@ def build_tool_specs() -> tuple[Any, Any]:
     注册表集成方（或测试）可循环调用 ``registry.register_tool(spec)``；
     本模块不修改 ``TOOL_REGISTRY``，避免与注册表模块产生导入环。
     """
-    from .specs.base import ToolSpec
+    from .specs.base import ToolSpec, patch_capabilities_for_params
 
     patch_property = {
         "type": "string",
@@ -1352,6 +1352,7 @@ def build_tool_specs() -> tuple[Any, Any]:
     }
     propose = ToolSpec(
         name="propose_patch",
+        capabilities=frozenset({"read_local"}),
         description=(
             "只读解析并校验工作区（workspace）内的受限 unified diff：仅允许修改"
             "已存在的 UTF-8 文本文件，路径必须在工作区内且不是符号链接/目录联接点；"
@@ -1371,6 +1372,8 @@ def build_tool_specs() -> tuple[Any, Any]:
     )
     apply = ToolSpec(
         name="apply_patch",
+        capabilities=frozenset({"write_workspace"}),
+        capabilities_for=patch_capabilities_for_params,
         description=(
             "在工作区（workspace）内原子应用受限 unified diff：只允许修改已存在的"
             "UTF-8 文本文件，路径必须在工作区内且不是符号链接/目录联接点；"

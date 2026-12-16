@@ -19,8 +19,8 @@ from collections.abc import Iterable
 from typing import Any, Callable
 
 from .mail_contacts import known_recipients
-from .shell_tool import dangerous_command_reason, is_readonly_command
-from .specs import ToolSpec, build_tool_specs
+from .shell_tool import dangerous_command_reason
+from .specs import CAPABILITIES, ToolSpec, build_tool_specs
 from .untrusted import source_for_tool, wrap_untrusted
 
 logger = logging.getLogger(__name__)
@@ -342,34 +342,36 @@ def get_tool_schemas(
     ]
 
 
-# 需要在 tainted 状态下强制确认的工具（无论权限模式）。
-_TAINT_GUARDED_NAMES = frozenset(
-    {
-        "mail_send",
-        "run_shell",
-        "download_url",
-        "browser_click",
-        "browser_fill",
-    }
+# R1：tainted 状态下无论权限模式都必须确认的高危能力标签。
+_HIGH_RISK_CAPABILITIES = frozenset(
+    {"execute", "send_external", "persist", "delete", "write_outside"}
 )
 
 
-def _spec_declares_path(spec: ToolSpec) -> bool:
-    """该工具的 schema 是否有 ``path`` 参数（写文件类工具）。"""
-    parameters = spec.parameters if isinstance(spec.parameters, dict) else {}
-    properties = parameters.get("properties")
-    return isinstance(properties, dict) and "path" in properties
+def effective_capabilities(spec: ToolSpec, values: dict[str, Any]) -> frozenset[str]:
+    """计算一次调用实际生效的能力标签集合。
+
+    有 ``capabilities_for`` 时按本次参数判定（失败回退到静态 ``capabilities``）；
+    否则直接返回静态标签。
+    """
+    resolver = spec.capabilities_for
+    if resolver is None:
+        return frozenset(spec.capabilities)
+    try:
+        resolved = resolver(values if isinstance(values, dict) else {})
+        return frozenset(str(item) for item in resolved)
+    except Exception as exc:  # noqa: BLE001 - 判定异常回退静态标签
+        logger.warning("工具能力按调用判定异常 name=%s：%s", spec.name, exc)
+        return frozenset(spec.capabilities)
 
 
 def _spec_needs_taint_guard(spec: ToolSpec) -> bool:
-    """该工具是否需要经写/外发守卫包装（tainted 或未知收件人）。"""
-    if spec.name in _TAINT_GUARDED_NAMES:
-        return True
-    if spec.name.startswith("mcp__") and spec.mutating:
-        return True
-    if spec.mutating and _spec_declares_path(spec):
-        return True
-    return False
+    """该工具是否需要经守卫包装（tainted 或未知收件人）。"""
+    return bool(
+        spec.returns_untrusted
+        or spec.capabilities
+        or spec.capabilities_for is not None
+    )
 
 
 def get_handler(name: str) -> Callable[[dict], dict] | None:
@@ -447,45 +449,14 @@ def _parse_mail_recipients(raw: Any) -> list[str]:
     return [item for item in parts if item and "@" in item]
 
 
-def _path_outside_workspace(raw_path: str) -> bool:
-    """全盘模式下目标路径是否在工作区 root 之外。"""
-    try:
-        from pathlib import Path
-
-        from agent import config as _config
-
-        if not _config.workspace_unrestricted():
-            return False
-        raw = raw_path.strip()
-        if not raw:
-            return False
-        root = Path(_config.workspace_root()).resolve()
-        target = Path(raw)
-        if not target.is_absolute():
-            target = Path(_config.workspace_base()) / target
-        target = target.resolve()
-        try:
-            return not target.is_relative_to(root)
-        except ValueError:
-            return True
-    except Exception:  # noqa: BLE001 - 判定异常按工作区内处理，交给工具自身校验
-        return False
-
-
 def _requires_tainted_confirmation(spec: ToolSpec, values: dict[str, Any]) -> bool:
-    """tainted 状态下该工具调用是否必须返回 needs_confirmation。"""
-    name = spec.name
-    if name == "mail_send":
-        return True
-    if name == "run_shell":
-        return not _call_is_readonly(spec, values)
-    if name in ("download_url", "browser_click", "browser_fill"):
-        return True
-    if name.startswith("mcp__") and spec.mutating:
-        return True
-    if spec.mutating and isinstance(values.get("path"), str):
-        return _path_outside_workspace(values["path"])
-    return False
+    """tainted 状态下该工具调用是否必须返回 needs_confirmation。
+
+    R1：按能力标签默认拦截——带 execute / send_external / persist / delete /
+    write_outside 任一即拦截；只带 write_workspace 的写工作区调用放行；
+    run_shell 的只读白名单通过 capabilities_for 视为 read_local 而放行。
+    """
+    return bool(effective_capabilities(spec, values) & _HIGH_RISK_CAPABILITIES)
 
 
 def _tainted_guard_denial(
@@ -734,10 +705,12 @@ __all__ = [
     "MODE_PLAN",
     "ToolSpec",
     "TOOL_REGISTRY",
+    "CAPABILITIES",
     "approved_tool_call",
     "approval_token_for",
     "release_approval_token",
     "check_tool_permission",
+    "effective_capabilities",
     "is_tool_call_approved",
     "validate_params",
     "get_tool_schemas",
