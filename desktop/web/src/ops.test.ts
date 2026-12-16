@@ -8,6 +8,7 @@ import {
   fetchDiagnostics,
   fetchLogs,
   fetchMemory,
+  fetchNotifications,
   fetchRules,
   fetchRuns,
   fetchTasks,
@@ -15,8 +16,11 @@ import {
   filterLogEntries,
   normalizeCheckpoints,
   normalizeDiagnostics,
+  normalizeNotifications,
   normalizeRuns,
   normalizeTasks,
+  markAllNotificationsRead,
+  markNotificationRead,
   parseLogLine,
   parseLogLines,
   reloadMcp,
@@ -731,5 +735,47 @@ describe("slash command execution", () => {
     expect(result.data).toBe("ok");
     const init = mock.mock.calls[0][1] as RequestInit;
     expect(JSON.parse(String(init.body))).toEqual({ text: "/model x", sessionId: "s-1" });
+  });
+});
+
+describe("notification center API", () => {
+  it("normalizes camelCase and snake_case rows with unread count", () => {
+    const payload = normalizeNotifications({
+      notifications: [
+        { id: " n1 ", createdAt: 10, title: "标题", body: "正文", source: "schedule", sessionId: "s1", read: false },
+        { id: "n2", created_at: 5, title: 123, body: null, source: null, session_id: "s2", read: true },
+        { title: "no id" },
+      ],
+      unreadCount: 7,
+    });
+    expect(payload.unreadCount).toBe(7);
+    expect(payload.notifications).toEqual([
+      { id: "n1", createdAt: 10, title: "标题", body: "正文", source: "schedule", sessionId: "s1", read: false },
+      { id: "n2", createdAt: 5, title: "", body: "", source: "", sessionId: "s2", read: true },
+    ]);
+    expect(normalizeNotifications({ notifications: [{ id: "a", read: false }, { id: "b", read: true }] }).unreadCount).toBe(1);
+    expect(normalizeNotifications(null)).toEqual({ notifications: [], unreadCount: 0 });
+  });
+
+  it("builds GET query for unread and limit and posts read/read-all", async () => {
+    const mock = stubFetch((url) => {
+      if (url.includes("/api/notifications?")) return json({ notifications: [], unreadCount: 0 });
+      if (url.includes("/read-all")) return json({ ok: true, updated: 3 });
+      return json({ ok: true, id: "n 1" });
+    });
+    await fetchNotifications(conn, { unread: true, limit: 5 });
+    const firstUrl = String(mock.mock.calls[0][0]);
+    expect(firstUrl).toContain("unread=1");
+    expect(firstUrl).toContain("limit=5");
+
+    const read = await markNotificationRead(conn, "n 1");
+    expect(read.data).toBe("n 1");
+    const readInit = mock.mock.calls[1][1] as RequestInit;
+    expect(readInit.method).toBe("POST");
+    expect(String(mock.mock.calls[1][0])).toContain("/api/notifications/n%201/read");
+
+    const all = await markAllNotificationsRead(conn);
+    expect(all.data).toBe(3);
+    expect((mock.mock.calls[2][1] as RequestInit).method).toBe("POST");
   });
 });

@@ -175,6 +175,17 @@ def mark_read(notification_id: str) -> bool:
         return int(cursor.rowcount or 0) > 0
 
 
+def mark_all_read() -> int:
+    """把全部未读通知标记为已读，返回被更新的行数。"""
+    db_path = default_db_path()
+    _ensure_schema(db_path)
+    with _SCHEMA_LOCK, _connection(db_path) as connection:
+        cursor = connection.execute(
+            "UPDATE notifications SET read = 1 WHERE read = 0"
+        )
+        return int(cursor.rowcount or 0)
+
+
 def unread_count() -> int:
     """返回未读通知数量。"""
     db_path = default_db_path()
@@ -190,6 +201,7 @@ __all__ = [
     "add_notification",
     "in_quiet_hours",
     "list_notifications",
+    "mark_all_read",
     "mark_read",
     "unread_count",
 ]

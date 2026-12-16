@@ -55,6 +55,7 @@ from .store import HistoryRestoreError, Store
 from .token_perms import restrict_token_file
 from .schedule import ScheduleStore, parse_cron
 from .automation import AutomationRunner
+from . import notifications as notifications_store
 from . import transcribe
 
 logger = logging.getLogger(__name__)
@@ -506,6 +507,21 @@ def _schedule_payload(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _notification_payload(row: dict[str, Any]) -> dict[str, Any]:
+    """Map a notification row to the API's camelCase shape."""
+    return {
+        "id": str(row.get("id", "")),
+        "createdAt": float(row.get("created_at") or 0.0),
+        "title": str(row.get("title") or ""),
+        "body": str(row.get("body") or ""),
+        "source": str(row.get("source") or ""),
+        "sessionId": (
+            str(row["session_id"]) if row.get("session_id") is not None else None
+        ),
+        "read": bool(row.get("read")),
+    }
+
+
 def _mcp_payload(status: dict[str, Any]) -> dict[str, Any]:
     """Map ``agent.mcp_bridge.get_mcp_status`` to the P3-3 wire shape."""
     servers = []
@@ -677,6 +693,9 @@ class Daemon:
                 continue
             request_id = f"sched-{schedule_id}-{int(current)}"
             try:
+                last_seq = await asyncio.to_thread(
+                    self.events.last_seq, session_id
+                )
                 turn = await asyncio.to_thread(
                     self.runtime.start_turn,
                     session_id,
@@ -724,8 +743,113 @@ class Daemon:
                     logger.exception(
                         "发布 schedule.fired 失败（schedule=%s）", schedule_id
                     )
+                self._watch_schedule_turn(
+                    session_id,
+                    turn_id,
+                    self._schedule_notification_title(item),
+                    last_seq,
+                )
             fired += 1
         return fired
+
+    @staticmethod
+    def _schedule_notification_title(item: dict[str, Any]) -> str:
+        """通知标题：优先任务名，否则回退到提示词摘要。"""
+        name = str(item.get("name") or "").strip()
+        if name:
+            return name
+        prompt = str(item.get("prompt") or "").strip()
+        if prompt:
+            return prompt[:80]
+        return "定时任务"
+
+    def _watch_schedule_turn(
+        self,
+        session_id: str,
+        turn_id: str,
+        title: str,
+        after_seq: int,
+    ) -> None:
+        """等该定时回合的终态事件（turn.end）后写一条通知。
+
+        用 ``subscribe_replay`` 从启动前的游标补发，避免回合在订阅前就
+        结束导致漏掉通知；写入通知失败只记日志，不影响调度。
+        """
+        state: dict[str, Any] = {
+            "done": False,
+            "lock": threading.Lock(),
+            "unsubscribe": None,
+        }
+
+        def deliver(event_data: dict[str, Any]) -> None:
+            summary = str(event_data.get("reply") or "").strip()
+            if not summary:
+                summary = str(event_data.get("message") or "").strip()
+            if not summary:
+                status = str(event_data.get("status") or "").strip()
+                summary = f"状态：{status}" if status else ""
+            body = summary[:200]
+
+            def _record() -> None:
+                try:
+                    notifications_store.add_notification(
+                        title, body, "schedule", session_id
+                    )
+                except Exception as exc:  # noqa: BLE001 - 通知失败只记日志
+                    logger.warning(
+                        "定时任务通知写入失败（session=%s turn=%s）：%s",
+                        session_id,
+                        turn_id,
+                        exc,
+                    )
+
+            try:
+                threading.Thread(
+                    target=_record,
+                    name=f"schedule-notify-{turn_id[:8]}",
+                    daemon=True,
+                ).start()
+            except Exception as exc:  # noqa: BLE001 - 线程启动失败只记日志
+                logger.warning("定时任务通知线程启动失败：%s", exc)
+
+        def on_event(event: dict[str, Any]) -> None:
+            if event.get("name") != protocol.EVENT_TURN_END:
+                return
+            if str(event.get("turnId") or "") != turn_id:
+                return
+            with state["lock"]:
+                if state["done"]:
+                    return
+                state["done"] = True
+            unsubscribe = state.get("unsubscribe")
+            if unsubscribe is not None:
+                try:
+                    unsubscribe()
+                except Exception:  # noqa: BLE001
+                    pass
+            data = event.get("data")
+            deliver(data if isinstance(data, dict) else {})
+
+        try:
+            backlog, unsubscribe = self.events.subscribe_replay(
+                session_id, after_seq, on_event
+            )
+        except Exception as exc:  # noqa: BLE001 - 订阅失败只记日志
+            logger.warning(
+                "定时任务通知订阅失败（session=%s turn=%s）：%s",
+                session_id,
+                turn_id,
+                exc,
+            )
+            return
+        state["unsubscribe"] = unsubscribe
+        for event in backlog:
+            on_event(event)
+        if state["done"]:
+            try:
+                unsubscribe()
+            except Exception:  # noqa: BLE001
+                pass
 
     async def run_schedule_loop(self) -> None:
         """Background loop started by the app lifespan; cancellable on shutdown."""
@@ -2300,11 +2424,81 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         )
         return JSONResponse({"url": url})
 
+    async def list_notifications_endpoint(request: Request) -> JSONResponse:
+        """GET /api/notifications?unread=&limit=：通知列表与未读数。"""
+        raw_unread = request.query_params.get("unread", "").strip().lower()
+        unread_only = raw_unread in {"1", "true", "yes", "on"}
+        raw_limit = request.query_params.get("limit", "").strip()
+        limit = 50
+        if raw_limit:
+            try:
+                limit = int(raw_limit)
+            except ValueError:
+                return JSONResponse(
+                    {"error": "limit must be an integer"}, status_code=400
+                )
+            if limit < 1:
+                return JSONResponse(
+                    {"error": "limit must be positive"}, status_code=400
+                )
+        try:
+            rows = await asyncio.to_thread(
+                notifications_store.list_notifications, limit, unread_only
+            )
+            unread = await asyncio.to_thread(notifications_store.unread_count)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("读取通知列表失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse(
+            {
+                "notifications": [_notification_payload(row) for row in rows],
+                "unreadCount": unread,
+            }
+        )
+
+    async def mark_notification_read_endpoint(request: Request) -> JSONResponse:
+        """POST /api/notifications/{id}/read：把一条通知标为已读。"""
+        notification_id = str(request.path_params["notification_id"])
+        try:
+            updated = await asyncio.to_thread(
+                notifications_store.mark_read, notification_id
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("标记通知已读失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        if not updated:
+            return JSONResponse(
+                {"error": "notification not found"}, status_code=404
+            )
+        return JSONResponse({"ok": True, "id": notification_id})
+
+    async def mark_all_notifications_read_endpoint(
+        request: Request,
+    ) -> JSONResponse:
+        """POST /api/notifications/read-all：全部标为已读。"""
+        try:
+            updated = await asyncio.to_thread(notifications_store.mark_all_read)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("全部标记通知已读失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"ok": True, "updated": updated})
+
     routes: list[Any] = [
         WebSocketRoute("/ws", websocket_endpoint),
         Route("/api/health", health_endpoint, methods=["GET"]),
         Route("/api/commands", list_commands_endpoint, methods=["GET"]),
         Route("/api/command", run_command_endpoint, methods=["POST"]),
+        Route("/api/notifications", list_notifications_endpoint, methods=["GET"]),
+        Route(
+            "/api/notifications/read-all",
+            mark_all_notifications_read_endpoint,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/notifications/{notification_id}/read",
+            mark_notification_read_endpoint,
+            methods=["POST"],
+        ),
         Route("/api/today", today_endpoint, methods=["GET"]),
         Route("/api/inbox", inbox_endpoint, methods=["GET"]),
         Route("/api/mail/presets", mail_presets_endpoint, methods=["GET"]),

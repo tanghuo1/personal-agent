@@ -54,6 +54,9 @@ PROTECTED_ENDPOINTS = [
     ("POST", "/api/sessions/s1/checkpoints/cp1/restore"),
     ("PATCH", "/api/sessions/s1"),
     ("DELETE", "/api/sessions/s1"),
+    ("GET", "/api/notifications"),
+    ("POST", "/api/notifications/n1/read"),
+    ("POST", "/api/notifications/read-all"),
 ]
 
 

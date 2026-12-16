@@ -34,6 +34,13 @@ import { parseDownloadResult, parseSearchResult } from "./toolResult";
 import OpsDrawer from "./OpsDrawer";
 import { useWsClient } from "./ws";
 import { fetchCommands, runCommand, type CommandInfo } from "./ops";
+import {
+  NOTIFICATIONS_POLL_MS,
+  fetchNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+  type NotificationItem,
+} from "./ops";
 
 const PERMISSION_LABELS: Record<PermissionMode, string> = {
   readonly: "只读",
@@ -560,6 +567,37 @@ export default function App() {
   }, []);
   /** 运维抽屉：关闭即卸载，任务轮询随组件清理停止。 */
   const [opsOpen, setOpsOpen] = useState(false);
+  /** R12 通知中心：铃铛未读数、列表与展开状态。 */
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const notificationsSeqRef = useRef(0);
+
+  const refreshNotifications = useCallback(async () => {
+    if (!ws.conn.configured) return;
+    const seq = ++notificationsSeqRef.current;
+    const result = await fetchNotifications(ws.conn);
+    if (seq !== notificationsSeqRef.current) return;
+    if (result.data) {
+      setNotifications(result.data.notifications);
+      setUnreadCount(result.data.unreadCount);
+    }
+  }, [ws.conn.configured, ws.conn.wsUrl, ws.conn.token]);
+
+  // 连接就绪、收到会改变通知的 WS 事件（turn.end / schedule.fired）时刷新。
+  useEffect(() => {
+    if (!ws.ready) return;
+    void refreshNotifications();
+  }, [ws.ready, ws.notificationEventVersion, refreshNotifications]);
+
+  // 每 30 秒低频刷新，兜底后台定时任务等无 WS 事件的场景。
+  useEffect(() => {
+    if (!ws.ready) return;
+    const timer = window.setInterval(() => {
+      void refreshNotifications();
+    }, NOTIFICATIONS_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [ws.ready, refreshNotifications]);
 
   // Ctrl/Cmd+K 打开运维面板；Esc 关闭。输入框内仍生效，但只在组合键时拦截。
   useEffect(() => {
@@ -867,6 +905,43 @@ export default function App() {
   const selectSession = (id: string) => {
     setRetryNotice(null);
     dispatch({ type: "switch", sessionId: id });
+  };
+
+  /** 点击通知：标已读，并跳转到对应会话。 */
+  const openNotification = (item: NotificationItem) => {
+    setNotificationsOpen(false);
+    if (!item.read) {
+      setNotifications((previous) =>
+        previous.map((entry) => (entry.id === item.id ? { ...entry, read: true } : entry)),
+      );
+      setUnreadCount((count) => Math.max(0, count - 1));
+      void markNotificationRead(ws.conn, item.id).then((result) => {
+        if (result.error) void refreshNotifications();
+      });
+    }
+    if (item.sessionId) {
+      const target = item.sessionId;
+      if (sessionsRef.current.some((session) => session.info.id === target)) {
+        selectSession(target);
+      } else {
+        void ws.reloadSessions(true).then(() => selectSession(target));
+      }
+    }
+  };
+
+  /** 全部标为已读（乐观更新，失败时回滚并重新拉取）。 */
+  const markAllRead = () => {
+    const previous = notifications;
+    const previousUnread = unreadCount;
+    setNotifications((entries) => entries.map((entry) => ({ ...entry, read: true })));
+    setUnreadCount(0);
+    void markAllNotificationsRead(ws.conn).then((result) => {
+      if (result.error) {
+        setNotifications(previous);
+        setUnreadCount(previousUnread);
+        void refreshNotifications();
+      }
+    });
   };
 
   /** 执行斜杠命令：不发送 prompt 帧，改走 POST /api/command。 */
@@ -1421,6 +1496,55 @@ export default function App() {
           <span className="dot" />
           {CONN_LABELS[state.conn]}
         </span>
+        <div className="notification-center">
+          <button
+            type="button"
+            className="notif-bell"
+            aria-label={unreadCount > 0 ? `通知（${unreadCount} 条未读）` : "通知"}
+            aria-expanded={notificationsOpen}
+            title="通知中心"
+            onClick={() => setNotificationsOpen((open) => !open)}
+          >
+            <span aria-hidden="true">🔔</span>
+            {unreadCount > 0 && (
+              <span className="notif-badge" data-count={unreadCount}>
+                {unreadCount > 99 ? "99+" : unreadCount}
+              </span>
+            )}
+          </button>
+          {notificationsOpen && (
+            <div className="notif-panel" role="dialog" aria-label="通知列表">
+              <div className="notif-head">
+                <span className="notif-panel-title">通知</span>
+                {unreadCount > 0 && (
+                  <button type="button" className="notif-read-all" onClick={markAllRead}>
+                    全部已读
+                  </button>
+                )}
+              </div>
+              {notifications.length === 0 ? (
+                <div className="notif-empty">暂无通知</div>
+              ) : (
+                <ul className="notif-list">
+                  {notifications.map((item) => (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        className={`notif-item${item.read ? " read" : " unread"}`}
+                        data-read={item.read ? "true" : "false"}
+                        data-notification-id={item.id}
+                        onClick={() => openNotification(item)}
+                      >
+                        <span className="notif-item-title">{redactSecrets(item.title)}</span>
+                        <span className="notif-item-body">{redactSecrets(item.body)}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
       </header>
 
       <aside className="sidebar">

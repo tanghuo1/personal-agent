@@ -206,7 +206,8 @@ export type EventName =
   | "context"
   | "error"
   | "turn.end"
-  | "session.updated";
+  | "session.updated"
+  | "schedule.fired";
 
 export interface EventMessage {
   type: "event";

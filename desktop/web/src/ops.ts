@@ -1058,6 +1058,112 @@ export function fetchDiagnostics(
   );
 }
 
+/** R12 通知中心：GET /api/notifications。 */
+export interface NotificationItem {
+  id: string;
+  createdAt: number;
+  title: string;
+  body: string;
+  source: string;
+  sessionId: string | null;
+  read: boolean;
+}
+
+export interface NotificationsPayload {
+  notifications: NotificationItem[];
+  unreadCount: number;
+}
+
+export function normalizeNotifications(raw: unknown): NotificationsPayload {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(body.notifications)
+      ? body.notifications
+      : [];
+  const notifications: NotificationItem[] = [];
+  for (const entry of list) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    const id = asString(row.id).trim();
+    if (!id) continue;
+    const rawSession =
+      typeof row.sessionId === "string"
+        ? row.sessionId
+        : typeof row.session_id === "string"
+          ? row.session_id
+          : "";
+    notifications.push({
+      id,
+      createdAt: pickNumber(row, "createdAt", "created_at") ?? 0,
+      title: asString(row.title),
+      body: asString(row.body),
+      source: asString(row.source),
+      sessionId: rawSession.trim() ? rawSession : null,
+      read: Boolean(row.read),
+    });
+  }
+  const unread = asNumber(body.unreadCount ?? body.unread_count);
+  return {
+    notifications,
+    unreadCount: unread ?? notifications.filter((item) => !item.read).length,
+  };
+}
+
+/** 默认轮询间隔（毫秒）。 */
+export const NOTIFICATIONS_POLL_MS = 30_000;
+
+export function fetchNotifications(
+  conn: ConnectionInfo,
+  options?: { unread?: boolean; limit?: number },
+  signal?: AbortSignal,
+): Promise<Fetched<NotificationsPayload>> {
+  const params = new URLSearchParams();
+  if (options?.unread) params.set("unread", "1");
+  params.set("limit", String(options?.limit ?? 50));
+  return request(
+    conn,
+    `/api/notifications?${params.toString()}`,
+    { method: "GET", signal },
+    normalizeNotifications,
+    "通知列表获取",
+  );
+}
+
+export function markNotificationRead(
+  conn: ConnectionInfo,
+  notificationId: string,
+): Promise<Fetched<string>> {
+  return request(
+    conn,
+    `/api/notifications/${encodeURIComponent(notificationId)}/read`,
+    { method: "POST" },
+    (raw) => {
+      if (raw && typeof raw === "object") {
+        return asString((raw as Record<string, unknown>).id) || notificationId;
+      }
+      return notificationId;
+    },
+    "标记通知已读",
+  );
+}
+
+export function markAllNotificationsRead(conn: ConnectionInfo): Promise<Fetched<number>> {
+  return request(
+    conn,
+    "/api/notifications/read-all",
+    { method: "POST" },
+    (raw) => {
+      if (raw && typeof raw === "object") {
+        const updated = asNumber((raw as Record<string, unknown>).updated);
+        if (updated != null) return updated;
+      }
+      return 0;
+    },
+    "全部标为已读",
+  );
+}
+
 /** 斜杠命令元信息：GET /api/commands（只读，无需令牌）。 */
 export interface CommandInfo {
   name: string;

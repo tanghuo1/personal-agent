@@ -68,6 +68,8 @@ export interface SessionDeleteResult {
 export interface WsClient {
   conn: ConnectionInfo;
   ready: boolean;
+  /** 每收到一次可能改变通知的 WS 事件（turn.end / schedule.fired）自增。 */
+  notificationEventVersion: number;
   sendPrompt: (
     requestId: string,
     sessionId: string,
@@ -102,6 +104,7 @@ export function useWsClient(
 ): WsClient {
   const connRef = useRef<ConnectionInfo>(resolveConnection());
   const [ready, setReady] = useState(false);
+  const [notificationEventVersion, setNotificationEventVersion] = useState(0);
   const wsRef = useRef<WebSocket | null>(null);
   const dispatchRef = useRef(dispatch);
   dispatchRef.current = dispatch;
@@ -381,6 +384,9 @@ export function useWsClient(
           if (msg.seq > applied) rememberCursor(msg.sessionId, msg.seq);
           dispatchRef.current({ type: "event", sessionId: msg.sessionId, msg });
           if (msg.name === "turn.end" || msg.name === "session.updated") scheduleRefresh();
+          if (msg.name === "turn.end" || msg.name === "schedule.fired") {
+            setNotificationEventVersion((version) => version + 1);
+          }
           return;
         }
         case "approval.request": {
@@ -528,6 +534,7 @@ export function useWsClient(
   return {
     conn: connRef.current,
     ready,
+    notificationEventVersion,
     sendPrompt,
     sendAbort,
     sendApproval,
