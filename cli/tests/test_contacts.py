@@ -194,14 +194,15 @@ class ContactTests(unittest.TestCase):
         self.assertEqual(smtp.sent, [])
 
     def test_known_recipients_reads_contacts_table(self) -> None:
+        # R2：只从来信头部收集的联系人（sent_count=0）不再算已知收件人。
         contact_tools.upsert_contact("", "direct@example.com")
-        # 旧 jsonl 日志不再作为地址簿来源。
+        # 新库已有 sent_count 列，直接写 jsonl 不会触发迁移回填。
         (self.data_dir / "mail_sent.jsonl").write_text(
             json.dumps({"to": ["legacy@example.com"], "at": "2026-01-01"}) + "\n",
             encoding="utf-8",
         )
         known = mail_contacts.known_recipients()
-        self.assertIn("direct@example.com", known)
+        self.assertNotIn("direct@example.com", known)
         self.assertNotIn("legacy@example.com", known)
 
         mail_contacts.record_sent(["sent@example.com"])

@@ -339,7 +339,7 @@ def build_specs() -> dict[str, ToolSpec]:
         capabilities=frozenset({"read_local"}),
         description=(
             "按名字模糊查询联系人（只读）：从 events.db 的 contacts 表返回候选列表"
-            "（name / email / last_contacted / count）。"
+            "（name / email / last_contacted / count / sent_count）。"
             "当需要确认联系人邮箱或重名候选人时使用。"
         ),
         parameters=_object_schema(

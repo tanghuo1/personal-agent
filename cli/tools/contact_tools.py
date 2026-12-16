@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS contacts (
     name TEXT,
     email TEXT UNIQUE,
     last_contacted REAL,
-    count INTEGER
+    count INTEGER,
+    sent_count INTEGER NOT NULL DEFAULT 0
 )
 """
 
@@ -35,7 +36,78 @@ def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), timeout=30.0)
     conn.execute("PRAGMA busy_timeout = 30000")
     conn.execute(CONTACTS_TABLE_SQL)
+    _migrate_schema(conn)
     return conn
+
+
+def _sent_counts_from_log() -> dict[str, int]:
+    """统计 mail_sent.jsonl 中每个地址出现过的次数（规范化后）。"""
+    from .mail_contacts import load_sent_log
+
+    counts: dict[str, int] = {}
+    for entry in load_sent_log():
+        recipients = entry.get("to")
+        if not isinstance(recipients, (list, tuple)):
+            continue
+        for item in recipients:
+            address = _normalize_email(item) if isinstance(item, str) else ""
+            if address:
+                counts[address] = counts.get(address, 0) + 1
+    return counts
+
+
+def _backup_before_migration() -> None:
+    """迁移前用 daemon/backups.py 的现有逻辑备份数据目录（失败只记日志）。"""
+    try:
+        from agent.memory.paths import data_dir
+        from daemon.backups import create_daily_backup
+
+        create_daily_backup(data_dir())
+    except Exception as exc:  # noqa: BLE001 - 备份失败不阻止迁移
+        logger.warning("迁移前备份失败（已忽略）：%s", exc)
+
+
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    """R2：老库 contacts 表补 sent_count 列，并从 mail_sent.jsonl 回填。
+
+    幂等：列已存在时什么都不做；只有确实缺列时才先备份再 ALTER + 回填。
+    """
+    columns = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(contacts)").fetchall()
+    }
+    if "sent_count" in columns:
+        return
+    _backup_before_migration()
+    with conn:
+        conn.execute(
+            "ALTER TABLE contacts ADD COLUMN sent_count INTEGER NOT NULL DEFAULT 0"
+        )
+        counts = _sent_counts_from_log()
+        now = time.time()
+        for address, sent_total in counts.items():
+            row = conn.execute(
+                "SELECT count FROM contacts WHERE email = ?", (address,)
+            ).fetchone()
+            if row is None:
+                conn.execute(
+                    "INSERT INTO contacts"
+                    "(name, email, last_contacted, count, sent_count) "
+                    "VALUES(?, ?, ?, ?, ?)",
+                    ("", address, now, sent_total, sent_total),
+                )
+            else:
+                existing_count = int(row[0] or 0)
+                conn.execute(
+                    "UPDATE contacts SET sent_count = ? "
+                    "WHERE email = ?",
+                    (sent_total, address),
+                )
+                if existing_count <= 0:
+                    conn.execute(
+                        "UPDATE contacts SET count = ? WHERE email = ?",
+                        (max(1, sent_total), address),
+                    )
 
 
 def _normalize_email(email: str) -> str:
@@ -54,8 +126,13 @@ def upsert_contact(
     *,
     increment: bool = True,
     contacted_at: float | None = None,
+    sent: bool = False,
 ) -> bool:
-    """插入或更新联系人：默认 count+1 并刷新 last_contacted。"""
+    """插入或更新联系人：默认 count+1 并刷新 last_contacted。
+
+    ``sent=True`` 仅由 ``record_sent()`` 传入：真正发出后 ``sent_count +1``；
+    从来信头部收集的联系人只增加 ``count``，不进入收件人地址簿。
+    """
     address = _normalize_email(email)
     if not address:
         return False
@@ -70,9 +147,10 @@ def upsert_contact(
             ).fetchone()
             if row is None:
                 conn.execute(
-                    "INSERT INTO contacts(name, email, last_contacted, count) "
-                    "VALUES(?, ?, ?, ?)",
-                    (clean_name, address, now, 1),
+                    "INSERT INTO contacts"
+                    "(name, email, last_contacted, count, sent_count) "
+                    "VALUES(?, ?, ?, ?, ?)",
+                    (clean_name, address, now, 1, 1 if sent else 0),
                 )
                 return True
             existing_name = str(row[0] or "")
@@ -80,9 +158,15 @@ def upsert_contact(
             new_name = clean_name or existing_name
             if increment:
                 conn.execute(
-                    "UPDATE contacts SET name = ?, last_contacted = ?, count = ? "
-                    "WHERE email = ?",
-                    (new_name, now, max(1, existing_count) + 1, address),
+                    "UPDATE contacts SET name = ?, last_contacted = ?, count = ?, "
+                    "sent_count = sent_count + ? WHERE email = ?",
+                    (
+                        new_name,
+                        now,
+                        max(1, existing_count) + 1,
+                        1 if sent else 0,
+                        address,
+                    ),
                 )
             elif clean_name:
                 conn.execute(
@@ -159,11 +243,13 @@ def record_message_contacts(message: Any) -> int:
 
 
 def known_contact_emails() -> set[str]:
-    """返回 contacts 表中的全部邮箱（供 S3 地址簿使用）。"""
+    """返回「我发过的」收件人邮箱（sent_count > 0，供 S3 地址簿使用）。"""
     conn = None
     try:
         conn = _connect()
-        rows = conn.execute("SELECT email FROM contacts").fetchall()
+        rows = conn.execute(
+            "SELECT email FROM contacts WHERE sent_count > 0"
+        ).fetchall()
         return {
             str(row[0]).strip().lower()
             for row in rows
@@ -186,7 +272,7 @@ def lookup_contacts(name: str) -> list[dict[str, Any]]:
     try:
         conn = _connect()
         rows = conn.execute(
-            "SELECT name, email, last_contacted, count FROM contacts"
+            "SELECT name, email, last_contacted, count, sent_count FROM contacts"
         ).fetchall()
     except Exception as exc:  # noqa: BLE001
         logger.warning("查询联系人失败：%s", exc)
@@ -206,6 +292,7 @@ def lookup_contacts(name: str) -> list[dict[str, Any]]:
             "email": address,
             "last_contacted": float(row[2] or 0.0),
             "count": int(row[3] or 0),
+            "sent_count": int(row[4] or 0),
         }
         if lower_name == query:
             exact.append(candidate)

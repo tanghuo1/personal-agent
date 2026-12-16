@@ -84,7 +84,7 @@ def record_sent(to: list[str]) -> None:
         from .contact_tools import upsert_contact
 
         for address in recipients:
-            upsert_contact("", address)
+            upsert_contact("", address, sent=True)
     except Exception as exc:  # noqa: BLE001 - 联系人写入失败不影响发送
         logger.warning("写入联系人表失败：%s", exc)
 
