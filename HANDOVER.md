@@ -41,7 +41,7 @@ personal-agent/
 ├── skills/example/         # 示例技能（SKILL.md，可复制扩展）
 ├── prompts/writing.md      # 示例提示词模板（自动变斜杠命令）
 ├── magpie-plugin/          # Magpie Agents 页集成插件（选模型写 config.json）
-├── scripts/                # build_exe / dry_run / e2e_offline / fault_injection / selfcheck_provider
+├── scripts/                # build_exe / dry_run / fault_injection / selfcheck_provider
 ├── tests/                  # 905 项 unittest
 ├── docs/                   # 各阶段验收说明（见第 8 节索引）
 ├── pyproject.toml          # 依赖与 console script（personal-agent）
@@ -68,7 +68,7 @@ personal-agent "一次性问题"                 # 一次性模式，退出码 0
 python -m compileall -q agent tools cli scripts tests main.py
 python -m unittest discover -s tests -q       # 905 项
 python scripts/dry_run.py
-python scripts/e2e_offline.py
+python cli/tests/e2e/daily_drill.py
 python scripts/fault_injection.py
 python scripts/selfcheck_provider.py
 python scripts/build_exe.py --dry-run

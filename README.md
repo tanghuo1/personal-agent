@@ -885,7 +885,7 @@ python -m unittest discover -s tests -v
 python -m compileall -q agent tools cli daemon tests main.py
 cd ..
 python scripts/dry_run.py
-python scripts/e2e_offline.py
+python cli/tests/e2e/daily_drill.py
 python scripts/fault_injection.py
 python scripts/selfcheck_provider.py
 python scripts/build_exe.py --dry-run   # 只看 exe 打包参数，不实际构建
@@ -919,7 +919,7 @@ Chrome 取 `BROWSER_TOOL_CHROME` / `CHROME_PATH`、`PROGRAMFILES` /
 Chrome/Node 时 profile 为 `baseline`，`profile.b11` 列出该类全部跳过测试 ID
 或明确的 class count；退出码与 unittest 一致（失败/错误为 1）。
 
-CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。最近一次全量回归（拆分目录后，Windows / Python 3.12.10）为 **1078 项全部通过、0 失败 0 skip**（`Ran 1078 tests ... OK`，约 140s）；其余离线自检现状：`compileall` 退出码 0、`scripts/dry_run.py` 退出码 0、`scripts/e2e_offline.py` 退出码 0 并打 `E2E_OFFLINE_OK`、`scripts/fault_injection.py` 退出码 0 并打 `FAULT_INJECTION_OK`、`scripts/selfcheck_provider.py` 退出码 0、`scripts/build_exe.py --dry-run` 退出码 0（只打印参数不构建）、`node --test magpie-plugin/personal-agent.test.mjs` 为 **5 项 pass / 0 fail**。逐条结果见 [阶段 I 验收](docs/acceptance-phaseI.md)、[阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 III 验收](docs/acceptance-phaseIII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)、[阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)、[阶段 IV-L2 验收](docs/acceptance-phaseIV-L2.md)、[阶段 V 验收](docs/acceptance-phaseV.md)、[W1–W2 附加验收](docs/acceptance-extra.md)。
+CLI/provider 的离线单测会使用 mock；真实 Magpie 联调需要网关本机运行。`scripts/selfcheck_provider.py` 可离线自检本机地址判定、鉴权头优先级与隐藏工具不下发。回归基线：测试数不减少、0 失败，最近一次见 docs/AUTOFIX-PROGRESS.md；其余离线自检现状：`compileall` 退出码 0、`scripts/dry_run.py` 退出码 0、`cli/tests/e2e/daily_drill.py` 全部通过、`scripts/fault_injection.py` 退出码 0 并打 `FAULT_INJECTION_OK`、`scripts/selfcheck_provider.py` 退出码 0、`scripts/build_exe.py --dry-run` 退出码 0（只打印参数不构建）、`node --test magpie-plugin/personal-agent.test.mjs` 为 **5 项 pass / 0 fail**。逐条结果见 [阶段 I 验收](docs/acceptance-phaseI.md)、[阶段 II 验收](docs/acceptance-phaseII.md)、[阶段 III 验收](docs/acceptance-phaseIII.md)、[阶段 IV 验收](docs/acceptance-phaseIV.md)、[阶段 IV-L1 验收](docs/acceptance-phaseIV-L1.md)、[阶段 IV-L2 验收](docs/acceptance-phaseIV-L2.md)、[阶段 V 验收](docs/acceptance-phaseV.md)、[W1–W2 附加验收](docs/acceptance-extra.md)。
 
 ## 常见问题
 
