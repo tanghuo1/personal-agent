@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+from agent import config
 from tools import calendar_tools
 
 
@@ -54,6 +55,10 @@ class CalendarIcsCase(unittest.TestCase):
         env = patch.dict(os.environ, {"DATA_DIR": self._tmp.name}, clear=False)
         env.start()
         self.addCleanup(env.stop)
+        # R3：ICS 导入导出受工作区限制；把安全根切到临时目录。
+        root_patch = patch.object(config, "PROJECT_ROOT", self.root)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
 
     @property
     def calendar_file(self) -> Path:

@@ -719,8 +719,13 @@ def calendar_import_ics(path: Any) -> dict:
         path_text = path.strip()
     else:
         return fail("path 必须是非空字符串")
+    from .file_tools import _resolve_in_root
+
+    target, error = _resolve_in_root(path_text)
+    if target is None or error:
+        return fail(error or "路径无效")
     try:
-        text = Path(path_text).read_text(encoding="utf-8-sig")
+        text = target.read_text(encoding="utf-8-sig")
     except OSError as exc:
         return fail(f"读取 ICS 文件失败：{exc}")
 
@@ -858,6 +863,12 @@ def calendar_export_ics(
         path_text = path.strip()
     else:
         return fail("path 必须是非空字符串")
+    from .file_tools import _resolve_in_root, _verify_write_parent
+    from .path_safety import is_link_like
+
+    target, error = _resolve_in_root(path_text)
+    if target is None or error:
+        return fail(error or "路径无效")
 
     from_dt: datetime | None = None
     to_dt: datetime | None = None
@@ -932,8 +943,12 @@ def calendar_export_ics(
     lines.append("END:VCALENDAR")
     ics_text = "\r\n".join(lines) + "\r\n"
     try:
-        target = Path(path_text)
         target.parent.mkdir(parents=True, exist_ok=True)
+        parent_error = _verify_write_parent(target)
+        if parent_error:
+            return fail(parent_error)
+        if is_link_like(target.parent):
+            return fail("父目录在写入前被替换为符号链接或联接点（symlink/junction），拒绝写入")
         target.write_text(ics_text, encoding="utf-8")
     except OSError as exc:
         return fail(f"写入 ICS 文件失败：{exc}")

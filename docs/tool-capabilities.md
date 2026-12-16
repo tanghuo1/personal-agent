@@ -58,7 +58,7 @@ tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_exter
 | `mail_search` | 否 | 否 | `read_external` | 否 |
 | `mail_triage` | 否 | 否 | `read_external` | 否 |
 | `calendar_import_ics` | 是 | 否 | `persist` | 否 |
-| `calendar_export_ics` | 是 | 否 | `write_outside`, `write_workspace` | 否 |
+| `calendar_export_ics` | 是 | 是 | `write_outside`, `write_workspace` | 否 |
 | `calendar_accept_invite` | 是 | 是 | `persist`, `read_external` | 否 |
 | `contact_lookup` | 否 | 否 | `read_local` | 否 |
 | `browser_open` | 是 | 否 | `read_external` | 否 |

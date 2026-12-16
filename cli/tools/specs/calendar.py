@@ -189,7 +189,7 @@ def build_specs() -> dict[str, ToolSpec]:
         ),
         handler=calendar_export_ics,
         mutating=True,
-        confirm_required=False,
+        confirm_required=True,
     ),
     "calendar_accept_invite": ToolSpec(
         name="calendar_accept_invite",
