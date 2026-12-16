@@ -78,7 +78,7 @@
 | R9 | 完成 | `1ebf75a` | 0 | — | S0 行删 d1e8f9c 与 v5/v6 说法；H1/H2/H3/H4/H5/H7/M3 改「部分」写清缺什么；M8 缺项指向 R2、L9 缺项指向 R7；L1 模块数 9→10 |
 | R10 | 完成 | `80f4854` | +2 | 修复前失败：test_r10_docs_no_dead_refs.DocsNoDeadScriptRefTests.test_no_e2e_offline_reference_in_current_docs | README/HANDOVER 的 e2e_offline 引用改 daily_drill；1078 回归数字改口径；扫描测试 |
 | R11 | 完成 | `f5c0c6a` | +10 后端 +1 前端 | 新增测试：test_r11_desktop_commands（8）+ commands_core | /api/command 带 sessionId 按会话构造上下文；CommandDef.surfaces（/exit 仅 CLI）；/secret set 桌面端不调 getpass 返回提示；前端传 sessionId |
-| R12 | 未开始 | | | | |
+| R12 | 完成 | `7c67a41` | +8 后端 +7 前端 | 新增测试：test_r12_notifications_api（8 项）+ NotificationsBell.test.tsx | GET /api/notifications、POST /{id}/read、read-all；tick_schedules 终态写通知；桌面铃铛 + 未读数 + 跳会话已读 |
 | R13 | 未开始 | | | | |
 | R14 | 未开始 | | | | |
 | R15 | 未开始 | | | | |
