@@ -798,7 +798,18 @@ def _prepare_attachments(
         return [], None
     if not isinstance(value, list):
         return None, fail("attachments 必须是路径列表")
-    from .file_tools import _resolve_in_root
+    from .file_tools import _resolve_in_root, _workspace_root
+    from .path_safety import canonical
+
+    # R4：附件始终限定在真实工作区内。全盘模式下 _resolve_in_root 会放行
+    # 任意绝对路径，因此这里另外按真实工作区（workspace_base，不看开关）
+    # 做 canonical containment 判定，工作区外一律拒绝。
+    workspace_base = (
+        _config.workspace_base()
+        if _config.workspace_unrestricted()
+        else _workspace_root()
+    )
+    canonical_base = canonical(workspace_base)
 
     prepared: list[tuple[str, bytes]] = []
     total = 0
@@ -809,6 +820,15 @@ def _prepare_attachments(
         if resolution_error is not None or target is None:
             return None, fail(
                 f"附件路径不允许（仅限工作区内文件）：{resolution_error or raw_path}"
+            )
+        try:
+            inside_workspace = canonical(target).is_relative_to(canonical_base)
+        except (OSError, RuntimeError):
+            inside_workspace = False
+        if not inside_workspace:
+            return None, fail(
+                f"附件路径不允许（仅限工作区内文件）：{raw_path}；"
+                "请先把文件复制到工作区再发送"
             )
         if not target.is_file():
             return None, fail(f"附件不存在或不是文件：{raw_path}")
