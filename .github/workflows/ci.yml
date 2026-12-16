@@ -30,7 +30,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install pinned dependencies
-        run: python -m pip install --require-hashes -r cli/requirements.lock
+        run: python -m pip install --require-hashes -r cli/requirements-windows.lock
 
       - name: Install Python package
         run: python -m pip install -e cli --no-deps
@@ -59,8 +59,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install pinned dependencies
+        run: python -m pip install --require-hashes -r cli/requirements-linux.lock
+
       - name: Install Python package
-        run: python -m pip install -e cli
+        run: python -m pip install -e cli --no-deps
 
       - name: Byte-compile
         run: python -m compileall -q cli/agent cli/tools cli/cli cli/daemon cli/tests cli/main.py
@@ -85,8 +88,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install pinned dependencies
+        run: python -m pip install --require-hashes -r cli/requirements-windows.lock
+
       - name: Install Python package
-        run: python -m pip install -e cli
+        run: python -m pip install -e cli --no-deps
 
       - name: Run offline daily drill
         run: python cli/tests/e2e/daily_drill.py
@@ -114,8 +120,11 @@ jobs:
             desktop/app/package-lock.json
             desktop/web/package-lock.json
 
+      - name: Install pinned dependencies
+        run: python -m pip install --require-hashes -r cli/requirements-windows.lock
+
       - name: Install Python package
-        run: python -m pip install -e cli
+        run: python -m pip install -e cli --no-deps
 
       - name: Install PyInstaller (desktop tags only)
         if: startsWith(github.ref, 'refs/tags/desktop-v')

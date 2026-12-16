@@ -61,7 +61,7 @@
 | L6 | 完成 | `da0ccfb` | token 文件 icacls 去继承只授当前用户；失败仅警告 |
 | L7 | 完成 | `da0ccfb` | USAGE_DAILY_LIMIT / USAGE_MONTHLY_LIMIT；80% 通知；100% 新对话提示 |
 | L8 | 文档 | `da0ccfb` | 不做签名，RELEASES.md 写 SignPath 与 Azure Trusted Signing 两条路（待人工） |
-| L9 | 完成 | `da0ccfb` | requirements.lock --generate-hashes；CI --require-hashes；每月 workflow 重生成开 PR |
+| L9 | 完成 | `da0ccfb` | hash 锁（--generate-hashes；CI --require-hashes；每月 workflow 重生成开 PR）；R7 起拆为 requirements-windows.lock / requirements-linux.lock |
 
 ## 第二轮（基线 1fc0706，测试 2030）
 

@@ -11,9 +11,17 @@ permissions:
   pull-requests: write
 
 jobs:
-  refresh-lock:
-    name: Regenerate cli/requirements.lock
-    runs-on: windows-latest
+  regenerate:
+    name: Regenerate cli/requirements-${{ matrix.platform }}.lock
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            runner: windows-latest
+          - platform: linux
+            runner: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -26,18 +34,41 @@ jobs:
 
       - name: Regenerate hash-pinned lock file
         working-directory: cli
-        run: python -m piptools compile --generate-hashes --output-file=requirements.lock requirements.txt
+        run: python -m piptools compile --generate-hashes --output-file=requirements-${{ matrix.platform }}.lock requirements.txt
+
+      - name: Upload lock file
+        uses: actions/upload-artifact@v4
+        with:
+          name: lock-${{ matrix.platform }}
+          path: cli/requirements-${{ matrix.platform }}.lock
+          if-no-files-found: error
+
+  open-pr:
+    name: Open pull request with both lock files
+    needs: regenerate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download regenerated lock files
+        uses: actions/download-artifact@v4
+        with:
+          pattern: lock-*
+          path: cli
+          merge-multiple: true
 
       - name: Open pull request
         uses: peter-evans/create-pull-request@v6
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           branch: chore/update-requirements-lock
-          title: "chore: refresh cli/requirements.lock"
-          commit-message: "chore: refresh cli/requirements.lock"
+          title: "chore: refresh cli/requirements-windows.lock and requirements-linux.lock"
+          commit-message: "chore: refresh cli/requirements-windows.lock and requirements-linux.lock"
           body: |
-            Monthly automated refresh of `cli/requirements.lock` generated with
-            `pip-compile --generate-hashes`.
+            Monthly automated refresh of `cli/requirements-windows.lock` and
+            `cli/requirements-linux.lock` generated with
+            `pip-compile --generate-hashes` on windows-latest and ubuntu-latest.
           add-paths: |
-            cli/requirements.lock
+            cli/requirements-windows.lock
+            cli/requirements-linux.lock
           delete-branch: true
