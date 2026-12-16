@@ -72,7 +72,7 @@
 | R3 | 完成 | `921090d` | +8 | 修复前失败：test_r3_calendar_ics_paths.R3CalendarIcsPathTests.test_export_outside_workspace_rejected | 导入导出都走 _resolve_in_root + _verify_write_parent；export confirm_required=True；junction/.. 拒 |
 | R4 | 完成 | `6e89409` | +3 | 修复前失败：test_r4_attachment_workspace.R4AttachmentWorkspaceTests.test_unrestricted_rejects_outside_workspace | 附件解析后再做 canonical containment（不看 unrestricted）；工作区外拒并提示复制到工作区 |
 | R5 | 完成 | `400b237` | +7 | 修复前失败：test_r5_outbound_unify.R5OutboundUnifyTests.test_calendar_ics_uses_outbound_proxy_and_ignores_env_proxy | 三处 urllib→httpx（共用 outbound_policy.make_transport / _client_options）；ICS/watch 走 outbound_policy 私网拒绝；pushers 只统一代理 |
-| R6 | 未开始 | | | | |
+| R6 | 完成 | `13e7e3f` | +1 | 新增测试：test_zz_repo_untouched.RepoUntouchedTests.test_ci_sets_data_dir_outside_repo | ci.yml 四处 DATA_DIR 步骤加 shell: bash；CI=true 时断言 DATA_DIR 已设且在仓库外 |
 | R7 | 未开始 | | | | |
 | R8 | 未开始 | | | | |
 | R9 | 未开始 | | | | |
