@@ -6,7 +6,7 @@
 
 | 编号 | 状态 | 提交 | 新增测试 | 备注 |
 |---|---|---|---|---|
-| S0 | 完成 | `eb3c139` `1555a37` `d1e8f9c` | +5 | 8.3 短名导致 CI 6 失败 1 错误，已修；checkout@v5 / setup-python@v6；DATA_DIR 改 job 级 env（顶层不能用 runner 上下文，首次推送 0 job） |
+| S0 | 完成 | `eb3c139` `1555a37` | +5 | 8.3 短名导致 CI 6 失败 1 错误，已修；CI 保留 actions/checkout@v4 / setup-python@v5（见 `ef02b02`）；DATA_DIR 改 job 级 env（顶层不能用 runner 上下文，首次推送 0 job） |
 | S1 | 完成 | `469f5fc` | +2 | IMAP ID 在 SELECT 之前；假服务器测试验证顺序 |
 | S2 | 完成 | `d4cbb7c` | +5 | 10 个工具标 untrusted；正文包裹 + 伪闭合转义；系统提示硬规则 |
 | S3 | 完成 | `1434580` | +6 | tainted 状态拦截外发/写操作；收件人地址簿；drill 19/19 |
@@ -15,21 +15,21 @@
 | S6 | 完成 | `bd00782` | +3 | RotatingFileHandler 5×5MB；RedactFilter 全局脱敏；轮转失败不丢日志 |
 | S7 | 完成 | `0568053` | +1 | 删 e2e_offline；test_ws_backend proxy=None；test_zz_repo_untouched 守卫 |
 | S8 | 完成 | `bd00782` | +3 | 提炼输入丢弃 role=tool；事实带 source/inferred；推断标注 |
-| H1 | 完成 | `26255fe` | +3 后端 +2 前端 | commands_core 注册表；GET /api/commands + POST /api/command；桌面端 / 补全 |
-| H2 | 完成 | `b9f24cf` | +5 | schedule_create/list/delete 工具；cron 校验含段名；时钟推进测试 |
-| H3 | 完成 | `82bc923` | +9 | notifications 表；4 个 pusher；QUIET_HOURS；notify() 同时写表 |
-| H4 | 完成 | `94390ff` | +6 | /api/today /api/inbox /api/calendar /api/watches，直接调工具不经过模型；桌面端页签待做 |
-| H7 | 完成 | `4a4dca3` | +5 | MOBILE_HOST=auto 找 Tailscale 网段；IP 5 次锁 10 分钟；配对 url |
-| H5 | 完成 | `95e7af2` | +4 | POST /api/mail/test；GET /api/mail/presets 5 家；桌面端表单待做 |
+| H1 | 部分 | `26255fe` | +3 后端 +2 前端 | commands_core 注册表；GET /api/commands + POST /api/command；桌面端 / 补全。缺：命令不作用于桌面当前会话（R11 补）；/secret set 在桌面端会调 getpass（R11 补） |
+| H2 | 部分 | `b9f24cf` | +5 | schedule_create/list/delete 工具；cron 校验含段名；时钟推进测试。缺：桌面端定时任务页（R13 补）；created_by 来源标记（R18 补） |
+| H3 | 部分 | `82bc923` | +9 | notifications 表；4 个 pusher；QUIET_HOURS；notify() 同时写表。缺：通知中心接口 + 桌面铃铛（R12 补）；定时任务结果入通知（R12 补） |
+| H4 | 部分 | `94390ff` | +6 | /api/today /api/inbox /api/calendar /api/watches，直接调工具不经过模型。缺：桌面端四个只读面板页签（R14 补） |
+| H7 | 部分 | `4a4dca3` | +5 | MOBILE_HOST=auto 找 Tailscale 网段；IP 5 次锁 10 分钟；配对 url。缺：桌面端手机端配对二维码页（R16 补） |
+| H5 | 部分 | `95e7af2` | +4 | POST /api/mail/test；GET /api/mail/presets 5 家。缺：POST /api/mail/accounts 保存接口 + 桌面端表单（R15 补） |
 | H6 | 完成 | `95e7af2` | +5 | gateway 连续 3 败切备用；install_windows_tasks.ps1 幂等 + -Uninstall + -WhatIf；SETUP-WINDOWS.md |
 | M1 | 完成 | `36019f0` | +6 | mail_list_folders；folder 参数；自实现 IMAP UTF-7 |
 | M2 | 完成 | `36019f0` | +4 | mail_search IMAP 优先，失败退回 SQLite FTS5 本地搜 |
-| M3 | 完成 | `b3bdf62` | +8 | reply_to_uid 带 In-Reply-To；附件限工作区 ≤20MB；html_body 双部分 |
+| M3 | 部分 | `b3bdf62` | +8 | reply_to_uid 带 In-Reply-To；附件限工作区 ≤20MB；html_body 双部分。缺：mail_save_attachment 工具 + daily_drill 第 21 场景（R17 补） |
 | M4 | 完成 | `b3bdf62` | +5 | mail_mark/move/archive 全部需确认 |
 | M5 | 完成 | `b3bdf62` | +4 | mail_triage 三分类；events 缓存 24h；模型失败归「要看」 |
 | M6 | 完成 | `b3bdf62` | +6 | rrule 字段；ICS 自实现解析导入导出；UID 去重 |
 | M7 | 完成 | `df55f78` | +6 | CALENDAR_ICS_URLS 每 30 分钟同步；external_events.json；text/calendar 标出；accept_invite |
-| M8 | 完成 | `df55f78` | +6 | contacts 表自动建；lookup 唯一/多/无命中；mail_send 名字解析；地址簿切换 |
+| M8 | 部分 | `df55f78` | +6 | contacts 表自动建；lookup 唯一/多/无命中；mail_send 名字解析；地址簿切换。缺：地址簿只认已发过地址（R2 `d9e858b` 已补，sent_count）；contact_lookup 带 sent_count |
 | M9 | 完成 | `ac978af` | +4 | daily_briefing 先结构化后交模型成文 + top_actions；失败/超时回退模板 |
 | M10 | 完成 | `ac978af` | +5 | followup_check 每 15 分钟：3 天未回邮件/30 分钟内日程/过期待办，24h 去重 |
 | M11 | 完成 | `ac978af` | +5 | entities 数组 + entity_id；提炼输出实体；老数据可读 |
@@ -55,13 +55,13 @@
 | L3 | 完成 | `3a7101c` | SPEC/REVIEW/PLAN 类文档移到 docs/archive/；PROGRESS 基线改口径；B06 措辞改正式 |
 | L4 | 完成 | `3a7101c` | ci.yml 加 test-linux job（不阻塞 desktop） |
 | L10 | 完成 | `3a7101c` | 根目录 MIT LICENSE，README 加许可证说明 |
-| L1 | 完成 | `da0ccfb` | tools/specs/ 按领域拆 9 个模块；registry.py 1980→748 行；key 集合不变 |
+| L1 | 完成 | `da0ccfb` | tools/specs/ 按领域拆 10 个模块（browser/calendar/files/mail/notes/pipeline/schedule/system/triage/web）；registry.py 1980→748 行；key 集合不变 |
 | L2 | 完成 | `da0ccfb` | TokenAuthMiddleware；白名单 /api/health；每个受保护接口 401 测试；logger.exception |
 | L5 | 完成 | `da0ccfb` | 每天首次启动备份 DATA_DIR 到 backups/YYYY-MM-DD.zip 保留 7 份；/memory export |
 | L6 | 完成 | `da0ccfb` | token 文件 icacls 去继承只授当前用户；失败仅警告 |
 | L7 | 完成 | `da0ccfb` | USAGE_DAILY_LIMIT / USAGE_MONTHLY_LIMIT；80% 通知；100% 新对话提示 |
 | L8 | 文档 | `da0ccfb` | 不做签名，RELEASES.md 写 SignPath 与 Azure Trusted Signing 两条路（待人工） |
-| L9 | 完成 | `da0ccfb` | hash 锁（--generate-hashes；CI --require-hashes；每月 workflow 重生成开 PR）；R7 起拆为 requirements-windows.lock / requirements-linux.lock |
+| L9 | 部分 | `da0ccfb` | hash 锁（--generate-hashes；CI --require-hashes；每月 workflow 重生成开 PR）。缺：锁只覆盖 Windows（R7 `17b880c` 已补：拆 requirements-windows.lock / requirements-linux.lock，四个 Python job 都走锁） |
 
 ## 第二轮（基线 1fc0706，测试 2030）
 
