@@ -20,6 +20,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Point DATA_DIR away from repo
+        shell: bash
         run: echo "DATA_DIR=$RUNNER_TEMP/pa-data" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
@@ -49,6 +50,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Point DATA_DIR away from repo
+        shell: bash
         run: echo "DATA_DIR=$RUNNER_TEMP/pa-data" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
@@ -74,6 +76,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Point DATA_DIR away from repo
+        shell: bash
         run: echo "DATA_DIR=$RUNNER_TEMP/pa-data" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
@@ -94,6 +97,7 @@ jobs:
     needs: test
     steps:
       - name: Point DATA_DIR away from repo
+        shell: bash
         run: echo "DATA_DIR=$RUNNER_TEMP/pa-data" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4

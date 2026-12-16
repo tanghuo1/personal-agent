@@ -21,6 +21,8 @@ CLI_DATA = REPO_ROOT / "cli" / "data"
 
 # 进程启动时间：所有测试文件里最早被 import 的时刻近似为此
 _PROCESS_START = time.time()
+# 在 setUpModule 兜底之前记录：CI 里必须由工作流自己设好 DATA_DIR
+_DATA_DIR_AT_IMPORT = os.environ.get("DATA_DIR")
 
 
 def setUpModule() -> None:
@@ -49,6 +51,20 @@ class RepoUntouchedTests(unittest.TestCase):
             "以下文件在本次测试期间被写入 cli/data/，"
             "说明对应测试没有隔离 DATA_DIR：\n  " + "\n  ".join(offenders),
         )
+
+    def test_ci_sets_data_dir_outside_repo(self) -> None:
+        if os.environ.get("CI", "").lower() != "true":
+            self.skipTest("仅 CI 环境检查（本地不跑）")
+        raw = _DATA_DIR_AT_IMPORT
+        self.assertTrue(raw, "CI 中 DATA_DIR 未在进入测试前设置")
+        data_dir = Path(raw).resolve()
+        repo = REPO_ROOT.resolve()
+        try:
+            data_dir.relative_to(repo)
+        except ValueError:
+            pass
+        else:
+            self.fail(f"CI 中 DATA_DIR 位于仓库目录内：{data_dir}")
 
 
 if __name__ == "__main__":
