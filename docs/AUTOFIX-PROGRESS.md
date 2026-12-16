@@ -77,7 +77,7 @@
 | R8 | 完成 | `6f007e4` | 0 | — | desktop 0.1.15 / cli 0.1.12；tag `desktop-v0.1.15` CI 全绿；Release 资产 latest.yml / Portable / Setup / Setup.blockmap 齐全（Latest）|
 | R9 | 完成 | `1ebf75a` | 0 | — | S0 行删 d1e8f9c 与 v5/v6 说法；H1/H2/H3/H4/H5/H7/M3 改「部分」写清缺什么；M8 缺项指向 R2、L9 缺项指向 R7；L1 模块数 9→10 |
 | R10 | 完成 | `80f4854` | +2 | 修复前失败：test_r10_docs_no_dead_refs.DocsNoDeadScriptRefTests.test_no_e2e_offline_reference_in_current_docs | README/HANDOVER 的 e2e_offline 引用改 daily_drill；1078 回归数字改口径；扫描测试 |
-| R11 | 未开始 | | | | |
+| R11 | 完成 | `f5c0c6a` | +10 后端 +1 前端 | 新增测试：test_r11_desktop_commands（8）+ commands_core | /api/command 带 sessionId 按会话构造上下文；CommandDef.surfaces（/exit 仅 CLI）；/secret set 桌面端不调 getpass 返回提示；前端传 sessionId |
 | R12 | 未开始 | | | | |
 | R13 | 未开始 | | | | |
 | R14 | 未开始 | | | | |
