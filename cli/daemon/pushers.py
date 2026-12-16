@@ -15,9 +15,10 @@ import json
 import logging
 import time
 import urllib.parse
-import urllib.request
 from datetime import datetime, time as dt_time
 from typing import Any
+
+import httpx  # pyright: ignore[reportMissingImports]
 
 from agent import config as _config
 
@@ -35,22 +36,38 @@ class Pusher:
 
 
 def _http_post(url: str, data: bytes, headers: dict[str, str] | None = None) -> bool:
-    """发送一次 HTTP POST；2xx 返回 True，任何异常返回 False。"""
-    request = urllib.request.Request(
-        url,
-        data=data,
-        headers=dict(headers or {}),
-        method="POST",
-    )
+    """发送一次 HTTP POST；2xx 返回 True，任何异常返回 False。
+
+    请求走 httpx，客户端参数复用 ``tools.web_tools._client_options``
+    （``trust_env=False``，仅显式 ``OUTBOUND_PROXY`` 生效）。推送目标是用户
+    配置的固定服务地址，不做 SSRF 校验。
+    """
     try:
-        with urllib.request.urlopen(request, timeout=_config.get_push_timeout()) as response:
-            status = getattr(response, "status", None)
-            if status is None:
-                getcode = getattr(response, "getcode", None)
-                status = getcode() if callable(getcode) else 200
-            if isinstance(status, int) and not (200 <= status < 300):
-                return False
-            return True
+        from tools import outbound_policy, web_tools
+
+        options = web_tools._client_options(
+            url,
+            _config.get_push_timeout(),
+            follow_redirects=True,
+            strict_transport=True,
+        )
+        if "proxy" not in options:
+            options["transport"] = outbound_policy.make_transport()
+        request_headers: dict[str, str | bytes] = {}
+        for name, value in (headers or {}).items():
+            text = str(value)
+            try:
+                text.encode("ascii")
+            except UnicodeEncodeError:
+                # httpx 对 str 头值按 ASCII 编码；中文标题按 UTF-8 原始字节发送。
+                request_headers[name] = text.encode("utf-8")
+            else:
+                request_headers[name] = text
+        with httpx.Client(**options) as client:
+            response = client.post(
+                url, content=data, headers=request_headers
+            )
+        return 200 <= response.status_code < 300
     except Exception as exc:  # noqa: BLE001 - 推送失败不能影响主流程
         logger.warning("外部推送请求失败：%s", exc)
         return False

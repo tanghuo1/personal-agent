@@ -17,22 +17,32 @@ from email.message import EmailMessage
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
+
 from cli import notify as notify_module
 from daemon import notifications, pushers
+from tools import outbound_policy
 
 
-class _FakeResponse:
-    def __init__(self, status: int = 200) -> None:
-        self.status = status
+def _mock_pusher_transport(
+    seen: list[httpx.Request],
+    *,
+    status: int = 200,
+    error: Exception | None = None,
+):
+    """把推送的 httpx 传输层替换为内存 MockTransport，并记录请求。"""
 
-    def __enter__(self):
-        return self
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if error is not None:
+            raise error
+        return httpx.Response(status, json={})
 
-    def __exit__(self, *args):
-        return False
-
-    def read(self):
-        return b"{}"
+    return patch.object(
+        outbound_policy,
+        "make_transport",
+        return_value=httpx.MockTransport(handler),
+    )
 
 
 class _FakeSMTP:
@@ -79,6 +89,7 @@ class NotificationCase(unittest.TestCase):
             "FEISHU_WEBHOOK_URL": "",
             "MAIL_ACCOUNTS": "",
             "NOTIFY_DESKTOP": "0",
+            "OUTBOUND_PROXY": "",
         }
         patcher = patch.dict(os.environ, env, clear=False)
         patcher.start()
@@ -164,51 +175,50 @@ class NotifyWritesStoreTests(NotificationCase):
 # ---------------------------------------------------------------------------
 class PusherTests(NotificationCase):
     def test_bark_pusher(self) -> None:
+        seen: list[httpx.Request] = []
         with patch.dict(os.environ, {"BARK_KEY": "my-key"}):
-            with patch(
-                "daemon.pushers.urllib.request.urlopen",
-                return_value=_FakeResponse(200),
-            ) as fake:
+            with _mock_pusher_transport(seen):
                 ok = pushers.BarkPusher().send("标题", "正文")
         self.assertTrue(ok)
-        request = fake.call_args[0][0]
+        self.assertEqual(len(seen), 1)
+        request = seen[0]
         self.assertEqual(request.method, "POST")
-        self.assertIn("https://api.day.app/my-key/", request.full_url)
-        self.assertIn("%E6%A0%87%E9%A2%98", request.full_url)  # 标题
-        self.assertIn("%E6%AD%A3%E6%96%87", request.full_url)  # 正文
+        self.assertIn("https://api.day.app/my-key/", str(request.url))
+        self.assertIn("%E6%A0%87%E9%A2%98", str(request.url))  # 标题
+        self.assertIn("%E6%AD%A3%E6%96%87", str(request.url))  # 正文
+        self.assertEqual(request.content, b"")
 
     def test_bark_pusher_without_key_returns_false(self) -> None:
-        with patch("daemon.pushers.urllib.request.urlopen") as fake:
+        seen: list[httpx.Request] = []
+        with _mock_pusher_transport(seen):
             self.assertFalse(pushers.BarkPusher().send("t", "b"))
-        fake.assert_not_called()
+        self.assertEqual(seen, [])
 
     def test_ntfy_pusher(self) -> None:
+        seen: list[httpx.Request] = []
         with patch.dict(os.environ, {"NTFY_TOPIC": "my-topic"}):
-            with patch(
-                "daemon.pushers.urllib.request.urlopen",
-                return_value=_FakeResponse(200),
-            ) as fake:
+            with _mock_pusher_transport(seen):
                 ok = pushers.NtfyPusher().send("标题", "正文内容")
         self.assertTrue(ok)
-        request = fake.call_args[0][0]
+        self.assertEqual(len(seen), 1)
+        request = seen[0]
         self.assertEqual(request.method, "POST")
-        self.assertEqual(request.full_url, "https://ntfy.sh/my-topic")
-        self.assertEqual(request.data.decode("utf-8"), "正文内容")
-        self.assertEqual(request.get_header("Title"), "标题")
+        self.assertEqual(str(request.url), "https://ntfy.sh/my-topic")
+        self.assertEqual(request.content.decode("utf-8"), "正文内容")
+        self.assertEqual(request.headers.get("title"), "标题")
 
     def test_feishu_webhook_pusher(self) -> None:
         url = "https://open.feishu.cn/open-apis/bot/v2/hook/abc"
+        seen: list[httpx.Request] = []
         with patch.dict(os.environ, {"FEISHU_WEBHOOK_URL": url}):
-            with patch(
-                "daemon.pushers.urllib.request.urlopen",
-                return_value=_FakeResponse(200),
-            ) as fake:
+            with _mock_pusher_transport(seen):
                 ok = pushers.FeishuWebhookPusher().send("标题", "正文")
         self.assertTrue(ok)
-        request = fake.call_args[0][0]
+        self.assertEqual(len(seen), 1)
+        request = seen[0]
         self.assertEqual(request.method, "POST")
-        self.assertEqual(request.full_url, url)
-        payload = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(str(request.url), url)
+        payload = json.loads(request.content.decode("utf-8"))
         self.assertEqual(payload["msg_type"], "text")
         self.assertEqual(payload["content"]["text"], "标题\n正文")
 
@@ -239,12 +249,13 @@ class PusherTests(NotificationCase):
         self.assertFalse(pushers.EmailPusher().send("t", "b"))
 
     def test_http_error_returns_false(self) -> None:
+        seen: list[httpx.Request] = []
         with patch.dict(os.environ, {"BARK_KEY": "k"}):
-            with patch(
-                "daemon.pushers.urllib.request.urlopen",
-                side_effect=OSError("network down"),
+            with _mock_pusher_transport(
+                seen, error=httpx.ConnectError("network down")
             ):
                 self.assertFalse(pushers.BarkPusher().send("t", "b"))
+        self.assertEqual(len(seen), 1)
 
 
 # ---------------------------------------------------------------------------
@@ -256,12 +267,13 @@ class PushDispatchTests(NotificationCase):
             os.environ,
             {"PUSH_CHANNELS": "", "BARK_KEY": "k", "NTFY_TOPIC": "t"},
         ):
-            with patch("daemon.pushers.urllib.request.urlopen") as fake:
+            with patch.object(pushers, "_http_post") as fake:
                 notifications.add_notification("标题", "正文", "test")
                 self.assertEqual(pushers.dispatch_push("标题", "正文"), [])
         fake.assert_not_called()
 
     def test_configured_channels_dispatch(self) -> None:
+        seen: list[httpx.Request] = []
         with patch.dict(
             os.environ,
             {
@@ -270,13 +282,10 @@ class PushDispatchTests(NotificationCase):
                 "NTFY_TOPIC": "topic",
             },
         ):
-            with patch(
-                "daemon.pushers.urllib.request.urlopen",
-                return_value=_FakeResponse(200),
-            ) as fake:
+            with _mock_pusher_transport(seen):
                 delivered = pushers.dispatch_push("标题", "正文")
         self.assertEqual(delivered, ["bark", "ntfy"])
-        self.assertEqual(fake.call_count, 2)
+        self.assertEqual(len(seen), 2)
 
 
 # ---------------------------------------------------------------------------
@@ -317,7 +326,7 @@ class QuietHoursTests(NotificationCase):
                 "BARK_KEY": "k",
             },
         ):
-            with patch("daemon.pushers.urllib.request.urlopen") as fake:
+            with patch.object(pushers, "_http_post") as fake:
                 row = notifications.add_notification("夜间通知", "正文", "test")
         self.assertTrue(row["id"])
         fake.assert_not_called()

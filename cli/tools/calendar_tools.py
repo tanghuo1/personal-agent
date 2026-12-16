@@ -16,7 +16,6 @@ from __future__ import annotations
 import email
 import logging
 import re
-import urllib.request
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -965,15 +964,18 @@ EXTERNAL_FETCH_TIMEOUT = 10.0
 
 
 def _fetch_ics_url(url: str, timeout: float = EXTERNAL_FETCH_TIMEOUT) -> str:
-    """拉取一个 ICS 订阅地址的文本（测试可替换本函数）。"""
-    request = urllib.request.Request(
-        url, headers={"User-Agent": "personal-agent/1.0"}
+    """拉取一个 ICS 订阅地址的文本（测试可替换本函数）。
+
+    出站走 httpx 并复用 ``web_tools._client_options``（``trust_env=False``，
+    仅显式 ``OUTBOUND_PROXY`` 生效）；请求前逐跳经 ``outbound_policy`` 校验，
+    拒绝本机/回环/私网地址。
+    """
+    from . import web_tools
+
+    _status, body = web_tools._validated_get_bytes(
+        url, timeout, headers={"User-Agent": "personal-agent/1.0"}
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        raw = response.read()
-    if isinstance(raw, str):
-        return raw
-    return bytes(raw).decode("utf-8-sig", errors="replace")
+    return body.decode("utf-8-sig", errors="replace")
 
 
 def _ics_item_to_event(item: dict[str, Any]) -> dict[str, Any] | None:

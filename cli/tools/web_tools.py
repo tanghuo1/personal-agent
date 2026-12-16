@@ -228,6 +228,60 @@ def _make_transport() -> httpx.BaseTransport:
     return outbound_policy.make_transport()
 
 
+def _validated_get_bytes(
+    url: str,
+    timeout: float,
+    *,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, bytes]:
+    """经共享出站策略校验的 GET，返回 ``(状态码, 响应体)``。
+
+    客户端参数复用 :func:`_client_options`（``trust_env=False``，配置
+    ``OUTBOUND_PROXY`` 时显式 ``proxy=``）。每一跳（含首跳）都先校验目标，
+    拒绝本机/内网/保留地址并把连接固定到已校验 IP；重定向逐跳手动跟随，
+    最多 ``outbound_policy.MAX_REDIRECTS`` 跳。HTTP 4xx/5xx 抛
+    ``httpx.HTTPStatusError``，策略拒绝抛 ``OutboundPolicyError``。
+    """
+    redirects = 0
+    current_url = url
+    previous_scheme: str | None = None
+    client_options = _client_options(
+        url, timeout, follow_redirects=False, strict_transport=True
+    )
+    if "proxy" in client_options:
+        # 显式代理：由 httpx 按 proxy= 建传输层（trust_env 仍为 False）。
+        client_kwargs = client_options
+    else:
+        client_kwargs = {"transport": _make_transport(), **client_options}
+    with httpx.Client(**client_kwargs) as client:
+        while True:
+            target = _resolve_target(current_url, previous_scheme=previous_scheme)
+            request_headers = {"Host": outbound_policy.host_header(target)}
+            if headers:
+                request_headers.update(headers)
+            response = client.get(
+                outbound_policy.pinned_url(target),
+                headers=request_headers,
+                extensions={"sni_hostname": target.host},
+                follow_redirects=False,
+            )
+            if response.status_code in outbound_policy.REDIRECT_STATUSES:
+                location = (response.headers.get("location") or "").strip()
+                next_url, redirects = outbound_policy.next_redirect_url(
+                    current_url,
+                    location,
+                    redirects=redirects,
+                    status_code=response.status_code,
+                )
+                previous_scheme = target.scheme
+                current_url = next_url
+                response.close()
+                continue
+            if response.status_code >= 400:
+                response.raise_for_status()
+            return response.status_code, response.content
+
+
 def _collapse(text: str) -> str:
     """折叠空白：把连续空白压成单个空格，去掉首尾空白。"""
     return " ".join((text or "").split())

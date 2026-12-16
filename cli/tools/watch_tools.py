@@ -27,7 +27,6 @@ import logging
 import os
 import re
 import subprocess
-import urllib.request
 from pathlib import Path
 from stat import S_ISREG
 from typing import Any
@@ -138,20 +137,19 @@ def _dir_state(target: str) -> str:
 
 
 def _url_state(target: str) -> str:
-    """url 状态：响应体 sha256；任何请求失败都记为 error，不抛异常。"""
+    """url 状态：响应体 sha256；任何请求失败都记为 error，不抛异常。
+
+    URL 经 httpx 请求（复用 ``web_tools._client_options``，``trust_env=False``，
+    仅显式 ``OUTBOUND_PROXY`` 生效），并在发请求前经 ``outbound_policy`` 拒绝
+    本机/回环/私网地址。
+    """
     try:
-        response = urllib.request.urlopen(target, timeout=URL_TIMEOUT)
-        try:
-            body = response.read()
-        finally:
-            close = getattr(response, "close", None)
-            if callable(close):
-                close()
-    except Exception as exc:  # noqa: BLE001 - 网络失败一律转为 error 状态
+        from . import web_tools
+
+        _status, body = web_tools._validated_get_bytes(target, URL_TIMEOUT)
+    except Exception as exc:  # noqa: BLE001 - 网络/策略失败一律转为 error 状态
         logger.warning("URL 探测失败：%s（%s）", target, exc)
         return "error"
-    if isinstance(body, str):
-        body = body.encode("utf-8", errors="replace")
     if not isinstance(body, (bytes, bytearray)):
         return "error"
     return hashlib.sha256(bytes(body)).hexdigest()

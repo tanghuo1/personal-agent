@@ -14,20 +14,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools import watch_tools
+import httpx
 
-
-class _FakeResponse:
-    """urllib.request.urlopen 的最小替身：只要 read / close。"""
-
-    def __init__(self, body: bytes) -> None:
-        self._body = body
-
-    def read(self) -> bytes:
-        return self._body
-
-    def close(self) -> None:
-        return None
+from tools import outbound_policy, watch_tools, web_tools
 
 
 class WatchCase(unittest.TestCase):
@@ -41,7 +30,11 @@ class WatchCase(unittest.TestCase):
         self.data_dir.mkdir()
         self.workspace = base / "workspace"
         self.workspace.mkdir()
-        env = patch.dict(os.environ, {"DATA_DIR": str(self.data_dir)}, clear=False)
+        env = patch.dict(
+            os.environ,
+            {"DATA_DIR": str(self.data_dir), "OUTBOUND_PROXY": ""},
+            clear=False,
+        )
         env.start()
         self.addCleanup(env.stop)
 
@@ -158,25 +151,50 @@ class FileWatchCheckTests(WatchCase):
 # 3. watch_check - url
 # ---------------------------------------------------------------------------
 class UrlWatchCheckTests(WatchCase):
+    HOST_IPS = {"example.com": "93.184.216.34"}
+
+    def setUp(self) -> None:
+        super().setUp()
+        resolver_patch = patch.object(
+            web_tools, "_resolve_host", side_effect=self._resolve_host
+        )
+        resolver_patch.start()
+        self.addCleanup(resolver_patch.stop)
+
+    def _resolve_host(self, host: str, port: int) -> tuple[str, ...]:
+        try:
+            return (self.HOST_IPS[host],)
+        except KeyError:
+            raise AssertionError(f"测试不允许真实 DNS 解析：{host}:{port}") from None
+
+    def _mock_transport(self, *, body: bytes = b"", error: Exception | None = None):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if error is not None:
+                raise error
+            return httpx.Response(200, content=body)
+
+        return patch.object(
+            outbound_policy,
+            "make_transport",
+            return_value=httpx.MockTransport(handler),
+        )
+
     def test_url_changed_and_error(self) -> None:
         """不同响应体 → changed；请求异常 → 记 error 且工具不崩。"""
-        with patch("tools.watch_tools.urllib.request.urlopen") as mocked:
-            mocked.return_value = _FakeResponse(b"body-v1")
+        with self._mock_transport(body=b"body-v1"):
             created = self.add("url", "https://example.com/feed")
         self.assertTrue(created["ok"], created)
         self.assertEqual(
             created["data"]["last_state"], hashlib.sha256(b"body-v1").hexdigest()
         )
 
-        with patch("tools.watch_tools.urllib.request.urlopen") as mocked:
-            mocked.return_value = _FakeResponse(b"body-v2")
+        with self._mock_transport(body=b"body-v2"):
             changed = self.check()
         self.assertTrue(changed["ok"], changed)
         self.assertEqual(len(changed["data"]["changed"]), 1)
         self.assertEqual(changed["data"]["changed"][0]["kind"], "url")
 
-        with patch("tools.watch_tools.urllib.request.urlopen") as mocked:
-            mocked.side_effect = OSError("network down")
+        with self._mock_transport(error=httpx.ConnectError("network down")):
             errored = self.check()
         self.assertTrue(errored["ok"], errored)
         self.assertEqual(len(errored["data"]["changed"]), 1)
@@ -185,17 +203,15 @@ class UrlWatchCheckTests(WatchCase):
         self.assertEqual(listed["data"]["watches"][0]["last_state"], "error")
 
         # 连续失败保持 error → 视为未变化，不再重复告警。
-        with patch("tools.watch_tools.urllib.request.urlopen") as mocked:
-            mocked.side_effect = OSError("still down")
+        with self._mock_transport(error=httpx.ConnectError("still down")):
             again = self.check()
         self.assertEqual(again["data"]["changed"], [])
         self.assertEqual(again["data"]["unchanged"], 1)
 
     def test_url_add_failure_is_recorded_as_error(self) -> None:
         """添加时探测失败也不报错，last_state 记为 error。"""
-        with patch("tools.watch_tools.urllib.request.urlopen") as mocked:
-            mocked.side_effect = OSError("unreachable")
-            created = self.add("url", "http://127.0.0.1:1/nothing")
+        with self._mock_transport(error=httpx.ConnectError("unreachable")):
+            created = self.add("url", "https://example.com/feed")
         self.assertTrue(created["ok"], created)
         self.assertEqual(created["data"]["last_state"], "error")
 
