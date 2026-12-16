@@ -70,7 +70,7 @@
 | R1 | 完成 | `a9de211` | +16 | 修复前失败：test_tainted_guard.TaintedCapabilityGuardTest.test_high_risk_tools_need_confirmation_under_taint | CAPABILITIES 8 标签；70 工具全标注 + capabilities_for 按调用判定；docs/tool-capabilities.md 测试比对；run_in_background / subagent 继承 tainted；daily_drill 20 场景 |
 | R2 | 完成 | `d9e858b` | +3 | 修复前失败：test_r2_address_book.R2AddressBookTests.test_incoming_only_address_is_unknown_recipient_until_sent | contacts.sent_count 列（幂等迁移 + mail_sent.jsonl 回填）；known_contact_emails 只认 sent_count>0；contact_lookup 带 sent_count |
 | R3 | 完成 | `921090d` | +8 | 修复前失败：test_r3_calendar_ics_paths.R3CalendarIcsPathTests.test_export_outside_workspace_rejected | 导入导出都走 _resolve_in_root + _verify_write_parent；export confirm_required=True；junction/.. 拒 |
-| R4 | 未开始 | | | | |
+| R4 | 完成 | `6e89409` | +3 | 修复前失败：test_r4_attachment_workspace.R4AttachmentWorkspaceTests.test_unrestricted_rejects_outside_workspace | 附件解析后再做 canonical containment（不看 unrestricted）；工作区外拒并提示复制到工作区 |
 | R5 | 未开始 | | | | |
 | R6 | 未开始 | | | | |
 | R7 | 未开始 | | | | |
