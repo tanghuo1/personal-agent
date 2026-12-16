@@ -76,7 +76,7 @@
 | R7 | 完成 | `17b880c` | +1 | 新增测试：test_dependency_lock | 拆分 requirements-windows.lock / requirements-linux.lock；ci.yml 四个 Python job 按平台装锁；requirements-lock.yml matrix；L9 行引用同步 |
 | R8 | 未开始 | | | | |
 | R9 | 完成 | `1ebf75a` | 0 | — | S0 行删 d1e8f9c 与 v5/v6 说法；H1/H2/H3/H4/H5/H7/M3 改「部分」写清缺什么；M8 缺项指向 R2、L9 缺项指向 R7；L1 模块数 9→10 |
-| R10 | 未开始 | | | | |
+| R10 | 完成 | `80f4854` | +2 | 修复前失败：test_r10_docs_no_dead_refs.DocsNoDeadScriptRefTests.test_no_e2e_offline_reference_in_current_docs | README/HANDOVER 的 e2e_offline 引用改 daily_drill；1078 回归数字改口径；扫描测试 |
 | R11 | 未开始 | | | | |
 | R12 | 未开始 | | | | |
 | R13 | 未开始 | | | | |
