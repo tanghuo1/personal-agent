@@ -67,7 +67,7 @@
 
 | 编号 | 状态 | 提交 | 新增测试 | 先红证据 | 备注 |
 |---|---|---|---|---|---|
-| R1 | 未开始 | | | | |
+| R1 | 完成 | `a9de211` | +16 | 修复前失败：test_tainted_guard.TaintedCapabilityGuardTest.test_high_risk_tools_need_confirmation_under_taint | CAPABILITIES 8 标签；70 工具全标注 + capabilities_for 按调用判定；docs/tool-capabilities.md 测试比对；run_in_background / subagent 继承 tainted；daily_drill 20 场景 |
 | R2 | 未开始 | | | | |
 | R3 | 未开始 | | | | |
 | R4 | 未开始 | | | | |
