@@ -75,7 +75,7 @@
 | R6 | 完成 | `13e7e3f` | +1 | 新增测试：test_zz_repo_untouched.RepoUntouchedTests.test_ci_sets_data_dir_outside_repo | ci.yml 四处 DATA_DIR 步骤加 shell: bash；CI=true 时断言 DATA_DIR 已设且在仓库外 |
 | R7 | 完成 | `17b880c` | +1 | 新增测试：test_dependency_lock | 拆分 requirements-windows.lock / requirements-linux.lock；ci.yml 四个 Python job 按平台装锁；requirements-lock.yml matrix；L9 行引用同步 |
 | R8 | 未开始 | | | | |
-| R9 | 未开始 | | | | |
+| R9 | 完成 | `1ebf75a` | 0 | — | S0 行删 d1e8f9c 与 v5/v6 说法；H1/H2/H3/H4/H5/H7/M3 改「部分」写清缺什么；M8 缺项指向 R2、L9 缺项指向 R7；L1 模块数 9→10 |
 | R10 | 未开始 | | | | |
 | R11 | 未开始 | | | | |
 | R12 | 未开始 | | | | |
