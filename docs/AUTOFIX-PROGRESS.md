@@ -39,10 +39,10 @@
 | M15 | 完成 | `e3147b4` | +5 | `BROWSER_ALLOWED_ORIGINS` 真实域名只读第一步（open/read/screenshot、独立临时 profile、click/fill 一律确认、登录/验证码/支付 needs_human）；第 2/3 步写入后续计划 |
 | M16 | 完成 | `e3147b4` | +7 | `scripts/harvest_bench.py` 从日志收集失败/超预算/中断会话并复用 RedactFilter 规则脱敏导出 `bench/candidates/`；`task_bench.py` 追加 `bench/history.csv`，成功率下降 >10% 非零退出 |
 
-## 待人工验证
+## 人工验证（2026-12-16 已做）
 
-- S1：用真实 163 授权码跑一次 mail_list
-- S4：在 Windows 上跑 scripts/migrate_secrets.py 并替换 .env 后邮箱照常收发
+- S1：用真实 163 账号（tang18678795772@163.com）跑 mail_list → ok，返回 5 封邮件（IMAP ID 生效，无 Unsafe Login）
+- S4：scripts/migrate_secrets.py 迁移 .env 的 MAIL_ACCOUNTS 进 Windows 凭据库 → .env 换成 secret:// 引用后 mail_list 仍正常（count=2）
 
 ## 阻塞
 
