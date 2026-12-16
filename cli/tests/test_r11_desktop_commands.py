@@ -1,0 +1,203 @@
+"""R11：桌面端斜杠命令作用于当前会话。"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from starlette.testclient import TestClient
+
+from agent import provider
+from agent.memory import history as history_module
+from agent.memory import sessions as snapshot_module
+from daemon.server import create_app
+
+
+class DesktopCommandSessionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory(prefix="r11-commands-")
+        self.addCleanup(self.temp.cleanup)
+        env = mock.patch.dict(
+            os.environ,
+            {"DATA_DIR": self.temp.name, "MAIL_ACCOUNTS": ""},
+            clear=False,
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        self.data_dir = Path(self.temp.name)
+        self.app = create_app(
+            {
+                "data_dir": self.data_dir,
+                "web_dir": self.data_dir / "missing-web",
+            }
+        )
+        self.client = TestClient(self.app)
+        self.client.__enter__()
+        self.addCleanup(self.client.__exit__, None, None, None)
+        self.daemon = self.app.state.daemon
+        self.token = self.daemon.token
+
+    def post_command(self, text: str, session_id: str | None = None):
+        body: dict[str, str] = {"text": text}
+        if session_id is not None:
+            body["sessionId"] = session_id
+        return self.client.post(
+            "/api/command",
+            json=body,
+            headers={"x-pa-token": self.token},
+        )
+
+    def create_session(self, session_id: str, model: str = "default-model") -> None:
+        self.daemon.store.upsert_session(
+            session_id,
+            model=model,
+            permission_mode="ask",
+            mode="normal",
+        )
+
+    def history_path(self, session_id: str) -> Path:
+        return self.data_dir / "sessions" / session_id / "history.json"
+
+    def test_model_command_updates_only_current_session(self) -> None:
+        self.create_session("sess-a", "model-a")
+        self.create_session("sess-b", "model-b")
+        active_before = provider.get_active_model()
+        with mock.patch("agent.provider.list_models", return_value=[]):
+            response = self.post_command("/model switched-model", "sess-a")
+        self.assertEqual(response.status_code, 200)
+        output = response.json()["output"]
+        self.assertIn("已切换当前会话模型为：switched-model", output)
+        self.assertEqual(
+            self.daemon.store.get_session("sess-a")["model"], "switched-model"
+        )
+        self.assertEqual(self.daemon.store.get_session("sess-b")["model"], "model-b")
+        # 进程级 active_model 不应被桌面会话命令改动（不泄漏到其它会话）。
+        self.assertEqual(provider.get_active_model(), active_before)
+
+    def test_plan_and_apply_update_only_current_session_mode(self) -> None:
+        self.create_session("sess-a")
+        self.create_session("sess-b")
+        response = self.post_command("/plan", "sess-a")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("已进入计划模式", response.json()["output"])
+        self.assertEqual(self.daemon.store.get_session("sess-a")["mode"], "plan")
+        self.assertEqual(self.daemon.store.get_session("sess-b")["mode"], "normal")
+
+        response = self.post_command("/apply", "sess-a")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("已退出计划模式", response.json()["output"])
+        self.assertEqual(self.daemon.store.get_session("sess-a")["mode"], "normal")
+        self.assertEqual(self.daemon.store.get_session("sess-b")["mode"], "normal")
+
+    def test_clear_command_clears_only_current_session_history(self) -> None:
+        self.create_session("sess-a")
+        self.create_session("sess-b")
+        history_module.write_history(
+            [{"role": "user", "content": "a-question"}],
+            path=self.history_path("sess-a"),
+        )
+        history_module.write_history(
+            [{"role": "user", "content": "b-question"}],
+            path=self.history_path("sess-b"),
+        )
+        response = self.post_command("/clear", "sess-a")
+        self.assertEqual(response.status_code, 200)
+        output = response.json()["output"]
+        self.assertNotIn("当前没有可清空的会话上下文", output)
+        self.assertIn("已清空", output)
+        self.assertEqual(history_module.read_history(self.history_path("sess-a")), [])
+        self.assertEqual(
+            [item["content"] for item in history_module.read_history(self.history_path("sess-b"))],
+            ["b-question"],
+        )
+
+    def test_secret_set_returns_hint_without_blocking_or_getpass(self) -> None:
+        self.create_session("sess-a")
+        with mock.patch(
+            "getpass.getpass",
+            side_effect=AssertionError("desktop /secret set must not call getpass"),
+        ):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(self.post_command, "/secret set mail/qq", "sess-a")
+                response = future.result(timeout=10)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("请在 设置 → 凭据 中输入", response.json()["output"])
+
+    def test_chat_save_and_resume_use_current_session_data(self) -> None:
+        self.create_session("sess-a", "model-a")
+        self.create_session("sess-b", "model-b")
+        history_module.write_history(
+            [
+                {"role": "user", "content": "save-me"},
+                {"role": "assistant", "content": "saved"},
+            ],
+            path=self.history_path("sess-a"),
+        )
+        response = self.post_command("/chat save snap11", "sess-a")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("已保存会话快照", response.json()["output"])
+        snapshot = snapshot_module.load_session("snap11")
+        self.assertEqual(
+            [item["content"] for item in snapshot["history"]],
+            ["save-me", "saved"],
+        )
+        self.assertEqual(snapshot["model"], "model-a")
+
+        # 修改当前会话后恢复快照，只影响 sess-a。
+        self.daemon.store.update_session_config(
+            "sess-a", model="changed", model_set=True
+        )
+        history_module.write_history(
+            [{"role": "user", "content": "changed"}],
+            path=self.history_path("sess-a"),
+        )
+        with mock.patch("agent.provider.list_models", return_value=[]):
+            response = self.post_command("/resume snap11", "sess-a")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("已恢复会话快照", response.json()["output"])
+        self.assertEqual(
+            [item["content"] for item in history_module.read_history(self.history_path("sess-a"))],
+            ["save-me", "saved"],
+        )
+        self.assertEqual(self.daemon.store.get_session("sess-a")["model"], "model-a")
+        self.assertEqual(self.daemon.store.get_session("sess-b")["model"], "model-b")
+
+    def test_session_command_reports_current_desktop_session(self) -> None:
+        self.create_session("sess-a")
+        self.create_session("sess-b")
+        response = self.post_command("/session", "sess-a")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("sess-a", response.json()["output"])
+
+        listing = self.post_command("/session list", "sess-a")
+        self.assertEqual(listing.status_code, 200)
+        text = listing.json()["output"]
+        self.assertIn("sess-a", text)
+        self.assertIn("sess-b", text)
+
+    def test_commands_list_hides_cli_only_exit(self) -> None:
+        payload = self.client.get("/api/commands").json()
+        names = {item["name"] for item in payload}
+        self.assertNotIn("exit", names)
+        self.assertIn("model", names)
+
+        response = self.post_command("/exit", "sess-a")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("仅在 CLI 可用", response.json()["output"])
+
+    def test_invalid_session_id_is_rejected(self) -> None:
+        response = self.client.post(
+            "/api/command",
+            json={"text": "/clear", "sessionId": "../escape"},
+            headers={"x-pa-token": self.token},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("error", response.json())
+
+
+if __name__ == "__main__":
+    unittest.main()

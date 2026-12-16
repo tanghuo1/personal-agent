@@ -76,6 +76,8 @@ _SECRET_USAGE = (
     "用法：/secret set <名称> | /secret list | /secret delete <名称>"
     "（名称形如 mail/qq，也可写完整 secret://mail/qq）"
 )
+DESKTOP_SECRET_SET_MESSAGE = "请在 设置 → 凭据 中输入凭据值（桌面端不在对话中读取凭据）。"
+DESKTOP_SECRET_DELETE_MESSAGE = "桌面端请在 设置 → 凭据 中管理凭据。"
 
 # ---------------------------------------------------------------------------
 # 阶段 III（P1 #11）：会话模式（normal / plan）
@@ -114,6 +116,8 @@ class CommandContext:
     style: Any = None
     session_manager: Any = None
     on_session_switch: Any = None
+    # R11：命令来源界面（cli / desktop）。桌面端命令作用于请求携带的会话。
+    surface: str = "cli"
 
 
 def parse_command(text: str) -> tuple[str, str] | None:
@@ -334,42 +338,69 @@ def cmd_models(ctx: CommandContext, args: str = "") -> CommandOutcome:
 
 def cmd_model(ctx: CommandContext, args: str = "") -> CommandOutcome:
     """/model [模型名]：显示当前模型，或切换当前会话模型。"""
-    if provider is None:
+    session = getattr(ctx, "session", None)
+    get_session_model = getattr(session, "current_model", None)
+    set_session_model = getattr(session, "set_model", None)
+    get_session_model = get_session_model if callable(get_session_model) else None
+    set_session_model = set_session_model if callable(set_session_model) else None
+    if provider is None and set_session_model is None:
         return CommandOutcome(output=PROVIDER_UNAVAILABLE_MESSAGE)
 
     if not args:
-        try:
-            active = provider.get_active_model()
-        except Exception:  # noqa: BLE001 - 读取失败按“未设置”处理
+        if get_session_model is not None:
+            try:
+                active = get_session_model()
+            except Exception:  # noqa: BLE001 - 读取失败按“未设置”处理
+                active = None
+            active = str(active or "").strip() or None
+        elif provider is not None:
+            try:
+                active = provider.get_active_model()
+            except Exception:  # noqa: BLE001 - 读取失败按“未设置”处理
+                active = None
+        else:
             active = None
+        if active:
+            return CommandOutcome(output=f"当前模型：{active}（来源：会话切换）")
+        if provider is None:
+            return CommandOutcome(output=PROVIDER_UNAVAILABLE_MESSAGE)
         try:
             current = provider.resolve_model()
         except Exception as exc:  # noqa: BLE001 - 未配置模型时给可读提示
             return CommandOutcome(output=f"尚未配置模型：{_error_text(exc)}")
-        source = "会话切换" if active else "默认配置"
-        return CommandOutcome(output=f"当前模型：{current}（来源：{source}）")
+        return CommandOutcome(output=f"当前模型：{current}（来源：默认配置）")
 
-    try:
-        provider.set_active_model(args)
-    except Exception as exc:  # noqa: BLE001 - 非法模型名转可读提示
-        return CommandOutcome(output=f"切换模型失败：{_error_text(exc)}")
+    if set_session_model is not None:
+        # R11：桌面端会话模型写回 daemon 的会话记录，不动进程级 active_model。
+        try:
+            set_session_model(args)
+        except Exception as exc:  # noqa: BLE001 - 非法模型名转可读提示
+            return CommandOutcome(output=f"切换模型失败：{_error_text(exc)}")
+    else:
+        if provider is None:
+            return CommandOutcome(output=PROVIDER_UNAVAILABLE_MESSAGE)
+        try:
+            provider.set_active_model(args)
+        except Exception as exc:  # noqa: BLE001 - 非法模型名转可读提示
+            return CommandOutcome(output=f"切换模型失败：{_error_text(exc)}")
 
-    # W4 阶段 V：会话模型属于当前会话，切走再切回来要还在（非默认会话落盘）。
-    try:
-        from . import sessions as sessions_module
+        # W4 阶段 V：会话模型属于当前会话，切走再切回来要还在（非默认会话落盘）。
+        try:
+            from . import sessions as sessions_module
 
-        sessions_module.get_manager().save_active_model(args)
-    except Exception as exc:  # noqa: BLE001 - 同步失败不影响切换结果
-        logger.debug("同步会话模型失败：%s", exc)
+            sessions_module.get_manager().save_active_model(args)
+        except Exception as exc:  # noqa: BLE001 - 同步失败不影响切换结果
+            logger.debug("同步会话模型失败：%s", exc)
 
     # 规格 4.4：允许切换到列表外的模型，但给出提示。
     hint = ""
-    try:
-        models = provider.list_models()
-    except Exception:  # noqa: BLE001 - 列表拉取失败不影响切换结果
-        models = None
-    if models is not None and args not in models:
-        hint = "\n提示：该模型名未出现在当前列表中，仍已切换；网关若不支持会返回错误。"
+    if provider is not None:
+        try:
+            models = provider.list_models()
+        except Exception:  # noqa: BLE001 - 列表拉取失败不影响切换结果
+            models = None
+        if models is not None and args not in models:
+            hint = "\n提示：该模型名未出现在当前列表中，仍已切换；网关若不支持会返回错误。"
 
     return CommandOutcome(output=f"已切换当前会话模型为：{args}{hint}")
 
@@ -643,6 +674,9 @@ def cmd_secret(ctx: CommandContext, args: str = "") -> CommandOutcome:
     if sub == "set":
         if not name:
             return CommandOutcome(output=_SECRET_USAGE)
+        if getattr(ctx, "surface", "cli") != "cli":
+            # R11：桌面端绝不在 daemon 进程里调用 getpass（无控制台会挂起）。
+            return CommandOutcome(output=DESKTOP_SECRET_SET_MESSAGE)
         try:
             value = getpass.getpass(f"请输入 {name} 的凭据值（不回显）：")
         except (EOFError, KeyboardInterrupt):
@@ -658,6 +692,8 @@ def cmd_secret(ctx: CommandContext, args: str = "") -> CommandOutcome:
     if sub == "delete":
         if not name:
             return CommandOutcome(output=_SECRET_USAGE)
+        if getattr(ctx, "surface", "cli") != "cli":
+            return CommandOutcome(output=DESKTOP_SECRET_DELETE_MESSAGE)
         try:
             answer = input(f"确认删除凭据 {name}？[y/N] ")
         except (EOFError, KeyboardInterrupt):
@@ -1560,20 +1596,38 @@ def cmd_chat(ctx: CommandContext, args: str = "") -> CommandOutcome:
     rest = parts[1].strip() if len(parts) > 1 else ""
 
     if sub == "save":
-        return _chat_save(rest)
+        return _chat_save(rest, ctx)
     if sub == "list":
         return _chat_list()
     return CommandOutcome(output=_CHAT_USAGE)
 
 
-def _chat_save(tag: str) -> CommandOutcome:
+def _chat_save(tag: str, ctx: CommandContext | None = None) -> CommandOutcome:
     """/chat save <标签>：保存当前历史 + 待办 + 模型到快照。"""
     from agent import memory
 
     if not tag:
         return CommandOutcome(output="用法：/chat save <标签>（标签见下）\n" "/chat save work-20261201")
+    save_kwargs: dict[str, Any] = {}
+    session = getattr(ctx, "session", None) if ctx is not None else None
+    history_getter = getattr(session, "history_entries", None)
+    if callable(history_getter):
+        try:
+            save_kwargs["history"] = [
+                dict(item)
+                for item in history_getter()
+                if isinstance(item, dict)
+            ]
+        except Exception as exc:  # noqa: BLE001 - 读取失败转可读提示
+            return CommandOutcome(output=f"保存会话快照失败：{_error_text(exc)}")
+    model_getter = getattr(session, "current_model", None)
+    if callable(model_getter):
+        try:
+            save_kwargs["model"] = str(model_getter() or "").strip()
+        except Exception as exc:  # noqa: BLE001 - 读取失败转可读提示
+            return CommandOutcome(output=f"保存会话快照失败：{_error_text(exc)}")
     try:
-        summary = memory.save_session(tag)
+        summary = memory.save_session(tag, **save_kwargs)
     except ValueError as exc:  # 非法标签：直接拒绝，不写文件
         return CommandOutcome(output=f"拒绝保存：{exc}")
     except Exception as exc:  # noqa: BLE001 - 写入失败转可读提示
@@ -1624,8 +1678,15 @@ def cmd_resume(ctx: CommandContext, args: str = "") -> CommandOutcome:
     if not tag:
         return CommandOutcome(output=f"{_RESUME_USAGE}\n{_available_tags()}")
 
+    restore_kwargs: dict[str, Any] = {}
+    session = getattr(ctx, "session", None)
+    history_target = getattr(session, "history_path", None)
+    model_setter = getattr(session, "set_model", None)
+    if history_target is not None and callable(model_setter):
+        restore_kwargs["history_target"] = Path(history_target)
+        restore_kwargs["apply_model"] = model_setter
     try:
-        summary = memory.restore_session(tag)
+        summary = memory.restore_session(tag, **restore_kwargs)
     except ValueError as exc:  # 非法标签或快照损坏
         return CommandOutcome(output=f"拒绝恢复：{exc}")
     except FileNotFoundError as exc:
@@ -1680,6 +1741,13 @@ def _sync_session_after_resume(ctx: CommandContext) -> None:
     session = getattr(ctx, "session", None)
     if session is None:
         return
+    restored_hook = getattr(session, "on_history_restored", None)
+    if callable(restored_hook):
+        try:
+            restored_hook()
+        except Exception as exc:  # noqa: BLE001 - 会话同步失败不影响已恢复的数据
+            logger.warning("恢复后同步会话上下文失败：%s", exc)
+        return
     try:
         if hasattr(session, "clear"):
             session.clear()
@@ -1705,10 +1773,11 @@ def cmd_clear(ctx: CommandContext, args: str = "") -> CommandOutcome:
         llm.reset_usage()
     except Exception:  # noqa: BLE001 - 用量模块不可用不影响清空会话
         pass
-    return CommandOutcome(
-        output="已清空当前会话上下文（data/history.json 保留，未删除）。",
-        session_cleared=True,
-    )
+    if getattr(ctx, "surface", "cli") == "desktop":
+        output = "已清空当前会话上下文。"
+    else:
+        output = "已清空当前会话上下文（data/history.json 保留，未删除）。"
+    return CommandOutcome(output=output, session_cleared=True)
 
 
 def cmd_exit(ctx: CommandContext, args: str = "") -> CommandOutcome:
@@ -1898,6 +1967,7 @@ def _apply_session_to_context(ctx: CommandContext, manager: Any, chat: Any) -> N
 _HANDLERS = {
     command.name: globals()[command.handler_name] for command in COMMANDS
 }
+_COMMANDS_BY_NAME = {command.name: command for command in COMMANDS}
 
 
 # ---------------------------------------------------------------------------
@@ -2167,6 +2237,12 @@ def dispatch(name: str, args: str, ctx: CommandContext) -> CommandOutcome:
     优先级：内置命令（``_HANDLERS``）→ ``/skill:<名称>`` → ``/mcp__<server>__<prompt>``
     → ``prompts/*.md`` 模板。同名时内置命令优先，避免模板文件盖掉内置命令。
     """
+    command_def = _COMMANDS_BY_NAME.get(name)
+    surface = getattr(ctx, "surface", "cli") or "cli"
+    if command_def is not None and surface not in command_def.surfaces:
+        return CommandOutcome(
+            output=f"命令 /{command_def.name} 仅在 CLI 可用。"
+        )
     handler = _HANDLERS.get(name)
     try:
         if handler is not None:
@@ -2199,6 +2275,8 @@ def dispatch_command(text: str, ctx: CommandContext | None = None) -> str:
 
 __all__ = [
     "COMMAND_HELP",
+    "DESKTOP_SECRET_SET_MESSAGE",
+    "DESKTOP_SECRET_DELETE_MESSAGE",
     "UNKNOWN_COMMAND_MESSAGE",
     "SESSION_MODE_NORMAL",
     "SESSION_MODE_PLAN",

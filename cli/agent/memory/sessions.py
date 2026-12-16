@@ -25,7 +25,7 @@ import logging
 import re
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .history import load_history, write_history
 from .paths import (
@@ -113,18 +113,30 @@ def _current_model() -> str:
 # ---------------------------------------------------------------------------
 # 保存 / 读取
 # ---------------------------------------------------------------------------
-def save_session(tag: Any) -> dict:
+def save_session(
+    tag: Any,
+    *,
+    history: list[dict] | None = None,
+    model: str | None = None,
+) -> dict:
     """保存当前会话快照（历史 + 待办 + 当前模型）到 ``sessions/<tag>.json``。
 
-    参数：tag 为快照标签（非法时抛 ``ValueError``）。
+    参数：tag 为快照标签（非法时抛 ``ValueError``）；``history`` / ``model``
+    可由调用方显式传入（R11 桌面端按当前会话快照），缺省沿用全局历史与模型。
     返回：摘要 ``{tag, path, saved_at, model, history_count, todos_count}``。
     """
     checked = validate_tag(tag)
     path = sessions_dir() / f"{checked}.json"
 
-    history = _current_history()
+    if history is None:
+        history = _current_history()
+    else:
+        history = [dict(item) for item in history if isinstance(item, dict)]
     todos = [dict(item) for item in load_todos() if isinstance(item, dict)]
-    model = _current_model()
+    if model is None:
+        model = _current_model()
+    else:
+        model = str(model or "").strip()
     saved_at = now_iso()
 
     payload = {
@@ -237,11 +249,18 @@ def _backup(path: Path) -> str | None:
         return None
 
 
-def restore_session(tag: Any) -> dict:
+def restore_session(
+    tag: Any,
+    *,
+    history_target: Path | None = None,
+    apply_model: Callable[[str], Any] | None = None,
+) -> dict:
     """把快照写回当前数据目录，并把模型写回当前会话。
 
-    - ``history.json`` / ``todos.json`` 覆盖前各自备份为 ``*.bak``；
+    - 历史与 ``todos.json`` 覆盖前各自备份为 ``*.bak``；
     - 模型通过 :func:`agent.provider.set_active_model` 只写入会话，不写配置文件；
+      ``apply_model`` 非空时改用它（R11 桌面端写回当前会话记录）；
+    - ``history_target`` 非空时写入该历史文件（R11 桌面端按会话历史文件）；
     - 快照不存在或损坏时抛 ``FileNotFoundError`` / ``ValueError``，不写任何文件。
 
     返回：``{tag, path, saved_at, model, model_applied, history_count, todos_count, backups}``。
@@ -250,22 +269,26 @@ def restore_session(tag: Any) -> dict:
     history = snapshot["history"]
     todos = snapshot["todos"]
 
+    target = Path(history_target) if history_target is not None else history_path()
     backups = [
         backup
-        for backup in (_backup(history_path()), _backup(todos_path()))
+        for backup in (_backup(target), _backup(todos_path()))
         if backup
     ]
 
-    write_history(history, path=history_path())
+    write_history(history, path=target)
     write_json_atomic(todos_path(), todos)
 
     model = snapshot["model"]
     model_applied = False
     if model:
         try:
-            from .. import provider
+            if apply_model is not None:
+                apply_model(model)
+            else:
+                from .. import provider
 
-            provider.set_active_model(model)
+                provider.set_active_model(model)
             model_applied = True
         except Exception as exc:  # noqa: BLE001 - 模型恢复失败不影响数据恢复
             logger.warning("恢复会话模型失败：%s", exc)

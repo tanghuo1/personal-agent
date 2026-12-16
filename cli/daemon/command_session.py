@@ -1,0 +1,251 @@
+"""R11：桌面端斜杠命令的会话上下文适配器。
+
+``POST /api/command`` 携带 ``sessionId`` 时，daemon 用 :class:`DesktopCommandSession`
+构造 ``CommandContext.session``，让 ``/model``、``/clear``、``/session``、``/plan``、
+``/apply``、``/resume``、``/chat`` 只作用于该会话的模型、模式与历史。
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from agent.logging_setup import get_logger
+from agent.memory.history import read_history, write_history
+
+from . import protocol
+from .runtime import validate_session_id
+
+logger = get_logger("daemon.command_session")
+
+_MODES = ("normal", "plan")
+
+
+def _session_history_path(data_dir: str | Path, session_id: str) -> Path:
+    """``<data_dir>/sessions/<id>/history.json``；越界时抛 ``ValueError``。"""
+    root = (Path(data_dir) / "sessions").resolve()
+    target = (root / session_id / "history.json").resolve()
+    if not target.is_relative_to(root):
+        raise ValueError("sessionId escapes the sessions directory")
+    return target
+
+
+@dataclass
+class DesktopChat:
+    """``/session`` 展示所需的最小会话信息（与 CLI ChatSession 同名属性）。"""
+
+    id: str
+    label: str
+    active_model: str
+    history_file: str
+
+
+class DesktopCommandSession:
+    """把 daemon 的某个会话适配成 ``CommandContext.session``。"""
+
+    def __init__(self, daemon: Any, session_id: str) -> None:
+        self._daemon = daemon
+        self._session_id = validate_session_id(session_id)
+        # 兼容 CLI Session 的少量属性读取（_sync_session_after_resume 等）。
+        self.cleared = False
+        self.messages: list[dict[str, Any]] = []
+        self.session_manager = DesktopSessionManager(self)
+
+    @property
+    def session_id(self) -> str:
+        return self._session_id
+
+    @property
+    def id(self) -> str:
+        return self._session_id
+
+    @property
+    def history_path(self) -> Path:
+        return _session_history_path(self._daemon.config.data_dir, self._session_id)
+
+    @property
+    def history_file(self) -> str:
+        return str(self.history_path)
+
+    @property
+    def label(self) -> str:
+        row = self._row()
+        return str((row or {}).get("title") or self._session_id)
+
+    @property
+    def active_model(self) -> str:
+        return self.current_model()
+
+    def _row(self) -> dict[str, Any] | None:
+        return self._daemon.store.get_session(self._session_id)
+
+    # -- 模型 -------------------------------------------------------------
+    def current_model(self) -> str:
+        """当前会话显式设置的模型；未设置时返回空串。"""
+        row = self._row()
+        return str((row or {}).get("model") or "").strip()
+
+    def set_model(self, model: str) -> str:
+        """把模型写回当前会话记录并通知前端刷新。"""
+        value = str(model or "").strip()
+        if not value:
+            raise ValueError("模型名不能为空，请提供有效的模型 id")
+        self._write_config(model=value, model_set=True)
+        return value
+
+    # -- 模式 -------------------------------------------------------------
+    @property
+    def mode(self) -> str:
+        row = self._row()
+        value = str((row or {}).get("mode") or "normal").strip().lower()
+        return value if value in _MODES else "normal"
+
+    @mode.setter
+    def mode(self, value: str) -> None:
+        normalized = value if value in _MODES else "normal"
+        self._write_config(mode=normalized, mode_set=True)
+
+    def _write_config(
+        self,
+        *,
+        model: str | None = None,
+        model_set: bool = False,
+        mode: str | None = None,
+        mode_set: bool = False,
+    ) -> dict[str, Any]:
+        store = self._daemon.store
+        row = self._row()
+        if row is None:
+            # 桌面端新会话首次发送 prompt 前可能尚未落库；命令也要能先改配置。
+            summary = store.upsert_session(
+                self._session_id,
+                model=model if model_set else None,
+                permission_mode=None,
+                mode=mode if mode_set else "normal",
+            )
+        else:
+            summary = store.update_session_config(
+                self._session_id,
+                model=model,
+                mode=mode,
+                model_set=model_set,
+                mode_set=mode_set,
+            )
+            if summary is None:
+                summary = self._row() or {}
+        self._publish_updated()
+        return summary
+
+    def _publish_updated(self) -> None:
+        try:
+            self._daemon.events.publish(
+                self._session_id,
+                "config",
+                protocol.EVENT_SESSION_UPDATED,
+                {"id": self._session_id},
+            )
+        except Exception as exc:  # noqa: BLE001 - 通知失败不影响命令结果
+            logger.debug("发布会话更新事件失败：%s", exc)
+
+    # -- 历史 -------------------------------------------------------------
+    def history_entries(self) -> list[dict[str, Any]]:
+        """当前会话的完整历史（供 /chat save 快照）。"""
+        return read_history(self.history_path)
+
+    def clear(self) -> None:
+        """清空当前会话的历史文件（不删除会话本身）。"""
+        write_history([], path=self.history_path)
+        self.cleared = True
+        self.messages = []
+        self._publish_updated()
+
+    def on_history_restored(self) -> None:
+        """/resume 写回历史后调用：重置内存覆盖标记，不再次清空文件。"""
+        self.cleared = False
+        self.messages = []
+
+    def apply_chat_session(self, chat: Any) -> None:
+        """``/session new|switch`` 后把适配器指向新会话。"""
+        new_id = str(getattr(chat, "id", "") or "").strip()
+        if new_id:
+            self._session_id = validate_session_id(new_id)
+        self.cleared = False
+        self.messages = []
+
+
+class DesktopSessionManager:
+    """桌面端 ``/session`` 命令使用的会话管理器（基于 daemon store）。"""
+
+    def __init__(self, session: DesktopCommandSession) -> None:
+        self._session = session
+
+    @property
+    def _data_dir(self) -> Path:
+        return Path(self._session._daemon.config.data_dir)
+
+    @property
+    def _store(self) -> Any:
+        return self._session._daemon.store
+
+    def _chat_for(self, session_id: str, row: dict[str, Any] | None = None) -> DesktopChat:
+        if row is None:
+            row = self._store.get_session(session_id)
+        path = _session_history_path(self._data_dir, session_id)
+        return DesktopChat(
+            id=session_id,
+            label=str((row or {}).get("title") or session_id),
+            active_model=str((row or {}).get("model") or ""),
+            history_file=str(path),
+        )
+
+    def current(self) -> DesktopChat:
+        return self._chat_for(self._session.session_id)
+
+    def sessions(self) -> list[DesktopChat]:
+        rows = self._store.list_sessions(include_archived=False)
+        chats = [self._chat_for(row["id"], row) for row in rows]
+        if all(chat.id != self._session.session_id for chat in chats):
+            chats.insert(0, self.current())
+        return chats
+
+    def history_count(self, chat: DesktopChat) -> int:
+        try:
+            path = _session_history_path(self._data_dir, str(chat.id))
+            return len(read_history(path))
+        except Exception:  # noqa: BLE001 - 统计失败按 0 条展示
+            return 0
+
+    def create(self, label: str | None = None) -> DesktopChat:
+        new_id = f"s-{uuid.uuid4().hex[:12]}"
+        title = str(label or "").strip() or None
+        row = self._store.upsert_session(
+            new_id,
+            model=self._session.current_model() or None,
+            permission_mode=None,
+            mode="normal",
+            title=title,
+        )
+        return self._chat_for(new_id, row)
+
+    def activate(self, chat: DesktopChat) -> DesktopChat:
+        self._session.apply_chat_session(chat)
+        return chat
+
+    def switch(self, key: str) -> DesktopChat:
+        target = str(key or "").strip()
+        if not target:
+            raise ValueError("请输入会话 id 或名称")
+        chats = self.sessions()
+        for chat in chats:
+            if chat.id == target:
+                return chat
+        lowered = target.lower()
+        for chat in chats:
+            if chat.label.lower() == lowered:
+                return chat
+        raise ValueError(f"未找到会话：{target}")
+
+
+__all__ = ["DesktopChat", "DesktopCommandSession", "DesktopSessionManager"]

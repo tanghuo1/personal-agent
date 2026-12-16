@@ -888,7 +888,7 @@ export default function App() {
     promptHistoryRef.current = idleNavigation(
       appendHistory(promptHistoryRef.current.entries, text),
     );
-    void runCommand(ws.conn, text).then((result) => {
+    void runCommand(ws.conn, text, sessionId).then((result) => {
       const failed = Boolean(result.error);
       dispatch({
         type: "command-result",

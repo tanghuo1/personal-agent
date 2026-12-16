@@ -1110,14 +1110,16 @@ export function normalizeCommandOutput(raw: unknown): string {
 export function runCommand(
   conn: ConnectionInfo,
   text: string,
+  sessionId?: string,
 ): Promise<Fetched<string>> {
+  const body = sessionId ? { text, sessionId } : { text };
   return requestWithDetail(
     conn,
     "/api/command",
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify(body),
     },
     normalizeCommandOutput,
     "命令执行",

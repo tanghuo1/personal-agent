@@ -2125,7 +2125,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         )
 
     async def list_commands_endpoint(request: Request) -> JSONResponse:
-        """GET /api/commands：只读命令元信息，不需要令牌。"""
+        """GET /api/commands：只读命令元信息，不需要令牌；只返回桌面端可用命令。"""
         return JSONResponse(
             [
                 {
@@ -2134,6 +2134,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
                     "usage": command.usage,
                 }
                 for command in COMMANDS
+                if "desktop" in command.surfaces
             ]
         )
 
@@ -2147,14 +2148,36 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         text = body.get("text") if isinstance(body, dict) else None
         if not isinstance(text, str) or not text.strip():
             return JSONResponse({"error": "text is required"}, status_code=400)
+        raw_session_id = body.get("sessionId") if isinstance(body, dict) else None
+        session_id: str | None = None
+        if raw_session_id is not None:
+            if not isinstance(raw_session_id, str) or not raw_session_id.strip():
+                return JSONResponse(
+                    {"error": "sessionId must be a non-empty string"}, status_code=400
+                )
+            try:
+                session_id = validate_session_id(raw_session_id)
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
         try:
-            from cli.commands import dispatch_command
+            from cli.commands import CommandContext, dispatch_command
         except Exception as exc:  # noqa: BLE001 - 命令模块不可用时返回可读错误
             logger.warning("命令模块加载失败：%s", exc)
             return JSONResponse(
                 {"error": f"commands unavailable: {exc}"}, status_code=500
             )
-        output = await asyncio.to_thread(dispatch_command, text)
+        # R11：桌面端命令一律标记为 desktop surface；带 sessionId 时绑定该会话。
+        ctx = CommandContext(surface="desktop")
+        if session_id is not None:
+            from .command_session import DesktopCommandSession
+
+            desktop_session = DesktopCommandSession(daemon, session_id)
+            ctx = CommandContext(
+                session=desktop_session,
+                session_manager=desktop_session.session_manager,
+                surface="desktop",
+            )
+        output = await asyncio.to_thread(dispatch_command, text, ctx)
         return JSONResponse(
             {"output": output if isinstance(output, str) else str(output)}
         )

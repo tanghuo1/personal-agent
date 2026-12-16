@@ -21,6 +21,7 @@ import {
   parseLogLines,
   reloadMcp,
   restoreCheckpoint,
+  runCommand,
   savePreferences,
 } from "./ops";
 
@@ -720,5 +721,15 @@ describe("diagnostics fetching", () => {
       diagnosticsOverallStatus({ ok: false, checks: [check("warn"), check("error")], generatedAt: "" }),
     ).toBe("error");
     expect(diagnosticsOverallStatus({ ok: false, checks: [], generatedAt: "" })).toBe("error");
+  });
+});
+
+describe("slash command execution", () => {
+  it("sends the current sessionId with the command text", async () => {
+    const mock = stubFetch(() => json({ output: "ok" }));
+    const result = await runCommand(conn, "/model x", "s-1");
+    expect(result.data).toBe("ok");
+    const init = mock.mock.calls[0][1] as RequestInit;
+    expect(JSON.parse(String(init.body))).toEqual({ text: "/model x", sessionId: "s-1" });
   });
 });

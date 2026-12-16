@@ -317,7 +317,7 @@ describe("slash command composer", () => {
     expect(calls).toHaveLength(1);
     expect(String(calls[0][0])).toContain("/api/command");
     const init = calls[0][1] as RequestInit;
-    expect(JSON.parse(String(init.body))).toEqual({ text: "/briefing" });
+    expect(JSON.parse(String(init.body))).toEqual({ text: "/briefing", sessionId: "s1" });
     const text = document.body.textContent ?? "";
     expect(text).toContain("命令");
     expect(text).toContain("今天是 2026-12-15");

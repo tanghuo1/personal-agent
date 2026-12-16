@@ -17,6 +17,7 @@ class CommandDef:
     description: str
     usage: str
     handler_name: str
+    surfaces: tuple[str, ...] = ("cli", "desktop")
 
 
 COMMANDS: list[CommandDef] = [
@@ -125,5 +126,5 @@ COMMANDS: list[CommandDef] = [
         "/clear",
         "cmd_clear",
     ),
-    CommandDef("exit", "退出 CLI", "/exit", "cmd_exit"),
+    CommandDef("exit", "退出 CLI", "/exit", "cmd_exit", ("cli",)),
 ]

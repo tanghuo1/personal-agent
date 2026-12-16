@@ -66,7 +66,11 @@ class CommandsEndpointTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.json()
         self.assertIsInstance(payload, list)
-        self.assertEqual({item["name"] for item in payload}, set(commands._HANDLERS))
+        desktop_names = {
+            command.name for command in COMMANDS if "desktop" in command.surfaces
+        }
+        self.assertEqual({item["name"] for item in payload}, desktop_names)
+        self.assertNotIn("exit", {item["name"] for item in payload})
         for item in payload:
             self.assertEqual(set(item), {"name", "description", "usage"})
             self.assertTrue(item["description"])
