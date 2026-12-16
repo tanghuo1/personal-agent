@@ -491,19 +491,39 @@ def _session_active_payloads(daemon: Any) -> dict[str, dict[str, Any]]:
     return result
 
 
-def _schedule_payload(row: dict[str, Any]) -> dict[str, Any]:
-    """Map a schedule row to the API's camelCase shape."""
+def _schedule_payload(
+    row: dict[str, Any], last_result: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Map a schedule row to the API's camelCase shape.
+
+    ``last_result`` 来自该任务最近一条 R12 通知（source=schedule，带
+    schedule_id）；没有结果通知时为 None。
+    """
     last_run = row.get("last_run_at")
     next_run_at = row.get("next_run_at")
+    result_body = None
+    result_at = None
+    if last_result is not None:
+        body = str(last_result.get("body") or "").strip()
+        result_body = body if body else None
+        created = last_result.get("created_at")
+        if created is not None:
+            try:
+                result_at = float(created)
+            except (TypeError, ValueError):
+                result_at = None
     return {
         "id": str(row.get("id", "")),
         "sessionId": str(row.get("session_id", "")),
+        "name": str(row.get("name") or ""),
         "prompt": str(row.get("prompt") or ""),
         "cron": str(row.get("cron") or ""),
         "enabled": bool(row.get("enabled")),
         "createdAt": float(row.get("created_at") or 0.0),
         "lastRunAt": float(last_run) if last_run is not None else None,
         "nextRunAt": float(next_run_at) if next_run_at is not None else None,
+        "lastResult": result_body,
+        "lastResultAt": result_at,
     }
 
 
@@ -517,6 +537,9 @@ def _notification_payload(row: dict[str, Any]) -> dict[str, Any]:
         "source": str(row.get("source") or ""),
         "sessionId": (
             str(row["session_id"]) if row.get("session_id") is not None else None
+        ),
+        "scheduleId": (
+            str(row["schedule_id"]) if row.get("schedule_id") is not None else None
         ),
         "read": bool(row.get("read")),
     }
@@ -748,6 +771,7 @@ class Daemon:
                     turn_id,
                     self._schedule_notification_title(item),
                     last_seq,
+                    schedule_id=schedule_id,
                 )
             fired += 1
         return fired
@@ -769,6 +793,7 @@ class Daemon:
         turn_id: str,
         title: str,
         after_seq: int,
+        schedule_id: str | None = None,
     ) -> None:
         """等该定时回合的终态事件（turn.end）后写一条通知。
 
@@ -793,7 +818,11 @@ class Daemon:
             def _record() -> None:
                 try:
                     notifications_store.add_notification(
-                        title, body, "schedule", session_id
+                        title,
+                        body,
+                        "schedule",
+                        session_id,
+                        schedule_id=schedule_id,
                     )
                 except Exception as exc:  # noqa: BLE001 - 通知失败只记日志
                     logger.warning(
@@ -1572,7 +1601,23 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         except Exception as exc:  # noqa: BLE001 - schedule DB must not crash the app
             logger.exception("读取定时任务失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
-        return JSONResponse({"schedules": [_schedule_payload(row) for row in rows]})
+        try:
+            latest_results = await asyncio.to_thread(
+                notifications_store.latest_schedule_results
+            )
+        except Exception as exc:  # noqa: BLE001 - 结果缺失不能拖垮列表
+            logger.warning("读取定时任务最近结果失败：%s", exc)
+            latest_results = {}
+        return JSONResponse(
+            {
+                "schedules": [
+                    _schedule_payload(
+                        row, latest_results.get(str(row.get("id", "")))
+                    )
+                    for row in rows
+                ]
+            }
+        )
 
     async def create_schedule_endpoint(request: Request) -> JSONResponse:
         """P4-3: create a schedule; malformed cron returns 400 with the field."""
@@ -1586,6 +1631,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         session_id = body.get("sessionId")
         prompt = body.get("prompt")
         cron = body.get("cron")
+        name = body.get("name", "")
         if not isinstance(session_id, str) or not session_id.strip():
             return JSONResponse({"error": "sessionId 不能为空"}, status_code=400)
         try:
@@ -1596,9 +1642,15 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             return JSONResponse({"error": "prompt 不能为空"}, status_code=400)
         if not isinstance(cron, str) or not cron.strip():
             return JSONResponse({"error": "cron 不能为空"}, status_code=400)
+        if not isinstance(name, str):
+            return JSONResponse({"error": "name 必须是字符串"}, status_code=400)
         try:
             row = await asyncio.to_thread(
-                daemon.schedules.create, session_id, prompt, cron
+                daemon.schedules.create,
+                session_id,
+                prompt,
+                cron,
+                name=name,
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)

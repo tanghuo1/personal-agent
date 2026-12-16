@@ -12,6 +12,7 @@ import {
   createMcpServer,
   deleteMcpServer,
   deleteMemoryFact,
+  deleteSchedule,
   diagnosticsOverallStatus,
   fetchCheckpoints,
   fetchDiagnostics,
@@ -21,6 +22,7 @@ import {
   fetchMemory,
   fetchRules,
   fetchRuns,
+  fetchSchedules,
   fetchTasks,
   fetchTools,
   filterLogEntries,
@@ -48,14 +50,25 @@ import {
   type PreferencesPatch,
   type RulesPayload,
   type RunsPayload,
+  type SchedulesPayload,
+  type ScheduleItem,
   type TasksPayload,
   type ToolsPayload,
 } from "./ops";
 
-export type OpsTab = "tasks" | "mcp" | "tools" | "memory" | "context" | "logs" | "diagnostics";
+export type OpsTab =
+  | "tasks"
+  | "schedules"
+  | "mcp"
+  | "tools"
+  | "memory"
+  | "context"
+  | "logs"
+  | "diagnostics";
 
 const TABS: { id: OpsTab; label: string }[] = [
   { id: "tasks", label: "任务" },
+  { id: "schedules", label: "定时任务" },
   { id: "mcp", label: "MCP" },
   { id: "tools", label: "工具" },
   { id: "memory", label: "记忆" },
@@ -210,6 +223,17 @@ function formatSeconds(seconds: number | null): string {
   return `${m}m${s.toString().padStart(2, "0")}s`;
 }
 
+/** Unix 秒 → 本地时区 YYYY-MM-DD HH:MM；缺失/非法时间显示 —。 */
+function formatDateTime(seconds: number | null): string {
+  if (seconds == null || !Number.isFinite(seconds)) return "—";
+  const date = new Date(seconds * 1000);
+  if (Number.isNaN(date.getTime())) return "—";
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`;
+}
+
 /** Unix 秒 → 本地时区 HH:MM:SS；缺失/非法时间显示 —。 */
 function formatClock(seconds: number | null): string {
   if (seconds == null || !Number.isFinite(seconds)) return "—";
@@ -310,6 +334,12 @@ export default function OpsDrawer({
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const diagnosticsAbortRef = useRef<AbortController | null>(null);
 
+  const [schedules, setSchedules] = useState<SchedulesPayload | null>(null);
+  const [schedulesError, setSchedulesError] = useState<string | null>(null);
+  const [schedulesLoading, setSchedulesLoading] = useState(false);
+  const [scheduleDeleting, setScheduleDeleting] = useState<string | null>(null);
+  const schedulesAbortRef = useRef<AbortController | null>(null);
+
   const logEntries = useMemo(() => (logs ? parseLogLines(logs.lines) : []), [logs]);
   const visibleLogEntries = useMemo(() => filterLogEntries(logEntries, logLevel), [logEntries, logLevel]);
 
@@ -379,6 +409,46 @@ export default function OpsDrawer({
       window.clearInterval(timer);
     };
   }, [tab, conn, sessionId]);
+
+  const loadSchedules = useCallback(async () => {
+    schedulesAbortRef.current?.abort();
+    const controller = new AbortController();
+    schedulesAbortRef.current = controller;
+    setSchedulesLoading(true);
+    const result = await fetchSchedules(conn, controller.signal);
+    if (controller.signal.aborted) return;
+    setSchedulesLoading(false);
+    if (result.data) {
+      setSchedules(result.data);
+      setSchedulesError(null);
+    } else if (result.error) {
+      setSchedulesError(result.error);
+    }
+  }, [conn]);
+
+  // 定时任务页签：切入时拉取；离开时中止。
+  useEffect(() => {
+    if (tab === "schedules") {
+      void loadSchedules();
+    } else {
+      schedulesAbortRef.current?.abort();
+    }
+  }, [tab, loadSchedules]);
+
+  const handleDeleteSchedule = async (item: ScheduleItem) => {
+    if (scheduleDeleting) return;
+    const label = item.name.trim() || item.prompt.trim() || item.id;
+    if (!window.confirm(`删除定时任务「${label}」？此操作不可撤销。`)) return;
+    setScheduleDeleting(item.id);
+    setSchedulesError(null);
+    const result = await deleteSchedule(conn, item.id);
+    setScheduleDeleting(null);
+    if (result.error) {
+      setSchedulesError(result.error);
+      return;
+    }
+    await loadSchedules();
+  };
 
   const loadMcp = useCallback(async () => {
     mcpAbortRef.current?.abort();
@@ -769,6 +839,7 @@ export default function OpsDrawer({
       memoryAbortRef.current?.abort();
       checkpointAbortRef.current?.abort();
       diagnosticsAbortRef.current?.abort();
+      schedulesAbortRef.current?.abort();
     },
     [],
   );
@@ -991,6 +1062,74 @@ export default function OpsDrawer({
                   </ul>
                 </section>
               )}
+            </div>
+          )}
+
+          {tab === "schedules" && (
+            <div className="ops-section">
+              <div className="ops-toolbar">
+                <span className="ops-meta">
+                  {schedules
+                    ? `${schedules.schedules.length} 个定时任务`
+                    : schedulesLoading
+                      ? "加载中…"
+                      : ""}
+                </span>
+                <button
+                  type="button"
+                  className="ops-btn"
+                  onClick={() => void loadSchedules()}
+                  disabled={schedulesLoading}
+                >
+                  {schedulesLoading ? "刷新中…" : "刷新"}
+                </button>
+              </div>
+              {schedulesError && (
+                <div className="ops-error" role="alert">
+                  {redactSecrets(schedulesError)}
+                </div>
+              )}
+              {schedules && schedules.schedules.length === 0 && (
+                <div className="ops-empty">暂无定时任务。</div>
+              )}
+              <ul className="task-list">
+                {schedules?.schedules.map((item) => {
+                  const label = item.name.trim() || item.prompt.trim() || item.id;
+                  const result = item.lastResult ? redactSecrets(item.lastResult) : "暂无结果";
+                  return (
+                    <li
+                      key={item.id}
+                      className="task-item schedule-item"
+                      data-schedule-id={item.id}
+                      data-enabled={item.enabled ? "true" : "false"}
+                    >
+                      <div className="task-head">
+                        <span className="task-command" title={item.prompt}>
+                          {redactSecrets(label)}
+                        </span>
+                        <span className="task-status">{item.enabled ? "已启用" : "已停用"}</span>
+                        <button
+                          type="button"
+                          className="ops-btn"
+                          aria-label={`删除定时任务 ${label}`}
+                          disabled={scheduleDeleting === item.id}
+                          onClick={() => void handleDeleteSchedule(item)}
+                        >
+                          {scheduleDeleting === item.id ? "删除中…" : "删除"}
+                        </button>
+                      </div>
+                      <div className="ops-meta">Cron：{item.cron}</div>
+                      <div className="ops-meta">下次运行：{formatDateTime(item.nextRunAt)}</div>
+                      <div className="ops-meta">
+                        最近结果：{result}
+                        {item.lastResultAt != null
+                          ? `（${formatDateTime(item.lastResultAt)}）`
+                          : ""}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
           )}
 

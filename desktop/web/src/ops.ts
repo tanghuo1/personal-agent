@@ -1164,6 +1164,94 @@ export function markAllNotificationsRead(conn: ConnectionInfo): Promise<Fetched<
   );
 }
 
+/** R13 定时任务：GET /api/schedules 的条目（含名字与最近一次结果）。 */
+export interface ScheduleItem {
+  id: string;
+  sessionId: string;
+  name: string;
+  prompt: string;
+  cron: string;
+  enabled: boolean;
+  createdAt: number;
+  lastRunAt: number | null;
+  nextRunAt: number | null;
+  /** 最近一次结果摘要（来自 R12 通知），无记录时为 null。 */
+  lastResult: string | null;
+  lastResultAt: number | null;
+}
+
+export interface SchedulesPayload {
+  schedules: ScheduleItem[];
+}
+
+export function normalizeSchedules(raw: unknown): SchedulesPayload {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(body.schedules)
+      ? body.schedules
+      : [];
+  const schedules: ScheduleItem[] = [];
+  for (const entry of list) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    const id = asString(row.id).trim();
+    if (!id) continue;
+    const resultText = asString(row.lastResult ?? row.last_result).trim();
+    const enabled =
+      typeof row.enabled === "boolean"
+        ? row.enabled
+        : typeof row.enabled === "number"
+          ? row.enabled !== 0
+          : true;
+    schedules.push({
+      id,
+      sessionId: asString(row.sessionId) || asString(row.session_id),
+      name: asString(row.name),
+      prompt: asString(row.prompt),
+      cron: asString(row.cron),
+      enabled,
+      createdAt: pickNumber(row, "createdAt", "created_at") ?? 0,
+      lastRunAt: pickNumber(row, "lastRunAt", "last_run_at"),
+      nextRunAt: pickNumber(row, "nextRunAt", "next_run_at"),
+      lastResult: resultText ? resultText : null,
+      lastResultAt: pickNumber(row, "lastResultAt", "last_result_at"),
+    });
+  }
+  return { schedules };
+}
+
+export function fetchSchedules(
+  conn: ConnectionInfo,
+  signal?: AbortSignal,
+): Promise<Fetched<SchedulesPayload>> {
+  return request(
+    conn,
+    "/api/schedules",
+    { method: "GET", signal },
+    normalizeSchedules,
+    "定时任务获取",
+  );
+}
+
+export function deleteSchedule(
+  conn: ConnectionInfo,
+  scheduleId: string,
+): Promise<Fetched<string>> {
+  return requestWithDetail(
+    conn,
+    `/api/schedules/${encodeURIComponent(scheduleId)}`,
+    { method: "DELETE" },
+    (raw) => {
+      if (raw && typeof raw === "object") {
+        return asString((raw as Record<string, unknown>).deleted) || scheduleId;
+      }
+      return scheduleId;
+    },
+    "删除定时任务",
+  );
+}
+
 /** 斜杠命令元信息：GET /api/commands（只读，无需令牌）。 */
 export interface CommandInfo {
   name: string;

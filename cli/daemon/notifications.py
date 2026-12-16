@@ -9,6 +9,7 @@
         body TEXT,
         source TEXT,
         session_id TEXT,
+        schedule_id TEXT,
         read INTEGER DEFAULT 0
     )
 
@@ -66,12 +67,24 @@ def _ensure_schema(db_path: Path | None = None) -> None:
                     body TEXT,
                     source TEXT,
                     session_id TEXT,
+                    schedule_id TEXT,
                     read INTEGER DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS notifications_unread_idx
                     ON notifications(read, created_at);
                 """
             )
+            # 旧库迁移：早期 notifications 表没有 schedule_id 列，缺失时补上。
+            columns = {
+                str(row["name"])
+                for row in connection.execute(
+                    "PRAGMA table_info(notifications)"
+                ).fetchall()
+            }
+            if "schedule_id" not in columns:
+                connection.execute(
+                    "ALTER TABLE notifications ADD COLUMN schedule_id TEXT"
+                )
         _INITIALIZED.add(key)
 
 
@@ -87,6 +100,9 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         "session_id": (
             str(row["session_id"]) if row["session_id"] is not None else None
         ),
+        "schedule_id": (
+            str(row["schedule_id"]) if row["schedule_id"] is not None else None
+        ),
         "read": bool(row["read"]),
     }
 
@@ -96,6 +112,8 @@ def add_notification(
     body: str,
     source: str,
     session_id: str | None = None,
+    *,
+    schedule_id: str | None = None,
 ) -> dict[str, Any]:
     """写入一条通知并触发外部推送（免打扰/未配置渠道时不推送）。"""
     db_path = default_db_path()
@@ -110,12 +128,18 @@ def add_notification(
         if isinstance(session_id, str) and session_id.strip()
         else None
     )
+    schedule_text = (
+        str(schedule_id).strip()
+        if isinstance(schedule_id, str) and schedule_id.strip()
+        else None
+    )
     with _SCHEMA_LOCK, _connection(db_path) as connection:
         connection.execute(
             """
             INSERT INTO notifications(
-                id, created_at, title, body, source, session_id, read
-            ) VALUES (?, ?, ?, ?, ?, ?, 0)
+                id, created_at, title, body, source, session_id,
+                schedule_id, read
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0)
             """,
             (
                 notification_id,
@@ -124,6 +148,7 @@ def add_notification(
                 body_text,
                 source_text,
                 session_text,
+                schedule_text,
             ),
         )
     try:
@@ -137,6 +162,7 @@ def add_notification(
         "body": body_text,
         "source": source_text,
         "session_id": session_text,
+        "schedule_id": schedule_text,
         "read": False,
     }
 
@@ -186,6 +212,32 @@ def mark_all_read() -> int:
         return int(cursor.rowcount or 0)
 
 
+def latest_schedule_results() -> dict[str, dict[str, Any]]:
+    """每个定时任务最近一条结果通知（``source='schedule'`` 且带 schedule_id）。"""
+    db_path = default_db_path()
+    _ensure_schema(db_path)
+    with _connection(db_path) as connection:
+        rows = connection.execute(
+            """
+            SELECT * FROM (
+                SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY schedule_id
+                    ORDER BY created_at DESC, id DESC
+                ) AS rn
+                FROM notifications
+                WHERE source = 'schedule' AND schedule_id IS NOT NULL
+            )
+            WHERE rn = 1
+            """
+        ).fetchall()
+    result: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        item = _row(row)
+        if item is not None and item["schedule_id"]:
+            result[str(item["schedule_id"])] = item
+    return result
+
+
 def unread_count() -> int:
     """返回未读通知数量。"""
     db_path = default_db_path()
@@ -200,6 +252,7 @@ def unread_count() -> int:
 __all__ = [
     "add_notification",
     "in_quiet_hours",
+    "latest_schedule_results",
     "list_notifications",
     "mark_all_read",
     "mark_read",
