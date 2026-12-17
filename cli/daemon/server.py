@@ -2063,6 +2063,16 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
                         "name": str(skill.name),
                         "description": str(skill.description or ""),
                         "source": str(skill.source),
+                        **(
+                            {
+                                "installed": True,
+                                "thirdParty": True,
+                                "origin": str(getattr(skill, "origin", "") or ""),
+                                "ref": str(getattr(skill, "origin_ref", "") or ""),
+                            }
+                            if getattr(skill, "third_party", False)
+                            else {}
+                        ),
                     }
                     for skill in skills.skills
                 ],
@@ -2083,6 +2093,94 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             logger.exception("读取工具清单失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse(payload)
+
+    async def skill_install_preview_endpoint(request: Request) -> JSONResponse:
+        """F4：技能安装预览（只读，不落盘；返回确认 token 与完整文件/SKILL.md）。"""
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 - 非法 JSON 回 400，而不是 500
+            return JSONResponse({"error": "请求体不是合法的 JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "请求体必须是 JSON 对象"}, status_code=400)
+        source = body.get("source")
+        if not isinstance(source, str) or not source.strip():
+            return JSONResponse({"error": "source 必须是非空字符串"}, status_code=400)
+        from agent import skills as agent_skills
+
+        try:
+            plan = await asyncio.to_thread(agent_skills.prepare_skill_install, source)
+        except agent_skills.SkillInstallError as exc:
+            return JSONResponse(
+                {"error": exc.message, "rejected": exc.rejected, "code": exc.code},
+                status_code=400,
+            )
+        except Exception as exc:  # noqa: BLE001 - 预览失败不拖垮 daemon
+            logger.exception("技能安装预览失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse(plan.as_dict())
+
+    async def skill_install_confirm_endpoint(request: Request) -> JSONResponse:
+        """F4：用户确认预览后安装技能（任何权限模式都必须走到这一步）。"""
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"error": "请求体不是合法的 JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "请求体必须是 JSON 对象"}, status_code=400)
+        token = body.get("token")
+        if not isinstance(token, str) or not token.strip():
+            return JSONResponse({"error": "token 必须是非空字符串"}, status_code=400)
+        from agent import skills as agent_skills
+
+        try:
+            result = await asyncio.to_thread(agent_skills.confirm_skill_install, token)
+        except agent_skills.SkillInstallError as exc:
+            status = 404 if exc.code == "invalid_token" else 400
+            return JSONResponse({"error": exc.message, "code": exc.code}, status_code=status)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("安装技能失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse(result)
+
+    async def remove_skill_endpoint(request: Request) -> JSONResponse:
+        """F4：移除用户目录下已安装的技能。"""
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"error": "请求体不是合法的 JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "请求体必须是 JSON 对象"}, status_code=400)
+        name = body.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return JSONResponse({"error": "name 必须是非空字符串"}, status_code=400)
+        from agent import skills as agent_skills
+
+        try:
+            result = await asyncio.to_thread(agent_skills.remove_installed_skill, name)
+        except agent_skills.SkillInstallError as exc:
+            status = 404 if exc.code == "not_found" else 400
+            return JSONResponse({"error": exc.message, "code": exc.code}, status_code=status)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("移除技能失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse(result)
+
+    async def delete_skill_endpoint(request: Request) -> JSONResponse:
+        """F4：DELETE /api/skills/{name} 移除已安装技能（与 POST /api/skills/remove 等价）。"""
+        name = str(request.path_params.get("name") or "").strip()
+        if not name:
+            return JSONResponse({"error": "name 必须是非空字符串"}, status_code=400)
+        from agent import skills as agent_skills
+
+        try:
+            result = await asyncio.to_thread(agent_skills.remove_installed_skill, name)
+        except agent_skills.SkillInstallError as exc:
+            status = 404 if exc.code == "not_found" else 400
+            return JSONResponse({"error": exc.message, "code": exc.code}, status_code=status)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("移除技能失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse(result)
 
     async def diagnostics_endpoint(request: Request) -> JSONResponse:
         """CLI-P0-01/05: read-only self-check report for the desktop."""
@@ -3085,6 +3183,14 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         ),
         Route("/api/transcribe", transcribe_endpoint, methods=["POST"]),
         Route("/api/tools", tools_endpoint, methods=["GET"]),
+        Route("/api/skills/install", skill_install_preview_endpoint, methods=["POST"]),
+        Route(
+            "/api/skills/install/confirm",
+            skill_install_confirm_endpoint,
+            methods=["POST"],
+        ),
+        Route("/api/skills/remove", remove_skill_endpoint, methods=["POST"]),
+        Route("/api/skills/{name}", delete_skill_endpoint, methods=["DELETE"]),
         Route("/api/diagnostics", diagnostics_endpoint, methods=["GET"]),
         Route("/api/usage", usage_endpoint, methods=["GET"]),
         Route("/api/memory", memory_endpoint, methods=["GET"]),

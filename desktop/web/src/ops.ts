@@ -132,6 +132,46 @@ export interface SkillInfo {
   name: string;
   description: string;
   source: string;
+  /** F4：通过安装器安装的用户技能（带 .source.json）。 */
+  installed?: boolean;
+  thirdParty?: boolean;
+  origin?: string;
+  ref?: string;
+}
+
+/** F4：技能安装预览（POST /api/skills/install，只读不落盘）。 */
+export interface SkillInstallFile {
+  path: string;
+  size: number;
+}
+
+export interface SkillInstallPreview {
+  token: string;
+  name: string;
+  description: string;
+  source: string;
+  sourceKind: string;
+  ref: string;
+  sha256: string;
+  totalSize: number;
+  files: SkillInstallFile[];
+  skillMd: string;
+  overwrite: boolean;
+  diff: string;
+  capabilities: string[];
+  thirdParty: boolean;
+}
+
+export interface SkillInstallResult {
+  ok: boolean;
+  name: string;
+  path: string;
+  overwritten: boolean;
+}
+
+export interface SkillRemoveResult {
+  ok: boolean;
+  name: string;
 }
 
 export interface PromptInfo {
@@ -512,13 +552,55 @@ function normalizeNamedEntries(raw: unknown): SkillInfo[] {
     const row = entry as Record<string, unknown>;
     const name = asString(row.name).trim();
     if (!name) continue;
-    out.push({
+    const skill: SkillInfo = {
       name,
       description: asString(row.description),
       source: asString(row.source).trim(),
-    });
+    };
+    if (row.installed === true) skill.installed = true;
+    if (row.thirdParty === true || row.third_party === true) skill.thirdParty = true;
+    const origin = asString(row.origin).trim();
+    if (origin) skill.origin = origin;
+    const ref = asString(row.ref).trim();
+    if (ref) skill.ref = ref;
+    out.push(skill);
   }
   return out;
+}
+
+/** F4：技能安装预览归一化（缺 token 时无法确认，按无效预览处理为空字段）。 */
+export function normalizeSkillInstallPreview(raw: unknown): SkillInstallPreview {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const files: SkillInstallFile[] = [];
+  for (const entry of Array.isArray(body.files) ? body.files : []) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    const path = asString(row.path).trim();
+    if (!path) continue;
+    const rawSize = typeof row.size === "number" ? row.size : Number(asString(row.size));
+    files.push({ path, size: Number.isFinite(rawSize) && rawSize >= 0 ? rawSize : 0 });
+  }
+  const rawTotal =
+    pickNumber(body, "totalSize", "total_size") ??
+    (Number.isFinite(Number(asString(body.totalSize ?? body.total_size)))
+      ? Number(asString(body.totalSize ?? body.total_size))
+      : undefined);
+  return {
+    token: asString(body.token),
+    name: asString(body.name).trim(),
+    description: asString(body.description),
+    source: asString(body.source),
+    sourceKind: asString(body.sourceKind) || asString(body.source_kind),
+    ref: asString(body.ref),
+    sha256: asString(body.sha256),
+    totalSize: rawTotal ?? files.reduce((sum, item) => sum + item.size, 0),
+    files,
+    skillMd: asString(body.skillMd) || asString(body.skill_md),
+    overwrite: body.overwrite === true,
+    diff: asString(body.diff),
+    capabilities: asStringArray(body.capabilities),
+    thirdParty: body.thirdParty === true || body.third_party === true,
+  };
 }
 
 /** 工具清单归一化：缺名的条目丢弃，parameters 原样保留。 */
@@ -930,6 +1012,77 @@ export function fetchLogs(
 
 export function fetchTools(conn: ConnectionInfo, signal?: AbortSignal): Promise<Fetched<ToolsPayload>> {
   return request(conn, "/api/tools", { method: "GET", signal }, normalizeTools, "工具清单获取");
+}
+
+/** F4：POST /api/skills/install：技能安装预览（只读，不落盘）。 */
+export function previewSkillInstall(
+  conn: ConnectionInfo,
+  source: string,
+  signal?: AbortSignal,
+): Promise<Fetched<SkillInstallPreview>> {
+  return requestWithDetail(
+    conn,
+    "/api/skills/install",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source }),
+      signal,
+    },
+    normalizeSkillInstallPreview,
+    "技能安装预览",
+  );
+}
+
+/** F4：POST /api/skills/install/confirm：用户确认后写入用户技能目录。 */
+export function confirmSkillInstall(
+  conn: ConnectionInfo,
+  token: string,
+  signal?: AbortSignal,
+): Promise<Fetched<SkillInstallResult>> {
+  return requestWithDetail(
+    conn,
+    "/api/skills/install/confirm",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+      signal,
+    },
+    (raw) => {
+      const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+      return {
+        ok: body.ok !== false,
+        name: asString(body.name),
+        path: asString(body.path),
+        overwritten: body.overwritten === true,
+      };
+    },
+    "技能安装",
+  );
+}
+
+/** F4：POST /api/skills/remove：移除用户目录下已安装的技能。 */
+export function removeSkill(
+  conn: ConnectionInfo,
+  name: string,
+  signal?: AbortSignal,
+): Promise<Fetched<SkillRemoveResult>> {
+  return requestWithDetail(
+    conn,
+    "/api/skills/remove",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+      signal,
+    },
+    (raw) => {
+      const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+      return { ok: body.ok !== false, name: asString(body.removed) || name };
+    },
+    "移除技能",
+  );
 }
 
 /** F3：query 非空时以 ``?q=`` 走 daemon 的混合检索过滤。 */

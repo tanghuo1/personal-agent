@@ -18,6 +18,7 @@ import {
   buildDraftReplyPrompt,
   clearActions,
   confirmMemoryFact,
+  confirmSkillInstall,
   createCheckpoint,
   classifyRunOutcome,
   createMcpServer,
@@ -52,7 +53,9 @@ import {
   filterLogEntries,
   groupActionsByDay,
   parseLogLines,
+  previewSkillInstall,
   reloadMcp,
+  removeSkill,
   restoreCheckpoint,
   saveBriefingPreset,
   saveMailAccount,
@@ -90,6 +93,7 @@ import {
   type PreferencesPatch,
   type RuleProposal,
   type RulesPayload,
+  type SkillInstallPreview,
   type RunsPayload,
   type SchedulesPayload,
   type ScheduleItem,
@@ -446,6 +450,13 @@ export default function OpsDrawer({
   const [toolsLoading, setToolsLoading] = useState(false);
   const [toolsQuery, setToolsQuery] = useState("");
   const toolsAbortRef = useRef<AbortController | null>(null);
+  // F4：技能安装（预览 → 用户确认 → 落盘）与移除。
+  const [skillInstallSource, setSkillInstallSource] = useState("");
+  const [skillInstallPreview, setSkillInstallPreview] = useState<SkillInstallPreview | null>(null);
+  const [skillInstallError, setSkillInstallError] = useState<string | null>(null);
+  const [skillInstallNotice, setSkillInstallNotice] = useState<string | null>(null);
+  const [skillInstallBusy, setSkillInstallBusy] = useState(false);
+  const [skillRemoving, setSkillRemoving] = useState<string | null>(null);
 
   const [rules, setRules] = useState<RulesPayload | null>(null);
   const [rulesError, setRulesError] = useState<string | null>(null);
@@ -1238,6 +1249,68 @@ export default function OpsDrawer({
       );
     } else if (result.error) {
       setMemoryError(result.error);
+    }
+  };
+
+  // F4：预览技能安装（POST /api/skills/install；只读，不落盘）。
+  const handlePreviewSkillInstall = async () => {
+    const source = skillInstallSource.trim();
+    if (!source || skillInstallBusy) return;
+    setSkillInstallBusy(true);
+    setSkillInstallError(null);
+    setSkillInstallNotice(null);
+    const result = await previewSkillInstall(conn, source);
+    setSkillInstallBusy(false);
+    if (result.data) {
+      setSkillInstallPreview(result.data);
+    } else {
+      setSkillInstallPreview(null);
+      if (result.error) setSkillInstallError(result.error);
+    }
+  };
+
+  // F4：用户确认后才真正安装（POST /api/skills/install/confirm）。
+  const handleConfirmSkillInstall = async () => {
+    if (!skillInstallPreview || skillInstallBusy) return;
+    setSkillInstallBusy(true);
+    setSkillInstallError(null);
+    const result = await confirmSkillInstall(conn, skillInstallPreview.token);
+    setSkillInstallBusy(false);
+    if (result.data?.ok) {
+      setSkillInstallPreview(null);
+      setSkillInstallSource("");
+      setSkillInstallNotice(`已安装技能 ${result.data.name}`);
+      const refreshed = await fetchTools(conn);
+      if (refreshed.data) {
+        setTools(refreshed.data);
+        setToolsError(null);
+      } else if (refreshed.error) {
+        setToolsError(refreshed.error);
+      }
+    } else if (result.error) {
+      setSkillInstallError(result.error);
+    }
+  };
+
+  // F4：移除用户目录下已安装的技能（POST /api/skills/remove）。
+  const handleRemoveSkill = async (name: string) => {
+    if (skillRemoving) return;
+    setSkillRemoving(name);
+    setSkillInstallError(null);
+    setSkillInstallNotice(null);
+    const result = await removeSkill(conn, name);
+    setSkillRemoving(null);
+    if (result.data?.ok) {
+      setSkillInstallNotice(`已移除技能 ${result.data.name}`);
+      const refreshed = await fetchTools(conn);
+      if (refreshed.data) {
+        setTools(refreshed.data);
+        setToolsError(null);
+      } else if (refreshed.error) {
+        setToolsError(refreshed.error);
+      }
+    } else if (result.error) {
+      setSkillInstallError(result.error);
     }
   };
 
@@ -2702,9 +2775,86 @@ export default function OpsDrawer({
                 </section>
               )}
 
-              {visibleTools && visibleTools.skills.length > 0 && (
-                <section className="ops-group">
-                  <h3 className="ops-group-title">Skills</h3>
+              <section className="ops-group">
+                <h3 className="ops-group-title">Skills</h3>
+                <div className="ops-toolbar">
+                  <input
+                    type="text"
+                    className="ops-search"
+                    aria-label="技能安装来源"
+                    value={skillInstallSource}
+                    onChange={(e) => setSkillInstallSource(e.target.value)}
+                    placeholder="本地技能文件夹或 https://github.com/owner/repo[/tree/ref/path]"
+                  />
+                  <button
+                    type="button"
+                    className="ops-btn"
+                    onClick={() => void handlePreviewSkillInstall()}
+                    disabled={skillInstallBusy || !skillInstallSource.trim()}
+                  >
+                    {skillInstallBusy && !skillInstallPreview ? "预览中…" : "预览安装"}
+                  </button>
+                </div>
+                {skillInstallError && (
+                  <div className="ops-error" role="alert">
+                    {redactSecrets(skillInstallError)}
+                  </div>
+                )}
+                {skillInstallNotice && (
+                  <div className="ops-meta">{redactSecrets(skillInstallNotice)}</div>
+                )}
+                {skillInstallPreview && (
+                  <div className="ops-skill-preview">
+                    <div className="ops-meta">
+                      技能名：{redactSecrets(skillInstallPreview.name)}
+                      {skillInstallPreview.description
+                        ? ` · 描述：${redactSecrets(skillInstallPreview.description)}`
+                        : ""}
+                    </div>
+                    <div className="ops-meta dim">
+                      来源：{redactSecrets(skillInstallPreview.source)}
+                      {skillInstallPreview.ref ? ` @ ${skillInstallPreview.ref}` : ""}
+                      {` · 共 ${skillInstallPreview.totalSize} 字节`}
+                    </div>
+                    <ul className="mcp-tools">
+                      {skillInstallPreview.files.map((file) => (
+                        <li key={file.path}>
+                          {redactSecrets(file.path)}（{file.size} 字节）
+                        </li>
+                      ))}
+                    </ul>
+                    {skillInstallPreview.overwrite && skillInstallPreview.diff && (
+                      <pre className="ops-rule-body">{redactSecrets(skillInstallPreview.diff)}</pre>
+                    )}
+                    <details className="ops-params" open>
+                      <summary>SKILL.md 全文</summary>
+                      <pre className="ops-rule-body">{redactSecrets(skillInstallPreview.skillMd)}</pre>
+                    </details>
+                    <div className="ops-toolbar">
+                      <button
+                        type="button"
+                        className="ops-btn"
+                        onClick={() => void handleConfirmSkillInstall()}
+                        disabled={skillInstallBusy}
+                      >
+                        {skillInstallBusy
+                          ? "安装中…"
+                          : skillInstallPreview.overwrite
+                            ? "确认覆盖安装"
+                            : "确认安装"}
+                      </button>
+                      <button
+                        type="button"
+                        className="ops-btn"
+                        onClick={() => setSkillInstallPreview(null)}
+                        disabled={skillInstallBusy}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {visibleTools && visibleTools.skills.length > 0 && (
                   <ul className="task-list">
                     {visibleTools.skills.map((skill) => (
                       <li key={skill.name} className="mcp-item">
@@ -2713,6 +2863,22 @@ export default function OpsDrawer({
                           {skill.source && (
                             <span className="ops-source">来源：{redactSecrets(skill.source)}</span>
                           )}
+                          {skill.origin && (
+                            <span className="ops-meta dim">
+                              安装来源：{redactSecrets(skill.origin)}
+                              {skill.ref ? ` @ ${skill.ref}` : ""}
+                            </span>
+                          )}
+                          {skill.source === "user" && (
+                            <button
+                              type="button"
+                              className="ops-btn"
+                              onClick={() => void handleRemoveSkill(skill.name)}
+                              disabled={skillRemoving === skill.name}
+                            >
+                              {skillRemoving === skill.name ? "移除中…" : "移除"}
+                            </button>
+                          )}
                         </div>
                         {skill.description && (
                           <div className="mcp-tools">{redactSecrets(skill.description)}</div>
@@ -2720,8 +2886,8 @@ export default function OpsDrawer({
                       </li>
                     ))}
                   </ul>
-                </section>
-              )}
+                )}
+              </section>
 
               {visibleTools && visibleTools.prompts.length > 0 && (
                 <section className="ops-group">

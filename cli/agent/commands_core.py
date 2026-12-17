@@ -85,6 +85,12 @@ COMMANDS: list[CommandDef] = [
         "cmd_skills",
     ),
     CommandDef(
+        "skill",
+        "技能管理：/skill install <本地文件夹|GitHub链接> 或 /skill remove <名称>",
+        "/skill install <本地文件夹|GitHub链接> | /skill install --confirm <token> | /skill remove <名称>",
+        "cmd_skill",
+    ),
+    CommandDef(
         "prompts",
         "列出提示词模板（prompts/*.md 映射为 /模板名）",
         "/prompts",

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionInfo } from "./protocol";
 import {
   classifyRunOutcome,
+  confirmSkillInstall,
   createCheckpoint,
   dismissRuleProposal,
   fetchRuleProposals,
@@ -22,12 +23,14 @@ import {
   normalizeDiagnostics,
   normalizeNotifications,
   normalizeRuns,
+  normalizeSkillInstallPreview,
   normalizeTasks,
   normalizeUsage,
   markAllNotificationsRead,
   markNotificationRead,
   parseLogLine,
   parseLogLines,
+  previewSkillInstall,
   reloadMcp,
   restoreCheckpoint,
   runCommand,
@@ -884,5 +887,55 @@ describe("F5 rule proposal API", () => {
     expect(dismissed.data).toMatchObject({ ok: true, id: "rule_001" });
     expect(mock.mock.calls[1][1]?.method).toBe("POST");
     expect(String(mock.mock.calls[1][0])).toContain("/api/rule-proposals/rule_001/dismiss");
+  });
+});
+
+describe("skill install ops (F4)", () => {
+  it("normalizes install preview payload with camelCase and snake_case fields", () => {
+    const preview = normalizeSkillInstallPreview({
+      token: "tok",
+      name: "demo",
+      description: "演示",
+      source: "D:/fixtures/demo",
+      sourceKind: "local",
+      ref: "",
+      sha256: "a".repeat(64),
+      total_size: 40,
+      files: [{ path: "SKILL.md", size: 30 }, { path: "notes.txt", size: "10" }, { size: 1 }],
+      skill_md: "---\nname: demo\n---\n正文",
+      overwrite: true,
+      diff: "修改 SKILL.md",
+      capabilities: ["persist"],
+      thirdParty: true,
+    });
+    expect(preview.token).toBe("tok");
+    expect(preview.totalSize).toBe(40);
+    expect(preview.files).toEqual([
+      { path: "SKILL.md", size: 30 },
+      { path: "notes.txt", size: 10 },
+    ]);
+    expect(preview.skillMd).toContain("正文");
+    expect(preview.overwrite).toBe(true);
+    expect(preview.diff).toContain("修改");
+    expect(preview.capabilities).toEqual(["persist"]);
+    expect(preview.thirdParty).toBe(true);
+  });
+
+  it("previews and confirms an install with explicit user confirmation", async () => {
+    const mock = stubFetch((url) => {
+      if (String(url).endsWith("/api/skills/install")) {
+        return json({ token: "tok", name: "demo", files: [], skillMd: "" });
+      }
+      return json({ ok: true, name: "demo", path: "D:/skills/demo", overwritten: false });
+    });
+    const shown = await previewSkillInstall(conn, "D:/fixtures/demo");
+    expect(shown.data?.token).toBe("tok");
+    expect(mock.mock.calls[0][1]?.method).toBe("POST");
+    expect(String(mock.mock.calls[0][1]?.body)).toContain("D:/fixtures/demo");
+
+    const confirmed = await confirmSkillInstall(conn, "tok");
+    expect(confirmed.data).toMatchObject({ ok: true, name: "demo" });
+    expect(String(mock.mock.calls[1][0])).toContain("/api/skills/install/confirm");
+    expect(String(mock.mock.calls[1][1]?.body)).toContain("tok");
   });
 });

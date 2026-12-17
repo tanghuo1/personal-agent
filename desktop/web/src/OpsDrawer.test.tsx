@@ -608,6 +608,102 @@ describe("ops drawer tools tab", () => {
     expect(scope!.textContent).toContain("没有匹配的工具、skills 或 prompts。");
   });
 
+  it("previews, confirms and removes installed skills from the tools tab", async () => {
+    let installed = false;
+    const calls: Array<{ url: string; method: string; body: string }> = [];
+    stubFetch((url, init) => {
+      const method = init?.method ?? "GET";
+      calls.push({
+        url,
+        method,
+        body: typeof init?.body === "string" ? init.body : "",
+      });
+      if (url.endsWith("/api/tools")) {
+        return json({
+          tools: [],
+          skills: installed
+            ? [
+                {
+                  name: "demo",
+                  description: "安装的技能",
+                  source: "user",
+                  installed: true,
+                  thirdParty: true,
+                  origin: "D:/fixtures/demo",
+                  ref: "",
+                },
+              ]
+            : [],
+          prompts: [],
+          warnings: [],
+        });
+      }
+      if (url.endsWith("/api/skills/install") && method === "POST") {
+        return json({
+          token: "tok123",
+          name: "demo",
+          description: "安装的技能",
+          source: "D:/fixtures/demo",
+          sourceKind: "local",
+          ref: "",
+          sha256: "a".repeat(64),
+          totalSize: 42,
+          files: [
+            { path: "SKILL.md", size: 30 },
+            { path: "notes.txt", size: 12 },
+          ],
+          skillMd: "---\nname: demo\ndescription: 安装的技能\n---\n步骤内容",
+          overwrite: false,
+          diff: "",
+          capabilities: ["persist"],
+          thirdParty: true,
+        });
+      }
+      if (url.endsWith("/api/skills/install/confirm") && method === "POST") {
+        installed = true;
+        return json({ ok: true, name: "demo", path: "D:/appdata/skills/demo", overwritten: false });
+      }
+      if (url.endsWith("/api/skills/remove") && method === "POST") {
+        installed = false;
+        return json({ ok: true, removed: "demo" });
+      }
+      if (url.endsWith("/api/project-rules")) return json({ files: [], warnings: [] });
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("工具");
+    await flush();
+
+    setInputValue(findInput("技能安装来源"), "D:/fixtures/demo");
+    clickButton("预览安装");
+    await flush();
+
+    const previewText = scope!.textContent ?? "";
+    expect(previewText).toContain("demo");
+    expect(previewText).toContain("安装的技能");
+    expect(previewText).toContain("SKILL.md（30 字节）");
+    expect(previewText).toContain("notes.txt（12 字节）");
+    expect(previewText).toContain("步骤内容");
+    // 预览阶段绝不调用确认接口。
+    expect(calls.some((call) => call.url.endsWith("/api/skills/install/confirm"))).toBe(false);
+
+    clickButton("确认安装");
+    await flush();
+
+    const confirmCall = calls.find((call) => call.url.endsWith("/api/skills/install/confirm"));
+    expect(confirmCall?.body).toContain("tok123");
+    expect(scope!.textContent).toContain("已安装技能 demo");
+    expect(scope!.textContent).toContain("安装来源：D:/fixtures/demo");
+
+    clickButton("移除");
+    await flush();
+    const removeCall = calls.find((call) => call.url.endsWith("/api/skills/remove"));
+    expect(removeCall?.body).toContain("demo");
+    expect(scope!.textContent).toContain("已移除技能 demo");
+  });
+
   it("shows tools and rules errors without blocking the memory tab", async () => {
     stubFetch((url) => {
       if (url.endsWith("/api/tools")) return json({ error: "boom" }, 500);
