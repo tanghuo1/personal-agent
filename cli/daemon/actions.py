@@ -283,10 +283,15 @@ def record_action(
     session_id: str | None = None,
     turn_id: str | None = None,
     approved_by: str = "",
+    result_status: str | None = None,
     db_path: Path | None = None,
     ts: float | None = None,
 ) -> dict[str, Any] | None:
-    """写入一行操作记录（顺带清理 90 天前的旧行）；失败只记日志不抛错。"""
+    """写入一行操作记录（顺带清理 90 天前的旧行）；失败只记日志不抛错。
+
+    ``result_status`` 可显式覆盖 result（例如延迟发信的 ``pending``、
+    撤回后的 ``cancelled``）；省略时仍为 ``ok`` / ``error``。
+    """
     try:
         path = Path(db_path) if db_path is not None else default_db_path()
         _ensure_schema(path)
@@ -300,6 +305,11 @@ def record_action(
             summary = computed_summary if summary is None else summary
             target = computed_target if target is None else target
         ok = bool(result_dict.get("ok"))
+        status = (
+            str(result_status).strip()
+            if isinstance(result_status, str) and result_status.strip()
+            else ("ok" if ok else "error")
+        )
         record = {
             "id": uuid.uuid4().hex,
             "ts": float(ts if ts is not None else time.time()),
@@ -310,7 +320,7 @@ def record_action(
             "summary": _redact(summary)[:_MAX_SUMMARY],
             "target": _redact(target)[:_MAX_TARGET],
             "approved_by": _redact(approved_by),
-            "result": "ok" if ok else "error",
+            "result": status,
         }
         cutoff = record["ts"] - ACTIONS_RETENTION_DAYS * 86400
         with _connection(path) as connection:
@@ -388,6 +398,32 @@ def list_actions(
         return []
 
 
+def set_action_result(
+    action_id: str,
+    result: str,
+    *,
+    db_path: Path | None = None,
+) -> bool:
+    """更新一条操作记录的 result（如 queued -> ok / cancelled / error）。
+
+    返回是否确实更新了一行；失败只记日志并返回 False。
+    """
+    if not isinstance(action_id, str) or not action_id.strip():
+        return False
+    path = Path(db_path) if db_path is not None else default_db_path()
+    try:
+        _ensure_schema(path)
+        with _connection(path) as connection:
+            cursor = connection.execute(
+                "UPDATE actions SET result = ? WHERE id = ?",
+                (str(result or ""), action_id),
+            )
+            return int(cursor.rowcount or 0) > 0
+    except Exception as exc:  # noqa: BLE001 - 更新失败只记日志
+        logger.warning("更新操作记录结果失败 id=%s：%s", action_id, exc)
+        return False
+
+
 def clear_actions(db_path: Path | None = None) -> int:
     """清空全部操作记录，返回删除行数。"""
     path = Path(db_path) if db_path is not None else default_db_path()
@@ -408,4 +444,5 @@ __all__ = [
     "list_actions",
     "purge_expired",
     "record_action",
+    "set_action_result",
 ]

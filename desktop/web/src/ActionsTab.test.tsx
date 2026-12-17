@@ -224,6 +224,57 @@ describe("ops drawer actions tab", () => {
     expect(noJump).toBeNull();
   });
 
+  it("withdraws a pending delayed mail action", async () => {
+    let withdrawn = false;
+    const mock = stubFetch((url, init) => {
+      if (url.includes("/api/mail/queue/q1/withdraw") && init?.method === "POST") {
+        withdrawn = true;
+        return json({ ok: true, id: "q1" });
+      }
+      if (url.endsWith("/api/actions")) {
+        return json({
+          actions: [
+            action({
+              id: "m1",
+              tool: "mail_send",
+              capabilities: ["send_external"],
+              summary: "发送邮件给 a@b.com：主题 周报",
+              target: "a@b.com",
+              result: withdrawn ? "cancelled" : "pending",
+              queueId: withdrawn ? null : "q1",
+            }),
+          ],
+        });
+      }
+      return json({}, 404);
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("操作记录");
+    await flush();
+
+    const row = scope!.querySelector<HTMLElement>('li.action-item[data-action-id="m1"]');
+    expect(row?.textContent).toContain("待发送");
+    const withdraw = row?.querySelector<HTMLButtonElement>("button.action-withdraw");
+    expect(withdraw).toBeTruthy();
+    expect(withdraw!.textContent).toBe("撤回");
+
+    await act(async () => {
+      withdraw!.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await flush();
+
+    const call = mock.mock.calls.find(([url]) => String(url).includes("/api/mail/queue/q1/withdraw"));
+    expect(call).toBeTruthy();
+    expect((call![1] as RequestInit).method).toBe("POST");
+    const updated = scope!.querySelector<HTMLElement>('li.action-item[data-action-id="m1"]');
+    expect(updated?.textContent).toContain("已撤回");
+    expect(updated?.getAttribute("data-result")).toBe("cancelled");
+    expect(scope!.querySelector("button.action-withdraw")).toBeNull();
+  });
+
   it("clears actions after confirmation", async () => {
     let cleared = false;
     const mock = stubFetch((url, init) => {

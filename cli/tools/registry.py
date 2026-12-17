@@ -417,7 +417,15 @@ def _record_tool_action(
             return
         from daemon.actions import record_action
 
-        record_action(
+        result_status = None
+        queue_id = ""
+        if spec.name == "mail_send" and isinstance(result, dict):
+            data = result.get("data")
+            if isinstance(data, dict) and isinstance(data.get("queue_id"), str):
+                queue_id = str(data["queue_id"]).strip()
+                if queue_id:
+                    result_status = "pending"
+        record = record_action(
             spec.name,
             values,
             result,
@@ -425,7 +433,15 @@ def _record_tool_action(
             session_id=session_id,
             turn_id=turn_id,
             approved_by="user" if is_tool_call_approved(spec.name) else "",
+            result_status=result_status,
         )
+        if queue_id and isinstance(record, dict) and record.get("id"):
+            try:
+                from daemon.mail_queue import attach_action
+
+                attach_action(queue_id, str(record["id"]))
+            except Exception as attach_exc:  # noqa: BLE001 - 关联失败不影响执行
+                logger.warning("关联延迟发信操作记录失败：%s", attach_exc)
     except Exception as exc:  # noqa: BLE001 - 操作记录失败不影响工具执行
         logger.warning("记录工具操作失败 name=%s：%s", spec.name, exc)
 

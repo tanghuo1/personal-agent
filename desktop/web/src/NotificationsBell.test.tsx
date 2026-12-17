@@ -65,6 +65,8 @@ type Notif = {
   source: string;
   sessionId: string | null;
   read: boolean;
+  actionLabel?: string;
+  actionRef?: string | null;
 };
 type JsonResponse = { ok: boolean; status: number; json: () => Promise<unknown> };
 const json = (body: unknown, status = 200): JsonResponse => ({
@@ -243,6 +245,43 @@ describe("notifications bell", () => {
     expect(active?.dataset.sessionId).toBe("s2");
     // 未读数减一。
     expect(badge()?.textContent).toBe("1");
+  });
+
+  it("withdraws a delayed mail from the notification panel", async () => {
+    notifications = [
+      {
+        ...seedNotifications()[0],
+        id: "m1",
+        title: "邮件已进入发送队列",
+        body: "30 秒后发出给 a@b.com，可撤回",
+        source: "mail",
+        actionLabel: "撤回",
+        actionRef: "q1",
+      },
+    ];
+    await receive({
+      type: "event",
+      seq: 1,
+      turnId: "t1",
+      sessionId: "s1",
+      name: "turn.end",
+      ts: 1,
+      data: { status: "done" },
+    });
+    await settle();
+    await settle();
+    await openPanel();
+    const withdraw = container.querySelector<HTMLButtonElement>("button.notif-action");
+    expect(withdraw).toBeTruthy();
+    expect(withdraw!.textContent).toBe("撤回");
+    await act(async () => {
+      withdraw!.click();
+    });
+    await settle();
+    const calls = callsTo("/api/mail/queue/q1/withdraw");
+    expect(calls.length).toBe(1);
+    expect((calls[0][1] as RequestInit).method).toBe("POST");
+    expect((calls[0][1] as RequestInit).headers).toMatchObject({ "X-PA-Token": "tk-test" });
   });
 
   it("marks all notifications read from the panel", async () => {

@@ -39,6 +39,7 @@ import {
   fetchNotifications,
   markAllNotificationsRead,
   markNotificationRead,
+  withdrawQueuedMail,
   type NotificationItem,
 } from "./ops";
 
@@ -939,6 +940,20 @@ export default function App() {
     }
   };
 
+  /** F12：通知上的「撤回」操作（延迟发信窗口内）。 */
+  const withdrawNotification = (item: NotificationItem) => {
+    const queueId = item.actionRef;
+    if (!queueId) return;
+    setNotifications((previous) =>
+      previous.map((entry) =>
+        entry.id === item.id ? { ...entry, actionLabel: "", actionRef: null } : entry,
+      ),
+    );
+    void withdrawQueuedMail(ws.conn, queueId).then(() => {
+      void refreshNotifications();
+    });
+  };
+
   /** 全部标为已读（乐观更新，失败时回滚并重新拉取）。 */
   const markAllRead = () => {
     const previous = notifications;
@@ -1575,7 +1590,7 @@ export default function App() {
               ) : (
                 <ul className="notif-list">
                   {notifications.map((item) => (
-                    <li key={item.id}>
+                    <li key={item.id} style={{ display: "flex", alignItems: "stretch", gap: 4 }}>
                       <button
                         type="button"
                         className={`notif-item${item.read ? " read" : " unread"}`}
@@ -1586,6 +1601,17 @@ export default function App() {
                         <span className="notif-item-title">{redactSecrets(item.title)}</span>
                         <span className="notif-item-body">{redactSecrets(item.body)}</span>
                       </button>
+                      {item.actionLabel && item.actionRef && (
+                        <button
+                          type="button"
+                          className="ops-btn notif-action"
+                          data-action-ref={item.actionRef}
+                          aria-label={`${item.actionLabel} ${item.title}`}
+                          onClick={() => withdrawNotification(item)}
+                        >
+                          {redactSecrets(item.actionLabel)}
+                        </button>
+                      )}
                     </li>
                   ))}
                 </ul>

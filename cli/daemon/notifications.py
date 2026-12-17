@@ -68,7 +68,9 @@ def _ensure_schema(db_path: Path | None = None) -> None:
                     source TEXT,
                     session_id TEXT,
                     schedule_id TEXT,
-                    read INTEGER DEFAULT 0
+                    read INTEGER DEFAULT 0,
+                    action_label TEXT DEFAULT '',
+                    action_ref TEXT
                 );
                 CREATE INDEX IF NOT EXISTS notifications_unread_idx
                     ON notifications(read, created_at);
@@ -84,6 +86,15 @@ def _ensure_schema(db_path: Path | None = None) -> None:
             if "schedule_id" not in columns:
                 connection.execute(
                     "ALTER TABLE notifications ADD COLUMN schedule_id TEXT"
+                )
+            # F12：通知上的可执行操作（如延迟发信的「撤回」按钮）。
+            if "action_label" not in columns:
+                connection.execute(
+                    "ALTER TABLE notifications ADD COLUMN action_label TEXT DEFAULT ''"
+                )
+            if "action_ref" not in columns:
+                connection.execute(
+                    "ALTER TABLE notifications ADD COLUMN action_ref TEXT"
                 )
         _INITIALIZED.add(key)
 
@@ -103,6 +114,10 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         "schedule_id": (
             str(row["schedule_id"]) if row["schedule_id"] is not None else None
         ),
+        "action_label": str(row["action_label"] or ""),
+        "action_ref": (
+            str(row["action_ref"]) if row["action_ref"] is not None else None
+        ),
         "read": bool(row["read"]),
     }
 
@@ -114,6 +129,8 @@ def add_notification(
     session_id: str | None = None,
     *,
     schedule_id: str | None = None,
+    action_label: str = "",
+    action_ref: str | None = None,
 ) -> dict[str, Any]:
     """写入一条通知并触发外部推送（免打扰/未配置渠道时不推送）。"""
     db_path = default_db_path()
@@ -133,13 +150,19 @@ def add_notification(
         if isinstance(schedule_id, str) and schedule_id.strip()
         else None
     )
+    action_label_text = str(action_label or "").strip()
+    action_ref_text = (
+        str(action_ref).strip()
+        if isinstance(action_ref, str) and action_ref.strip()
+        else None
+    )
     with _SCHEMA_LOCK, _connection(db_path) as connection:
         connection.execute(
             """
             INSERT INTO notifications(
                 id, created_at, title, body, source, session_id,
-                schedule_id, read
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+                schedule_id, read, action_label, action_ref
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
             """,
             (
                 notification_id,
@@ -149,6 +172,8 @@ def add_notification(
                 source_text,
                 session_text,
                 schedule_text,
+                action_label_text,
+                action_ref_text,
             ),
         )
     try:
@@ -163,6 +188,8 @@ def add_notification(
         "source": source_text,
         "session_id": session_text,
         "schedule_id": schedule_text,
+        "action_label": action_label_text,
+        "action_ref": action_ref_text,
         "read": False,
     }
 
@@ -212,6 +239,21 @@ def mark_all_read() -> int:
         return int(cursor.rowcount or 0)
 
 
+def clear_notification_action(notification_id: str) -> bool:
+    """清除通知上的操作按钮（例如邮件已撤回/已发出后）。"""
+    if not isinstance(notification_id, str) or not notification_id.strip():
+        return False
+    db_path = default_db_path()
+    _ensure_schema(db_path)
+    with _SCHEMA_LOCK, _connection(db_path) as connection:
+        cursor = connection.execute(
+            "UPDATE notifications SET action_label = '', action_ref = NULL "
+            "WHERE id = ?",
+            (str(notification_id),),
+        )
+        return int(cursor.rowcount or 0) > 0
+
+
 def latest_schedule_results() -> dict[str, dict[str, Any]]:
     """每个定时任务最近一条结果通知（``source='schedule'`` 且带 schedule_id）。"""
     db_path = default_db_path()
@@ -251,6 +293,7 @@ def unread_count() -> int:
 
 __all__ = [
     "add_notification",
+    "clear_notification_action",
     "in_quiet_hours",
     "latest_schedule_results",
     "list_notifications",

@@ -1067,6 +1067,10 @@ export interface NotificationItem {
   source: string;
   sessionId: string | null;
   read: boolean;
+  /** F12：通知上的操作按钮文案（如「撤回」）；无操作时为空串。 */
+  actionLabel?: string;
+  /** F12：操作对应的引用（延迟发信队列 id）。 */
+  actionRef?: string | null;
 }
 
 export interface NotificationsPayload {
@@ -1093,7 +1097,8 @@ export function normalizeNotifications(raw: unknown): NotificationsPayload {
         : typeof row.session_id === "string"
           ? row.session_id
           : "";
-    notifications.push({
+    const rawActionRef = row.actionRef ?? row.action_ref;
+    const item: NotificationItem = {
       id,
       createdAt: pickNumber(row, "createdAt", "created_at") ?? 0,
       title: asString(row.title),
@@ -1101,7 +1106,13 @@ export function normalizeNotifications(raw: unknown): NotificationsPayload {
       source: asString(row.source),
       sessionId: rawSession.trim() ? rawSession : null,
       read: Boolean(row.read),
-    });
+    };
+    const actionLabel = asString(row.actionLabel ?? row.action_label).trim();
+    const actionRef =
+      typeof rawActionRef === "string" && rawActionRef.trim() ? rawActionRef.trim() : null;
+    if (actionLabel) item.actionLabel = actionLabel;
+    if (actionRef) item.actionRef = actionRef;
+    notifications.push(item);
   }
   const unread = asNumber(body.unreadCount ?? body.unread_count);
   return {
@@ -1839,6 +1850,8 @@ export interface ActionItem {
   target: string;
   approvedBy: string;
   result: string;
+  /** F12：延迟发信仍可撤回时的队列 id；其他操作为 null/undefined。 */
+  queueId?: string | null;
 }
 
 export interface ActionsPayload {
@@ -1882,6 +1895,7 @@ export function normalizeAction(raw: unknown): ActionItem | null {
   if (!id) return null;
   const sessionId = asString(row.sessionId) || asString(row.session_id);
   const turnId = asString(row.turnId) || asString(row.turn_id);
+  const rawQueue = row.queueId ?? row.queue_id;
   return {
     id,
     ts: pickNumber(row, "ts") ?? 0,
@@ -1893,6 +1907,7 @@ export function normalizeAction(raw: unknown): ActionItem | null {
     target: asString(row.target),
     approvedBy: asString(row.approvedBy) || asString(row.approved_by),
     result: asString(row.result) || "ok",
+    queueId: typeof rawQueue === "string" && rawQueue.trim() ? rawQueue.trim() : null,
   };
 }
 
@@ -1958,5 +1973,22 @@ export function clearActions(conn: ConnectionInfo): Promise<Fetched<number>> {
       return 0;
     },
     "清空操作记录",
+  );
+}
+
+/** F12：POST /api/mail/queue/{queueId}/withdraw：撤回窗口内的延迟邮件。 */
+export function withdrawQueuedMail(
+  conn: ConnectionInfo,
+  queueId: string,
+): Promise<Fetched<{ ok: boolean; id: string }>> {
+  return requestWithDetail(
+    conn,
+    `/api/mail/queue/${encodeURIComponent(queueId)}/withdraw`,
+    { method: "POST" },
+    (raw) => {
+      const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+      return { ok: body.ok !== false, id: asString(body.id) || queueId };
+    },
+    "撤回邮件",
   );
 }

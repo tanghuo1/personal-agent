@@ -48,6 +48,7 @@ import {
   savePreferences,
   testMailAccount,
   testMcpServer,
+  withdrawQueuedMail,
   LOG_LABELS,
   LOG_LINES,
   LOG_NAMES,
@@ -139,6 +140,13 @@ const TASK_STATUS_LABELS: Record<string, string> = {
   running: "运行中",
   ok: "完成",
   error: "失败",
+};
+
+const ACTION_RESULT_LABELS: Record<string, string> = {
+  ok: "成功",
+  error: "失败",
+  pending: "待发送",
+  cancelled: "已撤回",
 };
 
 const RUN_STATUS_LABELS: Record<string, string> = {
@@ -449,6 +457,7 @@ export default function OpsDrawer({
   const [actionsError, setActionsError] = useState<string | null>(null);
   const [actionsLoading, setActionsLoading] = useState(false);
   const [actionsClearing, setActionsClearing] = useState(false);
+  const [actionWithdrawing, setActionWithdrawing] = useState<string | null>(null);
   const [actionFilter, setActionFilter] = useState<ActionFilter>("all");
   const actionsAbortRef = useRef<AbortController | null>(null);
 
@@ -625,6 +634,21 @@ export default function OpsDrawer({
       actionsAbortRef.current?.abort();
     }
   }, [tab, loadActions]);
+
+  const handleWithdrawAction = useCallback(
+    async (item: ActionItem) => {
+      if (!item.queueId || actionWithdrawing) return;
+      setActionWithdrawing(item.queueId);
+      setActionsError(null);
+      const result = await withdrawQueuedMail(conn, item.queueId);
+      setActionWithdrawing(null);
+      if (result.error) {
+        setActionsError(result.error);
+      }
+      await loadActions();
+    },
+    [actionWithdrawing, conn, loadActions],
+  );
 
   const handleClearActions = useCallback(async () => {
     if (actionsClearing) return;
@@ -1659,10 +1683,20 @@ export default function OpsDrawer({
                               <span className="task-exit">{caps.join("/")}</span>
                             )}
                             <span className="task-status">
-                              {item.result === "ok" ? "成功" : "失败"}
+                              {ACTION_RESULT_LABELS[item.result] ?? "失败"}
                             </span>
                             {item.approvedBy === "user" && (
                               <span className="task-exit">已批准</span>
+                            )}
+                            {item.queueId && (
+                              <button
+                                type="button"
+                                className="ops-btn action-withdraw"
+                                disabled={actionWithdrawing === item.queueId}
+                                onClick={() => void handleWithdrawAction(item)}
+                              >
+                                {actionWithdrawing === item.queueId ? "撤回中…" : "撤回"}
+                              </button>
                             )}
                             {item.sessionId && onSelectSession && (
                               <button
@@ -1832,6 +1866,10 @@ export default function OpsDrawer({
                 <span className="ops-meta">
                   添加邮箱账号：授权码只存入系统凭据库，配置里只保存 secret:// 引用。
                 </span>
+              </div>
+              <div className="ops-hint" data-mail-delay-hint>
+                发信撤回窗口：环境变量 MAIL_SEND_DELAY_SECONDS（桌面端推荐 30 秒，默认 0 = 立即发送）；
+                大于 0 时可在通知和操作记录中撤回待发邮件。
               </div>
               {mailPresetsError && (
                 <div className="ops-error" role="alert">

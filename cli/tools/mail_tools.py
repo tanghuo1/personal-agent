@@ -862,6 +862,65 @@ def _prepare_attachments(
     return prepared, None
 
 
+def _format_delay_seconds(value: float) -> str:
+    """延迟秒数的展示文本：整数不带 .0，小数保留有效位。"""
+    number = float(value)
+    if number.is_integer():
+        return str(int(number))
+    return f"{number:g}"
+
+
+def _find_account_by_name(name: str) -> dict[str, Any] | None:
+    accounts = _config.get_mail_accounts()
+    if not accounts:
+        return None
+    wanted = str(name or "").strip()
+    if wanted:
+        for account in accounts:
+            if str(account.get("name") or "").strip() == wanted:
+                return account
+        return None
+    return accounts[0]
+
+
+def send_queued_message(account_name: str, message_bytes: bytes) -> dict[str, Any]:
+    """把队列里已构造好的 MIME 邮件通过 SMTP 发出（F12 延迟发送用）。
+
+    只返回内部结果（不向模型暴露）；密码绝不写日志或返回值。
+    """
+    if not isinstance(message_bytes, (bytes, bytearray)) or not message_bytes:
+        return {"ok": False, "message": "队列中的邮件内容为空"}
+    account = _find_account_by_name(account_name)
+    if account is None:
+        label = str(account_name or "").strip() or "默认"
+        return {
+            "ok": False,
+            "message": f"邮箱账号 {label} 不存在或已删除，无法发送延迟邮件",
+        }
+    password = _account_password(account)
+    if not password:
+        return {"ok": False, "message": f"邮箱账号 {account.get('name')} 未配置密码"}
+    user = str(account.get("user") or "")
+    import email.policy
+
+    message = email.message_from_bytes(bytes(message_bytes), policy=email.policy.default)
+    server = None
+    try:
+        server = _open_smtp(account)
+        server.login(user, password)
+        server.send_message(message)
+    except Exception as exc:  # noqa: BLE001
+        reason = _sanitize_error(exc, account)
+        return {
+            "ok": False,
+            "message": f"发送邮件失败：{reason}（请检查账号、授权码与网络）",
+        }
+    finally:
+        if server is not None:
+            _close_smtp(server)
+    return {"ok": True, "data": {"message_id": str(message.get("Message-ID") or "")}}
+
+
 def mail_send(params: dict) -> dict:
     """发送一封邮件（SMTP_SSL / STARTTLS，UTF-8 编码）。
 
@@ -953,6 +1012,77 @@ def mail_send(params: dict) -> dict:
             maintype=maintype or "application",
             subtype=subtype or "octet-stream",
             filename=filename,
+        )
+
+    # F12：延迟发送窗口。>0 时审批通过后不立即发，进入 daemon 发送队列并通知。
+    delay_seconds = _config.get_mail_send_delay_seconds()
+    if delay_seconds > 0:
+        from daemon import actions as actions_store
+        from daemon import mail_queue as mail_queue_store
+        from daemon import notifications as notifications_store
+
+        try:
+            from . import registry as registry_module
+
+            session_id, turn_id = registry_module.current_action_context()
+            approved_by = (
+                "user" if registry_module.is_tool_call_approved("mail_send") else ""
+            )
+        except Exception:  # noqa: BLE001 - 上下文不可用时按无会话入队
+            session_id, turn_id, approved_by = None, None, ""
+        delay_text = _format_delay_seconds(delay_seconds)
+        to_text = ", ".join(recipients)
+        summary, target = actions_store.build_action_summary(
+            "mail_send", checked, {"ok": True}, ["send_external"]
+        )
+        queued = mail_queue_store.enqueue(
+            str(account.get("name") or ""),
+            recipients,
+            message.as_bytes(),
+            message_id=message_id,
+            reply_to_uid=reply_uid,
+            attachments=[filename for filename, _ in attachments],
+            recipient_contacts=list(recipient_contacts),
+            session_id=session_id,
+            turn_id=turn_id,
+            approved_by=approved_by,
+            summary=summary,
+            target=target,
+            delay_seconds=delay_seconds,
+        )
+        queue_id = str(queued["id"])
+        try:
+            notice = notifications_store.add_notification(
+                "邮件已进入发送队列",
+                f"{delay_text} 秒后发出给 {to_text}，可撤回",
+                "mail",
+                session_id,
+                action_label="撤回",
+                action_ref=queue_id,
+            )
+            if isinstance(notice, dict) and notice.get("id"):
+                mail_queue_store.set_notification(queue_id, str(notice["id"]))
+        except Exception as exc:  # noqa: BLE001 - 通知失败不影响入队
+            logger.warning("写入延迟发信通知失败：%s", exc)
+        queued_data: dict[str, Any] = {
+            "message_id": message_id,
+            "to": recipients,
+            "queued": True,
+            "queue_id": queue_id,
+            "send_at": queued["send_at"],
+            "delay_seconds": (
+                int(delay_seconds)
+                if float(delay_seconds).is_integer()
+                else delay_seconds
+            ),
+        }
+        if reply_uid is not None:
+            queued_data["reply_to_uid"] = reply_uid
+        if attachments:
+            queued_data["attachments"] = [filename for filename, _ in attachments]
+        return ok(
+            queued_data,
+            f"邮件已进入发送队列：{delay_text} 秒后发出给 {to_text}，可撤回",
         )
 
     server = None

@@ -57,6 +57,7 @@ from .schedule import ScheduleStore, parse_cron
 from .automation import AutomationRunner
 from . import notifications as notifications_store
 from . import actions as actions_store
+from . import mail_queue as mail_queue_store
 from . import transcribe
 
 logger = logging.getLogger(__name__)
@@ -136,6 +137,7 @@ class DaemonConfig:
     token: str | None = None
     approval_timeout: float = 60.0
     schedule_tick_seconds: float = 30.0
+    mail_queue_tick_seconds: float = 1.0
 
 
 def _config(value: DaemonConfig | str | Path | dict[str, Any] | None) -> DaemonConfig:
@@ -543,13 +545,22 @@ def _notification_payload(row: dict[str, Any]) -> dict[str, Any]:
         "scheduleId": (
             str(row["schedule_id"]) if row.get("schedule_id") is not None else None
         ),
+        "actionLabel": str(row.get("action_label") or ""),
+        "actionRef": (
+            str(row["action_ref"]) if row.get("action_ref") is not None else None
+        ),
         "read": bool(row.get("read")),
     }
 
 
-def _action_payload(row: dict[str, Any]) -> dict[str, Any]:
-    """Map an ``actions`` table row to the F11 wire shape (camelCase)."""
-    return {
+def _action_payload(
+    row: dict[str, Any], queue_id: str | None = None
+) -> dict[str, Any]:
+    """Map an ``actions`` table row to the F11 wire shape (camelCase).
+
+    ``queueId`` 仅在该操作对应仍可撤回的延迟发信队列项时给出。
+    """
+    payload = {
         "id": str(row.get("id", "")),
         "ts": float(row.get("ts") or 0.0),
         "sessionId": row.get("session_id"),
@@ -560,7 +571,9 @@ def _action_payload(row: dict[str, Any]) -> dict[str, Any]:
         "target": str(row.get("target", "")),
         "approvedBy": str(row.get("approved_by", "")),
         "result": str(row.get("result", "")),
+        "queueId": queue_id,
     }
+    return payload
 
 
 def _mcp_payload(status: dict[str, Any]) -> dict[str, Any]:
@@ -662,6 +675,13 @@ class Daemon:
         self.epoch = int(time.time())
         self.store = Store(config.data_dir)
         self.schedules = ScheduleStore(self.store.db_path)
+        # F12：启动时恢复延迟发信队列（已过点的标记为重启补发）。
+        try:
+            overdue = mail_queue_store.recover_on_startup()
+            if overdue:
+                logger.info("重启恢复：%d 封延迟邮件已过发送时间，将立即发出", overdue)
+        except Exception as exc:  # noqa: BLE001 - 恢复失败不阻止 daemon 启动
+            logger.warning("启动恢复发信队列失败：%s", exc)
         # F11：启动时清理超过 90 天的操作记录。
         try:
             actions_store.purge_expired()
@@ -931,6 +951,26 @@ class Daemon:
                 raise
             except Exception:  # noqa: BLE001 - scheduler must survive a bad tick
                 logger.exception("定时任务 tick 失败（已忽略）")
+            await asyncio.sleep(interval)
+
+    async def tick_mail_queue(self, now: float | None = None) -> list[dict[str, Any]]:
+        """F12：发送所有已到点的延迟邮件（单封失败不影响后续项）。"""
+        return await asyncio.to_thread(mail_queue_store.process_due, now)
+
+    async def run_mail_queue_loop(self) -> None:
+        """F12 延迟发信循环：启动立即扫一次（恢复已过点项），之后按间隔轮询。"""
+        interval = max(
+            0.05, float(self.config.mail_queue_tick_seconds or 1.0)
+        )
+        while True:
+            try:
+                sent = await self.tick_mail_queue()
+                if sent:
+                    logger.info("延迟发信队列本轮处理 %d 封", len(sent))
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - 队列循环必须存活
+                logger.exception("延迟发信 tick 失败（已忽略）")
             await asyncio.sleep(interval)
 
     def close(self) -> None:
@@ -1486,6 +1526,9 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         scheduler_task = asyncio.create_task(
             daemon.run_schedule_loop(), name="daemon-schedule-loop"
         )
+        mail_queue_task = asyncio.create_task(
+            daemon.run_mail_queue_loop(), name="daemon-mail-queue-loop"
+        )
         automation_task: asyncio.Task[None] | None = None
         if agent_config.get_automation_enabled():
             automation = AutomationRunner(
@@ -1501,10 +1544,13 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             yield
         finally:
             scheduler_task.cancel()
+            mail_queue_task.cancel()
             if automation_task is not None:
                 automation_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await scheduler_task
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await mail_queue_task
             if automation_task is not None:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await automation_task
@@ -2796,10 +2842,42 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
                 capability=capability,
                 session_id=session_id,
             )
+            pending_map = await asyncio.to_thread(
+                mail_queue_store.pending_action_map
+            )
         except Exception as exc:  # noqa: BLE001 - 读取失败不拖垮 daemon
             logger.exception("读取操作记录失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
-        return JSONResponse({"actions": [_action_payload(row) for row in rows]})
+        return JSONResponse(
+            {
+                "actions": [
+                    _action_payload(
+                        row, pending_map.get(str(row.get("id") or ""))
+                    )
+                    for row in rows
+                ]
+            }
+        )
+
+    async def withdraw_mail_endpoint(request: Request) -> JSONResponse:
+        """POST /api/mail/queue/{queue_id}/withdraw：撤回窗口内的延迟邮件。"""
+        queue_id = str(request.path_params["queue_id"])
+        try:
+            result = await asyncio.to_thread(mail_queue_store.withdraw, queue_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("撤回延迟邮件失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        if result.get("ok"):
+            return JSONResponse({"ok": True, "id": queue_id})
+        if result.get("code") == "not_found":
+            return JSONResponse(
+                {"error": str(result.get("error") or "发信队列项不存在")},
+                status_code=404,
+            )
+        return JSONResponse(
+            {"error": str(result.get("error") or "无法撤回")},
+            status_code=409,
+        )
 
     async def clear_actions_endpoint(request: Request) -> JSONResponse:
         """POST /api/actions/clear：清空全部操作记录（设置页/操作记录页用）。"""
@@ -2818,6 +2896,11 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         Route("/api/notifications", list_notifications_endpoint, methods=["GET"]),
         Route("/api/actions", list_actions_endpoint, methods=["GET"]),
         Route("/api/actions/clear", clear_actions_endpoint, methods=["POST"]),
+        Route(
+            "/api/mail/queue/{queue_id}/withdraw",
+            withdraw_mail_endpoint,
+            methods=["POST"],
+        ),
         Route(
             "/api/notifications/read-all",
             mark_all_notifications_read_endpoint,

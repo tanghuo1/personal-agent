@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import math
 import os
 import sys
 from dataclasses import dataclass
@@ -243,6 +244,10 @@ MIN_MAIL_TIMEOUT = 1.0
 MAX_MAIL_TIMEOUT = 300.0
 MAIL_IMAP_DEFAULT_PORT = 993
 MAIL_SMTP_DEFAULT_PORT = 465
+# F12：发信撤回窗口（秒）。0 = 审批后立即发送（原行为）；
+# 大于 0 时审批通过后先进入 daemon 发送队列，窗口内可撤回。
+MAIL_SEND_DELAY_SECONDS_ENV = "MAIL_SEND_DELAY_SECONDS"
+DEFAULT_MAIL_SEND_DELAY_SECONDS = 0.0
 
 # ---------------------------------------------------------------------------
 # 显式出站代理（S5）
@@ -352,6 +357,8 @@ def default_env_content() -> str:
             "# 备用模型链（逗号分隔的网关模型 id）：主模型超时/5xx/429/404/空响应时依次尝试。",
             "# 留空表示不启用 fallback；401/403 与 400 参数错误不会换模型。",
             "MODEL_FALLBACKS=",
+            "# 发信撤回窗口（秒）：0 = 立即发送；桌面端推荐 30（窗口内可在通知/操作记录撤回）。",
+            "MAIL_SEND_DELAY_SECONDS=0",
             "",
         ]
     )
@@ -1022,6 +1029,24 @@ def get_mail_timeout() -> float:
     return value
 
 
+def get_mail_send_delay_seconds() -> float:
+    """返回发信撤回窗口秒数（``MAIL_SEND_DELAY_SECONDS``，默认 0）。
+
+    0 表示审批通过后立即发送（保持原行为）；大于 0 时延迟发送并可撤回。
+    非法、非有限数或负数一律回退 0。
+    """
+    try:
+        raw = os.getenv(MAIL_SEND_DELAY_SECONDS_ENV)
+        if raw is None or not raw.strip():
+            return DEFAULT_MAIL_SEND_DELAY_SECONDS
+        value = float(raw.strip())
+    except (TypeError, ValueError):
+        return DEFAULT_MAIL_SEND_DELAY_SECONDS
+    if not math.isfinite(value) or value <= 0:
+        return DEFAULT_MAIL_SEND_DELAY_SECONDS
+    return value
+
+
 def get_outbound_proxy() -> str:
     """返回联网工具显式出站代理（``OUTBOUND_PROXY``）；留空表示直连。
 
@@ -1487,6 +1512,8 @@ class Settings:
     followup_cron: str = DEFAULT_FOLLOWUP_CRON
     # S5：显式出站代理（空字符串 = 直连；不读系统代理变量）。
     outbound_proxy: str = DEFAULT_OUTBOUND_PROXY
+    # F12：发信撤回窗口（秒）；0 = 立即发送。
+    mail_send_delay_seconds: float = DEFAULT_MAIL_SEND_DELAY_SECONDS
     # L7：本地用量上限（token）；None 表示不限。
     usage_daily_limit: int | None = None
     usage_monthly_limit: int | None = None
@@ -1633,6 +1660,7 @@ def get_settings() -> Settings:
         followup_days=get_followup_days(),
         followup_cron=get_followup_cron(),
         outbound_proxy=get_outbound_proxy(),
+        mail_send_delay_seconds=get_mail_send_delay_seconds(),
         usage_daily_limit=get_usage_daily_limit(),
         usage_monthly_limit=get_usage_monthly_limit(),
     )
