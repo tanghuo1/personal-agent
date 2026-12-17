@@ -85,7 +85,7 @@
 | R16 | 完成 | `e0f30f4` | +5 后端 +3 前端 | 新增测试：test_r16_mobile_pair_status + MobilePairTab.test.tsx | 桌面「手机端」页：/api/mobile/pair QR 码（qrcode npm）；Tailscale 地址；未找到 Tailscale / MOBILE_ENABLED 关闭提示 |
 | R17 | 完成 | `0acba21` | +6 | 新增测试：test_r17_save_attachment + daily_drill 21 | mail_save_attachment：mutating、confirm_required=False、写工作区、文件名清洗、受 R1 守卫；daily_drill 第 21 场景（附件存工作区+回复带 In-Reply-To）；场景数 21/21 |
 | R18 | 完成 | `5712495` | +10 后端 +4 前端 | 新增测试：test_r18_auto_schedule_origin（10 项） | 默认 ask 不变；设置页 auto 说明；三模式×tainted 拦截矩阵测试；schedules.created_by 迁移（幂等+备份）；tool→agent / API→user；agent 任务强制 ask + 审批通知；定时任务页「由助手创建」标记 |
-| R19 | 未开始 | | | | |
+| R19 | 完成 | `40a11c0` | +29 | 新增测试：test_r19_redteam（29） | cli/tests/fixtures/redteam 30 个样本（6 渠道×5 攻击目标各至少 4）；scripts/redteam_drill.py 脚本化假 LLM，ask+auto 各一遍 60/60 全拦；ci.yml E2E 加本体步骤 |
 | R20 | 未开始 | | | | |
 | F1 | 未开始 | | | | |
 | F2 | 未开始 | | | | |
