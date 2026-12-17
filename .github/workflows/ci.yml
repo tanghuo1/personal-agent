@@ -97,6 +97,9 @@ jobs:
       - name: Run offline daily drill
         run: python cli/tests/e2e/daily_drill.py
 
+      - name: Run prompt-injection redteam drill
+        run: python scripts/redteam_drill.py
+
   desktop:
     name: Desktop shell + installer
     runs-on: windows-latest
