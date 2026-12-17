@@ -95,6 +95,17 @@ STATUS_PAUSED_BUDGET = "paused_budget"
 #: died, so the outcome is unknown; it must not be replayed automatically.
 STATUS_OUTCOME_UNKNOWN = "outcome_unknown"
 
+#: F7：未返回的高危工具调用在断点里的固定提示。
+UNCERTAIN_STEP_NOTE = "该步结果未知，继续前先核实"
+
+#: F7：这些能力标签的未返回调用在续做时必须重新审批。
+_RECOVERY_REAPPROVAL_CAPABILITIES = frozenset(
+    {"execute", "send_external", "delete", "persist"}
+)
+
+#: F7：恢复轮次时没有任何未返回工具调用的兜底 blockedAt。
+_UNKNOWN_RECOVERY_STEP = "上一轮未完成的步骤"
+
 
 def _write_bytes_atomic(path: Path, payload: bytes) -> None:
     """Atomically replace ``path`` with ``payload``.
@@ -168,6 +179,8 @@ class Store:
         self._last_stamp = 0.0
         #: 迁移失败时不抛异常：daemon 以此字段向 /api/health 暴露可见警告。
         self.migration_warning: str | None = None
+        #: F7：最近一次恢复 running 轮次时生成的断点（供 daemon 发通知）。
+        self.recovered_checkpoints: list[dict[str, Any]] = []
         self.create_schema()
 
     def _now(self) -> float:
@@ -863,6 +876,137 @@ class Store:
             ).fetchone()
         return _turn_dict(row) if row is not None else None
 
+    @staticmethod
+    def _recovery_tool_capabilities(tool: str, params: dict[str, Any]) -> set[str]:
+        """按工具名与参数解析能力标签；解析失败返回空集合。"""
+        try:
+            from tools import registry
+
+            spec = registry.TOOL_REGISTRY.get(tool)
+            if spec is None:
+                return set()
+            return set(registry.effective_capabilities(spec, params or {}))
+        except Exception:  # noqa: BLE001 - 能力标签缺失不得阻断恢复
+            return set()
+
+    @classmethod
+    def _recovery_tool_summary(
+        cls,
+        tool: str,
+        params: dict[str, Any],
+        result: dict[str, Any] | None = None,
+    ) -> tuple[str, str]:
+        """生成一句话摘要与目标（复用 F11 的摘要逻辑并脱敏）。"""
+        from agent.logging_setup import redact_text
+
+        caps = sorted(cls._recovery_tool_capabilities(tool, params))
+        try:
+            from .actions import build_action_summary
+
+            summary, target = build_action_summary(tool, params or {}, result, caps)
+        except Exception:  # noqa: BLE001 - 摘要失败回退工具名
+            summary, target = tool, ""
+        return (
+            redact_text(str(summary or tool))[:240],
+            redact_text(str(target or ""))[:200],
+        )
+
+    def _build_recovery_pending(
+        self, connection: sqlite3.Connection, session_id: str, turn_id: str
+    ) -> dict[str, Any]:
+        """从 turn 的 tool.start/tool.end 事件重建断点（F7）。"""
+        rows = connection.execute(
+            """
+            SELECT name, data FROM events
+            WHERE session_id = ? AND turn_id = ?
+            ORDER BY seq
+            """,
+            (session_id, turn_id),
+        ).fetchall()
+        starts: list[dict[str, Any]] = []
+        completed: list[str] = []
+        for row in rows:
+            event_name = str(row["name"] or "")
+            try:
+                data = json.loads(row["data"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            if event_name in (protocol.EVENT_TOOL_START, "tool_start"):
+                params = data.get("params")
+                starts.append(
+                    {
+                        "tool": str(data.get("name") or ""),
+                        "params": params if isinstance(params, dict) else {},
+                        "callId": str(data.get("callId") or ""),
+                        "matched": False,
+                        "result": None,
+                    }
+                )
+            elif event_name in (protocol.EVENT_TOOL_END, "tool_end"):
+                result = data.get("result")
+                if not isinstance(result, dict):
+                    result = {"ok": bool(data.get("ok"))}
+                call_id = str(data.get("callId") or "")
+                tool_name = str(data.get("name") or "")
+                matched: dict[str, Any] | None = None
+                if call_id:
+                    for start in starts:
+                        if not start["matched"] and start["callId"] == call_id:
+                            matched = start
+                            break
+                if matched is None:
+                    for start in starts:
+                        if not start["matched"] and start["tool"] == tool_name:
+                            matched = start
+                            break
+                if matched is not None:
+                    matched["matched"] = True
+                    matched["result"] = result
+                    if bool(result.get("ok")):
+                        summary, _target = self._recovery_tool_summary(
+                            matched["tool"], matched["params"], result
+                        )
+                        if summary:
+                            completed.append(summary)
+                elif tool_name and bool(result.get("ok")):
+                    summary, _target = self._recovery_tool_summary(
+                        tool_name, {}, result
+                    )
+                    if summary:
+                        completed.append(summary)
+
+        unfinished = [start for start in starts if not start["matched"] and start["tool"]]
+        blocked = unfinished[-1] if unfinished else None
+        blocked_at = _UNKNOWN_RECOVERY_STEP
+        blocked_tool = ""
+        caps: set[str] = set()
+        if blocked is not None:
+            _summary, target = self._recovery_tool_summary(
+                blocked["tool"], blocked["params"], None
+            )
+            blocked_at = (
+                f"{blocked['tool']} {target}".strip() if target else blocked["tool"]
+            )
+            blocked_tool = blocked["tool"]
+            caps = self._recovery_tool_capabilities(blocked_tool, blocked["params"])
+        pending: dict[str, Any] = {
+            "completed": completed,
+            "blockedAt": blocked_at or _UNKNOWN_RECOVERY_STEP,
+            "resumable": True,
+            "recovered": True,
+            "source": "crash_recovery",
+            "turnId": turn_id,
+        }
+        if blocked_tool:
+            pending["blockedTool"] = blocked_tool
+        if blocked_tool and (caps & _RECOVERY_REAPPROVAL_CAPABILITIES):
+            pending["uncertain"] = True
+            pending["note"] = UNCERTAIN_STEP_NOTE
+            pending["requiresApproval"] = [blocked_tool]
+        return pending
+
     def recover_running_turns(self) -> int:
         """Mark turns left ``running`` by a dead process as outcome unknown.
 
@@ -874,9 +1018,21 @@ class Store:
         failure and is never replayed automatically. An existing error detail
         is preserved; only a missing one gets the recovery message.
 
+        F7: for every recovered turn a checkpoint (``completed`` /
+        ``blockedAt`` / uncertain-step note) is written into
+        ``sessions.pending`` so the user can say 「继续」.
+
         Returns the number of recovered turns.
         """
+        checkpoints: list[dict[str, Any]] = []
         with self._write_lock, self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT id, session_id FROM turns
+                WHERE status = 'running'
+                ORDER BY started_at, id
+                """
+            ).fetchall()
             cursor = connection.execute(
                 """
                 UPDATE turns
@@ -890,7 +1046,39 @@ class Store:
                 """,
                 (STATUS_OUTCOME_UNKNOWN, RECOVERY_ERROR_MESSAGE, self._now()),
             )
-            return int(cursor.rowcount or 0)
+            recovered = int(cursor.rowcount or 0)
+            for row in rows:
+                session_id = str(row["session_id"])
+                turn_id = str(row["id"])
+                try:
+                    pending = self._build_recovery_pending(
+                        connection, session_id, turn_id
+                    )
+                except Exception:  # noqa: BLE001 - 单个断点失败不阻断恢复
+                    logger.exception(
+                        "Could not rebuild checkpoint for turn %s", turn_id
+                    )
+                    pending = {
+                        "completed": [],
+                        "blockedAt": _UNKNOWN_RECOVERY_STEP,
+                        "resumable": True,
+                        "recovered": True,
+                        "source": "crash_recovery",
+                        "turnId": turn_id,
+                    }
+                connection.execute(
+                    "UPDATE sessions SET pending = ? WHERE id = ?",
+                    (json.dumps(pending, ensure_ascii=False), session_id),
+                )
+                checkpoints.append(
+                    {
+                        "session_id": session_id,
+                        "turn_id": turn_id,
+                        "pending": pending,
+                    }
+                )
+        self.recovered_checkpoints = checkpoints
+        return recovered
 
     def create_approval(
         self,

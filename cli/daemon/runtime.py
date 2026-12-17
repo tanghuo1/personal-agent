@@ -376,18 +376,73 @@ class Runtime:
         return any(word in stripped for word in self._RESUME_WORDS)
 
     @staticmethod
-    def _with_pending_context(text: str, pending: Any, *, header: str) -> str:
+    def _pending_force_tools(pending: Any) -> list[str]:
+        """F7：断点中要求续做时重新审批的工具名列表。"""
+        data = pending if isinstance(pending, dict) else {}
+        raw = data.get("requiresApproval")
+        if raw is None:
+            raw = data.get("reapproveTools")
+        if isinstance(raw, str):
+            items: list[Any] = [raw]
+        elif isinstance(raw, (list, tuple, set, frozenset)):
+            items = list(raw)
+        else:
+            items = []
+        blocked = data.get("blockedTool")
+        if data.get("uncertain") and isinstance(blocked, str) and blocked.strip():
+            items.append(blocked)
+        result: list[str] = []
+        for item in items:
+            name = str(item or "").strip()
+            if name and name not in result:
+                result.append(name)
+        return result
+
+    @classmethod
+    def _with_pending_context(cls, text: str, pending: Any, *, header: str) -> str:
         """把断点（completed / blockedAt）并入用户输入。"""
         data = pending if isinstance(pending, dict) else {}
         completed = data.get("completed") or []
         blocked = data.get("blockedAt") or "未知步骤"
         done_text = "、".join(str(item) for item in completed) or "（无）"
+        lines = [
+            text,
+            "",
+            f"[{header}]",
+            f"- 已完成：{done_text}",
+            f"- 卡在：{blocked}",
+        ]
+        note = data.get("note")
+        if not note and data.get("uncertain"):
+            note = "该步结果未知，继续前先核实"
+        if note:
+            lines.append(f"- 注意：{note}")
+        forced = cls._pending_force_tools(data)
+        if forced:
+            lines.append(f"- 续做时必须重新审批：{'、'.join(forced)}")
+        lines.append("只执行尚未完成的部分；已完成的步骤不要重跑。")
+        return "\n".join(lines)
+
+    def _apply_pending_resume_with_tools(
+        self, session_id: str, text: str
+    ) -> tuple[str, list[str]]:
+        """续做时返回（并入断点的输入，必须重新审批的工具名）。"""
+        if not self._is_resume_prompt(text):
+            return text, []
+        try:
+            pending = self.store.get_session_pending(session_id)
+        except Exception:  # noqa: BLE001 - 读断点失败不得阻断本轮
+            logger.exception("Could not read session pending for %s", session_id)
+            return text, []
+        if not pending:
+            return text, []
         return (
-            f"{text}\n\n"
-            f"[{header}]\n"
-            f"- 已完成：{done_text}\n"
-            f"- 卡在：{blocked}\n"
-            "只执行尚未完成的部分；已完成的步骤不要重跑。"
+            self._with_pending_context(
+                text,
+                pending,
+                header="上一轮中断点，请从这里接着做，不要从头重新规划",
+            ),
+            self._pending_force_tools(pending),
         )
 
     def _apply_pending_resume(self, session_id: str, text: str) -> str:
@@ -396,20 +451,10 @@ class Runtime:
         返回改写后的输入；不满足条件时原样返回。断点不会在此时清除——
         本轮若仍未做完，应保留原断点并更新它。
         """
-        if not self._is_resume_prompt(text):
-            return text
-        try:
-            pending = self.store.get_session_pending(session_id)
-        except Exception:  # noqa: BLE001 - 读断点失败不得阻断本轮
-            logger.exception("Could not read session pending for %s", session_id)
-            return text
-        if not pending:
-            return text
-        return self._with_pending_context(
-            text,
-            pending,
-            header="上一轮中断点，请从这里接着做，不要从头重新规划",
+        round_text, _forced = self._apply_pending_resume_with_tools(
+            session_id, text
         )
+        return round_text
 
     def _save_pending(self, session_id: str, pending: Any) -> None:
         """把预算耗尽时的断点写入会话；失败只记日志。"""
@@ -498,7 +543,10 @@ class Runtime:
             task_started = time.monotonic()
             # P0-2 ③：用户手动「继续」时先注入历史断点；后续轮次的上下文
             # 由上一轮真实的 pending 自动构造（见循环内）。
-            round_text = self._apply_pending_resume(active.session_id, text)
+            # F7：崩溃恢复断点里标记的高危工具续做时必须重新审批。
+            round_text, resume_force_tools = self._apply_pending_resume_with_tools(
+                active.session_id, text
+            )
             while True:
                 # 用户 abort 后必须立刻停，不允许再开下一轮。
                 self._check_cancel(active)
@@ -528,6 +576,9 @@ class Runtime:
                     reply = blocked
                     status = "done"
                     break
+                agent_extra: dict[str, Any] = {}
+                if resume_force_tools:
+                    agent_extra["force_approval_tools"] = list(resume_force_tools)
                 reply = run_agent(
                     round_text,
                     context=context,
@@ -536,6 +587,7 @@ class Runtime:
                     approval_handler=approval_handler,
                     mode=mode,
                     budget_observer=budget_observer,
+                    **agent_extra,
                 )
                 self._check_cancel(active)
                 round_used = max(0, int(budget.get("used") or 0))

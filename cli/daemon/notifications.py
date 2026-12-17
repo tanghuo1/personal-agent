@@ -140,10 +140,15 @@ def add_notification(
     action_label: str = "",
     action_ref: str | None = None,
     silent: bool = False,
+    db_path: Path | None = None,
 ) -> dict[str, Any]:
-    """写入一条通知并触发外部推送（免打扰/未配置渠道/静默时不推送）。"""
-    db_path = default_db_path()
-    _ensure_schema(db_path)
+    """写入一条通知并触发外部推送（免打扰/未配置渠道/静默时不推送）。
+
+    ``db_path`` 省略时写入默认 ``DATA_DIR/daemon/events.db``；daemon 启动
+    恢复等场景显式传入 store 的库路径，保证与 DaemonConfig.data_dir 一致。
+    """
+    path = Path(db_path) if db_path is not None else default_db_path()
+    _ensure_schema(path)
     notification_id = uuid.uuid4().hex
     created_at = time.time()
     title_text = str(title or "")
@@ -166,7 +171,7 @@ def add_notification(
         else None
     )
     silent_flag = bool(silent)
-    with _SCHEMA_LOCK, _connection(db_path) as connection:
+    with _SCHEMA_LOCK, _connection(path) as connection:
         connection.execute(
             """
             INSERT INTO notifications(

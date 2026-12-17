@@ -877,6 +877,43 @@ def _validate_tool_params(name: str, params: dict[str, Any]) -> list[str]:
         return []
 
 
+def _force_approval_names(values: Any) -> set[str]:
+    """F7：整理续做时必须重新审批的工具名集合。"""
+    if values is None:
+        return set()
+    if isinstance(values, str):
+        items: list[Any] = [values]
+    elif isinstance(values, (list, tuple, set, frozenset)):
+        items = list(values)
+    else:
+        return set()
+    return {str(item).strip() for item in items if str(item or "").strip()}
+
+
+def _forced_reapproval_denial(name: str, params: dict[str, Any]) -> dict[str, Any]:
+    """F7：崩溃恢复续做时，未返回的高危工具必须重新审批（auto 模式也一样）。"""
+    data: dict[str, Any] = {
+        "needs_confirmation": True,
+        "tool": name,
+        "action": name,
+        "reason": "resume_reapproval",
+        "risk": "high",
+        "side_effect_state": "none",
+    }
+    if isinstance(params.get("path"), str):
+        data["path"] = params["path"]
+    if isinstance(params.get("command"), str):
+        data["command"] = params["command"]
+    return {
+        "ok": False,
+        "data": data,
+        "message": (
+            f"上次中断在 {name}，该步结果未知，继续前先核实；"
+            "续做时该工具必须重新审批。"
+        ),
+    }
+
+
 def _execute_tool(
     name: str,
     params: dict[str, Any],
@@ -894,6 +931,7 @@ def _execute_tool(
         | None
     ) = None,
     call_id: str | None = None,
+    force_approval_tools: list[str] | None = None,
 ) -> dict[str, Any]:
     """统一工具执行入口：按注册表取 handler，异常转为工具错误结构。
 
@@ -955,6 +993,10 @@ def _execute_tool(
         allowed_tools=allowed_tools,
         permission_mode=permission_mode,
     )
+    # F7：崩溃恢复续做时，断点里标记为结果未知的高危工具即使在 auto
+    # 模式也必须重新走审批，不能直接执行。
+    if denial is None and name in _force_approval_names(force_approval_tools):
+        denial = _forced_reapproval_denial(name, gate_params)
     approval_granted = False
     approval_token: str | None = None
     if denial is not None:
@@ -1621,6 +1663,9 @@ def tool_node(state: AgentState) -> dict[str, Any]:
             approval_handler = state.get("approval_handler")
             if approval_handler is not None:
                 extra["approval_handler"] = approval_handler
+            force_approval_tools = state.get("force_approval_tools")
+            if force_approval_tools:
+                extra["force_approval_tools"] = list(force_approval_tools)
             call_id = call.get("id")
             if call_id:
                 extra["call_id"] = call_id
@@ -1875,6 +1920,7 @@ def run_agent(
     approval_handler: Callable[[str, dict[str, Any], dict[str, Any]], str] | None = None,
     budget_observer: Callable[[dict[str, Any]], None] | None = None,
     tainted: bool = False,
+    force_approval_tools: list[str] | None = None,
 ) -> str:
     """内核对外唯一入口：处理一轮用户输入，返回最终回复文本。
 
@@ -1908,6 +1954,9 @@ def run_agent(
             ``exhausted`` 为 True 表示因 ``TOOL_CALL_LIMIT`` 丢弃了工具调用。
             daemon 据此把轮次结束状态标成 ``paused_budget``。
         tainted 为初始 tainted 状态（R1：子代理继承父会话使用；普通一轮为 False）。
+        force_approval_tools 为 F7 续做时必须重新审批的工具名列表（崩溃恢复
+            断点里未返回的高危工具）；非空时这些工具即使 auto 模式也必须经过
+            ``approval_handler``。
     """
     # 阶段 II：首次调用前把 MCP 工具挂进注册表（幂等，失败静默降级）。
     # 子代理（allowed_tools 非 None）不触发 MCP 注册，避免多一层网络等待。
@@ -1941,6 +1990,7 @@ def run_agent(
         "approval_handler": approval_handler,
         "budget_exhausted": False,
         "tainted": bool(tainted),
+        "force_approval_tools": list(force_approval_tools or []),
     }
     if history is not None:
         initial["history"] = history

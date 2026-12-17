@@ -699,6 +699,24 @@ class Daemon:
                 "Recovered %d turn(s) left running by a previous daemon",
                 self.recovered_turns,
             )
+            # F7：为每个被恢复的会话写一条通知，提示用户说「继续」接手。
+            latest_pending: dict[str, dict[str, Any]] = {}
+            for item in self.store.recovered_checkpoints:
+                latest_pending[str(item["session_id"])] = item["pending"]
+            for session_id, pending in latest_pending.items():
+                blocked = str(pending.get("blockedAt") or "未知步骤")
+                try:
+                    notifications_store.add_notification(
+                        "上次任务被中断",
+                        f"上次中断在 {blocked}，说『继续』即可接着做",
+                        "recovery",
+                        session_id,
+                        db_path=self.store.db_path,
+                    )
+                except Exception as exc:  # noqa: BLE001 - 通知失败不阻止启动
+                    logger.warning(
+                        "写入崩溃恢复通知失败（session=%s）：%s", session_id, exc
+                    )
         self.events = EventHub(self.store)
         self.approvals = ApprovalRegistry()
         self._models_lock = threading.Lock()

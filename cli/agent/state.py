@@ -125,3 +125,6 @@ class AgentState(TypedDict, total=False):
     仅当权限闸门返回 ``needs_confirmation`` 时调用；``None`` 时保持旧行为
     （把拒绝结果交给模型，由模型自行征求意见）。daemon 在这里挂起等待 UI。
     """
+
+    force_approval_tools: list[str]
+    """F7：本轮必须重新审批的工具名（崩溃恢复续做时未返回的高危调用）。"""
