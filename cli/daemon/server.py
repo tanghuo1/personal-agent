@@ -2442,6 +2442,167 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             return JSONResponse({"error": "邮箱连接测试失败"}, status_code=500)
         return JSONResponse(payload)
 
+    async def mail_save_account_endpoint(request: Request) -> JSONResponse:
+        """POST /api/mail/accounts：保存邮箱账号（密码进 keyring，文件只存引用）。"""
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 - malformed JSON is a client error
+            logger.exception("保存邮箱请求体解析失败")
+            return JSONResponse({"error": "请求体不是合法的 JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "请求体必须是账号 JSON 对象"}, status_code=400)
+
+        from agent import secrets as secret_store
+        from tools import mail_tools
+
+        def _text(key: str) -> str:
+            value = body.get(key)
+            return value.strip() if isinstance(value, str) else ""
+
+        name = _text("name")
+        if not name:
+            return JSONResponse({"error": "账号名称不能为空"}, status_code=400)
+        if len(name) > 64 or any(
+            ch.isspace() or ch in "/\\" or ord(ch) < 32 for ch in name
+        ):
+            return JSONResponse(
+                {"error": "账号名称不能包含空白、斜杠或控制字符（最多 64 字）"},
+                status_code=400,
+            )
+
+        provider = (_text("provider") or "other").lower()
+        preset = mail_tools.MAIL_PROVIDER_PRESETS.get(provider)
+        user = _text("user") or _text("email")
+        if not user:
+            return JSONResponse({"error": "邮箱地址不能为空"}, status_code=400)
+
+        auth_code = ""
+        for key in (
+            "pass",
+            "password",
+            "passwd",
+            "auth_code",
+            "authorization_code",
+        ):
+            candidate = body.get(key)
+            if isinstance(candidate, str) and candidate:
+                auth_code = candidate
+                break
+        if not auth_code:
+            return JSONResponse({"error": "授权码不能为空"}, status_code=400)
+
+        imap_host = _text("imap_host") or str((preset or {}).get("imap_host") or "")
+        smtp_host = _text("smtp_host") or str((preset or {}).get("smtp_host") or "")
+        if not imap_host or not smtp_host:
+            return JSONResponse(
+                {"error": "「其他」服务商需要填写 IMAP 与 SMTP 服务器地址"},
+                status_code=400,
+            )
+
+        def _port(key: str, default: Any) -> int:
+            raw_port = body.get(key)
+            if raw_port is None or raw_port == "":
+                port = int(default)
+            elif isinstance(raw_port, bool):
+                raise ValueError(key)
+            elif isinstance(raw_port, int):
+                port = raw_port
+            elif isinstance(raw_port, str) and raw_port.strip().isdigit():
+                port = int(raw_port.strip())
+            else:
+                raise ValueError(key)
+            if not 1 <= port <= 65535:
+                raise ValueError(key)
+            return port
+
+        try:
+            imap_port = _port(
+                "imap_port",
+                (preset or {}).get("imap_port") or agent_config.MAIL_IMAP_DEFAULT_PORT,
+            )
+            smtp_port = _port(
+                "smtp_port",
+                (preset or {}).get("smtp_port") or agent_config.MAIL_SMTP_DEFAULT_PORT,
+            )
+        except (TypeError, ValueError):
+            return JSONResponse(
+                {"error": "IMAP/SMTP 端口必须是 1-65535 的整数"}, status_code=400
+            )
+
+        ssl_value = body.get("ssl")
+        if not isinstance(ssl_value, bool):
+            ssl_value = True
+
+        ref = f"secret://mail/{name}"
+        if not secret_store.set_secret(ref, auth_code):
+            logger.warning("邮箱账号 %s 的授权码保存失败（凭据库不可用）", name)
+            return JSONResponse(
+                {"error": "无法保存授权码：系统凭据库不可用"},
+                status_code=503,
+            )
+
+        config_path = agent_config.mail_accounts_file(daemon.config.data_dir)
+        existing: list[dict[str, Any]] = []
+        try:
+            if config_path.is_file():
+                raw_existing = config_path.read_text(encoding="utf-8")
+                parsed = json.loads(raw_existing) if raw_existing.strip() else []
+                if isinstance(parsed, list):
+                    existing = [item for item in parsed if isinstance(item, dict)]
+        except (OSError, ValueError):
+            logger.warning("读取 %s 失败，按空配置重写", config_path.name)
+            existing = []
+
+        entry: dict[str, Any] = {
+            "name": name,
+            "provider": provider,
+            "imap_host": imap_host,
+            "imap_port": imap_port,
+            "smtp_host": smtp_host,
+            "smtp_port": smtp_port,
+            "user": user,
+            "pass": ref,
+            "ssl": ssl_value,
+        }
+        replaced = False
+        for index, item in enumerate(existing):
+            if isinstance(item.get("name"), str) and item.get("name").strip() == name:
+                existing[index] = entry
+                replaced = True
+                break
+        if not replaced:
+            existing.append(entry)
+
+        try:
+            config_path.parent.mkdir(parents=True, exist_ok=True)
+            config_path.write_text(
+                json.dumps(existing, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            logger.exception("写入 %s 失败", config_path.name)
+            return JSONResponse({"error": "保存邮箱配置失败"}, status_code=500)
+
+        logger.info("已保存邮箱账号配置：%s（服务商 %s）", name, provider)
+        public = {
+            "name": name,
+            "provider": provider,
+            "user": user,
+            "imap_host": imap_host,
+            "imap_port": imap_port,
+            "smtp_host": smtp_host,
+            "smtp_port": smtp_port,
+            "ssl": ssl_value,
+            "secret_ref": ref,
+        }
+        return JSONResponse(
+            {
+                "ok": True,
+                "data": public,
+                "message": f"已保存邮箱账号 {name}",
+            }
+        )
+
     async def calendar_endpoint(request: Request) -> JSONResponse:
         """GET /api/calendar：日程列表（只读工具，不经过模型）。"""
         from tools import calendar_tools
@@ -2579,6 +2740,11 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         Route("/api/mail/read", mail_read_endpoint, methods=["GET"]),
         Route("/api/mail/presets", mail_presets_endpoint, methods=["GET"]),
         Route("/api/mail/test", mail_test_endpoint, methods=["POST"]),
+        Route(
+            "/api/mail/accounts",
+            mail_save_account_endpoint,
+            methods=["POST"],
+        ),
         Route("/api/calendar", calendar_endpoint, methods=["GET"]),
         Route("/api/watches", watches_endpoint, methods=["GET"]),
         Route("/api/mobile/pair", mobile_pair_endpoint, methods=["GET"]),

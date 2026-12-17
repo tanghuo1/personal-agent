@@ -1666,3 +1666,108 @@ export function runCommand(
     "命令执行",
   );
 }
+
+// ---------------------------------------------------------------------------
+// R15 邮箱配置向导：服务商预设 / 连接测试 / 保存账号
+// ---------------------------------------------------------------------------
+export interface MailProviderPreset {
+  imap_host: string;
+  imap_port: number;
+  smtp_host: string;
+  smtp_port: number;
+  hint: string;
+}
+
+export type MailPresetsPayload = Record<string, MailProviderPreset>;
+
+export function normalizeMailPresets(raw: unknown): MailPresetsPayload {
+  const result: MailPresetsPayload = {};
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return result;
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value !== "object" || value === null) continue;
+    const row = value as Record<string, unknown>;
+    result[key] = {
+      imap_host: asString(row.imap_host),
+      imap_port: pickNumber(row, "imap_port") ?? 993,
+      smtp_host: asString(row.smtp_host),
+      smtp_port: pickNumber(row, "smtp_port") ?? 465,
+      hint: asString(row.hint),
+    };
+  }
+  return result;
+}
+
+/** GET /api/mail/presets：5 家邮箱服务商的主机/端口预设与授权码说明。 */
+export function fetchMailPresets(
+  conn: ConnectionInfo,
+  signal?: AbortSignal,
+): Promise<Fetched<MailPresetsPayload>> {
+  return request(
+    conn,
+    "/api/mail/presets",
+    { method: "GET", signal },
+    normalizeMailPresets,
+    "邮箱服务商预设获取",
+  );
+}
+
+export interface MailAccountDraft {
+  name: string;
+  provider: string;
+  user: string;
+  pass: string;
+  imap_host: string;
+  imap_port: number;
+  smtp_host: string;
+  smtp_port: number;
+  ssl: boolean;
+}
+
+export interface MailActionNotice {
+  message: string;
+}
+
+function parseMailToolNotice(raw: unknown, fallback: string): MailActionNotice {
+  const body =
+    typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  if (body.ok === false) {
+    throw new Error(asString(body.message).trim() || asString(body.error).trim() || fallback);
+  }
+  return { message: asString(body.message).trim() || fallback };
+}
+
+/** POST /api/mail/test：测试 IMAP 连接（不保存配置）。 */
+export function testMailAccount(
+  conn: ConnectionInfo,
+  draft: MailAccountDraft,
+): Promise<Fetched<MailActionNotice>> {
+  return requestWithDetail(
+    conn,
+    "/api/mail/test",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(draft),
+    },
+    (raw) => parseMailToolNotice(raw, "连接成功"),
+    "邮箱连接测试",
+  );
+}
+
+/** POST /api/mail/accounts：把授权码存入 keyring 并保存账号配置。 */
+export function saveMailAccount(
+  conn: ConnectionInfo,
+  draft: MailAccountDraft,
+): Promise<Fetched<MailActionNotice>> {
+  return requestWithDetail(
+    conn,
+    "/api/mail/accounts",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(draft),
+    },
+    (raw) => parseMailToolNotice(raw, "邮箱账号已保存"),
+    "保存邮箱账号",
+  );
+}

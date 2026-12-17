@@ -21,6 +21,7 @@ import {
   fetchInbox,
   fetchLogs,
   fetchMailMessage,
+  fetchMailPresets,
   fetchMcp,
   fetchMcpServers,
   fetchMemory,
@@ -35,7 +36,9 @@ import {
   parseLogLines,
   reloadMcp,
   restoreCheckpoint,
+  saveMailAccount,
   savePreferences,
+  testMailAccount,
   testMcpServer,
   LOG_LABELS,
   LOG_LINES,
@@ -49,7 +52,9 @@ import {
   type LogLevelFilter,
   type LogName,
   type LogsPayload,
+  type MailAccountDraft,
   type MailMessage,
+  type MailPresetsPayload,
   type McpServersPayload,
   type McpServerTestResult,
   type McpStatus,
@@ -72,6 +77,7 @@ export type OpsTab =
   | "schedules"
   | "today"
   | "inbox"
+  | "mail"
   | "calendar"
   | "watches"
   | "mcp"
@@ -86,6 +92,7 @@ const TABS: { id: OpsTab; label: string }[] = [
   { id: "schedules", label: "定时任务" },
   { id: "today", label: "今日" },
   { id: "inbox", label: "收件箱" },
+  { id: "mail", label: "邮箱" },
   { id: "calendar", label: "日历" },
   { id: "watches", label: "监控" },
   { id: "mcp", label: "MCP" },
@@ -95,6 +102,15 @@ const TABS: { id: OpsTab; label: string }[] = [
   { id: "logs", label: "日志" },
   { id: "diagnostics", label: "诊断" },
 ];
+
+const MAIL_PROVIDER_LABELS: Record<string, string> = {
+  "163": "163 邮箱",
+  "126": "126 邮箱",
+  qq: "QQ 邮箱",
+  gmail: "Gmail",
+  outlook: "Outlook",
+  other: "其他",
+};
 
 const DIAGNOSTIC_STATUS_LABELS: Record<DiagnosticStatus, string> = {
   ok: "正常",
@@ -424,6 +440,24 @@ export default function OpsDrawer({
   const [mailLoadingUid, setMailLoadingUid] = useState<number | null>(null);
   const mailAbortRef = useRef<AbortController | null>(null);
 
+  // R15 邮箱配置向导：服务商预设 + 添加邮箱表单（授权码只提交给后端存 keyring）。
+  const [mailPresets, setMailPresets] = useState<MailPresetsPayload | null>(null);
+  const [mailPresetsError, setMailPresetsError] = useState<string | null>(null);
+  const [mailPresetsLoading, setMailPresetsLoading] = useState(false);
+  const [mailName, setMailName] = useState("");
+  const [mailProvider, setMailProvider] = useState("");
+  const [mailUser, setMailUser] = useState("");
+  const [mailPass, setMailPass] = useState("");
+  const [mailImapHost, setMailImapHost] = useState("");
+  const [mailImapPort, setMailImapPort] = useState("993");
+  const [mailSmtpHost, setMailSmtpHost] = useState("");
+  const [mailSmtpPort, setMailSmtpPort] = useState("465");
+  const [mailSsl, setMailSsl] = useState(true);
+  const [mailTesting, setMailTesting] = useState(false);
+  const [mailSaving, setMailSaving] = useState(false);
+  const [mailNotice, setMailNotice] = useState<string | null>(null);
+  const [mailFormError, setMailFormError] = useState<string | null>(null);
+
   const [calendar, setCalendar] = useState<CalendarPayload | null>(null);
   const [calendarError, setCalendarError] = useState<string | null>(null);
   const [calendarLoading, setCalendarLoading] = useState(false);
@@ -586,6 +620,83 @@ export default function OpsDrawer({
     },
     [conn],
   );
+
+  // 邮箱向导：切入页签时拉取一次服务商预设。
+  useEffect(() => {
+    if (tab !== "mail" || mailPresets) return;
+    let cancelled = false;
+    setMailPresetsLoading(true);
+    void fetchMailPresets(conn).then((result) => {
+      if (cancelled) return;
+      setMailPresetsLoading(false);
+      if (result.data) {
+        setMailPresets(result.data);
+        setMailPresetsError(null);
+      } else if (result.error) {
+        setMailPresetsError(result.error);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, mailPresets, conn]);
+
+  const handleMailProviderChange = (value: string) => {
+    setMailProvider(value);
+    setMailFormError(null);
+    setMailNotice(null);
+    const preset = mailPresets?.[value];
+    if (preset) {
+      setMailImapHost(preset.imap_host);
+      setMailImapPort(String(preset.imap_port));
+      setMailSmtpHost(preset.smtp_host);
+      setMailSmtpPort(String(preset.smtp_port));
+    } else if (value === "other") {
+      setMailImapHost("");
+      setMailSmtpHost("");
+      setMailImapPort("993");
+      setMailSmtpPort("465");
+    }
+  };
+
+  const buildMailDraft = (): MailAccountDraft => ({
+    name: mailName.trim() || mailUser.trim(),
+    provider: mailProvider,
+    user: mailUser.trim(),
+    pass: mailPass,
+    imap_host: mailImapHost.trim(),
+    imap_port: Number.parseInt(mailImapPort, 10) || 0,
+    smtp_host: mailSmtpHost.trim(),
+    smtp_port: Number.parseInt(mailSmtpPort, 10) || 0,
+    ssl: mailSsl,
+  });
+
+  const handleTestMail = async () => {
+    setMailTesting(true);
+    setMailFormError(null);
+    setMailNotice(null);
+    const result = await testMailAccount(conn, buildMailDraft());
+    setMailTesting(false);
+    if (result.data) {
+      setMailNotice(result.data.message);
+    } else if (result.error) {
+      setMailFormError(result.error);
+    }
+  };
+
+  const handleSaveMail = async () => {
+    setMailSaving(true);
+    setMailFormError(null);
+    setMailNotice(null);
+    const result = await saveMailAccount(conn, buildMailDraft());
+    setMailSaving(false);
+    if (result.data) {
+      setMailNotice(result.data.message);
+      setMailPass("");
+    } else if (result.error) {
+      setMailFormError(result.error);
+    }
+  };
 
   const calendarWeek = useMemo(() => buildWeek(calendarWeekOffset), [calendarWeekOffset]);
 
@@ -1485,6 +1596,151 @@ export default function OpsDrawer({
                     <div className="ops-meta dim">正文过长，已截断。</div>
                   )}
                 </section>
+              )}
+            </div>
+          )}
+
+          {tab === "mail" && (
+            <div className="ops-section" data-mail-wizard>
+              <div className="ops-toolbar">
+                <span className="ops-meta">
+                  添加邮箱账号：授权码只存入系统凭据库，配置里只保存 secret:// 引用。
+                </span>
+              </div>
+              {mailPresetsError && (
+                <div className="ops-error" role="alert">
+                  {redactSecrets(mailPresetsError)}
+                </div>
+              )}
+              <div className="ops-group">
+                <label className="ops-meta">
+                  账号名称
+                  <input
+                    name="name"
+                    className="ops-search"
+                    value={mailName}
+                    placeholder="例如 163 工作邮箱"
+                    onChange={(e) => setMailName(e.target.value)}
+                  />
+                </label>
+                <label className="ops-meta">
+                  服务商
+                  <select
+                    name="provider"
+                    className="ops-search"
+                    value={mailProvider}
+                    onChange={(e) => handleMailProviderChange(e.target.value)}
+                  >
+                    <option value="">{mailPresetsLoading ? "加载中…" : "请选择服务商"}</option>
+                    {Object.keys(mailPresets ?? {}).map((key) => (
+                      <option key={key} value={key}>
+                        {MAIL_PROVIDER_LABELS[key] ?? key}
+                      </option>
+                    ))}
+                    <option value="other">其他</option>
+                  </select>
+                </label>
+                {mailProvider && (
+                  <div className="ops-hint" data-mail-hint>
+                    {mailProvider === "other"
+                      ? "填写 IMAP / SMTP 服务器与端口（常用 993 / 465，STARTTLS 用 587）"
+                      : mailPresets?.[mailProvider]?.hint ?? ""}
+                  </div>
+                )}
+                <label className="ops-meta">
+                  邮箱地址
+                  <input
+                    name="user"
+                    className="ops-search"
+                    value={mailUser}
+                    placeholder="name@example.com"
+                    onChange={(e) => setMailUser(e.target.value)}
+                  />
+                </label>
+                <label className="ops-meta">
+                  授权码
+                  <input
+                    name="pass"
+                    className="ops-search"
+                    type="password"
+                    value={mailPass}
+                    autoComplete="off"
+                    onChange={(e) => setMailPass(e.target.value)}
+                  />
+                </label>
+                <label className="ops-meta">
+                  IMAP 服务器
+                  <input
+                    name="imap_host"
+                    className="ops-search"
+                    value={mailImapHost}
+                    onChange={(e) => setMailImapHost(e.target.value)}
+                  />
+                </label>
+                <label className="ops-meta">
+                  IMAP 端口
+                  <input
+                    name="imap_port"
+                    className="ops-search"
+                    value={mailImapPort}
+                    onChange={(e) => setMailImapPort(e.target.value)}
+                  />
+                </label>
+                <label className="ops-meta">
+                  SMTP 服务器
+                  <input
+                    name="smtp_host"
+                    className="ops-search"
+                    value={mailSmtpHost}
+                    onChange={(e) => setMailSmtpHost(e.target.value)}
+                  />
+                </label>
+                <label className="ops-meta">
+                  SMTP 端口
+                  <input
+                    name="smtp_port"
+                    className="ops-search"
+                    value={mailSmtpPort}
+                    onChange={(e) => setMailSmtpPort(e.target.value)}
+                  />
+                </label>
+                <label className="ops-meta">
+                  <input
+                    name="ssl"
+                    type="checkbox"
+                    checked={mailSsl}
+                    onChange={(e) => setMailSsl(e.target.checked)}
+                  />
+                  使用 SSL/TLS
+                </label>
+              </div>
+              <div className="ops-toolbar">
+                <button
+                  type="button"
+                  className="ops-btn"
+                  onClick={() => void handleTestMail()}
+                  disabled={mailTesting}
+                >
+                  {mailTesting ? "测试中…" : "测试连接"}
+                </button>
+                <button
+                  type="button"
+                  className="ops-btn"
+                  onClick={() => void handleSaveMail()}
+                  disabled={mailSaving}
+                >
+                  {mailSaving ? "保存中…" : "保存"}
+                </button>
+              </div>
+              {mailFormError && (
+                <div className="ops-error" role="alert">
+                  {redactSecrets(mailFormError)}
+                </div>
+              )}
+              {mailNotice && (
+                <div className="ops-meta" data-mail-notice>
+                  {redactSecrets(mailNotice)}
+                </div>
               )}
             </div>
           )}

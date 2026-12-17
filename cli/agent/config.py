@@ -225,6 +225,8 @@ DEFAULT_FOLLOWUP_CRON = "*/15 * * * *"
 # 未设置 / 非法 JSON / 条目缺字段时返回空列表，工具层据此返回「邮箱未配置」。
 # 密码字段只用于建立连接，绝不写日志、绝不出现在工具返回值里。
 MAIL_ACCOUNTS_ENV = "MAIL_ACCOUNTS"
+# 邮箱配置向导保存的账号文件（DATA_DIR/mail_accounts.json），密码只写 secret:// 引用。
+MAIL_ACCOUNTS_FILENAME = "mail_accounts.json"
 # 规范字段名是 "password"（见 .env.example）；同时兼容常见别名，
 # 便于用户把 QQ/163 的「授权码」等写法直接填进来。
 MAIL_PASSWORD_KEY = "password"
@@ -908,19 +910,36 @@ def _normalize_mail_account(item: object, index: int) -> dict[str, object] | Non
     }
 
 
-def get_mail_accounts() -> list[dict[str, object]]:
-    """读取 ``MAIL_ACCOUNTS`` 并返回归一化后的邮箱账号列表。
+def _normalize_mail_items(payload: object, source: str) -> list[dict[str, object]]:
+    """把 JSON 负载（数组或单个对象）归一化成账号列表。"""
+    if isinstance(payload, dict):
+        items: list[object] = [payload]
+    elif isinstance(payload, list):
+        items = payload
+    else:
+        logger.warning("%s 应为 JSON 数组，邮箱工具暂不可用", source)
+        return []
 
-    配置形状见模块常量区的说明：JSON 数组（也容忍单个对象）。未设置、
-    JSON 非法或条目缺 ``user`` / ``imap_host`` / ``smtp_host`` 时返回空列表；
-    工具层据空列表返回「邮箱未配置」，不抛异常。
+    accounts: list[dict[str, object]] = []
+    for index, item in enumerate(items):
+        account = _normalize_mail_account(item, index)
+        if account is not None:
+            accounts.append(account)
+    return accounts
 
-    返回的字典包含 ``PASSWORD`` 字段，仅供 :mod:`tools.mail_tools` 建立连接；
-    日志与工具返回值都不得输出它。
 
-    参数：无。
-    返回：账号字典列表（每次调用重新读环境变量，便于测试切换）。
+def mail_accounts_file(data_dir: Path | None = None) -> Path:
+    """返回邮箱账号配置文件路径：``<data_dir>/mail_accounts.json``。
+
+    参数：data_dir 为数据目录，省略时用当前配置的数据目录。
+    返回：配置文件 Path（文件可能不存在）。
     """
+    base = data_dir if data_dir is not None else get_settings().data_dir
+    return Path(base) / MAIL_ACCOUNTS_FILENAME
+
+
+def _load_env_mail_accounts() -> list[dict[str, object]]:
+    """读取环境变量 ``MAIL_ACCOUNTS``（JSON 数组或单个对象）。"""
     raw = (os.getenv(MAIL_ACCOUNTS_ENV) or "").strip()
     if not raw:
         return []
@@ -931,18 +950,58 @@ def get_mail_accounts() -> list[dict[str, object]]:
             "MAIL_ACCOUNTS 不是合法 JSON，邮箱工具暂不可用（不输出配置内容）"
         )
         return []
-    if isinstance(payload, dict):
-        items: list[object] = [payload]
-    elif isinstance(payload, list):
-        items = payload
-    else:
-        logger.warning("MAIL_ACCOUNTS 应为 JSON 数组，邮箱工具暂不可用")
-        return []
+    return _normalize_mail_items(payload, "MAIL_ACCOUNTS")
 
-    accounts: list[dict[str, object]] = []
-    for index, item in enumerate(items):
-        account = _normalize_mail_account(item, index)
-        if account is not None:
+
+def _load_file_mail_accounts() -> list[dict[str, object]]:
+    """读取 ``DATA_DIR/mail_accounts.json``（配置向导保存的账号）。"""
+    path = mail_accounts_file()
+    try:
+        if not path.is_file():
+            return []
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        logger.warning("读取 %s 失败，已忽略文件配置", MAIL_ACCOUNTS_FILENAME)
+        return []
+    if not raw.strip():
+        return []
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        logger.warning(
+            "%s 不是合法 JSON，已忽略文件配置（不输出配置内容）",
+            MAIL_ACCOUNTS_FILENAME,
+        )
+        return []
+    return _normalize_mail_items(payload, MAIL_ACCOUNTS_FILENAME)
+
+
+def get_mail_accounts() -> list[dict[str, object]]:
+    """读取邮箱账号：合并环境变量 ``MAIL_ACCOUNTS`` 与 ``DATA_DIR/mail_accounts.json``。
+
+    配置形状见模块常量区的说明：JSON 数组（也容忍单个对象）。未设置、
+    JSON 非法或条目缺 ``user`` / ``imap_host`` / ``smtp_host`` 时跳过该来源/条目；
+    工具层据空列表返回「邮箱未配置」，不抛异常。
+
+    合并顺序：先读环境变量，再读文件；同名账号以文件（配置向导保存）为准，
+    环境变量里的其余账号仍然生效。
+
+    返回的字典包含 ``PASSWORD`` 字段，仅供 :mod:`tools.mail_tools` 建立连接；
+    日志与工具返回值都不得输出它。
+
+    参数：无。
+    返回：账号字典列表（每次调用重新读取，便于测试切换）。
+    """
+    accounts = _load_env_mail_accounts()
+    positions = {
+        str(account.get("name")): index for index, account in enumerate(accounts)
+    }
+    for account in _load_file_mail_accounts():
+        name = str(account.get("name"))
+        if name in positions:
+            accounts[positions[name]] = account
+        else:
+            positions[name] = len(accounts)
             accounts.append(account)
     return accounts
 
