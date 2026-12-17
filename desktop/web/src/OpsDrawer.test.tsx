@@ -1261,3 +1261,44 @@ describe("ops drawer memory confirm (M13)", () => {
     expect(scope!.textContent).not.toContain("要删掉的事实");
   });
 });
+
+describe("ops drawer settings tab", () => {
+  it("renders system notification switch and quiet hours with defaults and saves changes", async () => {
+    const saved: unknown[] = [];
+    window.personalAgent = {
+      getConnection: () => ({ port: 8765, token: "tk" }),
+      getNotificationPrefs: () => ({ enabled: true, quietStart: "23:00", quietEnd: "08:00" }),
+      setNotificationPrefs: (prefs) => {
+        saved.push(prefs);
+        return prefs;
+      },
+    };
+    stubFetch(() => json({ tasks: [], active: 0 }));
+
+    renderDrawer();
+    await flush();
+    clickTab("设置");
+    await flush();
+
+    const toggle = findInput("系统通知");
+    expect(toggle.type).toBe("checkbox");
+    expect(toggle.checked).toBe(true);
+    expect(findInput("免打扰开始").value).toBe("23:00");
+    expect(findInput("免打扰结束").value).toBe("08:00");
+
+    act(() => {
+      toggle.click();
+    });
+    expect(toggle.checked).toBe(false);
+    expect(saved).toEqual([{ enabled: false, quietStart: "23:00", quietEnd: "08:00" }]);
+    expect(scope!.textContent).toContain("通知设置已保存");
+
+    setInputValue(findInput("免打扰开始"), "22:30");
+    expect(saved[saved.length - 1]).toEqual({
+      enabled: false,
+      quietStart: "22:30",
+      quietEnd: "08:00",
+    });
+    delete window.personalAgent;
+  });
+});

@@ -940,6 +940,27 @@ export default function App() {
     }
   };
 
+  // F1：点击 Windows 系统通知 → 主进程负责聚焦窗口，这里跳到对应会话。
+  useEffect(() => {
+    const bridge = window.personalAgent;
+    if (typeof bridge?.onNotificationJump !== "function") return;
+    const unsubscribe = bridge.onNotificationJump((payload) => {
+      const target =
+        payload && typeof payload.sessionId === "string" ? payload.sessionId.trim() : "";
+      if (!target) return;
+      setNotificationsOpen(false);
+      setRetryNotice(null);
+      if (sessionsRef.current.some((session) => session.info.id === target)) {
+        dispatch({ type: "switch", sessionId: target });
+      } else {
+        void ws.reloadSessions(true).then(() =>
+          dispatch({ type: "switch", sessionId: target }),
+        );
+      }
+    });
+    return typeof unsubscribe === "function" ? unsubscribe : undefined;
+  }, [ws.reloadSessions]);
+
   /** F12：通知上的「撤回」操作（延迟发信窗口内）。 */
   const withdrawNotification = (item: NotificationItem) => {
     const queueId = item.actionRef;

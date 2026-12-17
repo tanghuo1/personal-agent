@@ -7,6 +7,11 @@ import { buildQrSvgModel } from "./mobileQr";
 import type { ConnectionInfo } from "./protocol";
 import type { ContextSnapshot } from "./state";
 import {
+  loadNotificationPrefs,
+  saveNotificationPrefs,
+  type SystemNotificationPrefs,
+} from "./notificationSettings";
+import {
   ACTION_CAPABILITY_LABELS,
   ACTION_FILTERS,
   actionMatchesFilter,
@@ -100,7 +105,8 @@ export type OpsTab =
   | "memory"
   | "context"
   | "logs"
-  | "diagnostics";
+  | "diagnostics"
+  | "settings";
 
 const TABS: { id: OpsTab; label: string }[] = [
   { id: "tasks", label: "任务" },
@@ -118,6 +124,7 @@ const TABS: { id: OpsTab; label: string }[] = [
   { id: "context", label: "上下文" },
   { id: "logs", label: "日志" },
   { id: "diagnostics", label: "诊断" },
+  { id: "settings", label: "设置" },
 ];
 
 const MAIL_PROVIDER_LABELS: Record<string, string> = {
@@ -371,6 +378,16 @@ export default function OpsDrawer({
   onSelectSession?: (sessionId: string) => void;
 }) {
   const [tab, setTab] = useState<OpsTab>("tasks");
+  // F1：系统通知开关（默认开）与免打扰时段（默认 23:00–08:00）。
+  const [notifPrefs, setNotifPrefs] = useState<SystemNotificationPrefs>(() =>
+    loadNotificationPrefs(),
+  );
+  const [notifSaved, setNotifSaved] = useState(false);
+  const updateNotifPrefs = (patch: Partial<SystemNotificationPrefs>) => {
+    const saved = saveNotificationPrefs({ ...notifPrefs, ...patch });
+    setNotifPrefs(saved);
+    setNotifSaved(true);
+  };
 
   const [tasks, setTasks] = useState<TasksPayload | null>(null);
   const [tasksError, setTasksError] = useState<string | null>(null);
@@ -2969,6 +2986,51 @@ export default function OpsDrawer({
                   </li>
                 ))}
               </ul>
+            </div>
+          )}
+
+          {tab === "settings" && (
+            <div className="ops-section">
+              <section className="ops-group notification-settings">
+                <h3 className="ops-group-title">系统通知</h3>
+                <label className="notif-toggle">
+                  <input
+                    type="checkbox"
+                    aria-label="系统通知"
+                    checked={notifPrefs.enabled}
+                    onChange={(event) => updateNotifPrefs({ enabled: event.target.checked })}
+                  />
+                  <span>启用 Windows 系统通知（默认开）</span>
+                </label>
+                <div className="notif-quiet">
+                  <label>
+                    免打扰开始{" "}
+                    <input
+                      type="time"
+                      aria-label="免打扰开始"
+                      value={notifPrefs.quietStart}
+                      onChange={(event) => updateNotifPrefs({ quietStart: event.target.value })}
+                    />
+                  </label>
+                  <label>
+                    免打扰结束{" "}
+                    <input
+                      type="time"
+                      aria-label="免打扰结束"
+                      value={notifPrefs.quietEnd}
+                      onChange={(event) => updateNotifPrefs({ quietEnd: event.target.value })}
+                    />
+                  </label>
+                </div>
+                <div className="ops-meta dim">
+                  免打扰时段内不弹系统通知（默认 23:00–08:00）；窗口在前台时也不会弹出。
+                </div>
+                {notifSaved && (
+                  <div className="pref-status" role="status">
+                    通知设置已保存
+                  </div>
+                )}
+              </section>
             </div>
           )}
         </div>

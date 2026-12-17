@@ -376,7 +376,16 @@ declare global {
     __PA_CONNECTION__?: { port: number; token: string };
     /** 本地调试逃生口：生产构建也允许读 localStorage("pa_conn")。 */
     __PA_ALLOW_STORAGE__?: boolean;
-    personalAgent?: { getConnection: () => { port: number; token: string } | null };
+    personalAgent?: {
+      getConnection: () => { port: number; token: string } | null;
+      /** F1：系统通知设置读写（Electron preload 桥）。 */
+      getNotificationPrefs?: () => unknown;
+      setNotificationPrefs?: (prefs: unknown) => unknown;
+      /** F1：点击系统通知后主进程发来跳转事件；返回取消订阅函数。 */
+      onNotificationJump?: (
+        callback: (payload: { sessionId?: string | null; notificationId?: string | null }) => void,
+      ) => (() => void) | void;
+    };
   }
 }
 

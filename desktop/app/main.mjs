@@ -27,6 +27,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -34,6 +35,11 @@ import process from "node:process";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { connectWs } from "./ws-observer.mjs";
+import {
+  createSystemNotifier,
+  DEFAULT_NOTIFICATION_PREFS,
+  normalizeNotificationPrefs,
+} from "./system-notifications.mjs";
 import { classifyNavigation, NavigationKind } from "./navigation-policy.mjs";
 import { cleanupPortableTempIfNeeded } from "./portable-cleanup.mjs";
 import {
@@ -90,6 +96,7 @@ function resolveDataDir() {
 const DATA_DIR = resolveDataDir();
 const DAEMON_DIR = path.join(DATA_DIR, "daemon");
 const LOG_FILE = path.join(DATA_DIR, "shell.log");
+const NOTIFICATION_PREFS_FILE = path.join(DATA_DIR, "notification-prefs.json");
 const LOG_MAX_BYTES = 2 * 1024 * 1024; // 约 2 MB，超出后滚动为 shell.log.1
 let logBytes = -1; // 首次写入时再取文件大小。
 
@@ -179,6 +186,44 @@ let connection = null;
 /** preload 取连接信息（同步：页面脚本执行早期就要拿到 port/token）。 */
 ipcMain.on("pa:get-connection", (event) => {
   event.returnValue = connection ? { ...connection } : null;
+});
+
+// ---------------------------------------------------------------------------
+// 系统通知偏好（F1）：<data_dir>/notification-prefs.json
+// ---------------------------------------------------------------------------
+
+function loadNotificationPrefs() {
+  try {
+    const raw = readFileSync(NOTIFICATION_PREFS_FILE, "utf8");
+    return normalizeNotificationPrefs(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_NOTIFICATION_PREFS };
+  }
+}
+
+function saveNotificationPrefs(prefs) {
+  try {
+    mkdirSync(DATA_DIR, { recursive: true });
+    writeFileSync(NOTIFICATION_PREFS_FILE, `${JSON.stringify(prefs, null, 2)}\n`, "utf8");
+  } catch (error) {
+    log(`保存系统通知设置失败：${error?.message ?? error}`);
+  }
+}
+
+let notificationPrefs = loadNotificationPrefs();
+
+ipcMain.on("pa:get-notification-prefs", (event) => {
+  event.returnValue = { ...notificationPrefs };
+});
+
+ipcMain.on("pa:set-notification-prefs", (event, raw) => {
+  notificationPrefs = normalizeNotificationPrefs(raw);
+  saveNotificationPrefs(notificationPrefs);
+  log(
+    `系统通知设置已更新：enabled=${notificationPrefs.enabled} ` +
+      `quiet=${notificationPrefs.quietStart}-${notificationPrefs.quietEnd}`,
+  );
+  event.returnValue = { ...notificationPrefs };
 });
 
 function delay(ms) {
@@ -836,41 +881,126 @@ async function runAutoRestart(attempt, maxAttempts) {
 const OBSERVER_CLIENT = "personal-agent-shell-observer";
 let observer = null;
 let observerTimer = null;
+let observerPollTimer = null;
+let observerDebounceTimer = null;
 let observerStopped = true;
 
-/** 只在窗口不在前台时弹通知；点击通知唤起窗口。 */
-function notifyTurnEnd() {
-  if (!Notification.isSupported()) return;
-  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) return;
-  try {
-    const notification = new Notification({
-      title: "Personal Agent",
-      body: "一轮对话已完成",
-      icon: trayIcon(),
-    });
-    notification.on("click", () => focusWindow());
-    notification.show();
-  } catch (error) {
-    log(`系统通知失败：${error?.message ?? error}`);
+const systemNotifier = createSystemNotifier({
+  NotificationCtor: Notification,
+  isForeground: () =>
+    Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()),
+  getPrefs: () => notificationPrefs,
+  now: () => new Date(),
+  focusWindow,
+  sendIpc: (channel, payload) => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send(channel, payload);
+    }
+  },
+  getIcon: () => trayIcon(),
+  log,
+});
+
+function rememberBounded(set, value, limit = 500) {
+  set.add(value);
+  while (set.size > limit) {
+    const first = set.values().next().value;
+    if (first === undefined) break;
+    set.delete(first);
   }
 }
 
 /**
- * 第二条 WS 客户端：认证后订阅 `default`，监听 turn.end 弹系统通知。
+ * 第二条 WS 客户端：认证后订阅所有会话，监听：
+ *  - 通知中心新增（turn.end / schedule.fired 后拉取 /api/notifications，另有
+ *    8 秒轮询兜底跟进提醒、模型自愈等不产生 WS 事件的来源）；
+ *  - 新待确认项（approval.request 帧与 snapshot 的 pendingApprovals 去重）。
  * 断线按 1s→2s→…→15s 退避重连；观察者失效不影响主窗口。
  *
- * 首连时 daemon 会先回 snapshot（含当前 lastSeq）再补历史事件。用 snapshot
- * 的 lastSeq 当基线丢弃历史 turn.end，否则每次启动都会把整段历史弹一遍。
+ * 首连时 daemon 会先回 snapshot（含当前 lastSeq）再补历史事件：每个会话用
+ * snapshot 的 lastSeq 当基线丢弃历史事件；通知中心首次拉取只建立基线不弹，
+ * 避免每次启动把整段历史弹一遍。
  */
 function startNotificationObserver(conn) {
   if (!conn) return;
   stopNotificationObserver();
   observerStopped = false;
   let backoff = 1000;
-  let baseline = -1; // snapshot 之前的 lastSeq；-1 表示还没拿到。
+  const sessionBaselines = new Map();
+  const seenNotifications = new Set();
+  const seenApprovals = new Set();
+  let notificationsBaselineReady = false;
+  let pollInFlight = false;
+
+  const requestJson = async (urlPath) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const response = await fetch(`http://127.0.0.1:${conn.port}${urlPath}`, {
+        headers: { "X-PA-Token": conn.token },
+        signal: controller.signal,
+      });
+      if (!response.ok) return null;
+      return await response.json();
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const pollNotifications = async () => {
+    if (observerStopped || pollInFlight) return;
+    pollInFlight = true;
+    try {
+      const data = await requestJson("/api/notifications?unread=1&limit=20");
+      if (observerStopped || !data || !Array.isArray(data.notifications)) return;
+      const rows = data.notifications;
+      if (!notificationsBaselineReady) {
+        notificationsBaselineReady = true;
+        for (const row of rows) {
+          if (typeof row?.id === "string" && row.id) rememberBounded(seenNotifications, row.id);
+        }
+        return;
+      }
+      // API 按时间倒序；按正序弹出，多条同时到达时顺序自然。
+      for (const row of [...rows].reverse()) {
+        const id = typeof row?.id === "string" ? row.id : "";
+        if (!id || seenNotifications.has(id)) continue;
+        rememberBounded(seenNotifications, id);
+        systemNotifier.notify({
+          id,
+          kind: "notification",
+          title: row.title,
+          source: row.source,
+          sender: typeof row.sender === "string" ? row.sender : undefined,
+          sessionId: row.sessionId ?? row.session_id ?? null,
+        });
+      }
+    } finally {
+      pollInFlight = false;
+    }
+  };
+
+  const schedulePoll = (delayMs) => {
+    if (observerStopped) return;
+    clearTimeout(observerDebounceTimer);
+    observerDebounceTimer = setTimeout(() => {
+      observerDebounceTimer = null;
+      void pollNotifications();
+    }, delayMs);
+  };
+
+  const clearObserverTimers = () => {
+    clearInterval(observerPollTimer);
+    observerPollTimer = null;
+    clearTimeout(observerDebounceTimer);
+    observerDebounceTimer = null;
+  };
 
   const schedule = (waitMs) => {
     if (observerStopped) return;
+    clearObserverTimers();
     if (observer) {
       observer.close();
       observer = null;
@@ -890,6 +1020,37 @@ function startNotificationObserver(conn) {
         }
         observer = ws;
         backoff = 1000;
+        const subscribed = new Set();
+
+        const subscribeTo = (sessionId) => {
+          if (!sessionId || subscribed.has(sessionId)) return;
+          subscribed.add(sessionId);
+          try {
+            ws.send(
+              JSON.stringify({
+                type: "subscribe",
+                sessionId,
+                lastSeq: Math.max(sessionBaselines.get(sessionId) ?? 0, 0),
+              }),
+            );
+          } catch {
+            // 连接已断开：onClose 会触发重连，重连后重新订阅。
+          }
+        };
+
+        const loadSubscriptions = async () => {
+          if (observerStopped || observer !== ws) return;
+          const data = await requestJson("/api/sessions?includeArchived=0");
+          if (observerStopped || observer !== ws) return;
+          const sessions = Array.isArray(data?.sessions) ? data.sessions : [];
+          subscribeTo("default");
+          for (const session of sessions) {
+            if (typeof session?.id !== "string" || !session.id) continue;
+            if (session.archived) continue;
+            subscribeTo(session.id);
+          }
+        };
+
         ws.onClose(() => schedule(backoff));
         ws.onMessage((text) => {
           let message;
@@ -903,17 +1064,62 @@ function startNotificationObserver(conn) {
             return;
           }
           if (message.type === "snapshot") {
+            const sid =
+              typeof message.sessionId === "string" && message.sessionId
+                ? message.sessionId
+                : "default";
             const lastSeq = Number(message.lastSeq);
-            if (Number.isInteger(lastSeq) && lastSeq > baseline) baseline = lastSeq;
+            if (Number.isInteger(lastSeq)) {
+              const previous = sessionBaselines.get(sid);
+              if (previous === undefined || lastSeq > previous) {
+                sessionBaselines.set(sid, lastSeq);
+              }
+            }
+            for (const pending of Array.isArray(message.pendingApprovals)
+              ? message.pendingApprovals
+              : []) {
+              if (typeof pending?.id === "string" && pending.id) {
+                rememberBounded(seenApprovals, pending.id);
+              }
+            }
             return;
           }
-          if (message.type !== "event" || message.name !== "turn.end") return;
+          if (message.type === "approval.request") {
+            const id = typeof message.id === "string" ? message.id : "";
+            if (!id || seenApprovals.has(id)) return;
+            rememberBounded(seenApprovals, id);
+            systemNotifier.notify({
+              id,
+              kind: "approval",
+              tool: message.tool,
+              sessionId: message.sessionId ?? null,
+            });
+            return;
+          }
+          if (message.type !== "event") return;
+          const sid =
+            typeof message.sessionId === "string" && message.sessionId
+              ? message.sessionId
+              : "default";
           const seq = Number(message.seq);
           if (Number.isInteger(seq)) {
-            if (seq <= baseline) return; // 历史回放：不弹。
-            baseline = seq;
+            const baseline = sessionBaselines.get(sid);
+            if (baseline !== undefined && seq <= baseline) return; // 历史回放：不弹。
+            sessionBaselines.set(sid, seq);
           }
-          notifyTurnEnd();
+          if (message.name === "turn.end") {
+            systemNotifier.notify({
+              kind: "turn_end",
+              title: "Personal Agent",
+              sessionId: message.sessionId ?? null,
+            });
+            // 定时任务完成通知在线程里异步落库，稍后拉一次通知中心。
+            schedulePoll(1000);
+          } else if (message.name === "schedule.fired") {
+            schedulePoll(600);
+          } else if (message.name === "session.updated") {
+            void loadSubscriptions();
+          }
         });
         ws.send(
           JSON.stringify({
@@ -923,13 +1129,14 @@ function startNotificationObserver(conn) {
             client: OBSERVER_CLIENT,
           }),
         );
-        ws.send(
-          JSON.stringify({
-            type: "subscribe",
-            sessionId: "default",
-            lastSeq: Math.max(baseline, 0),
-          }),
-        );
+        subscribeTo("default");
+        void pollNotifications();
+        void loadSubscriptions();
+        clearObserverTimers();
+        observerPollTimer = setInterval(() => {
+          void pollNotifications();
+          void loadSubscriptions();
+        }, 8000);
       })
       .catch(() => schedule(backoff));
   };
@@ -941,6 +1148,10 @@ function stopNotificationObserver() {
   observerStopped = true;
   clearTimeout(observerTimer);
   observerTimer = null;
+  clearInterval(observerPollTimer);
+  observerPollTimer = null;
+  clearTimeout(observerDebounceTimer);
+  observerDebounceTimer = null;
   if (observer) {
     const current = observer;
     observer = null;
