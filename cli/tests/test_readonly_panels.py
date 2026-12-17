@@ -110,6 +110,50 @@ class ReadonlyPanelsTests(unittest.TestCase):
         self.assertEqual(response.json(), payload)
         mocked.assert_called_once_with({})
 
+    def test_mail_read_passes_uid_folder_and_account(self) -> None:
+        payload = {
+            "ok": True,
+            "data": {
+                "account": "work",
+                "folder": "INBOX",
+                "uid": 42,
+                "subject": "项目进度",
+                "from": "alice@example.com",
+                "to": "me@example.com",
+                "date": "2026-12-15",
+                "text": "请确认排期",
+                "truncated": False,
+            },
+            "message": "已读取邮件 uid=42",
+        }
+        with mock.patch.object(
+            mail_tools, "mail_read", return_value=payload
+        ) as mocked:
+            response = self.client.get(
+                "/api/mail/read?uid=42&folder=INBOX&account=work",
+                headers=self.auth(),
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), payload)
+        mocked.assert_called_once_with(
+            {"uid": 42, "folder": "INBOX", "account": "work"}
+        )
+
+    def test_mail_read_rejects_invalid_uid(self) -> None:
+        with mock.patch.object(mail_tools, "mail_read") as mocked:
+            response = self.client.get(
+                "/api/mail/read?uid=abc", headers=self.auth()
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("uid", response.json().get("error", ""))
+        mocked.assert_not_called()
+
+    def test_mail_read_requires_token(self) -> None:
+        with mock.patch.object(mail_tools, "mail_read") as mocked:
+            response = self.client.get("/api/mail/read?uid=42")
+        self.assertEqual(response.status_code, 401)
+        mocked.assert_not_called()
+
     def test_tool_exception_returns_readable_500(self) -> None:
         with mock.patch.object(
             briefing_tools, "daily_briefing", side_effect=RuntimeError("早报数据损坏")

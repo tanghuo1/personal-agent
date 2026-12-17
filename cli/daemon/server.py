@@ -2395,6 +2395,29 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             )
         return JSONResponse(payload)
 
+    async def mail_read_endpoint(request: Request) -> JSONResponse:
+        """GET /api/mail/read：读取单封邮件正文（只读工具，不经过模型）。"""
+        from tools import mail_tools
+
+        raw_uid = (request.query_params.get("uid") or "").strip()
+        if not raw_uid.isdigit() or int(raw_uid) <= 0:
+            return JSONResponse({"error": "uid 必须是正整数"}, status_code=400)
+        params: dict[str, Any] = {"uid": int(raw_uid)}
+        folder = (request.query_params.get("folder") or "").strip()
+        if folder:
+            params["folder"] = folder
+        account = (request.query_params.get("account") or "").strip()
+        if account:
+            params["account"] = account
+        try:
+            payload = await asyncio.to_thread(mail_tools.mail_read, params)
+        except Exception as exc:  # noqa: BLE001 - 工具异常转可读 500
+            logger.warning("邮件读取失败：%s", exc)
+            return JSONResponse(
+                {"error": f"邮件读取失败：{exc}"}, status_code=500
+            )
+        return JSONResponse(payload)
+
     async def mail_presets_endpoint(request: Request) -> JSONResponse:
         """GET /api/mail/presets：邮箱服务商预设（公开，不需要 token）。"""
         from tools import mail_tools
@@ -2553,6 +2576,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         ),
         Route("/api/today", today_endpoint, methods=["GET"]),
         Route("/api/inbox", inbox_endpoint, methods=["GET"]),
+        Route("/api/mail/read", mail_read_endpoint, methods=["GET"]),
         Route("/api/mail/presets", mail_presets_endpoint, methods=["GET"]),
         Route("/api/mail/test", mail_test_endpoint, methods=["POST"]),
         Route("/api/calendar", calendar_endpoint, methods=["GET"]),

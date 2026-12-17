@@ -6,6 +6,7 @@ import { redactSecrets } from "./markdown";
 import type { ConnectionInfo } from "./protocol";
 import type { ContextSnapshot } from "./state";
 import {
+  buildDraftReplyPrompt,
   confirmMemoryFact,
   createCheckpoint,
   classifyRunOutcome,
@@ -14,9 +15,12 @@ import {
   deleteMemoryFact,
   deleteSchedule,
   diagnosticsOverallStatus,
+  fetchCalendar,
   fetchCheckpoints,
   fetchDiagnostics,
+  fetchInbox,
   fetchLogs,
+  fetchMailMessage,
   fetchMcp,
   fetchMcpServers,
   fetchMemory,
@@ -24,7 +28,9 @@ import {
   fetchRuns,
   fetchSchedules,
   fetchTasks,
+  fetchToday,
   fetchTools,
+  fetchWatches,
   filterLogEntries,
   parseLogLines,
   reloadMcp,
@@ -35,12 +41,15 @@ import {
   LOG_LINES,
   LOG_NAMES,
   TASKS_POLL_MS,
+  type CalendarPayload,
   type Checkpoint,
   type DiagnosticStatus,
   type DiagnosticsPayload,
+  type InboxPayload,
   type LogLevelFilter,
   type LogName,
   type LogsPayload,
+  type MailMessage,
   type McpServersPayload,
   type McpServerTestResult,
   type McpStatus,
@@ -53,12 +62,18 @@ import {
   type SchedulesPayload,
   type ScheduleItem,
   type TasksPayload,
+  type TodayPayload,
   type ToolsPayload,
+  type WatchesPayload,
 } from "./ops";
 
 export type OpsTab =
   | "tasks"
   | "schedules"
+  | "today"
+  | "inbox"
+  | "calendar"
+  | "watches"
   | "mcp"
   | "tools"
   | "memory"
@@ -69,6 +84,10 @@ export type OpsTab =
 const TABS: { id: OpsTab; label: string }[] = [
   { id: "tasks", label: "任务" },
   { id: "schedules", label: "定时任务" },
+  { id: "today", label: "今日" },
+  { id: "inbox", label: "收件箱" },
+  { id: "calendar", label: "日历" },
+  { id: "watches", label: "监控" },
   { id: "mcp", label: "MCP" },
   { id: "tools", label: "工具" },
   { id: "memory", label: "记忆" },
@@ -244,12 +263,60 @@ function formatClock(seconds: number | null): string {
     .join(":");
 }
 
+const WEEKDAY_LABELS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+
+function localDateKey(date: Date): string {
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** 以周一为一周起点；offset 为相对本周的周数（-1 上一周，+1 下一周）。 */
+function buildWeek(offset: number): {
+  mondayKey: string;
+  sundayKey: string;
+  label: string;
+  days: { key: string; monthDay: string; weekday: string }[];
+} {
+  const now = new Date();
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7) + offset * 7);
+  const days = Array.from({ length: 7 }, (_, index) => {
+    const day = new Date(monday);
+    day.setDate(monday.getDate() + index);
+    return {
+      key: localDateKey(day),
+      monthDay: `${day.getMonth() + 1}/${day.getDate()}`,
+      weekday: WEEKDAY_LABELS[index],
+    };
+  });
+  const sunday = new Date(monday);
+  sunday.setDate(monday.getDate() + 6);
+  return {
+    mondayKey: localDateKey(monday),
+    sundayKey: localDateKey(sunday),
+    label: `${localDateKey(monday)} ~ ${localDateKey(sunday)}`,
+    days,
+  };
+}
+
+function calendarEventDate(start: string): string {
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(start.trim());
+  return match ? match[1] : "";
+}
+
+function calendarEventTime(event: { start: string; allDay: boolean }): string {
+  if (event.allDay) return "全天";
+  const match = /T(\d{2}:\d{2})/.exec(event.start);
+  return match ? match[1] : "";
+}
+
 export default function OpsDrawer({
   conn,
   onClose,
   context,
   sessionId,
   reloadPage,
+  onDraftReply,
 }: {
   conn: ConnectionInfo;
   onClose: () => void;
@@ -257,6 +324,8 @@ export default function OpsDrawer({
   sessionId?: string | null;
   /** 恢复检查点后重建页面；测试注入桩函数，避免触发真实 reload。 */
   reloadPage?: () => void;
+  /** R14：收件箱「让 agent 起草回复」→ 新建会话并发送首条用户消息。 */
+  onDraftReply?: (prompt: string) => void;
 }) {
   const [tab, setTab] = useState<OpsTab>("tasks");
 
@@ -339,6 +408,32 @@ export default function OpsDrawer({
   const [schedulesLoading, setSchedulesLoading] = useState(false);
   const [scheduleDeleting, setScheduleDeleting] = useState<string | null>(null);
   const schedulesAbortRef = useRef<AbortController | null>(null);
+
+  // R14 只读面板：今日 / 收件箱 / 日历周视图 / 监控。
+  const [today, setToday] = useState<TodayPayload | null>(null);
+  const [todayError, setTodayError] = useState<string | null>(null);
+  const [todayLoading, setTodayLoading] = useState(false);
+  const todayAbortRef = useRef<AbortController | null>(null);
+
+  const [inbox, setInbox] = useState<InboxPayload | null>(null);
+  const [inboxError, setInboxError] = useState<string | null>(null);
+  const [inboxLoading, setInboxLoading] = useState(false);
+  const inboxAbortRef = useRef<AbortController | null>(null);
+  const [mailMessage, setMailMessage] = useState<MailMessage | null>(null);
+  const [mailError, setMailError] = useState<string | null>(null);
+  const [mailLoadingUid, setMailLoadingUid] = useState<number | null>(null);
+  const mailAbortRef = useRef<AbortController | null>(null);
+
+  const [calendar, setCalendar] = useState<CalendarPayload | null>(null);
+  const [calendarError, setCalendarError] = useState<string | null>(null);
+  const [calendarLoading, setCalendarLoading] = useState(false);
+  const calendarAbortRef = useRef<AbortController | null>(null);
+  const [calendarWeekOffset, setCalendarWeekOffset] = useState(0);
+
+  const [watches, setWatches] = useState<WatchesPayload | null>(null);
+  const [watchesError, setWatchesError] = useState<string | null>(null);
+  const [watchesLoading, setWatchesLoading] = useState(false);
+  const watchesAbortRef = useRef<AbortController | null>(null);
 
   const logEntries = useMemo(() => (logs ? parseLogLines(logs.lines) : []), [logs]);
   const visibleLogEntries = useMemo(() => filterLogEntries(logEntries, logLevel), [logEntries, logLevel]);
@@ -434,6 +529,126 @@ export default function OpsDrawer({
       schedulesAbortRef.current?.abort();
     }
   }, [tab, loadSchedules]);
+
+  const loadToday = useCallback(async () => {
+    todayAbortRef.current?.abort();
+    const controller = new AbortController();
+    todayAbortRef.current = controller;
+    setTodayLoading(true);
+    const result = await fetchToday(conn, controller.signal);
+    if (controller.signal.aborted) return;
+    setTodayLoading(false);
+    if (result.data) {
+      setToday(result.data);
+      setTodayError(null);
+    } else if (result.error) {
+      setTodayError(result.error);
+    }
+  }, [conn]);
+
+  const loadInbox = useCallback(async () => {
+    inboxAbortRef.current?.abort();
+    const controller = new AbortController();
+    inboxAbortRef.current = controller;
+    setInboxLoading(true);
+    const result = await fetchInbox(conn, { folder: "INBOX", limit: 20 }, controller.signal);
+    if (controller.signal.aborted) return;
+    setInboxLoading(false);
+    if (result.data) {
+      setInbox(result.data);
+      setInboxError(null);
+    } else if (result.error) {
+      setInboxError(result.error);
+    }
+  }, [conn]);
+
+  const loadMail = useCallback(
+    async (uid: number, folder: string, account: string) => {
+      mailAbortRef.current?.abort();
+      const controller = new AbortController();
+      mailAbortRef.current = controller;
+      setMailLoadingUid(uid);
+      setMailError(null);
+      const result = await fetchMailMessage(
+        conn,
+        uid,
+        { folder, account },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      setMailLoadingUid(null);
+      if (result.data) {
+        setMailMessage(result.data);
+        setMailError(null);
+      } else if (result.error) {
+        setMailError(result.error);
+      }
+    },
+    [conn],
+  );
+
+  const calendarWeek = useMemo(() => buildWeek(calendarWeekOffset), [calendarWeekOffset]);
+
+  const loadCalendar = useCallback(async () => {
+    calendarAbortRef.current?.abort();
+    const controller = new AbortController();
+    calendarAbortRef.current = controller;
+    setCalendarLoading(true);
+    const result = await fetchCalendar(
+      conn,
+      calendarWeek.mondayKey,
+      calendarWeek.sundayKey,
+      controller.signal,
+    );
+    if (controller.signal.aborted) return;
+    setCalendarLoading(false);
+    if (result.data) {
+      setCalendar(result.data);
+      setCalendarError(null);
+    } else if (result.error) {
+      setCalendarError(result.error);
+    }
+  }, [conn, calendarWeek.mondayKey, calendarWeek.sundayKey]);
+
+  const loadWatches = useCallback(async () => {
+    watchesAbortRef.current?.abort();
+    const controller = new AbortController();
+    watchesAbortRef.current = controller;
+    setWatchesLoading(true);
+    const result = await fetchWatches(conn, controller.signal);
+    if (controller.signal.aborted) return;
+    setWatchesLoading(false);
+    if (result.data) {
+      setWatches(result.data);
+      setWatchesError(null);
+    } else if (result.error) {
+      setWatchesError(result.error);
+    }
+  }, [conn]);
+
+  useEffect(() => {
+    if (tab === "today") void loadToday();
+    else todayAbortRef.current?.abort();
+  }, [tab, loadToday]);
+
+  useEffect(() => {
+    if (tab === "inbox") void loadInbox();
+    else {
+      inboxAbortRef.current?.abort();
+      mailAbortRef.current?.abort();
+      setMailLoadingUid(null);
+    }
+  }, [tab, loadInbox]);
+
+  useEffect(() => {
+    if (tab === "calendar") void loadCalendar();
+    else calendarAbortRef.current?.abort();
+  }, [tab, loadCalendar]);
+
+  useEffect(() => {
+    if (tab === "watches") void loadWatches();
+    else watchesAbortRef.current?.abort();
+  }, [tab, loadWatches]);
 
   const handleDeleteSchedule = async (item: ScheduleItem) => {
     if (scheduleDeleting) return;
@@ -840,6 +1055,11 @@ export default function OpsDrawer({
       checkpointAbortRef.current?.abort();
       diagnosticsAbortRef.current?.abort();
       schedulesAbortRef.current?.abort();
+      todayAbortRef.current?.abort();
+      inboxAbortRef.current?.abort();
+      mailAbortRef.current?.abort();
+      calendarAbortRef.current?.abort();
+      watchesAbortRef.current?.abort();
     },
     [],
   );
@@ -1129,6 +1349,286 @@ export default function OpsDrawer({
                     </li>
                   );
                 })}
+              </ul>
+            </div>
+          )}
+
+          {tab === "today" && (
+            <div className="ops-section">
+              <div className="ops-toolbar">
+                <span className="ops-meta">
+                  {today
+                    ? `${today.date} · 待办 ${today.counts.todos} · 日程 ${today.counts.events} · 未读 ${today.counts.unread}`
+                    : todayLoading
+                      ? "加载中…"
+                      : ""}
+                </span>
+                <button
+                  type="button"
+                  className="ops-btn"
+                  onClick={() => void loadToday()}
+                  disabled={todayLoading}
+                >
+                  {todayLoading ? "刷新中…" : "刷新"}
+                </button>
+              </div>
+              {todayError && (
+                <div className="ops-error" role="alert">
+                  {redactSecrets(todayError)}
+                </div>
+              )}
+              {today && today.topActions.length > 0 && (
+                <section className="ops-group">
+                  <h3 className="ops-group-title">今天最该做</h3>
+                  <ul className="task-list" data-today-actions>
+                    {today.topActions.map((action, index) => (
+                      <li key={`${index}-${action}`} className="task-item">
+                        {redactSecrets(action)}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {today && (
+                <pre className="readonly-text" data-today-text>
+                  {redactSecrets(today.narrative || today.text || "暂无今日摘要。")}
+                </pre>
+              )}
+            </div>
+          )}
+
+          {tab === "inbox" && (
+            <div className="ops-section">
+              <div className="ops-toolbar">
+                <span className="ops-meta">
+                  {inbox
+                    ? `${inbox.account || "邮箱"} · ${inbox.folder} · ${inbox.messages.length} 封`
+                    : inboxLoading
+                      ? "加载中…"
+                      : ""}
+                </span>
+                <button
+                  type="button"
+                  className="ops-btn"
+                  onClick={() => void loadInbox()}
+                  disabled={inboxLoading}
+                >
+                  {inboxLoading ? "刷新中…" : "刷新"}
+                </button>
+              </div>
+              {inboxError && (
+                <div className="ops-error" role="alert">
+                  {redactSecrets(inboxError)}
+                </div>
+              )}
+              {inbox && inbox.messages.length === 0 && (
+                <div className="ops-empty">收件箱为空。</div>
+              )}
+              <ul className="task-list">
+                {inbox?.messages.map((message) => (
+                  <li key={message.uid} className="task-item" data-uid={message.uid}>
+                    <div className="task-head">
+                      <span className="task-command">
+                        {redactSecrets(message.subject || "（无主题）")}
+                      </span>
+                      <span className="task-status">{message.seen ? "已读" : "未读"}</span>
+                      <button
+                        type="button"
+                        className="ops-btn"
+                        disabled={mailLoadingUid === message.uid}
+                        onClick={() =>
+                          void loadMail(message.uid, inbox.folder, inbox.account)
+                        }
+                      >
+                        {mailLoadingUid === message.uid ? "读取中…" : "读信"}
+                      </button>
+                    </div>
+                    <div className="ops-meta">
+                      发件人：{redactSecrets(message.from)} · {message.date}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              {mailError && (
+                <div className="ops-error" role="alert">
+                  {redactSecrets(mailError)}
+                </div>
+              )}
+              {mailMessage && (
+                <section className="ops-group" data-mail-read>
+                  <div className="ops-toolbar">
+                    <span className="ops-meta">
+                      邮件 uid={mailMessage.uid} · 只读
+                    </span>
+                    <button
+                      type="button"
+                      className="ops-btn"
+                      onClick={() => onDraftReply?.(buildDraftReplyPrompt(mailMessage))}
+                    >
+                      让 agent 起草回复
+                    </button>
+                  </div>
+                  <div className="task-head">
+                    <span className="task-command">
+                      {redactSecrets(mailMessage.subject || "（无主题）")}
+                    </span>
+                  </div>
+                  <div className="ops-meta">
+                    发件人：{redactSecrets(mailMessage.from)}
+                    {mailMessage.to ? ` · 收件人：${redactSecrets(mailMessage.to)}` : ""}
+                  </div>
+                  <div className="ops-meta">日期：{redactSecrets(mailMessage.date)}</div>
+                  <pre className="readonly-text">
+                    {redactSecrets(mailMessage.text || "（无正文）")}
+                  </pre>
+                  {mailMessage.truncated && (
+                    <div className="ops-meta dim">正文过长，已截断。</div>
+                  )}
+                </section>
+              )}
+            </div>
+          )}
+
+          {tab === "calendar" && (
+            <div className="ops-section">
+              <div className="ops-toolbar">
+                <span className="ops-meta">
+                  {calendarWeek.label}
+                  {calendar
+                    ? ` · ${calendar.events.length} 条日程`
+                    : calendarLoading
+                      ? " · 加载中…"
+                      : ""}
+                </span>
+                <span className="ops-btn-row">
+                  <button
+                    type="button"
+                    className="ops-btn"
+                    onClick={() => setCalendarWeekOffset((offset) => offset - 1)}
+                  >
+                    上一周
+                  </button>
+                  <button
+                    type="button"
+                    className="ops-btn"
+                    onClick={() => setCalendarWeekOffset(0)}
+                  >
+                    本周
+                  </button>
+                  <button
+                    type="button"
+                    className="ops-btn"
+                    onClick={() => setCalendarWeekOffset((offset) => offset + 1)}
+                  >
+                    下一周
+                  </button>
+                  <button
+                    type="button"
+                    className="ops-btn"
+                    onClick={() => void loadCalendar()}
+                    disabled={calendarLoading}
+                  >
+                    {calendarLoading ? "刷新中…" : "刷新"}
+                  </button>
+                </span>
+              </div>
+              {calendarError && (
+                <div className="ops-error" role="alert">
+                  {redactSecrets(calendarError)}
+                </div>
+              )}
+              <div className="week-grid">
+                {calendarWeek.days.map((day) => {
+                  const dayEvents = (calendar?.events ?? []).filter(
+                    (event) => calendarEventDate(event.start) === day.key,
+                  );
+                  return (
+                    <section
+                      key={day.key}
+                      className="week-day"
+                      data-calendar-date={day.key}
+                    >
+                      <h3 className="week-day-title">
+                        {day.monthDay} {day.weekday}
+                      </h3>
+                      {dayEvents.length === 0 ? (
+                        <div className="ops-meta dim">无日程</div>
+                      ) : (
+                        <ul className="task-list">
+                          {dayEvents.map((event, index) => (
+                            <li
+                              key={`${day.key}-${event.id || index}`}
+                              className="task-item"
+                              data-event-id={event.id}
+                            >
+                              <div className="task-head">
+                                <span className="task-command">
+                                  {redactSecrets(event.title || "（无标题）")}
+                                </span>
+                                <span className="task-status">
+                                  {calendarEventTime(event) || "时间未知"}
+                                </span>
+                              </div>
+                              {event.location && (
+                                <div className="ops-meta">
+                                  {redactSecrets(event.location)}
+                                </div>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </section>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {tab === "watches" && (
+            <div className="ops-section">
+              <div className="ops-toolbar">
+                <span className="ops-meta">
+                  {watches
+                    ? `${watches.watches.length} 个监控项`
+                    : watchesLoading
+                      ? "加载中…"
+                      : ""}
+                </span>
+                <button
+                  type="button"
+                  className="ops-btn"
+                  onClick={() => void loadWatches()}
+                  disabled={watchesLoading}
+                >
+                  {watchesLoading ? "刷新中…" : "刷新"}
+                </button>
+              </div>
+              {watchesError && (
+                <div className="ops-error" role="alert">
+                  {redactSecrets(watchesError)}
+                </div>
+              )}
+              {watches && watches.watches.length === 0 && (
+                <div className="ops-empty">暂无监控项。</div>
+              )}
+              <ul className="task-list">
+                {watches?.watches.map((item) => (
+                  <li key={item.id} className="task-item" data-watch-id={item.id}>
+                    <div className="task-head">
+                      <span className="task-command">{redactSecrets(item.kind)}</span>
+                      <span className="task-status">{item.enabled ? "已启用" : "已停用"}</span>
+                    </div>
+                    <div className="ops-meta">目标：{redactSecrets(item.target)}</div>
+                    {item.note && (
+                      <div className="ops-meta">备注：{redactSecrets(item.note)}</div>
+                    )}
+                    <div className="ops-meta">
+                      最近状态：{redactSecrets(item.lastState || "—")}
+                      {item.lastChanged ? `（${redactSecrets(item.lastChanged)}）` : ""}
+                    </div>
+                  </li>
+                ))}
               </ul>
             </div>
           )}

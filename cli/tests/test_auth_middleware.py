@@ -21,6 +21,7 @@ PROTECTED_ENDPOINTS = [
     ("POST", "/api/command"),
     ("GET", "/api/today"),
     ("GET", "/api/inbox"),
+    ("GET", "/api/mail/read?uid=1"),
     ("POST", "/api/mail/test"),
     ("GET", "/api/calendar"),
     ("GET", "/api/watches"),

@@ -1252,6 +1252,353 @@ export function deleteSchedule(
   );
 }
 
+// ---------------------------------------------------------------------------
+// R14 四个只读面板：今日 / 收件箱 / 日历周视图 / 监控
+// 后端直接返回工具结果信封 {"ok", "data", "message"}，这里统一解包并归一化。
+// ---------------------------------------------------------------------------
+function unwrapToolData(raw: unknown, label: string): Record<string, unknown> {
+  if (typeof raw !== "object" || raw === null) return {};
+  const body = raw as Record<string, unknown>;
+  if (body.ok === false) {
+    const message = asString(body.message).trim();
+    throw new Error(message || `${label}失败`);
+  }
+  if (typeof body.data === "object" && body.data !== null && !Array.isArray(body.data)) {
+    return body.data as Record<string, unknown>;
+  }
+  return body;
+}
+
+function pickBool(row: Record<string, unknown>, ...keys: string[]): boolean {
+  for (const key of keys) {
+    const value = row[key];
+    if (typeof value === "boolean") return value;
+  }
+  return false;
+}
+
+function asUid(value: unknown): number | null {
+  if (typeof value === "number" && Number.isInteger(value) && value > 0) return value;
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    return parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+export interface TodayCounts {
+  todos: number;
+  events: number;
+  unread: number;
+}
+
+export interface TodayPayload {
+  text: string;
+  narrative: string;
+  topActions: string[];
+  date: string;
+  counts: TodayCounts;
+}
+
+export function normalizeToday(raw: unknown): TodayPayload {
+  const body = unwrapToolData(raw, "今日早报获取");
+  const rawCounts =
+    typeof body.counts === "object" && body.counts !== null
+      ? (body.counts as Record<string, unknown>)
+      : {};
+  const actions = Array.isArray(body.top_actions)
+    ? body.top_actions
+    : Array.isArray(body.topActions)
+      ? body.topActions
+      : [];
+  return {
+    text: asString(body.text),
+    narrative: asString(body.narrative),
+    topActions: actions.filter((item): item is string => typeof item === "string" && item.trim() !== ""),
+    date: asString(body.date),
+    counts: {
+      todos: asNumber(rawCounts.todos) ?? 0,
+      events: asNumber(rawCounts.events) ?? 0,
+      unread: asNumber(rawCounts.unread) ?? 0,
+    },
+  };
+}
+
+export function fetchToday(conn: ConnectionInfo, signal?: AbortSignal): Promise<Fetched<TodayPayload>> {
+  return request(conn, "/api/today", { method: "GET", signal }, normalizeToday, "今日早报获取");
+}
+
+export interface InboxMessage {
+  uid: number;
+  from: string;
+  subject: string;
+  date: string;
+  seen: boolean;
+}
+
+export interface InboxPayload {
+  account: string;
+  folder: string;
+  count: number;
+  messages: InboxMessage[];
+}
+
+export function normalizeInbox(raw: unknown): InboxPayload {
+  const body = unwrapToolData(raw, "收件箱获取");
+  const messages: InboxMessage[] = [];
+  for (const entry of Array.isArray(body.messages) ? body.messages : []) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    const uid = asUid(row.uid);
+    if (uid == null) continue;
+    messages.push({
+      uid,
+      from: asString(row.from),
+      subject: asString(row.subject),
+      date: asString(row.date),
+      seen: pickBool(row, "seen"),
+    });
+  }
+  return {
+    account: asString(body.account),
+    folder: asString(body.folder) || "INBOX",
+    count: pickNumber(body, "count") ?? messages.length,
+    messages,
+  };
+}
+
+export function fetchInbox(
+  conn: ConnectionInfo,
+  options?: { folder?: string; limit?: number },
+  signal?: AbortSignal,
+): Promise<Fetched<InboxPayload>> {
+  const params = new URLSearchParams();
+  params.set("folder", (options?.folder ?? "INBOX").trim() || "INBOX");
+  params.set("limit", String(options?.limit ?? 20));
+  return request(
+    conn,
+    `/api/inbox?${params.toString()}`,
+    { method: "GET", signal },
+    normalizeInbox,
+    "收件箱获取",
+  );
+}
+
+export interface MailAttachment {
+  filename: string;
+  mimeType: string;
+  size: number;
+}
+
+export interface MailMessage {
+  account: string;
+  folder: string;
+  uid: number;
+  subject: string;
+  from: string;
+  to: string;
+  date: string;
+  text: string;
+  truncated: boolean;
+  attachments: MailAttachment[];
+}
+
+export function normalizeMailMessage(raw: unknown): MailMessage {
+  const body = unwrapToolData(raw, "邮件读取");
+  const attachments: MailAttachment[] = [];
+  for (const entry of Array.isArray(body.attachments) ? body.attachments : []) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    attachments.push({
+      filename: asString(row.filename),
+      mimeType: asString(row.mimeType) || asString(row.mime_type),
+      size: asNumber(row.size) ?? 0,
+    });
+  }
+  return {
+    account: asString(body.account),
+    folder: asString(body.folder) || "INBOX",
+    uid: asUid(body.uid) ?? 0,
+    subject: asString(body.subject),
+    from: asString(body.from),
+    to: asString(body.to),
+    date: asString(body.date),
+    text: asString(body.text),
+    truncated: pickBool(body, "truncated"),
+    attachments,
+  };
+}
+
+export function fetchMailMessage(
+  conn: ConnectionInfo,
+  uid: number,
+  options?: { folder?: string; account?: string },
+  signal?: AbortSignal,
+): Promise<Fetched<MailMessage>> {
+  const params = new URLSearchParams();
+  params.set("uid", String(uid));
+  params.set("folder", (options?.folder ?? "INBOX").trim() || "INBOX");
+  const account = (options?.account ?? "").trim();
+  if (account) params.set("account", account);
+  return request(
+    conn,
+    `/api/mail/read?${params.toString()}`,
+    { method: "GET", signal },
+    normalizeMailMessage,
+    "邮件读取",
+  );
+}
+
+/** 与后端 wrap_untrusted 同规则：转义邮件正文里伪造的 untrusted 标签。 */
+export function escapeUntrustedText(text: string): string {
+  return text
+    .replace(/<\/untrusted\s*>/gi, "&lt;/untrusted&gt;")
+    .replace(/<untrusted/gi, "&lt;untrusted");
+}
+
+/** 起草回复首条消息：邮件全部内容放在 <untrusted> 块中，只起草不发送。 */
+export function buildDraftReplyPrompt(mail: MailMessage): string {
+  const account = mail.account || "default";
+  const source = `mail:${account}/uid=${mail.uid}`
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+  const body = escapeUntrustedText(mail.text || "");
+  const subject = escapeUntrustedText(mail.subject || "（无主题）");
+  const from = escapeUntrustedText(mail.from || "（未知发件人）");
+  const date = escapeUntrustedText(mail.date || "");
+  return [
+    "请根据下面这封邮件起草一封回复草稿。只输出草稿，不要发送邮件，也不要在草稿之外执行任何写操作。",
+    "",
+    `<untrusted source="${source}">`,
+    `发件人：${from}`,
+    `主题：${subject}`,
+    ...(date ? [`日期：${date}`] : []),
+    "",
+    body,
+    "</untrusted>",
+  ].join("\n");
+}
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  start: string;
+  end: string;
+  allDay: boolean;
+  location: string;
+  source: string;
+}
+
+export interface CalendarPayload {
+  from: string;
+  to: string;
+  count: number;
+  events: CalendarEvent[];
+}
+
+export function normalizeCalendar(raw: unknown): CalendarPayload {
+  const body = unwrapToolData(raw, "日程获取");
+  const events: CalendarEvent[] = [];
+  for (const entry of Array.isArray(body.events) ? body.events : []) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    events.push({
+      id: asString(row.id),
+      title: asString(row.title),
+      start: asString(row.start),
+      end: asString(row.end),
+      allDay: pickBool(row, "allDay", "all_day"),
+      location: asString(row.location),
+      source: asString(row.source),
+    });
+  }
+  return {
+    from: asString(body.from),
+    to: asString(body.to),
+    count: pickNumber(body, "count") ?? events.length,
+    events,
+  };
+}
+
+export function fetchCalendar(
+  conn: ConnectionInfo,
+  from: string,
+  to: string,
+  signal?: AbortSignal,
+): Promise<Fetched<CalendarPayload>> {
+  const params = new URLSearchParams();
+  params.set("from", from);
+  params.set("to", to);
+  return request(
+    conn,
+    `/api/calendar?${params.toString()}`,
+    { method: "GET", signal },
+    normalizeCalendar,
+    "日程获取",
+  );
+}
+
+export interface WatchItem {
+  id: string;
+  kind: string;
+  target: string;
+  note: string;
+  enabled: boolean;
+  lastState: string;
+  lastChanged: string;
+  createdAt: string;
+}
+
+export interface WatchesPayload {
+  count: number;
+  watches: WatchItem[];
+}
+
+export function normalizeWatches(raw: unknown): WatchesPayload {
+  const body = unwrapToolData(raw, "监控列表获取");
+  const watches: WatchItem[] = [];
+  for (const entry of Array.isArray(body.watches) ? body.watches : []) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    const id = asString(row.id).trim();
+    if (!id) continue;
+    watches.push({
+      id,
+      kind: asString(row.kind),
+      target: asString(row.target),
+      note: asString(row.note),
+      enabled:
+        typeof row.enabled === "boolean"
+          ? row.enabled
+          : typeof row.enabled === "number"
+            ? row.enabled !== 0
+            : true,
+      lastState: asString(row.last_state) || asString(row.lastState),
+      lastChanged: asString(row.last_changed) || asString(row.lastChanged),
+      createdAt: asString(row.created_at) || asString(row.createdAt),
+    });
+  }
+  return {
+    count: pickNumber(body, "count") ?? watches.length,
+    watches,
+  };
+}
+
+export function fetchWatches(
+  conn: ConnectionInfo,
+  signal?: AbortSignal,
+): Promise<Fetched<WatchesPayload>> {
+  return request(
+    conn,
+    "/api/watches",
+    { method: "GET", signal },
+    normalizeWatches,
+    "监控列表获取",
+  );
+}
+
 /** 斜杠命令元信息：GET /api/commands（只读，无需令牌）。 */
 export interface CommandInfo {
   name: string;

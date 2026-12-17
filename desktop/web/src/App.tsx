@@ -1352,6 +1352,44 @@ export default function App() {
     dispatch({ type: "new-session", sessionId: newSessionId() });
   };
 
+  /** R14 收件箱「让 agent 起草回复」：新建会话并把带 untrusted 包裹的邮件作为首条消息发送。 */
+  const startDraftReply = (prompt: string) => {
+    const text = prompt.trim();
+    if (!text) return;
+    if (!ws.ready) {
+      setRetryNotice("连接未就绪，起草回复未发送；请重新连接后再试。");
+      return;
+    }
+    setOpsOpen(false);
+    setRetryNotice(null);
+    const sessionId = newSessionId();
+    const requestId = newRequestId();
+    dispatch({ type: "new-session", sessionId });
+    const mode = planMode ? "plan" : "normal";
+    dispatch({
+      type: "local-user",
+      sessionId,
+      text,
+      requestId,
+      mode,
+      permission,
+      model,
+    });
+    const sent = ws.sendPrompt(requestId, sessionId, text, mode, permission, model);
+    if (!sent) {
+      dispatch({
+        type: "receipt",
+        msg: {
+          type: "receipt",
+          requestId,
+          status: "rejected",
+          sessionId,
+          message: "连接已断，消息未发送；重连后再试。",
+        },
+      });
+    }
+  };
+
   const changeModel = (id: string) => {
     setModel(id);
     patchConfig({ model: id });
@@ -1906,6 +1944,7 @@ export default function App() {
           onClose={() => setOpsOpen(false)}
           context={state.context}
           sessionId={state.activeId}
+          onDraftReply={startDraftReply}
         />
       )}
     </div>
