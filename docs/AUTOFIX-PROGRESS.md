@@ -83,7 +83,7 @@
 | R14 | 完成 | `c8cf31b` | +3 后端 +6 前端 | 新增测试：ReadonlyPanelsTab.test.tsx + test_readonly_panels | 桌面四个只读页签（今日/收件箱/日历周视图/监控）；「起草回复」新会话首条消息带 `<untrusted source="mail:` 包裹，不自动发信 |
 | R15 | 完成 | `4ad4ec3` | +10 后端 +3 前端 | 新增测试：test_r15_mail_accounts_api（10）+ MailAccountsTab.test.tsx | POST /api/mail/accounts 授权码进 keyring、DATA_DIR/mail_accounts.json 只存 secret://；get_mail_accounts 合并读；桌面「添加邮箱」表单（presets 自动填、测试连接、保存） |
 | R16 | 完成 | `e0f30f4` | +5 后端 +3 前端 | 新增测试：test_r16_mobile_pair_status + MobilePairTab.test.tsx | 桌面「手机端」页：/api/mobile/pair QR 码（qrcode npm）；Tailscale 地址；未找到 Tailscale / MOBILE_ENABLED 关闭提示 |
-| R17 | 完成 | `0acba21` | +? | 新增测试：test_r17_save_attachment + daily_drill 21 | mail_save_attachment：mutating、confirm_required=False、写工作区、文件名清洗、受 R1 守卫；daily_drill 第 21 场景（附件存工作区+回复带 In-Reply-To）；场景数 21/21 |
+| R17 | 完成 | `0acba21` | +6 | 新增测试：test_r17_save_attachment + daily_drill 21 | mail_save_attachment：mutating、confirm_required=False、写工作区、文件名清洗、受 R1 守卫；daily_drill 第 21 场景（附件存工作区+回复带 In-Reply-To）；场景数 21/21 |
 | R18 | 未开始 | | | | |
 | R19 | 未开始 | | | | |
 | R20 | 未开始 | | | | |
