@@ -1035,3 +1035,66 @@ describe("F13 file undo session menu", () => {
     }
   });
 });
+
+describe("F5 rule proposal card", () => {
+  it("shows the pending rule card after turn.end and saves via POST", async () => {
+    const ruleMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const href = String(url);
+      if (href.includes("/api/rule-proposals/rule_001/save") && init?.method === "POST") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            proposal: { id: "rule_001", rule: "归档放 E 盘", scope: "project", path: "E:/AGENTS.md" },
+          }),
+        };
+      }
+      if (href.includes("/api/rule-proposals")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            proposals: [
+              { id: "rule_001", rule: "归档放 E 盘", scope: "project", created_at: "t" },
+            ],
+          }),
+        };
+      }
+      if (href.includes("/api/notifications")) {
+        return { ok: true, status: 200, json: async () => ({ notifications: [], unreadCount: 0 }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    vi.stubGlobal("fetch", ruleMock);
+
+    await receive({
+      type: "event",
+      seq: 9001,
+      turnId: "turn-rule-1",
+      sessionId: "s1",
+      name: "turn.end",
+      ts: 0,
+      data: { status: "done", reply: "好的" },
+    });
+    await settle();
+
+    expect(document.body.textContent).toContain("要不要把这条记成规则？");
+    expect(document.body.textContent).toContain("归档放 E 盘");
+    const saveButton = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "保存为规则",
+    );
+    expect(saveButton).toBeTruthy();
+    await act(async () => {
+      saveButton!.click();
+    });
+    await settle();
+    expect(
+      ruleMock.mock.calls.some(
+        ([url, init]) =>
+          String(url).includes("/api/rule-proposals/rule_001/save") && init?.method === "POST",
+      ),
+    ).toBe(true);
+    expect(document.body.textContent).not.toContain("归档放 E 盘");
+  });
+});

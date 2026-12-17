@@ -55,6 +55,12 @@ COMMANDS: list[CommandDef] = [
         "cmd_memory",
     ),
     CommandDef(
+        "rule",
+        "待确认规则：/rule 列出；/rule save <id> 保存；/rule dismiss <id> 忽略",
+        "/rule | /rule save <id> | /rule dismiss <id>",
+        "cmd_rule",
+    ),
+    CommandDef(
         "chat",
         "会话快照：/chat save <标签> 保存当前会话，/chat list 列出",
         "/chat save <标签> | /chat list",

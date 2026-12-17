@@ -172,6 +172,18 @@ export interface MemoryPayload {
   preferences: MemoryPreferences;
 }
 
+/** F5 待确认规则：GET /api/rule-proposals。 */
+export interface RuleProposal {
+  id: string;
+  rule: string;
+  scope: "project" | "user";
+  created_at: string;
+}
+
+export interface RuleProposalsPayload {
+  proposals: RuleProposal[];
+}
+
 /** 会话检查点：GET /api/sessions/{id}/checkpoints。 */
 export interface Checkpoint {
   id: string;
@@ -579,6 +591,26 @@ export function normalizeMemory(raw: unknown): MemoryPayload {
   return { facts, preferences: normalizePreferences(body.preferences) };
 }
 
+/** F5 待确认规则归一化：缺 id 或 rule 的条目丢弃。 */
+export function normalizeRuleProposals(raw: unknown): RuleProposalsPayload {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const proposals: RuleProposal[] = [];
+  for (const entry of Array.isArray(body.proposals) ? body.proposals : []) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    const id = asString(row.id).trim();
+    const rule = asString(row.rule).trim();
+    if (!id || !rule) continue;
+    proposals.push({
+      id,
+      rule,
+      scope: asString(row.scope).trim().toLowerCase() === "user" ? "user" : "project",
+      created_at: asString(row.created_at),
+    });
+  }
+  return { proposals };
+}
+
 function asTimestamp(value: unknown): string {
   if (typeof value === "string") return value;
   if (typeof value === "number" && Number.isFinite(value)) {
@@ -909,6 +941,67 @@ export function fetchMemory(
   const q = (query ?? "").trim();
   const path = q ? `/api/memory?q=${encodeURIComponent(q)}` : "/api/memory";
   return request(conn, path, { method: "GET", signal }, normalizeMemory, "记忆获取");
+}
+
+/** F5：GET /api/rule-proposals：列出待确认规则。 */
+export function fetchRuleProposals(
+  conn: ConnectionInfo,
+  signal?: AbortSignal,
+): Promise<Fetched<RuleProposalsPayload>> {
+  return request(
+    conn,
+    "/api/rule-proposals",
+    { method: "GET", signal },
+    normalizeRuleProposals,
+    "待确认规则获取",
+  );
+}
+
+/** F5：POST /api/rule-proposals/{id}/save：用户确认后写入规则文件。 */
+export function saveRuleProposal(
+  conn: ConnectionInfo,
+  proposalId: string,
+  signal?: AbortSignal,
+): Promise<Fetched<{ ok: boolean; id: string; path: string; rule: string }>> {
+  return request(
+    conn,
+    `/api/rule-proposals/${encodeURIComponent(proposalId)}/save`,
+    { method: "POST", signal },
+    (raw) => {
+      const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+      const proposal =
+        typeof body.proposal === "object" && body.proposal !== null
+          ? (body.proposal as Record<string, unknown>)
+          : {};
+      return {
+        ok: body.ok !== false,
+        id: asString(proposal.id) || proposalId,
+        path: asString(proposal.path),
+        rule: asString(proposal.rule),
+      };
+    },
+    "规则保存",
+    { 404: "待确认规则不存在" },
+  );
+}
+
+/** F5：POST /api/rule-proposals/{id}/dismiss：忽略一条待确认规则。 */
+export function dismissRuleProposal(
+  conn: ConnectionInfo,
+  proposalId: string,
+  signal?: AbortSignal,
+): Promise<Fetched<{ ok: boolean; id: string }>> {
+  return request(
+    conn,
+    `/api/rule-proposals/${encodeURIComponent(proposalId)}/dismiss`,
+    { method: "POST", signal },
+    (raw) => {
+      const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+      return { ok: body.ok !== false, id: asString(body.dismissed) || proposalId };
+    },
+    "规则忽略",
+    { 404: "待确认规则不存在" },
+  );
 }
 
 /** M13：POST /api/memory/{id}/confirm：确认推断事实（inferred 置 False）。 */

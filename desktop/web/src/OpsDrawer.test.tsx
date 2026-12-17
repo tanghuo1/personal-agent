@@ -1508,3 +1508,88 @@ describe("ops drawer settings tab", () => {
     expect(bars[1].getAttribute("data-usage-bar")).toBe("monthly");
   });
 });
+
+describe("ops drawer rule proposals (F5)", () => {
+  it("lists pending rules and saves one via POST /api/rule-proposals/{id}/save", async () => {
+    const mock = stubFetch((url, init) => {
+      if (url.endsWith("/api/rule-proposals")) {
+        return json({
+          proposals: [
+            {
+              id: "rule_001",
+              rule: "归档文件统一放 E 盘",
+              scope: "project",
+              created_at: "2026-12-18T10:00:00",
+            },
+          ],
+        });
+      }
+      if (url.endsWith("/api/rule-proposals/rule_001/save") && init?.method === "POST") {
+        return json({
+          ok: true,
+          proposal: {
+            id: "rule_001",
+            rule: "归档文件统一放 E 盘",
+            scope: "project",
+            path: "E:/AGENTS.md",
+          },
+        });
+      }
+      if (url.endsWith("/api/memory")) return json({ facts: [], preferences: {} });
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("记忆");
+    await flush();
+
+    expect(scope!.textContent).toContain("待确认规则");
+    expect(scope!.textContent).toContain("归档文件统一放 E 盘");
+    expect(scope!.textContent).toContain("项目规则");
+
+    clickButton("保存为规则");
+    await flush();
+
+    const saveCall = mock.mock.calls.find(([url, init]) =>
+      String(url).endsWith("/api/rule-proposals/rule_001/save") && init?.method === "POST",
+    );
+    expect(saveCall).toBeTruthy();
+    expect((saveCall![1]?.headers as Record<string, string>)["X-PA-Token"]).toBe("tk");
+    expect(scope!.textContent).not.toContain("归档文件统一放 E 盘");
+  });
+
+  it("dismisses a pending rule via POST /api/rule-proposals/{id}/dismiss", async () => {
+    const mock = stubFetch((url, init) => {
+      if (url.endsWith("/api/rule-proposals")) {
+        return json({
+          proposals: [
+            { id: "rule_002", rule: "回复不要用 emoji", scope: "user", created_at: "" },
+          ],
+        });
+      }
+      if (url.endsWith("/api/rule-proposals/rule_002/dismiss") && init?.method === "POST") {
+        return json({ ok: true, dismissed: "rule_002" });
+      }
+      if (url.endsWith("/api/memory")) return json({ facts: [], preferences: {} });
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("记忆");
+    await flush();
+    expect(scope!.textContent).toContain("回复不要用 emoji");
+    expect(scope!.textContent).toContain("用户规则");
+
+    clickButton("忽略");
+    await flush();
+    expect(
+      mock.mock.calls.some(
+        ([url, init]) =>
+          String(url).endsWith("/api/rule-proposals/rule_002/dismiss") && init?.method === "POST",
+      ),
+    ).toBe(true);
+    expect(scope!.textContent).not.toContain("回复不要用 emoji");
+  });
+});

@@ -2184,6 +2184,43 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             return JSONResponse({"error": "事实不存在"}, status_code=404)
         return JSONResponse({"ok": True, "deleted": fact_id})
 
+    async def rule_proposals_endpoint(request: Request) -> JSONResponse:
+        """F5：列出待确认规则提议（只列未保存/未忽略的条目）。"""
+        try:
+            proposals = await asyncio.to_thread(project_rules.list_rule_proposals)
+        except Exception as exc:  # noqa: BLE001 - proposal storage must not crash the app
+            logger.exception("读取待确认规则失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"proposals": proposals})
+
+    async def save_rule_proposal_endpoint(request: Request) -> JSONResponse:
+        """F5：用户确认保存一条待确认规则（写入项目/用户规则文件）。"""
+        proposal_id = request.path_params.get("proposal_id", "")
+        try:
+            saved = await asyncio.to_thread(
+                project_rules.save_rule_proposal, proposal_id
+            )
+        except Exception as exc:  # noqa: BLE001 - save failure must not crash the app
+            logger.exception("保存待确认规则失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        if saved is None:
+            return JSONResponse({"error": "待确认规则不存在"}, status_code=404)
+        return JSONResponse({"ok": True, "proposal": saved})
+
+    async def dismiss_rule_proposal_endpoint(request: Request) -> JSONResponse:
+        """F5：忽略一条待确认规则。"""
+        proposal_id = request.path_params.get("proposal_id", "")
+        try:
+            dismissed = await asyncio.to_thread(
+                project_rules.dismiss_rule_proposal, proposal_id
+            )
+        except Exception as exc:  # noqa: BLE001 - dismiss failure must not crash the app
+            logger.exception("忽略待确认规则失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        if not dismissed:
+            return JSONResponse({"error": "待确认规则不存在"}, status_code=404)
+        return JSONResponse({"ok": True, "dismissed": proposal_id})
+
     async def patch_preferences_endpoint(request: Request) -> JSONResponse:
         """阶段 3：局部更新用户偏好，合并后写回偏好文件。"""
         try:
@@ -3060,6 +3097,17 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             "/api/memory/{fact_id}",
             delete_memory_fact_endpoint,
             methods=["DELETE"],
+        ),
+        Route("/api/rule-proposals", rule_proposals_endpoint, methods=["GET"]),
+        Route(
+            "/api/rule-proposals/{proposal_id}/save",
+            save_rule_proposal_endpoint,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/rule-proposals/{proposal_id}/dismiss",
+            dismiss_rule_proposal_endpoint,
+            methods=["POST"],
         ),
         Route(
             "/api/preferences",

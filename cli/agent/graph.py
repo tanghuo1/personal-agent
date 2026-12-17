@@ -410,8 +410,7 @@ def _build_system_prompt(
         for key, value in extra.items():
             lines.append(f"补充偏好 {key}：{value}")
 
-    rules_files, _ = project_rules.load_project_rules()
-    rules_block = project_rules.rules_prompt_block(rules_files)
+    rules_block = project_rules.all_rules_prompt_block()
     if rules_block:
         lines.append(rules_block)
     return "\n".join(lines)
@@ -2074,11 +2073,10 @@ def _autoextract_facts_after_turn(
 
     def _worker() -> None:
         try:
-            # 阶段 C′ M6：把工作区规则一并交给提炼，避免把规则文件里的约定
-            # 重复写成事实。规则读取失败不影响提炼（按无规则处理）。
+            # 阶段 C′ M6：把工作区规则与用户规则一并交给提炼，避免重复写成
+            # 事实。规则读取失败不影响提炼（按无规则处理）。
             try:
-                rules_files, _ = project_rules.load_project_rules()
-                rules_block = project_rules.rules_prompt_block(rules_files)
+                rules_block = project_rules.all_rules_prompt_block()
             except Exception as exc:  # noqa: BLE001 - 规则读取失败按无规则处理
                 logger.warning("读取工作区规则失败（按无规则提炼）：%s", exc)
                 rules_block = ""

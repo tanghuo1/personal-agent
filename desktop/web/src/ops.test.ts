@@ -3,6 +3,9 @@ import type { ConnectionInfo } from "./protocol";
 import {
   classifyRunOutcome,
   createCheckpoint,
+  dismissRuleProposal,
+  fetchRuleProposals,
+  saveRuleProposal,
   diagnosticsOverallStatus,
   fetchCheckpoints,
   fetchDiagnostics,
@@ -838,5 +841,48 @@ describe("F10 usage panel", () => {
     expect(url).toContain("/api/usage");
     const init = mock.mock.calls[0][1] as RequestInit;
     expect((init.headers as Record<string, string>)["X-PA-Token"]).toBe("tk");
+  });
+});
+
+describe("F5 rule proposal API", () => {
+  it("normalizes proposals and fetches with token", async () => {
+    const mock = stubFetch(() =>
+      json({
+        proposals: [
+          { id: "rule_001", rule: "归档放 E 盘", scope: "project", created_at: "t" },
+          { id: "rule_002", rule: "别用表格", scope: "user" },
+          { id: "", rule: "丢弃", scope: "project" },
+          { id: "rule_003", rule: "  ", scope: "project" },
+        ],
+      }),
+    );
+    const result = await fetchRuleProposals(conn);
+    expect(result.data?.proposals).toEqual([
+      { id: "rule_001", rule: "归档放 E 盘", scope: "project", created_at: "t" },
+      { id: "rule_002", rule: "别用表格", scope: "user", created_at: "" },
+    ]);
+    expect(String(mock.mock.calls[0][0])).toContain("/api/rule-proposals");
+    expect((mock.mock.calls[0][1]?.headers as Record<string, string>)["X-PA-Token"]).toBe("tk");
+  });
+
+  it("saves and dismisses proposals via POST", async () => {
+    const mock = stubFetch((url) => {
+      if (String(url).endsWith("/save")) {
+        return json({
+          ok: true,
+          proposal: { id: "rule_001", rule: "归档放 E 盘", scope: "project", path: "E:/AGENTS.md" },
+        });
+      }
+      return json({ ok: true, dismissed: "rule_001" });
+    });
+    const saved = await saveRuleProposal(conn, "rule_001");
+    expect(saved.data).toMatchObject({ ok: true, id: "rule_001", path: "E:/AGENTS.md" });
+    expect(mock.mock.calls[0][1]?.method).toBe("POST");
+    expect(String(mock.mock.calls[0][0])).toContain("/api/rule-proposals/rule_001/save");
+
+    const dismissed = await dismissRuleProposal(conn, "rule_001");
+    expect(dismissed.data).toMatchObject({ ok: true, id: "rule_001" });
+    expect(mock.mock.calls[1][1]?.method).toBe("POST");
+    expect(String(mock.mock.calls[1][0])).toContain("/api/rule-proposals/rule_001/dismiss");
   });
 });

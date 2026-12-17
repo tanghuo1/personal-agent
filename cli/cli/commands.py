@@ -1472,6 +1472,78 @@ def cmd_memory(ctx: CommandContext, args: str = "") -> CommandOutcome:
     return CommandOutcome(output="\n".join(lines))
 
 
+def rule_proposal_hint_lines() -> list[str]:
+    """会话末尾的待确认规则提示行（无待确认项时返回空列表）。"""
+    try:
+        from agent import project_rules
+
+        proposals = project_rules.list_rule_proposals()
+    except Exception:  # noqa: BLE001 - 提示失败不影响主流程
+        return []
+    if not proposals:
+        return []
+    lines = ["要不要把这条记成规则？"]
+    for item in proposals:
+        rule_id = str(item.get("id") or "")
+        scope = "用户规则" if item.get("scope") == "user" else "项目规则"
+        lines.append(
+            f"- {rule_id} [{scope}] {item.get('rule') or ''}"
+            f"（保存：/rule save {rule_id}）"
+        )
+    return lines
+
+
+def cmd_rule(ctx: CommandContext, args: str = "") -> CommandOutcome:
+    """/rule：查看、保存或忽略待确认规则（阶段 E · F5）。"""
+    from agent import project_rules
+
+    parts = (args or "").split(None, 1)
+    sub = parts[0].lower() if parts else ""
+    rest = parts[1].strip() if len(parts) > 1 else ""
+    if not sub:
+        try:
+            proposals = project_rules.list_rule_proposals()
+        except Exception as exc:  # noqa: BLE001 - 读取异常转可读提示
+            return CommandOutcome(output=f"读取待确认规则失败：{_error_text(exc)}")
+        if not proposals:
+            return CommandOutcome(output="当前没有待确认的规则。")
+        lines = ["待确认规则（保存后才会生效）："]
+        for item in proposals:
+            rule_id = str(item.get("id") or "")
+            scope = "用户规则" if item.get("scope") == "user" else "项目规则"
+            lines.append(
+                f"- {rule_id} [{scope}] {item.get('rule') or ''}"
+                f"（保存：/rule save {rule_id}）"
+            )
+        return CommandOutcome(output="\n".join(lines))
+    if sub == "save":
+        if not rest:
+            return CommandOutcome(output="用法：/rule save <id>（id 见 /rule）。")
+        saved = project_rules.save_rule_proposal(rest)
+        if not saved:
+            return CommandOutcome(
+                output=f"未找到待确认规则 {rest}（用 /rule 查看现有 id）。"
+            )
+        scope = "用户规则" if saved.get("scope") == "user" else "项目规则"
+        return CommandOutcome(
+            output=(
+                f"已保存到{scope}：{saved.get('rule') or ''}\n"
+                f"文件：{saved.get('path') or ''}"
+            )
+        )
+    if sub in ("dismiss", "ignore", "drop"):
+        if not rest:
+            return CommandOutcome(output="用法：/rule dismiss <id>（id 见 /rule）。")
+        if not project_rules.dismiss_rule_proposal(rest):
+            return CommandOutcome(
+                output=f"未找到待确认规则 {rest}（用 /rule 查看现有 id）。"
+            )
+        return CommandOutcome(output=f"已忽略规则 {rest}。")
+    return CommandOutcome(
+        output="用法：/rule | /rule save <id> | /rule dismiss <id>"
+    )
+
+
 def _memory_add(text: str) -> CommandOutcome:
     """/memory add <内容>：新增一条事实记忆。"""
     from agent import memory
@@ -2383,6 +2455,8 @@ __all__ = [
     "cmd_exit",
     "cmd_help",
     "cmd_memory",
+    "cmd_rule",
+    "rule_proposal_hint_lines",
     "cmd_secret",
     "cmd_chat",
     "cmd_resume",

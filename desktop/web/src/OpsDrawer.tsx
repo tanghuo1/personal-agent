@@ -25,6 +25,7 @@ import {
   deleteMemoryFact,
   deleteSchedule,
   diagnosticsOverallStatus,
+  dismissRuleProposal,
   DEFAULT_BRIEFING_TIME,
   fetchActions,
   fetchBriefingPreset,
@@ -39,6 +40,7 @@ import {
   fetchMcpServers,
   fetchMemory,
   fetchMobilePair,
+  fetchRuleProposals,
   fetchRules,
   fetchRuns,
   fetchSchedules,
@@ -55,6 +57,7 @@ import {
   saveBriefingPreset,
   saveMailAccount,
   savePreferences,
+  saveRuleProposal,
   testMailAccount,
   testMcpServer,
   withdrawQueuedMail,
@@ -85,6 +88,7 @@ import {
   type MemoryPayload,
   type MemoryPreferences,
   type PreferencesPatch,
+  type RuleProposal,
   type RulesPayload,
   type RunsPayload,
   type SchedulesPayload,
@@ -473,6 +477,11 @@ export default function OpsDrawer({
   );
   const [forgetting, setForgetting] = useState(false);
   const [forgetNotice, setForgetNotice] = useState<string | null>(null);
+  // F5：边用边学产生的待确认规则（保存/忽略前绝不写规则文件）。
+  const [ruleProposals, setRuleProposals] = useState<RuleProposal[] | null>(null);
+  const [ruleProposalsError, setRuleProposalsError] = useState<string | null>(null);
+  const [ruleProposalBusyId, setRuleProposalBusyId] = useState<string | null>(null);
+  const ruleProposalsAbortRef = useRef<AbortController | null>(null);
 
   const [checkpoints, setCheckpoints] = useState<Checkpoint[] | null>(null);
   const [checkpointsError, setCheckpointsError] = useState<string | null>(null);
@@ -1135,6 +1144,27 @@ export default function OpsDrawer({
     return () => controller.abort();
   }, [tab, conn]);
 
+  // F5：记忆页签同时拉取待确认规则；离开时中止。
+  useEffect(() => {
+    if (tab !== "memory") {
+      ruleProposalsAbortRef.current?.abort();
+      return;
+    }
+    const controller = new AbortController();
+    ruleProposalsAbortRef.current = controller;
+    setRuleProposalsError(null);
+    setRuleProposalBusyId(null);
+    void fetchRuleProposals(conn, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      if (result.data) {
+        setRuleProposals(result.data.proposals);
+      } else if (result.error) {
+        setRuleProposalsError(result.error);
+      }
+    });
+    return () => controller.abort();
+  }, [tab, conn]);
+
   // 检查点依赖真实会话：没有 sessionId 时不发请求，只显示提示。
   useEffect(() => {
     if (tab !== "memory") {
@@ -1208,6 +1238,34 @@ export default function OpsDrawer({
       );
     } else if (result.error) {
       setMemoryError(result.error);
+    }
+  };
+
+  // F5：保存一条待确认规则（POST /api/rule-proposals/{id}/save）。
+  const handleSaveRuleProposal = async (proposal: RuleProposal) => {
+    if (ruleProposalBusyId) return;
+    setRuleProposalBusyId(proposal.id);
+    setRuleProposalsError(null);
+    const result = await saveRuleProposal(conn, proposal.id);
+    setRuleProposalBusyId(null);
+    if (result.data?.ok) {
+      setRuleProposals((prev) => (prev ? prev.filter((item) => item.id !== proposal.id) : prev));
+    } else if (result.error) {
+      setRuleProposalsError(result.error);
+    }
+  };
+
+  // F5：忽略一条待确认规则（POST /api/rule-proposals/{id}/dismiss）。
+  const handleDismissRuleProposal = async (proposal: RuleProposal) => {
+    if (ruleProposalBusyId) return;
+    setRuleProposalBusyId(proposal.id);
+    setRuleProposalsError(null);
+    const result = await dismissRuleProposal(conn, proposal.id);
+    setRuleProposalBusyId(null);
+    if (result.data?.ok) {
+      setRuleProposals((prev) => (prev ? prev.filter((item) => item.id !== proposal.id) : prev));
+    } else if (result.error) {
+      setRuleProposalsError(result.error);
     }
   };
 
@@ -2758,6 +2816,56 @@ export default function OpsDrawer({
                 </div>
               )}
               {memory && memoryEmpty && <div className="ops-empty">暂无记忆数据。</div>}
+              <section className="ops-group rule-proposals-section">
+                <h3 className="ops-group-title">待确认规则</h3>
+                {ruleProposalsError && (
+                  <div className="ops-error" role="alert">
+                    {ruleProposalsError}
+                  </div>
+                )}
+                {ruleProposals && ruleProposals.length === 0 && (
+                  <div className="ops-meta">暂无待确认规则。</div>
+                )}
+                {ruleProposals && ruleProposals.length > 0 && (
+                  <ul className="task-list">
+                    {ruleProposals.map((proposal) => (
+                      <li
+                        key={proposal.id}
+                        className="mcp-item"
+                        data-rule-proposal-id={proposal.id}
+                      >
+                        <div className="mcp-head">
+                          <span className="mcp-name">{redactSecrets(proposal.id)}</span>
+                          <span className="ops-source">
+                            {proposal.scope === "user" ? "用户规则" : "项目规则"}
+                          </span>
+                        </div>
+                        <div className="memory-fact-text">{redactSecrets(proposal.rule)}</div>
+                        <div className="ops-toolbar">
+                          <button
+                            type="button"
+                            className="ops-btn"
+                            aria-label={`保存规则 ${proposal.id}`}
+                            onClick={() => void handleSaveRuleProposal(proposal)}
+                            disabled={ruleProposalBusyId !== null}
+                          >
+                            保存为规则
+                          </button>
+                          <button
+                            type="button"
+                            className="ops-btn"
+                            aria-label={`忽略规则 ${proposal.id}`}
+                            onClick={() => void handleDismissRuleProposal(proposal)}
+                            disabled={ruleProposalBusyId !== null}
+                          >
+                            忽略
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
               <section className="ops-group memory-search-section">
                 <h3 className="ops-group-title">搜索记忆</h3>
                 <div className="checkpoint-form">

@@ -1556,6 +1556,8 @@ def _run_once(text: str, style: Style) -> int:
         return 1
 
     print(reply_line(reply, style))
+    for hint_line in command_module.rule_proposal_hint_lines():
+        print(hint_line)
     return 1 if _is_failure_reply(reply) else 0
 
 
@@ -2597,6 +2599,8 @@ def _run_repl(style: Style) -> int:
         )
         state = "✓ done"
         print(render_assistant_message(reply, style=style))
+        for hint_line in command_module.rule_proposal_hint_lines():
+            print(hint_line)
         # L2.6：独立性能条已移除（TTFT/TPS/耗时不再单独打印一行）。
         # 性能字段归入固定 Footer（L2.5：状态行有本轮耗时与 token，上下文占用
         # 带进度块与百分比）；TTFT/TPS 仅保留在消息模型的 usage 里（不落屏），

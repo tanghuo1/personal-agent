@@ -36,11 +36,15 @@ import { useWsClient } from "./ws";
 import { fetchCommands, runCommand, type CommandInfo } from "./ops";
 import {
   NOTIFICATIONS_POLL_MS,
+  dismissRuleProposal,
   fetchNotifications,
+  fetchRuleProposals,
   markAllNotificationsRead,
   markNotificationRead,
+  saveRuleProposal,
   withdrawQueuedMail,
   type NotificationItem,
+  type RuleProposal,
 } from "./ops";
 
 const PERMISSION_LABELS: Record<PermissionMode, string> = {
@@ -573,6 +577,11 @@ export default function App() {
   const [unreadCount, setUnreadCount] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const notificationsSeqRef = useRef(0);
+  /** F5：待确认规则卡片（会话末尾）；保存/忽略后才写规则文件。 */
+  const [ruleProposals, setRuleProposals] = useState<RuleProposal[]>([]);
+  const [ruleProposalNotice, setRuleProposalNotice] = useState<string | null>(null);
+  const [ruleProposalBusyId, setRuleProposalBusyId] = useState<string | null>(null);
+  const ruleProposalsSeqRef = useRef(0);
 
   const refreshNotifications = useCallback(async () => {
     if (!ws.conn.configured) return;
@@ -590,6 +599,56 @@ export default function App() {
     if (!ws.ready) return;
     void refreshNotifications();
   }, [ws.ready, ws.notificationEventVersion, refreshNotifications]);
+
+  const refreshRuleProposals = useCallback(async () => {
+    if (!ws.conn.configured) return;
+    const seq = ++ruleProposalsSeqRef.current;
+    const result = await fetchRuleProposals(ws.conn);
+    if (seq !== ruleProposalsSeqRef.current) return;
+    if (result.data) setRuleProposals(result.data.proposals);
+  }, [ws.conn.configured, ws.conn.wsUrl, ws.conn.token]);
+
+  // 连接就绪与每轮结束（turn.end）后拉取待确认规则；另延迟一次兜底，
+  // 覆盖后台事实提炼线程在 turn.end 之后才写入提议的场景。
+  useEffect(() => {
+    if (!ws.ready) return;
+    void refreshRuleProposals();
+    const timer = window.setTimeout(() => void refreshRuleProposals(), 1200);
+    return () => window.clearTimeout(timer);
+  }, [ws.ready, ws.notificationEventVersion, refreshRuleProposals]);
+
+  const handleSaveRuleProposal = useCallback(
+    async (proposal: RuleProposal) => {
+      if (ruleProposalBusyId) return;
+      setRuleProposalBusyId(proposal.id);
+      setRuleProposalNotice(null);
+      const result = await saveRuleProposal(ws.conn, proposal.id);
+      setRuleProposalBusyId(null);
+      if (result.data?.ok) {
+        setRuleProposals((prev) => prev.filter((item) => item.id !== proposal.id));
+        setRuleProposalNotice("规则已保存，下一轮生效。");
+      } else if (result.error) {
+        setRuleProposalNotice(result.error);
+      }
+    },
+    [ruleProposalBusyId, ws.conn],
+  );
+
+  const handleDismissRuleProposal = useCallback(
+    async (proposal: RuleProposal) => {
+      if (ruleProposalBusyId) return;
+      setRuleProposalBusyId(proposal.id);
+      setRuleProposalNotice(null);
+      const result = await dismissRuleProposal(ws.conn, proposal.id);
+      setRuleProposalBusyId(null);
+      if (result.data?.ok) {
+        setRuleProposals((prev) => prev.filter((item) => item.id !== proposal.id));
+      } else if (result.error) {
+        setRuleProposalNotice(result.error);
+      }
+    },
+    [ruleProposalBusyId, ws.conn],
+  );
 
   // 每 30 秒低频刷新，兜底后台定时任务等无 WS 事件的场景。
   useEffect(() => {
@@ -1827,6 +1886,45 @@ export default function App() {
             >
               知道了
             </button>
+          </div>
+        )}
+
+        {ruleProposals.length > 0 && (
+          <div className="rule-proposal-card" role="region" aria-label="待确认规则">
+            <div className="rule-proposal-title">要不要把这条记成规则？</div>
+            <ul className="rule-proposal-list">
+              {ruleProposals.map((proposal) => (
+                <li key={proposal.id} data-rule-proposal-id={proposal.id}>
+                  <span className="rule-proposal-scope">
+                    {proposal.scope === "user" ? "用户规则" : "项目规则"}
+                  </span>
+                  <span className="rule-proposal-text">{redactSecrets(proposal.rule)}</span>
+                  <button
+                    type="button"
+                    className="ops-btn"
+                    aria-label={`保存规则 ${proposal.id}`}
+                    disabled={ruleProposalBusyId !== null}
+                    onClick={() => void handleSaveRuleProposal(proposal)}
+                  >
+                    保存为规则
+                  </button>
+                  <button
+                    type="button"
+                    className="ops-btn"
+                    aria-label={`忽略规则 ${proposal.id}`}
+                    disabled={ruleProposalBusyId !== null}
+                    onClick={() => void handleDismissRuleProposal(proposal)}
+                  >
+                    忽略
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {ruleProposalNotice && (
+              <div className="rule-proposal-notice" role="status">
+                {ruleProposalNotice}
+              </div>
+            )}
           </div>
         )}
 
