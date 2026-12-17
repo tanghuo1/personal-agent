@@ -1916,6 +1916,9 @@ export default function App() {
               </button>
             )}
           </div>
+          <div className="permission-note" role="note">
+            auto 下读过外部内容后，任何写、执行、外发、建定时仍需确认
+          </div>
           {(catalog.warning || configWarning) && (
             <div className="composer-warnings">
               {catalog.warning && (

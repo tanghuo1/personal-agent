@@ -158,6 +158,10 @@ class ActiveTurn:
     request_id: str
     session_id: str
     cancel: threading.Event
+    # R18：由助手创建的定时任务触发的回合。强制 ask 模式并在需要确认时
+    # 把工具调用送入审批队列、写一条通知。
+    schedule_id: str | None = None
+    agent_schedule: bool = False
 
 
 class Runtime:
@@ -250,6 +254,9 @@ class Runtime:
         model: str | None = None,
         permission_mode: str | None = None,
         mode: str = "normal",
+        schedule_id: str | None = None,
+        agent_schedule: bool = False,
+        persist_permission: bool = True,
     ) -> dict[str, Any]:
         if not text.strip():
             raise ValueError("Prompt text must not be empty")
@@ -281,15 +288,18 @@ class Runtime:
             settings = get_settings()
             existing = self.store.get_session(session_id)
             selected_model = model or (existing or {}).get("model") or settings.default_model or settings.model
-            selected_permission = (
-                permission_mode
-                or (existing or {}).get("permission_mode")
+            session_permission = (
+                (existing or {}).get("permission_mode")
                 or settings.permission_mode
+            )
+            selected_permission = permission_mode or session_permission
+            stored_permission = (
+                selected_permission if persist_permission else session_permission
             )
             self.store.upsert_session(
                 session_id,
                 model=selected_model,
-                permission_mode=selected_permission,
+                permission_mode=stored_permission,
                 mode=mode,
             )
             # ``allow_always`` is no longer a supported decision: every call
@@ -303,7 +313,14 @@ class Runtime:
                 request_fingerprint=fingerprint,
                 tool_budget=max(0, int(settings.tool_call_limit)),
             )
-            active = ActiveTurn(turn["id"], request_id, session_id, threading.Event())
+            active = ActiveTurn(
+                turn["id"],
+                request_id,
+                session_id,
+                threading.Event(),
+                schedule_id=schedule_id,
+                agent_schedule=agent_schedule,
+            )
             with self._state_lock:
                 self._active[session_id] = active
             sessions_root = (self.data_dir / "sessions").resolve()
@@ -871,6 +888,8 @@ class Runtime:
             turn_id=active.id,
             approval_id=approval_id,
         )
+        if active.agent_schedule:
+            self._notify_agent_schedule_approval(active, name)
         risk = self._risk(name, params, denial)
         request_data: dict[str, Any] = {
             "id": approval_id,
@@ -914,6 +933,26 @@ class Runtime:
             self.approvals.resolve(approval_id, protocol.APPROVAL_DENY)
             self.store.resolve_approval(approval_id, protocol.APPROVAL_DENY)
             raise
+
+    @staticmethod
+    def _notify_agent_schedule_approval(active: ActiveTurn, tool: str) -> None:
+        """R18：由助手创建的定时任务需要确认时写一条通知。"""
+        try:
+            from . import notifications as notifications_store
+
+            notifications_store.add_notification(
+                "定时任务需要确认",
+                f"由助手创建的定时任务请求执行 {tool}，已进入审批队列，等待你的确认。",
+                "approval",
+                active.session_id,
+                schedule_id=active.schedule_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - 通知失败不能阻塞审批
+            logger.warning(
+                "定时任务审批通知写入失败（session=%s）：%s",
+                active.session_id,
+                exc,
+            )
 
     @staticmethod
     def _risk(name: str, params: dict[str, Any], denial: dict[str, Any]) -> str:

@@ -16,6 +16,7 @@ this module only parses time and persists rows.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 import time
@@ -25,6 +26,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
+
+logger = logging.getLogger(__name__)
+
+# R18：定时任务来源。模型经 schedule_create 工具创建写 agent；CLI 命令、
+# 桌面端与 /api/schedules 等直接用户入口默认写 user。
+CREATED_BY_USER = "user"
+CREATED_BY_AGENT = "agent"
+CREATED_BY_VALUES = (CREATED_BY_USER, CREATED_BY_AGENT)
 
 _FIELD_NAMES = ("minute", "hour", "day-of-month", "month", "day-of-week")
 _FIELD_RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
@@ -184,6 +193,23 @@ class ScheduleStore:
         finally:
             connection.close()
 
+    def _backup_before_migration(self) -> None:
+        """老库迁移前按 daemon.backups 的备份逻辑打包一次数据目录。
+
+        ``default_db_path()`` 为 ``DATA_DIR/daemon/events.db``，因此数据目录
+        取 db 文件的上上级；直接传入其它路径（测试）时退回 db 所在目录。
+        备份失败只记日志，不阻止迁移；同一天内 create_daily_backup 幂等。
+        """
+        try:
+            from .backups import create_daily_backup
+
+            base = self.db_path.parent
+            if base.name == "daemon":
+                base = base.parent
+            create_daily_backup(base)
+        except Exception as exc:  # noqa: BLE001 - 备份失败不阻止迁移
+            logger.warning("定时任务表迁移前备份失败（已忽略）：%s", exc)
+
     def _ensure_schema(self) -> None:
         with self._lock, self._connection() as connection:
             connection.execute("PRAGMA journal_mode = WAL")
@@ -198,20 +224,28 @@ class ScheduleStore:
                     created_at REAL NOT NULL,
                     last_run_at REAL,
                     next_run_at REAL,
-                    name TEXT NOT NULL DEFAULT ''
+                    name TEXT NOT NULL DEFAULT '',
+                    created_by TEXT NOT NULL DEFAULT 'user'
                 );
                 CREATE INDEX IF NOT EXISTS schedules_due_idx
                     ON schedules(enabled, next_run_at);
                 """
             )
-            # 旧库迁移：schedules 表早期没有 name 列，缺失时补上。
+            # 旧库迁移：schedules 表早期没有 name / created_by 列，缺失时补上。
             columns = {
                 str(row["name"])
                 for row in connection.execute("PRAGMA table_info(schedules)").fetchall()
             }
+            if "name" not in columns or "created_by" not in columns:
+                self._backup_before_migration()
             if "name" not in columns:
                 connection.execute(
                     "ALTER TABLE schedules ADD COLUMN name TEXT NOT NULL DEFAULT ''"
+                )
+            if "created_by" not in columns:
+                connection.execute(
+                    "ALTER TABLE schedules "
+                    "ADD COLUMN created_by TEXT NOT NULL DEFAULT 'user'"
                 )
 
     @staticmethod
@@ -224,6 +258,7 @@ class ScheduleStore:
             "prompt": str(row["prompt"]),
             "cron": str(row["cron"]),
             "name": str(row["name"] or ""),
+            "created_by": str(row["created_by"] or CREATED_BY_USER),
             "enabled": bool(row["enabled"]),
             "created_at": float(row["created_at"]),
             "last_run_at": (
@@ -262,6 +297,7 @@ class ScheduleStore:
         enabled: bool = True,
         now: float | None = None,
         name: str | None = None,
+        created_by: str = CREATED_BY_USER,
     ) -> dict[str, Any]:
         if not isinstance(session_id, str) or not session_id.strip():
             raise ValueError("session_id 不能为空")
@@ -270,6 +306,9 @@ class ScheduleStore:
         if not isinstance(cron, str) or not cron.strip():
             raise ValueError("cron 不能为空")
         parse_cron(cron)
+        source = str(created_by or CREATED_BY_USER).strip().lower()
+        if source not in CREATED_BY_VALUES:
+            raise ValueError("created_by 只能是 user 或 agent")
         created_at = float(now if now is not None else time.time())
         next_at = next_run(cron, created_at) if enabled else None
         identifier = uuid.uuid4().hex
@@ -279,8 +318,8 @@ class ScheduleStore:
                 """
                 INSERT INTO schedules(
                     id, session_id, prompt, cron, enabled, created_at,
-                    last_run_at, next_run_at, name
-                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                    last_run_at, next_run_at, name, created_by
+                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
                 """,
                 (
                     identifier,
@@ -291,6 +330,7 @@ class ScheduleStore:
                     created_at,
                     next_at,
                     label,
+                    source,
                 ),
             )
             row = connection.execute(

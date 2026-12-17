@@ -182,6 +182,16 @@ const receive = async (frame: unknown) => {
   });
 };
 
+describe("permission mode setting", () => {
+  it("keeps ask as the default and shows the auto taint warning", () => {
+    const select = container.querySelector<HTMLSelectElement>('select[title="权限模式"]');
+    expect(select).toBeTruthy();
+    expect(select!.value).toBe("ask");
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("auto 下读过外部内容后，任何写、执行、外发、建定时仍需确认");
+  });
+});
+
 describe("apply_patch approval card", () => {
   it("renders the normalized preview instead of only raw params", async () => {
     await receive({

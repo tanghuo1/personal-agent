@@ -96,6 +96,7 @@ def schedule_create(
             cron,
             now=now,
             name=label,
+            created_by="agent",
         )
     except ValueError as exc:
         return fail(_readable_cron_error(exc))
@@ -108,6 +109,7 @@ def schedule_create(
             "name": row["name"],
             "cron": row["cron"],
             "next_run_at": row["next_run_at"],
+            "created_by": row["created_by"],
         },
         f"已创建定时任务：{row['cron']}",
     )
@@ -126,6 +128,7 @@ def schedule_list(params: Any = None) -> dict:
             "id": row["id"],
             "name": row["name"],
             "cron": row["cron"],
+            "created_by": row["created_by"],
             "enabled": row["enabled"],
             "next_run_at": row["next_run_at"],
             "last_run_at": row["last_run_at"],

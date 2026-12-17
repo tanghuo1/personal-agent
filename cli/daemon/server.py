@@ -518,6 +518,7 @@ def _schedule_payload(
         "name": str(row.get("name") or ""),
         "prompt": str(row.get("prompt") or ""),
         "cron": str(row.get("cron") or ""),
+        "createdBy": str(row.get("created_by") or "user"),
         "enabled": bool(row.get("enabled")),
         "createdAt": float(row.get("created_at") or 0.0),
         "lastRunAt": float(last_run) if last_run is not None else None,
@@ -715,6 +716,9 @@ class Daemon:
                 )
                 continue
             request_id = f"sched-{schedule_id}-{int(current)}"
+            agent_schedule = (
+                str(item.get("created_by") or "user") == "agent"
+            )
             try:
                 last_seq = await asyncio.to_thread(
                     self.events.last_seq, session_id
@@ -724,6 +728,14 @@ class Daemon:
                     session_id,
                     request_id,
                     str(item["prompt"]),
+                    permission_mode=(
+                        agent_config.PERMISSION_MODE_ASK
+                        if agent_schedule
+                        else None
+                    ),
+                    schedule_id=schedule_id,
+                    agent_schedule=agent_schedule,
+                    persist_permission=not agent_schedule,
                 )
             except BusyError:
                 await asyncio.to_thread(self.schedules.defer, schedule_id, current)
@@ -1651,6 +1663,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
                 prompt,
                 cron,
                 name=name,
+                created_by="user",
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)

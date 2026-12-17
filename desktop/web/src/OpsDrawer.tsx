@@ -1480,6 +1480,14 @@ export default function OpsDrawer({
                         <span className="task-command" title={item.prompt}>
                           {redactSecrets(label)}
                         </span>
+                        {item.createdBy === "agent" && (
+                          <span
+                            className="task-badge schedule-agent-badge"
+                            data-created-by="agent"
+                          >
+                            由助手创建
+                          </span>
+                        )}
                         <span className="task-status">{item.enabled ? "已启用" : "已停用"}</span>
                         <button
                           type="button"

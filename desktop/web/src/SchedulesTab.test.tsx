@@ -138,6 +138,32 @@ describe("ops drawer schedules tab", () => {
     expect(row!.textContent).toContain("暂无结果");
   });
 
+  it("marks schedules created by the assistant", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/api/schedules")) {
+        return json({
+          schedules: [
+            schedulePayload({ id: "sc-agent", name: "助手任务", createdBy: "agent" }),
+            schedulePayload({ id: "sc-user", name: "我的任务", createdBy: "user" }),
+          ],
+        });
+      }
+      return json({}, 404);
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("定时任务");
+    await flush();
+
+    const agentRow = scope!.querySelector('li[data-schedule-id="sc-agent"]');
+    const userRow = scope!.querySelector('li[data-schedule-id="sc-user"]');
+    expect(agentRow).toBeTruthy();
+    expect(userRow).toBeTruthy();
+    expect(agentRow!.textContent).toContain("由助手创建");
+    expect(userRow!.textContent).not.toContain("由助手创建");
+  });
+
   it("asks for confirmation and does not delete when cancelled", async () => {
     const mock = stubFetch((url) => {
       if (url.endsWith("/api/schedules")) {

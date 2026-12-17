@@ -1171,6 +1171,8 @@ export interface ScheduleItem {
   name: string;
   prompt: string;
   cron: string;
+  /** R18：user=用户创建；agent=助手经 schedule_create 创建。 */
+  createdBy: "user" | "agent";
   enabled: boolean;
   createdAt: number;
   lastRunAt: number | null;
@@ -1198,6 +1200,10 @@ export function normalizeSchedules(raw: unknown): SchedulesPayload {
     const id = asString(row.id).trim();
     if (!id) continue;
     const resultText = asString(row.lastResult ?? row.last_result).trim();
+    const createdBy =
+      asString(row.createdBy ?? row.created_by).trim().toLowerCase() === "agent"
+        ? "agent"
+        : "user";
     const enabled =
       typeof row.enabled === "boolean"
         ? row.enabled
@@ -1210,6 +1216,7 @@ export function normalizeSchedules(raw: unknown): SchedulesPayload {
       name: asString(row.name),
       prompt: asString(row.prompt),
       cron: asString(row.cron),
+      createdBy,
       enabled,
       createdAt: pickNumber(row, "createdAt", "created_at") ?? 0,
       lastRunAt: pickNumber(row, "lastRunAt", "last_run_at"),
