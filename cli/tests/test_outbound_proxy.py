@@ -34,11 +34,21 @@ class _FakeProxyHandler(socketserver.StreamRequestHandler):
         if not line:
             return
         self.server.request_lines.append(line.decode("latin-1").strip())
-        # 读完请求头。
+        # 读完请求头并排空请求体（POST 必须先读 body，否则服务端关闭连接时
+        # Windows 会向仍在写请求体的客户端发 RST，造成偶发 WinError 10053）。
+        content_length = 0
         while True:
             header = self.rfile.readline()
             if header in (b"\r\n", b"\n", b""):
                 break
+            name, _, value = header.decode("latin-1").partition(":")
+            if name.strip().lower() == "content-length":
+                try:
+                    content_length = int(value.strip())
+                except ValueError:
+                    content_length = 0
+        if content_length > 0:
+            self.rfile.read(content_length)
         body = (
             "<!DOCTYPE html><html><head><title>代理页面</title></head>"
             "<body><p>经过代理返回的内容</p></body></html>"

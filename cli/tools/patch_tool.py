@@ -28,6 +28,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from agent import config as _config
+from agent import file_history as _file_history
 
 from . import fail, ok, validate_params
 
@@ -1326,11 +1327,28 @@ def apply_patch(params: dict) -> dict:
         "partial_changes": False,
         "rolled_back": False,
     }
-    return ok(
+    result = ok(
         data,
         f"已原子应用补丁：{len(prepared)} 个文件，"
         f"+{parsed.additions} -{parsed.deletions}，{parsed.hunks} 个 hunk",
     )
+    records: list[dict[str, Any] | None] = []
+    try:
+        for item in prepared:
+            records.append(
+                _file_history.record_change(
+                    item.target,
+                    before=item.before,
+                    after=item.after,
+                    existed_before=True,
+                    workspace_root=root,
+                )
+            )
+        if any(isinstance(record, dict) for record in records):
+            _file_history.attach_history_notices(result, records)
+    except Exception:  # noqa: BLE001 - 历史记录失败不影响补丁结果
+        pass
+    return result
 
 
 def build_tool_specs() -> tuple[Any, Any]:

@@ -250,6 +250,25 @@ MAIL_SEND_DELAY_SECONDS_ENV = "MAIL_SEND_DELAY_SECONDS"
 DEFAULT_MAIL_SEND_DELAY_SECONDS = 0.0
 
 # ---------------------------------------------------------------------------
+# 阶段 E · F13：文件改动可撤销（DATA_DIR/file-history）
+# ---------------------------------------------------------------------------
+# 每次工具覆盖/修改已有文件前，把原文件复制到
+# ``<DATA_DIR>/file-history/<turn_id>/<相对路径>``；新建文件只记路径。
+FILE_HISTORY_DIRNAME = "file-history"
+# 单文件超过 20 MB 不备份，并在工具结果里提示（无法 /undo 还原）。
+FILE_HISTORY_MAX_FILE_BYTES_ENV = "FILE_HISTORY_MAX_FILE_BYTES"
+FILE_HISTORY_MAX_FILE_BYTES = 20 * 1024 * 1024
+# 配额：保留最近 50 轮或 1 GB，先到先清（更旧的一轮到阈值时整轮清理）。
+FILE_HISTORY_MAX_TURNS_ENV = "FILE_HISTORY_MAX_TURNS"
+FILE_HISTORY_MAX_TURNS = 50
+FILE_HISTORY_MAX_BYTES_ENV = "FILE_HISTORY_MAX_BYTES"
+FILE_HISTORY_MAX_BYTES = 1024 * 1024 * 1024
+# 兼容别名：与 DEFAULT_* 命名风格保持一致。
+DEFAULT_FILE_HISTORY_MAX_TURNS = FILE_HISTORY_MAX_TURNS
+DEFAULT_FILE_HISTORY_MAX_BYTES = FILE_HISTORY_MAX_BYTES
+DEFAULT_FILE_HISTORY_MAX_FILE_BYTES = FILE_HISTORY_MAX_FILE_BYTES
+
+# ---------------------------------------------------------------------------
 # 显式出站代理（S5）
 # ---------------------------------------------------------------------------
 # OUTBOUND_PROXY：联网工具使用的显式 HTTP 代理；默认空字符串 = 直连。
@@ -1047,6 +1066,35 @@ def get_mail_send_delay_seconds() -> float:
     return value
 
 
+def _positive_env_int(name: str, default: int) -> int:
+    """读取正整数环境变量；缺失、非法或 <=0 时回退 ``default``。"""
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
+def get_file_history_max_turns() -> int:
+    """返回文件历史保留轮数上限（``FILE_HISTORY_MAX_TURNS``，默认 50）。"""
+    return _positive_env_int(FILE_HISTORY_MAX_TURNS_ENV, FILE_HISTORY_MAX_TURNS)
+
+
+def get_file_history_max_bytes() -> int:
+    """返回文件历史总字节上限（``FILE_HISTORY_MAX_BYTES``，默认 1 GB）。"""
+    return _positive_env_int(FILE_HISTORY_MAX_BYTES_ENV, FILE_HISTORY_MAX_BYTES)
+
+
+def get_file_history_max_file_bytes() -> int:
+    """返回单文件备份上限（``FILE_HISTORY_MAX_FILE_BYTES``，默认 20 MB）。"""
+    return _positive_env_int(
+        FILE_HISTORY_MAX_FILE_BYTES_ENV, FILE_HISTORY_MAX_FILE_BYTES
+    )
+
+
 def get_outbound_proxy() -> str:
     """返回联网工具显式出站代理（``OUTBOUND_PROXY``）；留空表示直连。
 
@@ -1514,6 +1562,10 @@ class Settings:
     outbound_proxy: str = DEFAULT_OUTBOUND_PROXY
     # F12：发信撤回窗口（秒）；0 = 立即发送。
     mail_send_delay_seconds: float = DEFAULT_MAIL_SEND_DELAY_SECONDS
+    # F13：文件历史配额（保留轮数 / 总字节 / 单文件备份上限）。
+    file_history_max_turns: int = FILE_HISTORY_MAX_TURNS
+    file_history_max_bytes: int = FILE_HISTORY_MAX_BYTES
+    file_history_max_file_bytes: int = FILE_HISTORY_MAX_FILE_BYTES
     # L7：本地用量上限（token）；None 表示不限。
     usage_daily_limit: int | None = None
     usage_monthly_limit: int | None = None
@@ -1661,6 +1713,9 @@ def get_settings() -> Settings:
         followup_cron=get_followup_cron(),
         outbound_proxy=get_outbound_proxy(),
         mail_send_delay_seconds=get_mail_send_delay_seconds(),
+        file_history_max_turns=get_file_history_max_turns(),
+        file_history_max_bytes=get_file_history_max_bytes(),
+        file_history_max_file_bytes=get_file_history_max_file_bytes(),
         usage_daily_limit=get_usage_daily_limit(),
         usage_monthly_limit=get_usage_monthly_limit(),
     )

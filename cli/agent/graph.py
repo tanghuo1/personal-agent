@@ -28,11 +28,12 @@ import logging
 import re
 import threading
 import time
+import uuid
 from typing import Any, Callable
 
 from langgraph.graph import END, StateGraph  # pyright: ignore[reportMissingImports]
 
-from . import config, context_audit, llm, memory, project_rules, provider
+from . import config, context_audit, file_history, llm, memory, project_rules, provider
 from .state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -1636,7 +1637,13 @@ def tool_node(state: AgentState) -> dict[str, Any]:
                 if action_context is not None
                 else contextlib.nullcontext()
             )
-            with scope, action_scope:
+            history_scope = file_history.turn_scope(
+                session_id=state.get("run_session_id")
+                or getattr(context, "session_id", None),
+                turn_id=state.get("run_turn_id")
+                or getattr(context, "turn_id", None),
+            )
+            with scope, action_scope, history_scope:
                 if callbacks is None:
                     result = _execute_tool(name, params, **extra)
                 else:
@@ -1909,6 +1916,14 @@ def run_agent(
     graph = get_graph()
     if stream is None:
         stream = callbacks is not None
+    scope_sid, _scope_tid = file_history.current_scope()
+    run_session_id = (
+        getattr(context, "session_id", None) or scope_sid or "default"
+    )
+    run_turn_id = (
+        getattr(context, "turn_id", None)
+        or f"turn-{uuid.uuid4().hex[:16]}"
+    )
     initial: AgentState = {
         "user_input": user_input,
         "pending_tool_calls": [],
@@ -1920,6 +1935,8 @@ def run_agent(
         "allowed_tools": list(allowed_tools) if allowed_tools is not None else None,
         "persist_history": bool(persist_history),
         "context": context,
+        "run_session_id": str(run_session_id),
+        "run_turn_id": str(run_turn_id),
         "tool_observer": tool_observer,
         "approval_handler": approval_handler,
         "budget_exhausted": False,

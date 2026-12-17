@@ -121,6 +121,12 @@ COMMANDS: list[CommandDef] = [
         "cmd_apply",
     ),
     CommandDef(
+        "undo",
+        "撤销最近一轮文件改动：/undo 列出清单，/undo confirm 确认恢复",
+        "/undo | /undo confirm",
+        "cmd_undo",
+    ),
+    CommandDef(
         "clear",
         "清空当前会话上下文（保留 data/history.json）",
         "/clear",

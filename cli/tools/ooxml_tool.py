@@ -45,6 +45,7 @@ from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree as ET
 
 from agent import config as _config
+from agent import file_history as _file_history
 
 from . import fail, ok, validate_params
 from .path_safety import is_link_like as _is_link_like
@@ -1824,4 +1825,17 @@ def write_office_document(params: dict) -> dict:
         "created": True,
         "side_effect_state": "created",
     }
-    return ok(result, f"已生成 {fmt.upper()}：{display}（{len(payload)} 字节）")
+    response = ok(result, f"已生成 {fmt.upper()}：{display}（{len(payload)} 字节）")
+    try:
+        record = _file_history.record_change(
+            target,
+            before=None,
+            after=payload,
+            existed_before=False,
+            workspace_root=_workspace_root(),
+        )
+        if isinstance(record, dict):
+            _file_history.attach_history_notices(response, [record])
+    except Exception:  # noqa: BLE001 - 历史记录失败不影响写入结果
+        pass
+    return response

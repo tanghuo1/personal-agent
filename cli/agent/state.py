@@ -107,6 +107,12 @@ class AgentState(TypedDict, total=False):
     ``None`` 表示沿用进程级全局行为（CLI 路径）；daemon 每轮注入。
     """
 
+    run_session_id: str
+    """F13：本轮文件历史归属的会话 id（context 缺省时的兜底）。"""
+
+    run_turn_id: str
+    """F13：本轮文件历史归属的回合 id（CLI 无 context 时自动生成）。"""
+
     tool_observer: Any
     """本轮工具事件观察者（``observer(event, payload)``）。
 

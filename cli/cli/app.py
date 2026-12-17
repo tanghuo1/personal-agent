@@ -1463,21 +1463,33 @@ def _run_round(
         extra["approval_handler"] = approval_handler
     try:
         override = session.history_override()
-        # 非流式（callbacks=None）时保持旧调用形式逐字不变：旧用例/探针会断言
-        # 调用参数，也保证一次性模式与打印路径不受 L2.4 影响。
-        if callbacks is None:
-            if override is None:
-                reply = run_agent(text, **extra)
+        # F13：把本轮的写文件历史归属到当前 CLI 会话（内核生成每轮唯一 turn_id）。
+        try:
+            from agent import file_history
+
+            history_scope = file_history.turn_scope(
+                session_id=getattr(session, "session_id", None)
+            )
+        except Exception:  # noqa: BLE001 - 文件历史模块不可用时保持旧调用形态
+            import contextlib
+
+            history_scope = contextlib.nullcontext()
+        with history_scope:
+            # 非流式（callbacks=None）时保持旧调用形式逐字不变：旧用例/探针会断言
+            # 调用参数，也保证一次性模式与打印路径不受 L2.4 影响。
+            if callbacks is None:
+                if override is None:
+                    reply = run_agent(text, **extra)
+                else:
+                    reply = run_agent(text, history=override, **extra)
             else:
-                reply = run_agent(text, history=override, **extra)
-        else:
-            # 只有 /clear 过才需要覆盖会话上下文；有回调就由内核自动走流式。
-            if override is None:
-                reply = run_agent(text, callbacks=callbacks, **extra)
-            else:
-                reply = run_agent(
-                    text, history=override, callbacks=callbacks, **extra
-                )
+                # 只有 /clear 过才需要覆盖会话上下文；有回调就由内核自动走流式。
+                if override is None:
+                    reply = run_agent(text, callbacks=callbacks, **extra)
+                else:
+                    reply = run_agent(
+                        text, history=override, callbacks=callbacks, **extra
+                    )
     finally:
         set_tool_observer(previous)
 

@@ -1780,6 +1780,92 @@ def cmd_clear(ctx: CommandContext, args: str = "") -> CommandOutcome:
     return CommandOutcome(output=output, session_cleared=True)
 
 
+def _undo_session_id(ctx: CommandContext) -> str | None:
+    """从命令上下文取当前会话 id（CLI 与桌面端适配器属性名不同）。"""
+    session = getattr(ctx, "session", None)
+    for attr in ("session_id", "id"):
+        value = getattr(session, attr, None)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def cmd_undo(ctx: CommandContext, args: str = "") -> CommandOutcome:
+    """F13 ``/undo``：列出最近一轮文件改动清单，``/undo confirm`` 确认恢复。"""
+    try:
+        from agent import file_history
+    except Exception as exc:  # noqa: BLE001 - 模块异常降级为可读提示
+        return CommandOutcome(output=f"文件历史模块不可用：{_error_text(exc)}")
+    tokens = str(args or "").strip().lower().split()
+    confirmed = any(
+        token
+        in {"confirm", "--confirm", "yes", "--yes", "-y", "y", "确认", "确定", "true"}
+        for token in tokens
+    )
+    session_id = _undo_session_id(ctx)
+    if not confirmed:
+        manifest = file_history.latest_turn(session_id=session_id)
+        if manifest is None:
+            return CommandOutcome(output="没有可撤销的文件改动。")
+        plan = file_history.plan_undo(manifest)
+        file_history.remember_pending(session_id, str(manifest.get("turn_id")))
+        text = file_history.format_plan(manifest, plan)
+        text += "\n确认后输入 /undo confirm 执行恢复（确认前不会修改任何文件）。"
+        return CommandOutcome(output=text)
+
+    pending_turn = file_history.pop_pending(session_id)
+    manifest = (
+        file_history.load_manifest(pending_turn) if pending_turn else None
+    )
+    if manifest is not None and session_id:
+        manifest_session = str(manifest.get("session_id") or "")
+        if manifest_session and manifest_session != session_id:
+            manifest = None
+    if manifest is None:
+        manifest = file_history.latest_turn(session_id=session_id)
+    if manifest is None:
+        return CommandOutcome(output="没有可撤销的文件改动。")
+
+    plan = file_history.plan_undo(manifest)
+    listing = file_history.format_plan(manifest, plan)
+    result = file_history.apply_undo(manifest, plan)
+    output = f"{listing}\n{file_history.format_result(result)}"
+
+    # F11：恢复本身也写操作记录（失败不影响命令输出）。
+    session_for_record = session_id or manifest.get("session_id")
+    try:
+        from daemon import actions as actions_store
+
+        status = "ok" if result.get("ok") else "error"
+        paths = [str(item.get("relativePath") or "") for item in plan]
+        target_text = ", ".join(path for path in paths if path)
+        actions_store.record_action(
+            "undo",
+            {
+                "turn_id": manifest.get("turn_id"),
+                "session_id": session_for_record,
+            },
+            {"ok": status == "ok", "data": result},
+            ["write_workspace", "delete"],
+            summary=(
+                f"撤销回合 {manifest.get('turn_id')} 的文件改动："
+                f"还原 {len(result.get('restored') or [])} 个，"
+                f"删除 {len(result.get('deleted') or [])} 个，"
+                f"跳过 {len(result.get('skipped') or [])} 个"
+            ),
+            target=(
+                target_text or str(manifest.get("turn_id") or "")
+            )[:200],
+            session_id=session_for_record,
+            turn_id=str(manifest.get("turn_id") or ""),
+            approved_by="user",
+            result_status=status,
+        )
+    except Exception as exc:  # noqa: BLE001 - 记录失败不影响恢复结果
+        logger.warning("写入 /undo 操作记录失败：%s", exc)
+    return CommandOutcome(output=output)
+
+
 def cmd_exit(ctx: CommandContext, args: str = "") -> CommandOutcome:
     """/exit：退出 CLI。"""
     return CommandOutcome(output="再见。", exit_requested=True)
@@ -2293,6 +2379,7 @@ __all__ = [
     "cmd_prompts",
     "cmd_mcp",
     "cmd_clear",
+    "cmd_undo",
     "cmd_exit",
     "cmd_help",
     "cmd_memory",

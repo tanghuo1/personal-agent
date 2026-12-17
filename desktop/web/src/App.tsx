@@ -1000,6 +1000,40 @@ export default function App() {
     });
   };
 
+  /** F13：撤销某个会话最近一轮的文件改动。
+   *  先调用 /undo 拿清单并让用户确认，确认后再调用 /undo confirm 真正恢复。 */
+  const undoSessionFiles = (sessionId: string) => {
+    if (!ws.conn.configured) return;
+    const recordCommand = (command: string, text: string, error = false) => {
+      commandSeqRef.current += 1;
+      const id = `command-${commandSeqRef.current}`;
+      dispatch({ type: "local-command", sessionId, id, command });
+      dispatch({ type: "command-result", sessionId, id, text, error });
+    };
+    void runCommand(ws.conn, "/undo", sessionId).then((preview) => {
+      if (preview.error) {
+        recordCommand("/undo", preview.error, true);
+        return;
+      }
+      const listing = preview.data ?? "";
+      const confirmed =
+        typeof window !== "undefined" && typeof window.confirm === "function"
+          ? window.confirm(`${listing}\n\n确认撤销以上文件改动？`)
+          : false;
+      if (!confirmed) {
+        recordCommand("/undo", `${listing}\n（已取消，未修改文件）`);
+        return;
+      }
+      return runCommand(ws.conn, "/undo confirm", sessionId).then((result) => {
+        recordCommand(
+          "/undo confirm",
+          result.error ? result.error : result.data ?? "",
+          Boolean(result.error),
+        );
+      });
+    });
+  };
+
   const send = () => {
     const text = draft.trim();
     if (!text) return;
@@ -1657,6 +1691,7 @@ export default function App() {
               onRename={(title) => renameSession(s, title)}
               onArchive={() => void archiveSession(s, !isArchived(s))}
               onDelete={() => deleteSession(s)}
+              onUndo={() => undoSessionFiles(s.info.id)}
             />
           ))}
         </div>
@@ -1999,6 +2034,7 @@ function SessionItem({
   onRename,
   onArchive,
   onDelete,
+  onUndo,
 }: {
   session: SessionState;
   active: boolean;
@@ -2006,6 +2042,7 @@ function SessionItem({
   onRename: (title: string) => Promise<boolean>;
   onArchive: () => void;
   onDelete: () => Promise<boolean>;
+  onUndo: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -2120,6 +2157,15 @@ function SessionItem({
         <div className="session-menu">
           <button type="button" onClick={startRename}>
             重命名
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMenuOpen(false);
+              onUndo();
+            }}
+          >
+            撤销本轮文件改动
           </button>
           {!session.local && (
             <button

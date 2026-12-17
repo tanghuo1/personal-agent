@@ -964,3 +964,74 @@ describe("voice input", () => {
     }
   });
 });
+
+describe("F13 file undo session menu", () => {
+  it("lists the manifest, asks for confirmation, then runs /undo confirm", async () => {
+    const commandCalls: Array<{ text?: string; sessionId?: string }> = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const href = String(url);
+      if (href.includes("/api/commands")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            { name: "undo", description: "撤销最近一轮文件改动", usage: "/undo | /undo confirm" },
+          ],
+        };
+      }
+      if (href.includes("/api/command")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          text?: string;
+          sessionId?: string;
+        };
+        commandCalls.push(body);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            output:
+              body.text === "/undo"
+                ? "将撤销回合 turn-1 的 2 个文件改动：\n  - [修改] notes/a.md → 还原"
+                : "已撤销回合 turn-1 的文件改动：还原 1 个，删除 1 个，跳过 0 个。",
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          href.includes("/api/models")
+            ? { models: [{ id: "test/model", name: "Test" }], source: "test" }
+            : { sessions: [{ id: "s1", title: "Session" }] },
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const menuBtn = container.querySelector<HTMLButtonElement>(
+      '.session-item[data-session-id="s1"] .session-menu-btn',
+    );
+    expect(menuBtn).toBeTruthy();
+    await act(async () => menuBtn!.click());
+    const undoBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(".session-menu button"),
+    ).find((button) => button.textContent?.includes("撤销本轮文件改动"));
+    expect(undoBtn).toBeTruthy();
+
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    try {
+      await act(async () => undoBtn!.click());
+      await settle();
+      await settle();
+      await settle();
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+      expect(String(confirmSpy.mock.calls[0][0])).toContain("将撤销回合 turn-1");
+      expect(commandCalls).toEqual([
+        { text: "/undo", sessionId: "s1" },
+        { text: "/undo confirm", sessionId: "s1" },
+      ]);
+      expect(document.body.textContent).toContain("已撤销回合 turn-1");
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+});

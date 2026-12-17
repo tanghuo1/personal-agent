@@ -29,6 +29,7 @@ import threading
 from pathlib import Path
 
 from agent import config as _config
+from agent import file_history as _file_history
 
 from . import fail, ok, validate_params
 from .path_safety import canonical, is_link_like
@@ -334,6 +335,38 @@ def _describe_entry(path: Path, name: str, is_dir: bool) -> dict:
     return entry
 
 
+def _snapshot_before(target: Path) -> dict:
+    """写前捕获原文件字节供 F13 文件历史备份；超过单文件上限时不读入内存。"""
+    try:
+        size = target.stat().st_size
+    except OSError:
+        size = None
+    try:
+        limit = _file_history.max_file_bytes()
+    except Exception:  # noqa: BLE001 - 配置异常按可读处理
+        limit = None
+    if size is not None and limit is not None and size > limit:
+        return {"before": None, "size_before": size, "oversize": True}
+    try:
+        return {
+            "before": target.read_bytes(),
+            "size_before": size,
+            "oversize": False,
+        }
+    except OSError:
+        return {"before": None, "size_before": size, "oversize": False}
+
+
+def _attach_history(result: dict, record: dict | None) -> dict:
+    """把 F13 文件历史提示合并进工具结果（失败不影响主结果）。"""
+    if not isinstance(record, dict):
+        return result
+    try:
+        return _file_history.attach_history_notices(result, [record])
+    except Exception:  # noqa: BLE001
+        return result
+
+
 def _call_approved(action: str) -> bool:
     """判断当前调用是否已获真实用户/UI 批准。
 
@@ -429,6 +462,11 @@ def write_file(params: dict) -> dict:
         )
 
     parent_created = False
+    snapshot = (
+        _snapshot_before(target)
+        if existed
+        else {"before": None, "size_before": None, "oversize": False}
+    )
     try:
         if not target.parent.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -462,7 +500,22 @@ def write_file(params: dict) -> dict:
         "parent_created": parent_created,
     }
     verb = "覆盖" if existed else "写入"
-    return ok(data, f"已{verb}文件：{absolute}（{written} 字节）")
+    record = None
+    try:
+        record = _file_history.record_change(
+            target,
+            before=snapshot["before"],
+            after=content.encode("utf-8"),
+            existed_before=existed,
+            size_before=snapshot["size_before"],
+            oversize=snapshot["oversize"],
+            workspace_root=_workspace_root(),
+        )
+    except Exception:  # noqa: BLE001 - 历史记录失败不影响写入结果
+        record = None
+    return _attach_history(
+        ok(data, f"已{verb}文件：{absolute}（{written} 字节）"), record
+    )
 
 
 def edit_file(params: dict) -> dict:
@@ -530,6 +583,7 @@ def edit_file(params: dict) -> dict:
         )
 
     updated = original.replace(old, new, 1)
+    snapshot = _snapshot_before(target)
     try:
         with open(target, "w", encoding="utf-8", newline="") as handle:
             handle.write(updated)
@@ -546,7 +600,22 @@ def edit_file(params: dict) -> dict:
         "new_length": len(new),
         "bytes": len(updated.encode("utf-8")),
     }
-    return ok(data, f"已替换 1 处内容：{absolute}")
+    record = None
+    try:
+        record = _file_history.record_change(
+            target,
+            before=snapshot["before"],
+            after=updated.encode("utf-8"),
+            existed_before=True,
+            size_before=snapshot["size_before"],
+            oversize=snapshot["oversize"],
+            workspace_root=_workspace_root(),
+        )
+    except Exception:  # noqa: BLE001 - 历史记录失败不影响编辑结果
+        record = None
+    return _attach_history(
+        ok(data, f"已替换 1 处内容：{absolute}"), record
+    )
 
 
 def list_dir(params: dict) -> dict:
