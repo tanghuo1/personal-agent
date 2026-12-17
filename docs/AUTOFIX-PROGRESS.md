@@ -90,7 +90,7 @@
 | F1 | 完成 | `30872e2` | +8 app 测试 +5 前端 | 新增测试：desktop/app/test/system-notifications.test.mjs + notificationSettings.test.ts | Electron Notification：主进程订阅 daemon WS 通知事件与待确认事件；正文≤120 字摘要不含 untrusted 原文；点击聚焦并跳会话；窗口在前台不弹；设置页「系统通知」开关（默认开）+ 免打扰（默认 23:00–08:00） |
 | F2 | 完成 | `0c7e7fb` | +10 后端 +1 前端 +2 app | 新增测试：test_f2_briefing_preset（10）+ notificationSettings/OpsDrawer + system-notifications | 设置页「每日早报」开关 + 时间（默认 08:00）；开启建 source="preset:briefing" 定时任务（用户创建，不受 R18 限制），提示词固定调 daily_briefing 有事才说；结果写通知中心；今日无事 → silent（只写通知不弹系统通知）；关闭删任务；重复开启幂等 |
 | F3 | 完成 | `0c9b265` + `7eb6972`（补 memory_eval.py） | +6 后端 +3 前端 | 新增测试：test_memory_search（6）+ 前端 | scripts/memory_eval.py（fixtures memory_eval 50 轮；脚本化假 LLM；recall@3 10/10 ≥ 8、5 旧事实更新 5/5、诱饵 0 入库 → PASS）进 E2E job；GET /api/memory?q= 复用混合检索；桌面记忆页搜索框 + 「忘掉…」批量删除（二次确认） |
-| F4 | 未开始 | | | | |
+| F4 | 完成 | `6e76e45` | +20 后端 +3 前端 | 新增测试：test_f4_skill_install（20）+ 前端 | `/skill install <本地文件夹|GitHub URL>`（只走 codeload.github.com zip，经 outbound_policy）；安装前展示文件/大小/SKILL.md 全文；只收 .md/.txt/.json/.yaml ≤1MB；必须确认（persist）；zip slip/可执行/超大拒；写 .source.json；/skill remove + /skills 来源；第三方技能注入包提示语、不能改权限/豁免 tainted |
 | F5 | 完成 | `d2ac5ee` | +6 后端 +5 前端 | 新增测试：test_e_f5_rule_learning（6）+ 前端 | 提炼提示增加 {"rule","scope"} 第三类输出（仅用户原话明确纠正时产生）；不自动写盘 → 会话尾「要不要记成规则？」卡片（桌面按钮 / `/rule save <id>`）；保存才写项目/用户规则；untrusted/工具结果永不产规则 |
 | F6 | 未开始 | | | | |
 | F7 | 完成 | `cbc05e9` | +6 后端 | 新增测试：test_f7_crash_resume（6） | recover_running_turns 为被改状态会话生成断点（completed 成功工具摘要 / blockedAt 最后未返回调用；高危标签注明「该步结果未知，继续前先核实」）写 sessions.pending + 发通知；说「继续」注入断点上下文；高危工具续做重新审批 |
