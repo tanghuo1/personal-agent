@@ -1771,3 +1771,48 @@ export function saveMailAccount(
     "保存邮箱账号",
   );
 }
+
+// ---------------------------------------------------------------------------
+// R16 手机端配对：GET /api/mobile/pair 返回配对 URL（含手机端 token）
+// ---------------------------------------------------------------------------
+export interface MobilePairPayload {
+  /** 配对 URL：http://<地址>:<端口>/#token=<token>；只用于生成二维码，不在界面直接展示。 */
+  url: string;
+  /** 展示用地址（host:port），不含 token。 */
+  address: string;
+  /** 地址是否位于 Tailscale 网段 100.64.0.0/10。 */
+  isTailscale: boolean;
+}
+
+export function normalizeMobilePair(raw: unknown): MobilePairPayload {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const url = asString(body.url).trim();
+  if (!url) throw new Error("配对地址为空");
+  let address = url.replace(/#.*$/, "");
+  let isTailscale = false;
+  try {
+    const parsed = new URL(url);
+    address = parsed.host || parsed.hostname;
+    const match = /^100\.(\d+)\./.exec(parsed.hostname);
+    if (match) {
+      const second = Number(match[1]);
+      isTailscale = second >= 64 && second <= 127;
+    }
+  } catch {
+    // 非法 URL：退回去掉 token 片段的原文地址。
+  }
+  return { url, address, isTailscale };
+}
+
+export function fetchMobilePair(
+  conn: ConnectionInfo,
+  signal?: AbortSignal,
+): Promise<Fetched<MobilePairPayload>> {
+  return requestWithDetail(
+    conn,
+    "/api/mobile/pair",
+    { method: "GET", signal },
+    normalizeMobilePair,
+    "手机端配对信息获取",
+  );
+}

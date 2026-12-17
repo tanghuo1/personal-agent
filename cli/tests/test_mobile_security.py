@@ -111,6 +111,7 @@ class MobilePairTests(unittest.TestCase):
             os.environ,
             {
                 "DATA_DIR": self.temp.name,
+                "MOBILE_ENABLED": "1",
                 "MOBILE_HOST": "100.64.1.2",
                 "MOBILE_PORT": "8787",
             },

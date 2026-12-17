@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { redactSecrets } from "./markdown";
+import { buildQrSvgModel } from "./mobileQr";
 import type { ConnectionInfo } from "./protocol";
 import type { ContextSnapshot } from "./state";
 import {
@@ -25,6 +26,7 @@ import {
   fetchMcp,
   fetchMcpServers,
   fetchMemory,
+  fetchMobilePair,
   fetchRules,
   fetchRuns,
   fetchSchedules,
@@ -55,6 +57,7 @@ import {
   type MailAccountDraft,
   type MailMessage,
   type MailPresetsPayload,
+  type MobilePairPayload,
   type McpServersPayload,
   type McpServerTestResult,
   type McpStatus,
@@ -78,6 +81,7 @@ export type OpsTab =
   | "today"
   | "inbox"
   | "mail"
+  | "mobile"
   | "calendar"
   | "watches"
   | "mcp"
@@ -93,6 +97,7 @@ const TABS: { id: OpsTab; label: string }[] = [
   { id: "today", label: "今日" },
   { id: "inbox", label: "收件箱" },
   { id: "mail", label: "邮箱" },
+  { id: "mobile", label: "手机端" },
   { id: "calendar", label: "日历" },
   { id: "watches", label: "监控" },
   { id: "mcp", label: "MCP" },
@@ -458,6 +463,16 @@ export default function OpsDrawer({
   const [mailNotice, setMailNotice] = useState<string | null>(null);
   const [mailFormError, setMailFormError] = useState<string | null>(null);
 
+  // R16 手机端配对：配对 URL + 本地生成的 SVG 二维码（不依赖 canvas）。
+  const [mobilePair, setMobilePair] = useState<MobilePairPayload | null>(null);
+  const [mobileError, setMobileError] = useState<string | null>(null);
+  const [mobileLoading, setMobileLoading] = useState(false);
+  const mobileAbortRef = useRef<AbortController | null>(null);
+  const mobileQr = useMemo(
+    () => (mobilePair ? buildQrSvgModel(mobilePair.url) : null),
+    [mobilePair],
+  );
+
   const [calendar, setCalendar] = useState<CalendarPayload | null>(null);
   const [calendarError, setCalendarError] = useState<string | null>(null);
   const [calendarLoading, setCalendarLoading] = useState(false);
@@ -640,6 +655,33 @@ export default function OpsDrawer({
       cancelled = true;
     };
   }, [tab, mailPresets, conn]);
+
+  const loadMobilePair = useCallback(async () => {
+    mobileAbortRef.current?.abort();
+    const controller = new AbortController();
+    mobileAbortRef.current = controller;
+    setMobileLoading(true);
+    setMobileError(null);
+    const result = await fetchMobilePair(conn, controller.signal);
+    if (controller.signal.aborted) return;
+    setMobileLoading(false);
+    if (result.data) {
+      setMobilePair(result.data);
+      setMobileError(null);
+    } else if (result.error) {
+      setMobilePair(null);
+      setMobileError(result.error);
+    }
+  }, [conn]);
+
+  // 手机端页签：切入时拉取配对信息；离开时中止在途请求。
+  useEffect(() => {
+    if (tab === "mobile") {
+      void loadMobilePair();
+    } else {
+      mobileAbortRef.current?.abort();
+    }
+  }, [tab, loadMobilePair]);
 
   const handleMailProviderChange = (value: string) => {
     setMailProvider(value);
@@ -1740,6 +1782,57 @@ export default function OpsDrawer({
               {mailNotice && (
                 <div className="ops-meta" data-mail-notice>
                   {redactSecrets(mailNotice)}
+                </div>
+              )}
+            </div>
+          )}
+
+          {tab === "mobile" && (
+            <div className="ops-section" data-mobile-pair>
+              <div className="ops-toolbar">
+                <span className="ops-meta">
+                  手机端是局域网只读页面：需设置 MOBILE_ENABLED=1 并确保手机与电脑在同一 Tailscale 网络。
+                </span>
+                <button
+                  type="button"
+                  className="ops-btn"
+                  onClick={() => void loadMobilePair()}
+                  disabled={mobileLoading}
+                >
+                  {mobileLoading ? "刷新中…" : "刷新"}
+                </button>
+              </div>
+              {mobileError && (
+                <div className="ops-error" role="alert" data-mobile-error>
+                  {redactSecrets(mobileError)}
+                </div>
+              )}
+              {mobileLoading && !mobilePair && !mobileError && (
+                <div className="ops-empty">加载中…</div>
+              )}
+              {mobilePair && mobileQr && (
+                <div className="ops-group">
+                  <div className="ops-meta" data-mobile-address>
+                    {mobilePair.isTailscale ? "Tailscale 地址" : "访问地址"}：
+                    {mobilePair.address}
+                  </div>
+                  <div className="mobile-qr" data-mobile-qr>
+                    <svg
+                      role="img"
+                      aria-label="手机端配对二维码"
+                      data-qr-url={mobilePair.url}
+                      viewBox={mobileQr.viewBox}
+                      width={220}
+                      height={220}
+                      shapeRendering="crispEdges"
+                    >
+                      <rect width="100%" height="100%" fill="#ffffff" />
+                      <path d={mobileQr.path} fill="#000000" />
+                    </svg>
+                  </div>
+                  <div className="ops-hint">
+                    用手机扫描二维码打开只读手机端（审批仍在手机上操作，敏感信息只在配对链接内）。
+                  </div>
                 </div>
               )}
             </div>

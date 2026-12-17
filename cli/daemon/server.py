@@ -2637,15 +2637,37 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         return JSONResponse(payload)
 
     async def mobile_pair_endpoint(request: Request) -> JSONResponse:
-        """GET /api/mobile/pair：生成手机端配对 URL（含手机端 token）。"""
+        """GET /api/mobile/pair：生成手机端配对 URL（含手机端 token）。
+
+        R16：MOBILE_ENABLED 默认关闭，未启用（且手机端实际未在运行）时返回
+        503 + 启用提示；找不到 Tailscale 地址或启动失败时把原因带回前端。
+        返回体保持 {"url": ...} 兼容旧客户端。
+        """
         host = getattr(daemon, "mobile_host", None)
         port = getattr(daemon, "mobile_port", None)
         mobile_token = getattr(daemon, "mobile_token", None)
         if not host:
+            startup_error = getattr(daemon, "mobile_error", None)
+            if startup_error:
+                return JSONResponse(
+                    {"error": str(startup_error), "enabled": True},
+                    status_code=503,
+                )
+            if not _mobile_enabled(False):
+                return JSONResponse(
+                    {
+                        "error": mobile_ui.MOBILE_DISABLED_MESSAGE,
+                        "enabled": False,
+                    },
+                    status_code=503,
+                )
             try:
                 host = mobile_ui.resolve_mobile_host(warn_on_wildcard=False)
             except ValueError as exc:
-                return JSONResponse({"error": str(exc)}, status_code=503)
+                return JSONResponse(
+                    {"error": str(exc), "enabled": True},
+                    status_code=503,
+                )
         if not mobile_token:
             mobile_token = mobile_ui.load_or_create_mobile_token(
                 daemon.daemon_dir, main_token=daemon.token
