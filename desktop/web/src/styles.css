@@ -2076,3 +2076,26 @@ button {
   align-self: flex-start;
 }
 .mobile-qr svg { display: block; max-width: 100%; height: auto; }
+
+
+/* R21 操作记录页：类型筛选与按天分组。 */
+.action-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.action-filters .ops-btn.active {
+  border-color: var(--accent, #4f8cff);
+  color: var(--accent, #4f8cff);
+  font-weight: 600;
+}
+
+.action-day {
+  margin-top: 12px;
+}
+
+.action-item .task-command {
+  word-break: break-word;
+}

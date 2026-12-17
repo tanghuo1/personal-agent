@@ -493,6 +493,7 @@ class Runtime:
                 model=model,
                 history_file=history_file,
                 permission_mode=permission_mode,
+                turn_id=active.id,
             )
             task_started = time.monotonic()
             # P0-2 ③：用户手动「继续」时先注入历史断点；后续轮次的上下文

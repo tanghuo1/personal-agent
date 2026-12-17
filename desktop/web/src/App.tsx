@@ -929,6 +929,16 @@ export default function App() {
     }
   };
 
+  /** R21：操作记录页「跳到会话」→ 关闭抽屉并切到对应会话。 */
+  const openSessionFromOps = (target: string) => {
+    setOpsOpen(false);
+    if (sessionsRef.current.some((session) => session.info.id === target)) {
+      selectSession(target);
+    } else {
+      void ws.reloadSessions(true).then(() => selectSession(target));
+    }
+  };
+
   /** 全部标为已读（乐观更新，失败时回滚并重新拉取）。 */
   const markAllRead = () => {
     const previous = notifications;
@@ -1948,6 +1958,7 @@ export default function App() {
           context={state.context}
           sessionId={state.activeId}
           onDraftReply={startDraftReply}
+          onSelectSession={openSessionFromOps}
         />
       )}
     </div>

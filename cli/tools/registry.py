@@ -51,6 +51,31 @@ _TAINTED: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "tool_result_tainted", default=False
 )
 
+# R21（阶段 E · F11）：操作记录作用域。由 graph.tool_node 按 TurnContext
+# 设置 session_id / turn_id；registry 在带能力标签的工具执行后据此写 actions 表。
+_ACTION_CONTEXT: contextvars.ContextVar[tuple[str | None, str | None]] = (
+    contextvars.ContextVar("tool_action_context", default=(None, None))
+)
+
+
+@contextlib.contextmanager
+def action_context(
+    session_id: str | None = None, turn_id: str | None = None
+):
+    """在 ``with`` 作用域内设置操作记录归属的会话与回合 id。"""
+    sid = str(session_id).strip() if isinstance(session_id, str) and session_id.strip() else None
+    tid = str(turn_id).strip() if isinstance(turn_id, str) and turn_id.strip() else None
+    token = _ACTION_CONTEXT.set((sid, tid))
+    try:
+        yield
+    finally:
+        _ACTION_CONTEXT.reset(token)
+
+
+def current_action_context() -> tuple[str | None, str | None]:
+    """返回当前操作记录作用域 ``(session_id, turn_id)``。"""
+    return _ACTION_CONTEXT.get()
+
 
 def is_tainted() -> bool:
     """当前工具执行作用域是否处于「已读外部内容」状态。"""
@@ -374,6 +399,37 @@ def _spec_needs_taint_guard(spec: ToolSpec) -> bool:
     )
 
 
+def _record_tool_action(
+    spec: ToolSpec, values: dict[str, Any], result: Any
+) -> None:
+    """R21：把带能力标签的工具调用写入 daemon actions 表（失败也记）。
+
+    任何异常都吞掉并记 warning，绝不影响工具本身的返回结果。
+    """
+    try:
+        capabilities = effective_capabilities(spec, values)
+        if not capabilities:
+            return
+        session_id, turn_id = current_action_context()
+        if not session_id:
+            # 操作记录归属到会话/回合；无会话上下文的直接调用（离线演练、
+            # 裸 handler 调用）不落盘，避免只读/沙箱路径产生磁盘副作用。
+            return
+        from daemon.actions import record_action
+
+        record_action(
+            spec.name,
+            values,
+            result,
+            capabilities,
+            session_id=session_id,
+            turn_id=turn_id,
+            approved_by="user" if is_tool_call_approved(spec.name) else "",
+        )
+    except Exception as exc:  # noqa: BLE001 - 操作记录失败不影响工具执行
+        logger.warning("记录工具操作失败 name=%s：%s", spec.name, exc)
+
+
 def get_handler(name: str) -> Callable[[dict], dict] | None:
     """按工具名取执行函数。
 
@@ -394,11 +450,22 @@ def get_handler(name: str) -> Callable[[dict], dict] | None:
         values = params if isinstance(params, dict) else {}
         denial = _tainted_guard_denial(spec, values)
         if denial is not None:
+            # 守卫在 handler 之前拦截（side_effect_state=none）：工具并未执行，
+            # 不写操作记录，避免「被拦截的攻击」在磁盘上留下副作用。
             return denial
-        result = spec.handler(params)
+        try:
+            result = spec.handler(params)
+        except Exception:
+            _record_tool_action(spec, values, {"ok": False})
+            raise
         if spec.returns_untrusted and isinstance(result, dict):
             source = source_for_tool(spec.name, values, result)
-            return wrap_untrusted(result, source)
+            wrapped = wrap_untrusted(result, source)
+            _record_tool_action(spec, values, result)
+            return wrapped
+        _record_tool_action(
+            spec, values, result if isinstance(result, dict) else {"ok": False}
+        )
         return result
 
     return guarded_handler
@@ -706,6 +773,8 @@ __all__ = [
     "ToolSpec",
     "TOOL_REGISTRY",
     "CAPABILITIES",
+    "action_context",
+    "current_action_context",
     "approved_tool_call",
     "approval_token_for",
     "release_approval_token",

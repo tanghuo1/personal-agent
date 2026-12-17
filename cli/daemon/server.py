@@ -56,6 +56,7 @@ from .token_perms import restrict_token_file
 from .schedule import ScheduleStore, parse_cron
 from .automation import AutomationRunner
 from . import notifications as notifications_store
+from . import actions as actions_store
 from . import transcribe
 
 logger = logging.getLogger(__name__)
@@ -546,6 +547,22 @@ def _notification_payload(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _action_payload(row: dict[str, Any]) -> dict[str, Any]:
+    """Map an ``actions`` table row to the F11 wire shape (camelCase)."""
+    return {
+        "id": str(row.get("id", "")),
+        "ts": float(row.get("ts") or 0.0),
+        "sessionId": row.get("session_id"),
+        "turnId": row.get("turn_id"),
+        "tool": str(row.get("tool", "")),
+        "capabilities": [str(item) for item in row.get("capabilities") or []],
+        "summary": str(row.get("summary", "")),
+        "target": str(row.get("target", "")),
+        "approvedBy": str(row.get("approved_by", "")),
+        "result": str(row.get("result", "")),
+    }
+
+
 def _mcp_payload(status: dict[str, Any]) -> dict[str, Any]:
     """Map ``agent.mcp_bridge.get_mcp_status`` to the P3-3 wire shape."""
     servers = []
@@ -645,6 +662,11 @@ class Daemon:
         self.epoch = int(time.time())
         self.store = Store(config.data_dir)
         self.schedules = ScheduleStore(self.store.db_path)
+        # F11：启动时清理超过 90 天的操作记录。
+        try:
+            actions_store.purge_expired()
+        except Exception as exc:  # noqa: BLE001 - 清理失败不阻止 daemon 启动
+            logger.warning("启动清理过期操作记录失败：%s", exc)
         # Turns left "running" belong to a process that died: close them
         # before anything looks at the session, or the session looks busy
         # forever.
@@ -2754,12 +2776,48 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse({"ok": True, "updated": updated})
 
+    async def list_actions_endpoint(request: Request) -> JSONResponse:
+        """GET /api/actions?since=&capability=&session=：操作记录列表。"""
+        raw_since = request.query_params.get("since", "").strip()
+        since: float | None = None
+        if raw_since:
+            try:
+                since = float(raw_since)
+            except ValueError:
+                return JSONResponse(
+                    {"error": "since 必须是 Unix 时间戳（秒）"}, status_code=400
+                )
+        capability = request.query_params.get("capability", "").strip() or None
+        session_id = request.query_params.get("session", "").strip() or None
+        try:
+            rows = await asyncio.to_thread(
+                actions_store.list_actions,
+                since=since,
+                capability=capability,
+                session_id=session_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - 读取失败不拖垮 daemon
+            logger.exception("读取操作记录失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"actions": [_action_payload(row) for row in rows]})
+
+    async def clear_actions_endpoint(request: Request) -> JSONResponse:
+        """POST /api/actions/clear：清空全部操作记录（设置页/操作记录页用）。"""
+        try:
+            deleted = await asyncio.to_thread(actions_store.clear_actions)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("清空操作记录失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"ok": True, "deleted": deleted})
+
     routes: list[Any] = [
         WebSocketRoute("/ws", websocket_endpoint),
         Route("/api/health", health_endpoint, methods=["GET"]),
         Route("/api/commands", list_commands_endpoint, methods=["GET"]),
         Route("/api/command", run_command_endpoint, methods=["POST"]),
         Route("/api/notifications", list_notifications_endpoint, methods=["GET"]),
+        Route("/api/actions", list_actions_endpoint, methods=["GET"]),
+        Route("/api/actions/clear", clear_actions_endpoint, methods=["POST"]),
         Route(
             "/api/notifications/read-all",
             mark_all_notifications_read_endpoint,

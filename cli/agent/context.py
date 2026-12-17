@@ -31,3 +31,4 @@ class TurnContext:
     model: str | None = None
     history_file: Path | None = None
     permission_mode: str | None = None
+    turn_id: str | None = None

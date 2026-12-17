@@ -7,7 +7,11 @@ import { buildQrSvgModel } from "./mobileQr";
 import type { ConnectionInfo } from "./protocol";
 import type { ContextSnapshot } from "./state";
 import {
+  ACTION_CAPABILITY_LABELS,
+  ACTION_FILTERS,
+  actionMatchesFilter,
   buildDraftReplyPrompt,
+  clearActions,
   confirmMemoryFact,
   createCheckpoint,
   classifyRunOutcome,
@@ -16,6 +20,7 @@ import {
   deleteMemoryFact,
   deleteSchedule,
   diagnosticsOverallStatus,
+  fetchActions,
   fetchCalendar,
   fetchCheckpoints,
   fetchDiagnostics,
@@ -35,6 +40,7 @@ import {
   fetchTools,
   fetchWatches,
   filterLogEntries,
+  groupActionsByDay,
   parseLogLines,
   reloadMcp,
   restoreCheckpoint,
@@ -46,6 +52,9 @@ import {
   LOG_LINES,
   LOG_NAMES,
   TASKS_POLL_MS,
+  type ActionFilter,
+  type ActionItem,
+  type ActionsPayload,
   type CalendarPayload,
   type Checkpoint,
   type DiagnosticStatus,
@@ -78,6 +87,7 @@ import {
 export type OpsTab =
   | "tasks"
   | "schedules"
+  | "actions"
   | "today"
   | "inbox"
   | "mail"
@@ -94,6 +104,7 @@ export type OpsTab =
 const TABS: { id: OpsTab; label: string }[] = [
   { id: "tasks", label: "任务" },
   { id: "schedules", label: "定时任务" },
+  { id: "actions", label: "操作记录" },
   { id: "today", label: "今日" },
   { id: "inbox", label: "收件箱" },
   { id: "mail", label: "邮箱" },
@@ -338,6 +349,7 @@ export default function OpsDrawer({
   sessionId,
   reloadPage,
   onDraftReply,
+  onSelectSession,
 }: {
   conn: ConnectionInfo;
   onClose: () => void;
@@ -347,6 +359,8 @@ export default function OpsDrawer({
   reloadPage?: () => void;
   /** R14：收件箱「让 agent 起草回复」→ 新建会话并发送首条用户消息。 */
   onDraftReply?: (prompt: string) => void;
+  /** R21：操作记录每行「跳到会话」回调。 */
+  onSelectSession?: (sessionId: string) => void;
 }) {
   const [tab, setTab] = useState<OpsTab>("tasks");
 
@@ -429,6 +443,14 @@ export default function OpsDrawer({
   const [schedulesLoading, setSchedulesLoading] = useState(false);
   const [scheduleDeleting, setScheduleDeleting] = useState<string | null>(null);
   const schedulesAbortRef = useRef<AbortController | null>(null);
+
+  // R21 操作记录：按天分组 + 能力类型筛选 + 跳到会话 + 清空。
+  const [actions, setActions] = useState<ActionsPayload | null>(null);
+  const [actionsError, setActionsError] = useState<string | null>(null);
+  const [actionsLoading, setActionsLoading] = useState(false);
+  const [actionsClearing, setActionsClearing] = useState(false);
+  const [actionFilter, setActionFilter] = useState<ActionFilter>("all");
+  const actionsAbortRef = useRef<AbortController | null>(null);
 
   // R14 只读面板：今日 / 收件箱 / 日历周视图 / 监控。
   const [today, setToday] = useState<TodayPayload | null>(null);
@@ -578,6 +600,51 @@ export default function OpsDrawer({
       schedulesAbortRef.current?.abort();
     }
   }, [tab, loadSchedules]);
+
+  const loadActions = useCallback(async () => {
+    actionsAbortRef.current?.abort();
+    const controller = new AbortController();
+    actionsAbortRef.current = controller;
+    setActionsLoading(true);
+    const result = await fetchActions(conn, {}, controller.signal);
+    if (controller.signal.aborted) return;
+    setActionsLoading(false);
+    if (result.data) {
+      setActions(result.data);
+      setActionsError(null);
+    } else if (result.error) {
+      setActionsError(result.error);
+    }
+  }, [conn]);
+
+  // 操作记录页签：切入时拉取；离开时中止。
+  useEffect(() => {
+    if (tab === "actions") {
+      void loadActions();
+    } else {
+      actionsAbortRef.current?.abort();
+    }
+  }, [tab, loadActions]);
+
+  const handleClearActions = useCallback(async () => {
+    if (actionsClearing) return;
+    if (!window.confirm("确定清空全部操作记录？此操作不可撤销。")) return;
+    setActionsClearing(true);
+    const result = await clearActions(conn);
+    setActionsClearing(false);
+    if (result.error) {
+      setActionsError(result.error);
+      return;
+    }
+    setActionsError(null);
+    await loadActions();
+  }, [actionsClearing, conn, loadActions]);
+
+  const visibleActionGroups = useMemo(() => {
+    if (!actions) return [];
+    const filtered = actions.actions.filter((item) => actionMatchesFilter(item, actionFilter));
+    return groupActionsByDay(filtered);
+  }, [actions, actionFilter]);
 
   const loadToday = useCallback(async () => {
     todayAbortRef.current?.abort();
@@ -1511,6 +1578,115 @@ export default function OpsDrawer({
                   );
                 })}
               </ul>
+            </div>
+          )}
+
+          {tab === "actions" && (
+            <div className="ops-section">
+              <div className="ops-toolbar">
+                <span className="ops-meta">
+                  {actions
+                    ? `${actions.actions.length} 条操作记录 · 保留 90 天`
+                    : actionsLoading
+                      ? "加载中…"
+                      : ""}
+                </span>
+                <button
+                  type="button"
+                  className="ops-btn"
+                  onClick={() => void loadActions()}
+                  disabled={actionsLoading}
+                >
+                  {actionsLoading ? "刷新中…" : "刷新"}
+                </button>
+                <button
+                  type="button"
+                  className="ops-btn"
+                  onClick={() => void handleClearActions()}
+                  disabled={actionsClearing}
+                >
+                  {actionsClearing ? "清空中…" : "清空操作记录"}
+                </button>
+              </div>
+              <div className="action-filters" role="group" aria-label="按类型筛选">
+                {ACTION_FILTERS.map((filter) => (
+                  <button
+                    key={filter.id}
+                    type="button"
+                    className={`ops-btn${actionFilter === filter.id ? " active" : ""}`}
+                    data-capability={filter.id}
+                    aria-pressed={actionFilter === filter.id}
+                    onClick={() => setActionFilter(filter.id)}
+                  >
+                    {filter.label}
+                  </button>
+                ))}
+              </div>
+              {actionsError && (
+                <div className="ops-error" role="alert">
+                  {redactSecrets(actionsError)}
+                </div>
+              )}
+              {actions && actions.actions.length === 0 && (
+                <div className="ops-empty">暂无操作记录。</div>
+              )}
+              {actions && actions.actions.length > 0 && visibleActionGroups.length === 0 && (
+                <div className="ops-empty">该类型下暂无操作记录。</div>
+              )}
+              {visibleActionGroups.map((group) => (
+                <section className="action-day" data-day={group.day} key={group.day}>
+                  <h3 className="ops-group-title">
+                    {group.day}（{group.items.length} 条）
+                  </h3>
+                  <ul className="task-list">
+                    {group.items.map((item: ActionItem) => {
+                      const caps = Array.from(
+                        new Set(
+                          item.capabilities.map((cap) => ACTION_CAPABILITY_LABELS[cap] ?? cap),
+                        ),
+                      );
+                      return (
+                        <li
+                          key={item.id}
+                          className="task-item action-item"
+                          data-action-id={item.id}
+                          data-result={item.result}
+                        >
+                          <div className="task-head">
+                            <span className="task-duration">{formatClock(item.ts)}</span>
+                            <span className="task-status">{item.tool}</span>
+                            {caps.length > 0 && (
+                              <span className="task-exit">{caps.join("/")}</span>
+                            )}
+                            <span className="task-status">
+                              {item.result === "ok" ? "成功" : "失败"}
+                            </span>
+                            {item.approvedBy === "user" && (
+                              <span className="task-exit">已批准</span>
+                            )}
+                            {item.sessionId && onSelectSession && (
+                              <button
+                                type="button"
+                                className="ops-btn action-jump"
+                                onClick={() => onSelectSession(item.sessionId as string)}
+                              >
+                                跳到会话
+                              </button>
+                            )}
+                          </div>
+                          <div className="task-command">{redactSecrets(item.summary)}</div>
+                          {item.target && (
+                            <div className="ops-meta">目标：{redactSecrets(item.target)}</div>
+                          )}
+                          {item.sessionId && (
+                            <div className="ops-meta dim">会话：{item.sessionId}</div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              ))}
             </div>
           )}
 

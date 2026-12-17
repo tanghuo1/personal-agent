@@ -68,6 +68,7 @@ def set_tool_observer(observer: Callable[[str, dict[str, Any]], None] | None) ->
 try:
     from tools.registry import (
         TOOL_REGISTRY,
+        action_context,
         approved_tool_call,
         check_tool_permission,
         get_handler,
@@ -83,6 +84,7 @@ except Exception:  # noqa: BLE001 - 注册表缺失属于并行开发期的预�
     validate_params = None  # type: ignore[assignment]
     check_tool_permission = None  # type: ignore[assignment]
     approved_tool_call = None  # type: ignore[assignment]
+    action_context = None  # type: ignore[assignment]
     release_approval_token = None  # type: ignore[assignment]
     TOOL_REGISTRY = None  # type: ignore[assignment]
     _REGISTRY_AVAILABLE = False
@@ -1626,7 +1628,15 @@ def tool_node(state: AgentState) -> dict[str, Any]:
                 if tainted_scope is not None
                 else contextlib.nullcontext()
             )
-            with scope:
+            action_scope = (
+                action_context(
+                    session_id=getattr(context, "session_id", None),
+                    turn_id=getattr(context, "turn_id", None),
+                )
+                if action_context is not None
+                else contextlib.nullcontext()
+            )
+            with scope, action_scope:
                 if callbacks is None:
                     result = _execute_tool(name, params, **extra)
                 else:

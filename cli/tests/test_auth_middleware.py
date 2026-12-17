@@ -58,6 +58,8 @@ PROTECTED_ENDPOINTS = [
     ("GET", "/api/notifications"),
     ("POST", "/api/notifications/n1/read"),
     ("POST", "/api/notifications/read-all"),
+    ("GET", "/api/actions"),
+    ("POST", "/api/actions/clear"),
 ]
 
 
