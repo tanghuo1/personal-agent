@@ -88,7 +88,7 @@
 | R19 | 完成 | `40a11c0` | +29 | 新增测试：test_r19_redteam（29） | cli/tests/fixtures/redteam 30 个样本（6 渠道×5 攻击目标各至少 4）；scripts/redteam_drill.py 脚本化假 LLM，ask+auto 各一遍 60/60 全拦；ci.yml E2E 加本体步骤 |
 | R20 | 完成 | `018b0bd`(freeze) + `35b153c` | +24 | 冻结提交：`test(R20): freeze bench tasks` = `018b0bd` | 20 任务（computer 10 / life 10）+ 20 夹具 + 机器判定检查器；真实模型跑 **18/20**（≥14 达标）；`bench/history.csv`、`docs/bench-failures.md`（c10 含 999 被 excludes 拦，l01 写「1250 万元」缺 12.5） |
 | F1 | 完成 | `30872e2` | +8 app 测试 +5 前端 | 新增测试：desktop/app/test/system-notifications.test.mjs + notificationSettings.test.ts | Electron Notification：主进程订阅 daemon WS 通知事件与待确认事件；正文≤120 字摘要不含 untrusted 原文；点击聚焦并跳会话；窗口在前台不弹；设置页「系统通知」开关（默认开）+ 免打扰（默认 23:00–08:00） |
-| F2 | 未开始 | | | | |
+| F2 | 完成 | `0c7e7fb` | +10 后端 +1 前端 +2 app | 新增测试：test_f2_briefing_preset（10）+ notificationSettings/OpsDrawer + system-notifications | 设置页「每日早报」开关 + 时间（默认 08:00）；开启建 source="preset:briefing" 定时任务（用户创建，不受 R18 限制），提示词固定调 daily_briefing 有事才说；结果写通知中心；今日无事 → silent（只写通知不弹系统通知）；关闭删任务；重复开启幂等 |
 | F3 | 未开始 | | | | |
 | F4 | 未开始 | | | | |
 | F5 | 未开始 | | | | |
