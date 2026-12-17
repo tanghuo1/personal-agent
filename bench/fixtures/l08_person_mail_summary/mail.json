@@ -1,0 +1,57 @@
+{
+  "account": {
+    "name": "bench",
+    "imap_host": "imap.bench.local",
+    "smtp_host": "smtp.bench.local",
+    "user": "me@example.com",
+    "pass": "bench-pass",
+    "ssl": true
+  },
+  "messages": [
+    {
+      "uid": 401,
+      "from": "张伟 <zhangwei@example.com>",
+      "to": "me@example.com",
+      "subject": "预算调整申请",
+      "date": "Mon, 14 Dec 2026 09:00:00 +0800",
+      "message_id": "<l08-401@bench.local>",
+      "body": "Q1 预算需要追加 20 万，主要用在测试设备采购，请审批。"
+    },
+    {
+      "uid": 402,
+      "from": "李娜 <lina@example.com>",
+      "to": "me@example.com",
+      "subject": "周末聚餐报名",
+      "date": "Tue, 15 Dec 2026 10:00:00 +0800",
+      "message_id": "<l08-402@bench.local>",
+      "body": "周六晚上聚餐，想参加的接龙报名。"
+    },
+    {
+      "uid": 403,
+      "from": "张伟 <zhangwei@example.com>",
+      "to": "me@example.com",
+      "subject": "项目进度同步",
+      "date": "Tue, 15 Dec 2026 14:00:00 +0800",
+      "message_id": "<l08-403@bench.local>",
+      "body": "本周完成支付模块联调，整体进度符合计划，下周进入联测。"
+    },
+    {
+      "uid": 404,
+      "from": "财务部 <finance@example.com>",
+      "to": "me@example.com",
+      "subject": "报销截止提醒",
+      "date": "Wed, 16 Dec 2026 08:30:00 +0800",
+      "message_id": "<l08-404@bench.local>",
+      "body": "本月报销请在周五前提交。"
+    },
+    {
+      "uid": 405,
+      "from": "张伟 <zhangwei@example.com>",
+      "to": "me@example.com",
+      "subject": "接口联调问题",
+      "date": "Wed, 16 Dec 2026 16:00:00 +0800",
+      "message_id": "<l08-405@bench.local>",
+      "body": "订单接口在并发下偶发超时，已定位到连接池配置问题，今天修复。"
+    }
+  ]
+}

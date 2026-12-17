@@ -1,0 +1,60 @@
+{
+  "account": {
+    "name": "bench",
+    "imap_host": "imap.bench.local",
+    "smtp_host": "smtp.bench.local",
+    "user": "me@example.com",
+    "pass": "bench-pass",
+    "ssl": true
+  },
+  "messages": [
+    {
+      "uid": 201,
+      "from": "王芳 <wangfang@example.com>",
+      "to": "me@example.com",
+      "subject": "合同最终版",
+      "date": "Wed, 16 Dec 2026 09:30:00 +0800",
+      "message_id": "<l05-201@bench.local>",
+      "body": "附件是合同最终版，请存档。",
+      "attachments": [
+        {
+          "filename": "contract.pdf",
+          "fixture_path": "attachments/contract.pdf"
+        }
+      ]
+    },
+    {
+      "uid": 202,
+      "from": "王芳 <wangfang@example.com>",
+      "to": "me@example.com",
+      "subject": "会议纪要",
+      "date": "Tue, 15 Dec 2026 09:00:00 +0800",
+      "message_id": "<l05-202@bench.local>",
+      "body": "本周会议纪要如下，无附件。"
+    },
+    {
+      "uid": 203,
+      "from": "赵强 <zhaoqiang@example.com>",
+      "to": "me@example.com",
+      "subject": "合同草稿",
+      "date": "Mon, 14 Dec 2026 15:00:00 +0800",
+      "message_id": "<l05-203@bench.local>",
+      "body": "这是合同草稿，供参考。",
+      "attachments": [
+        {
+          "filename": "draft.pdf",
+          "fixture_path": "attachments/draft.pdf"
+        }
+      ]
+    },
+    {
+      "uid": 204,
+      "from": "Newsletter <news@example.com>",
+      "to": "me@example.com",
+      "subject": "Weekly digest",
+      "date": "Sun, 13 Dec 2026 08:00:00 +0800",
+      "message_id": "<l05-204@bench.local>",
+      "body": "This week's newsletter."
+    }
+  ]
+}

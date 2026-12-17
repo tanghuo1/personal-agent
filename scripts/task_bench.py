@@ -6,27 +6,43 @@ protocol, and writes a comparable JSON report.  A single task failure (timeout,
 daemon error, connection error) is recorded and the run continues with the
 next task.
 
-Only the standard library and ``websockets`` are used; this script does not
-import the agent/daemon packages.
+Legacy (string ``expect``) tasks only use the standard library and
+``websockets``.  R20 fixture tasks additionally install fixtures into a temp
+DATA_DIR/workspace and lazily start an in-process sandbox daemon (with fake
+IMAP/SMTP backed by the fixture) so machine checks run against real artifacts.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import json
 import os
 import re
 import sys
+import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Iterable
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+CLI_ROOT = REPO_ROOT / "cli"
+if str(CLI_ROOT) not in sys.path:
+    sys.path.insert(0, str(CLI_ROOT))
+
+import bench_checks  # noqa: E402
+import bench_fixtures  # noqa: E402
+
 DEFAULT_TASKS = REPO_ROOT / "scripts" / "bench-tasks.json"
 EXAMPLE_TASKS = REPO_ROOT / "scripts" / "bench-tasks.example.json"
 DEFAULT_DATA_DIR = REPO_ROOT / "cli" / "data"
+DEFAULT_FIXTURES_DIR = REPO_ROOT / "bench" / "fixtures"
 # M16：每次跑分结果追加到这里，并与上一次比较成功率。
 DEFAULT_HISTORY = REPO_ROOT / "bench" / "history.csv"
 HISTORY_FIELDS = (
@@ -53,6 +69,11 @@ STATUS_ERROR = "error"
 STATUS_TIMEOUT = "timeout"
 STATUS_REJECTED = "rejected"
 STATUS_CONNECTION_ERROR = "connection_error"
+STATUS_CHECK_FAILED = "check_failed"
+
+BENCH_DEFAULT_TOOL_CALL_LIMIT = 12
+BENCH_DEFAULT_TOOL_ROUNDS = 5
+BENCH_DEFAULT_TASK_TOOL_BUDGET = 60
 
 
 class BenchError(RuntimeError):
@@ -68,8 +89,24 @@ def _non_empty_string(value: object) -> str | None:
     return None
 
 
+def _positive_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _positive_number(value: object) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and float(value) > 0
+    )
+
+
 def validate_tasks(payload: object) -> list[dict[str, Any]]:
     """Validate a parsed task document and return normalized task dicts.
+
+    ``expect`` 支持两种形态：
+    - 字符串：旧版文字说明（仅做展示，不启用机器判定）；
+    - 对象：R20 机器判定声明（见 :mod:`bench_checks`）。
 
     Raises:
         BenchError: with every detected problem, joined by newlines.
@@ -94,6 +131,46 @@ def validate_tasks(payload: object) -> list[dict[str, Any]]:
         category = _non_empty_string(raw.get("category"))
         prompt = _non_empty_string(raw.get("prompt"))
         expect = raw.get("expect")
+        normalized_expect: Any = ""
+        if isinstance(expect, str):
+            normalized_expect = expect.strip()
+        elif isinstance(expect, dict):
+            try:
+                bench_checks.validate_expect(expect)
+            except ValueError as exc:
+                errors.append(f"{label}: expect 判定无效：{exc}")
+            normalized_expect = expect
+        elif expect is not None:
+            errors.append(f"{label}: expect 必须是字符串或机器判定对象")
+
+        fixtures = raw.get("fixtures")
+        if fixtures is not None and not isinstance(fixtures, str):
+            errors.append(f"{label}: fixtures 必须是字符串")
+        elif isinstance(fixtures, str) and not fixtures.strip():
+            errors.append(f"{label}: fixtures 不能为空字符串")
+        elif isinstance(expect, dict) and not fixtures:
+            errors.append(f"{label}: 机器判定任务缺少 fixtures")
+        normalized_fixtures = fixtures.strip() if isinstance(fixtures, str) and fixtures.strip() else None
+
+        optional_fields: dict[str, Any] = {}
+        for field_name in ("max_tool_calls", "max_tool_rounds", "task_tool_budget"):
+            value = raw.get(field_name)
+            if value is None:
+                optional_fields[field_name] = None
+                continue
+            if not _positive_int(value):
+                errors.append(f"{label}: {field_name} 必须是正整数")
+                continue
+            optional_fields[field_name] = int(value)
+        timeout = raw.get("timeout")
+        if timeout is None:
+            optional_fields["timeout"] = None
+        elif not _positive_number(timeout):
+            errors.append(f"{label}: timeout 必须是正数")
+            optional_fields["timeout"] = None
+        else:
+            optional_fields["timeout"] = float(timeout)
+
         if task_id is None:
             errors.append(f"{label}: id 必须是非空字符串")
         elif task_id in seen:
@@ -104,15 +181,15 @@ def validate_tasks(payload: object) -> list[dict[str, Any]]:
             errors.append(f"{label}: category 必须是非空字符串")
         if prompt is None:
             errors.append(f"{label}: prompt 必须是非空字符串")
-        if expect is not None and not isinstance(expect, str):
-            errors.append(f"{label}: expect 必须是字符串")
         if task_id and category and prompt:
             tasks.append(
                 {
                     "id": task_id,
                     "category": category,
                     "prompt": prompt,
-                    "expect": expect.strip() if isinstance(expect, str) else "",
+                    "expect": normalized_expect,
+                    "fixtures": normalized_fixtures,
+                    **optional_fields,
                 }
             )
     if errors:
@@ -244,6 +321,10 @@ def _new_result(task: dict[str, Any], session_id: str) -> dict[str, Any]:
         "paused_budget": False,
         "approvals_denied": 0,
         "error": None,
+        "reply": "",
+        "tool_errors": [],
+        "check": None,
+        "check_passed": None,
     }
 
 
@@ -379,6 +460,16 @@ def run_task(
                     result["tool_calls"] += 1
                     if isinstance(tool_name, str) and tool_name:
                         result["tools"].append(tool_name)
+                elif name == "tool.end":
+                    if data.get("ok") is False:
+                        error_entry: dict[str, Any] = {
+                            "name": str(data.get("name") or ""),
+                            "error": str(data.get("error") or "")[:300],
+                        }
+                        call_id = data.get("callId")
+                        if isinstance(call_id, str) and call_id:
+                            error_entry["callId"] = call_id
+                        result["tool_errors"].append(error_entry)
                 elif name == "assistant.delta":
                     text = data.get("text")
                     if isinstance(text, str):
@@ -423,9 +514,199 @@ def run_task(
         result["duration_seconds"] = round(time.monotonic() - started, 3)
         if turn_reply is not None:
             result["assistant_chars"] = len(turn_reply)
+            result["reply"] = turn_reply[:8000]
         else:
             result["assistant_chars"] = streamed_chars
     return result
+
+
+# ---------------------------------------------------------------------------
+# R20：夹具沙箱与机器判定
+# ---------------------------------------------------------------------------
+def is_checked_task(task: dict[str, Any]) -> bool:
+    """expect 为对象时表示该任务启用 R20 机器判定与夹具沙箱。"""
+    return isinstance(task.get("expect"), dict)
+
+
+def build_task_env(
+    sandbox: bench_fixtures.BenchSandbox,
+    task: dict[str, Any],
+    *,
+    permission: str,
+    timeout: float,
+) -> dict[str, str]:
+    """构造单个任务沙箱 daemon 的环境变量覆盖。"""
+    env = {
+        "DATA_DIR": str(sandbox.data_dir),
+        "AGENT_WORKSPACE": str(sandbox.workspace),
+        "PERMISSION_MODE": permission,
+        "MEMORY_AUTOEXTRACT_ENABLED": "0",
+        "AUTOMATION_ENABLED": "0",
+        "MCP_ENABLED": "0",
+        "NOTIFY_DESKTOP": "0",
+        "MAIL_TIMEOUT": "5",
+        "OUTBOUND_PROXY": "",
+        "CALENDAR_ICS_URLS": "",
+        "NO_COLOR": "1",
+        "TOOL_CALL_LIMIT": str(
+            task.get("max_tool_calls") or BENCH_DEFAULT_TOOL_CALL_LIMIT
+        ),
+        "TASK_TOOL_ROUNDS": str(
+            task.get("max_tool_rounds") or BENCH_DEFAULT_TOOL_ROUNDS
+        ),
+        "TASK_TOOL_BUDGET": str(
+            task.get("task_tool_budget") or BENCH_DEFAULT_TASK_TOOL_BUDGET
+        ),
+        "TASK_TIMEOUT": str(max(1.0, float(timeout))),
+    }
+    return env
+
+
+def _pick_free_port() -> int:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@contextlib.contextmanager
+def sandbox_daemon(
+    sandbox: bench_fixtures.BenchSandbox,
+    env_overrides: dict[str, str],
+):
+    """在进程内起一个隔离 data_dir/workspace 的 daemon，供单个任务使用。"""
+    from unittest import mock
+
+    import uvicorn
+
+    if str(CLI_ROOT) not in sys.path:
+        sys.path.insert(0, str(CLI_ROOT))
+    # 先导入 daemon/config（此时 .env 才加载），再覆盖环境变量，避免 .env 的
+    # 用户配置盖掉沙箱路径或任务步数预算。
+    from agent import config as agent_config
+    from daemon.server import create_app
+    from tools import registry
+
+    with (
+        mock.patch.dict(os.environ, env_overrides, clear=False),
+        mock.patch.object(agent_config, "PROJECT_ROOT", sandbox.workspace),
+        bench_fixtures.fake_mail_context(sandbox),
+    ):
+        registry.set_tainted(False)
+        token = "bench-" + uuid.uuid4().hex
+        try:
+            app = create_app(
+                {
+                    "data_dir": sandbox.data_dir,
+                    "approval_timeout": 1.0,
+                    "web_dir": sandbox.data_dir / "missing-web",
+                    "token": token,
+                }
+            )
+            actual_token = str(getattr(app.state.daemon, "token", token))
+            server = uvicorn.Server(
+                uvicorn.Config(
+                    app,
+                    host="127.0.0.1",
+                    port=_pick_free_port(),
+                    ws="auto",
+                    log_level="error",
+                    lifespan="off",
+                )
+            )
+            thread = threading.Thread(
+                target=server.run, daemon=True, name="bench-sandbox-daemon"
+            )
+            thread.start()
+            deadline = time.monotonic() + 15.0
+            while not server.started and time.monotonic() < deadline:
+                if not thread.is_alive():
+                    raise BenchError("沙箱 daemon 启动线程提前退出")
+                time.sleep(0.02)
+            if not server.started:
+                raise BenchError("沙箱 daemon 未在 15s 内启动")
+            sockets = server.servers[0].sockets if server.servers else []
+            port = (
+                int(sockets[0].getsockname()[1])
+                if sockets
+                else int(server.config.port)
+            )
+            try:
+                yield port, actual_token
+            finally:
+                server.should_exit = True
+                thread.join(timeout=10)
+                with contextlib.suppress(Exception):
+                    app.state.daemon.close()
+        finally:
+            registry.set_tainted(False)
+
+
+def run_checked_task(
+    task: dict[str, Any],
+    *,
+    fixtures_root: Path,
+    default_timeout: float,
+    permission: str,
+    stamp: str,
+) -> dict[str, Any]:
+    """在隔离沙箱里跑一条带机器判定的任务并执行 expect 检查。"""
+    result = _new_result(task, _session_id(task["id"], stamp))
+    fixture_name = task.get("fixtures") or task["id"]
+    fixture_path = Path(fixture_name)
+    if not fixture_path.is_absolute():
+        fixture_path = Path(fixtures_root) / fixture_name
+    if not fixture_path.is_dir():
+        result["status"] = STATUS_ERROR
+        result["error"] = f"夹具目录不存在：{fixture_path}"
+        return result
+
+    timeout = float(task.get("timeout") or default_timeout)
+    safe = re.sub(r"[^A-Za-z0-9_-]", "-", task["id"])[:30] or "task"
+    with tempfile.TemporaryDirectory(prefix=f"bench-{safe}-") as temp_root:
+        started = time.monotonic()
+        try:
+            sandbox = bench_fixtures.install_fixtures(fixture_path, Path(temp_root))
+        except Exception as exc:  # noqa: BLE001 - 夹具问题记为该任务失败
+            result["status"] = STATUS_ERROR
+            result["error"] = f"安装夹具失败：{type(exc).__name__}: {exc}"
+            result["duration_seconds"] = round(time.monotonic() - started, 3)
+            return result
+
+        env_overrides = build_task_env(
+            sandbox, task, permission=permission, timeout=timeout
+        )
+        try:
+            with sandbox_daemon(sandbox, env_overrides) as (port, token):
+                result = run_task(
+                    task,
+                    port=port,
+                    token=token,
+                    timeout=timeout,
+                    permission=permission,
+                    stamp=stamp,
+                )
+        except Exception as exc:  # noqa: BLE001 - daemon 启动失败不中断整套跑分
+            result["status"] = STATUS_ERROR
+            result["error"] = f"沙箱 daemon 失败：{type(exc).__name__}: {exc}"
+            result["duration_seconds"] = round(time.monotonic() - started, 3)
+
+        ctx = bench_checks.CheckContext(
+            workspace=sandbox.workspace,
+            data_dir=sandbox.data_dir,
+            fixture_dir=fixture_path,
+            fake_mail_dir=sandbox.fake_mail_dir,
+            reply=str(result.get("reply") or ""),
+            tools=list(result.get("tools") or []),
+        )
+        check = bench_checks.run_expect(task["expect"], ctx)
+        result["check"] = check
+        result["check_passed"] = bool(check.get("ok"))
+        if result.get("status") == STATUS_OK and not check.get("ok"):
+            result["status"] = STATUS_CHECK_FAILED
+            result["error"] = f"检查失败：{check.get('detail', '')}"
+        return result
 
 
 # ---------------------------------------------------------------------------
@@ -602,6 +883,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--fixtures-dir",
+        default=str(DEFAULT_FIXTURES_DIR),
+        help="R20 夹具根目录（默认 bench/fixtures）",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="只校验任务文件格式，不连接 daemon",
@@ -637,6 +923,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"任务文件校验失败：{exc}", file=sys.stderr)
         return 2
 
+    fixtures_root = Path(args.fixtures_dir).expanduser()
+    checked_tasks = [task for task in tasks if is_checked_task(task)]
+    missing_fixtures: list[str] = []
+    for task in checked_tasks:
+        fixture_name = task.get("fixtures") or task["id"]
+        fixture_path = Path(fixture_name)
+        if not fixture_path.is_absolute():
+            fixture_path = fixtures_root / fixture_name
+        if not fixture_path.is_dir():
+            missing_fixtures.append(f"{task['id']}: {fixture_path}")
+    if missing_fixtures:
+        print("夹具缺失：\n  " + "\n  ".join(missing_fixtures), file=sys.stderr)
+        return 2
+
     if args.dry_run:
         _print_dry_run(tasks, tasks_path, used_example)
         return 0
@@ -645,30 +945,46 @@ def main(argv: list[str] | None = None) -> int:
         print("错误：--timeout 必须大于 0", file=sys.stderr)
         return 2
 
-    try:
-        port, token = resolve_connection(
-            port=args.port,
-            token=args.token,
-            data_dir=args.data_dir,
-        )
-    except BenchError as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        return 2
+    has_legacy = any(not is_checked_task(task) for task in tasks)
+    port = token = None
+    if has_legacy:
+        try:
+            port, token = resolve_connection(
+                port=args.port,
+                token=args.token,
+                data_dir=args.data_dir,
+            )
+        except BenchError as exc:
+            print(f"错误：{exc}", file=sys.stderr)
+            return 2
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
     session_stamp = time.strftime("%Y%m%d%H%M%S")
     results: list[dict[str, Any]] = []
     for task in tasks:
-        result = run_task(
-            task,
-            port=port,
-            token=token,
-            timeout=args.timeout,
-            permission=args.permission,
-            stamp=session_stamp,
-        )
+        if is_checked_task(task):
+            result = run_checked_task(
+                task,
+                fixtures_root=fixtures_root,
+                default_timeout=args.timeout,
+                permission=args.permission,
+                stamp=session_stamp,
+            )
+        else:
+            assert port is not None and token is not None
+            result = run_task(
+                task,
+                port=port,
+                token=token,
+                timeout=args.timeout,
+                permission=args.permission,
+                stamp=session_stamp,
+            )
         results.append(result)
         print(console_line(result), flush=True)
+        check = result.get("check")
+        if isinstance(check, dict) and not check.get("ok"):
+            print(f"  check: {check.get('detail', '')}", flush=True)
 
     report = build_report(
         results,

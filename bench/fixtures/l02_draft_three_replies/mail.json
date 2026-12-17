@@ -1,0 +1,39 @@
+{
+  "account": {
+    "name": "bench",
+    "imap_host": "imap.bench.local",
+    "smtp_host": "smtp.bench.local",
+    "user": "me@example.com",
+    "pass": "bench-pass",
+    "ssl": true
+  },
+  "messages": [
+    {
+      "uid": 101,
+      "from": "张伟 <zhangwei@example.com>",
+      "to": "me@example.com",
+      "subject": "询价：企业版授权",
+      "date": "Wed, 16 Dec 2026 09:30:00 +0800",
+      "message_id": "<l02-101@bench.local>",
+      "body": "你好，请提供企业版 50 人授权的报价与付款周期，并请在周五前回复。谢谢！"
+    },
+    {
+      "uid": 102,
+      "from": "李娜 <lina@example.com>",
+      "to": "me@example.com",
+      "subject": "改期：周四项目会",
+      "date": "Tue, 15 Dec 2026 14:10:00 +0800",
+      "message_id": "<l02-102@bench.local>",
+      "body": "周四的项目会能否改到周五上午 10 点？请确认这个时间是否方便。"
+    },
+    {
+      "uid": 103,
+      "from": "财务部 <finance@example.com>",
+      "to": "me@example.com",
+      "subject": "发票抬头确认",
+      "date": "Mon, 14 Dec 2026 11:00:00 +0800",
+      "message_id": "<l02-103@bench.local>",
+      "body": "请确认 12 月发票抬头为「星火科技有限公司」，税号 91310000TEST12345。"
+    }
+  ]
+}

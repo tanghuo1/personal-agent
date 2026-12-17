@@ -1,0 +1,8 @@
+联系人邮箱原始记录（有重复与无效行）：
+Alice <alice@example.com>
+bob@example.org, carol@example.net
+alice@example.com
+bad@@example.com
+not-an-email
+bob@example.org
+备注：dave 的邮箱待补

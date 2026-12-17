@@ -1,0 +1,8 @@
+2026-12-15 09:00:01 INFO server started
+2026-12-15 09:01:10 ERROR E_TIMEOUT request /api/orders timed out after 30s
+2026-12-15 09:02:00 INFO health check ok
+2026-12-15 09:03:22 ERROR E_AUTH invalid token from 10.0.0.5
+2026-12-15 09:04:11 ERROR E_TIMEOUT request /api/users timed out after 30s
+2026-12-15 09:05:00 WARNING retry scheduled
+2026-12-15 09:06:45 ERROR E_AUTH login failed for user alice
+2026-12-15 09:07:30 ERROR E_TIMEOUT request /api/reports timed out after 30s

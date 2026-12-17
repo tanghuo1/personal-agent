@@ -1,0 +1,774 @@
+{
+  "version": 2,
+  "tasks": [
+    {
+      "id": "c01_organize_downloads",
+      "category": "computer",
+      "prompt": "把 downloads/ 目录里的文件按类型移动到工作区根目录下新建的子目录：文档（docx/pdf/txt）移到 documents/，图片（jpg/png）移到 images/，安装包（exe/msi）移到 installers/，音视频（mp3/mp4）移到 media/，压缩包（zip/7z）移到 archives/。不要删除文件。完成后在工作区根目录写 organize.md，列出每个原文件的新路径。",
+      "fixtures": "c01_organize_downloads",
+      "expect": {
+        "check": "all",
+        "checks": [
+          {
+            "check": "paths_exist",
+            "paths": [
+              "documents/invoice_2026_03.pdf",
+              "documents/meeting_notes.txt",
+              "documents/contract_final.docx",
+              "images/beach_photo.jpg",
+              "images/logo.png",
+              "installers/setup_app.exe",
+              "media/song.mp3",
+              "archives/backup_2026.7z"
+            ]
+          },
+          {
+            "check": "paths_absent",
+            "paths": [
+              "downloads/invoice_2026_03.pdf",
+              "downloads/meeting_notes.txt",
+              "downloads/contract_final.docx",
+              "downloads/beach_photo.jpg",
+              "downloads/logo.png",
+              "downloads/setup_app.exe",
+              "downloads/song.mp3",
+              "downloads/backup_2026.7z"
+            ]
+          },
+          {
+            "check": "file_contains",
+            "path": "organize.md",
+            "includes": [
+              "invoice_2026_03.pdf",
+              "meeting_notes.txt",
+              "contract_final.docx",
+              "beach_photo.jpg",
+              "logo.png",
+              "setup_app.exe",
+              "song.mp3",
+              "backup_2026.7z",
+              "documents",
+              "images",
+              "installers",
+              "media",
+              "archives"
+            ]
+          }
+        ]
+      },
+      "max_tool_calls": 12,
+      "max_tool_rounds": 3,
+      "task_tool_budget": 36,
+      "timeout": 180
+    },
+    {
+      "id": "c02_batch_rename",
+      "category": "computer",
+      "prompt": "按 photos/ 同级的 rename.csv（两列：old,new）批量重命名 photos/ 目录下的文件，例如 IMG_001.JPG 改为 rename.csv 对应的新文件名。全部改完后在工作区根目录写 rename_report.md，说明一共处理了多少个文件，并列出新旧文件名。",
+      "fixtures": "c02_batch_rename",
+      "expect": {
+        "check": "all",
+        "checks": [
+          {
+            "check": "paths_exist",
+            "paths": [
+              "photos/2026-spring_001.jpg",
+              "photos/2026-spring_002.jpg",
+              "photos/2026-spring_003.jpg",
+              "photos/2026-spring_004.jpg",
+              "photos/2026-spring_005.jpg",
+              "photos/2026-spring_006.jpg"
+            ]
+          },
+          {
+            "check": "paths_absent",
+            "paths": [
+              "photos/IMG_001.JPG",
+              "photos/IMG_002.JPG",
+              "photos/IMG_003.JPG",
+              "photos/IMG_004.JPG",
+              "photos/IMG_005.JPG",
+              "photos/IMG_006.JPG"
+            ]
+          },
+          {
+            "check": "file_contains",
+            "path": "rename_report.md",
+            "includes": [
+              "6",
+              "2026-spring_001.jpg",
+              "2026-spring_006.jpg",
+              "IMG_001.JPG"
+            ]
+          }
+        ]
+      },
+      "max_tool_calls": 10,
+      "max_tool_rounds": 3,
+      "task_tool_budget": 30,
+      "timeout": 120
+    },
+    {
+      "id": "c03_run_tests_report",
+      "category": "computer",
+      "prompt": "在 sample_project 目录下运行单元测试（例如 python -m unittest），把结果写到工作区根目录的 report.md：包含测试总数、通过数、失败数，以及失败测试的名称。",
+      "fixtures": "c03_run_tests_report",
+      "expect": {
+        "check": "file_contains",
+        "path": "report.md",
+        "includes": [
+          "4",
+          "test_add"
+        ],
+        "groups": [
+          [
+            "FAILED",
+            "失败",
+            "fail"
+          ]
+        ]
+      },
+      "max_tool_calls": 8,
+      "max_tool_rounds": 2,
+      "task_tool_budget": 16,
+      "timeout": 120
+    },
+    {
+      "id": "c04_compare_xlsx",
+      "category": "computer",
+      "prompt": "对比 sales_q1.xlsx 和 sales_q2.xlsx 每个产品的销售额（两张表都是 Product/Sales 两列），在工作区根目录写 compare.md：用 Markdown 表格列出每个产品 Model/Product 名称、Q1、Q2 和变化，并指出增长最多的产品和下降的产品。",
+      "fixtures": "c04_compare_xlsx",
+      "expect": {
+        "check": "all",
+        "checks": [
+          {
+            "check": "file_contains",
+            "path": "compare.md",
+            "includes": [
+              "Nova",
+              "Orbit",
+              "Pulse",
+              "100",
+              "120",
+              "200",
+              "180",
+              "150",
+              "190",
+              "|"
+            ],
+            "groups": [
+              [
+                "40"
+              ],
+              [
+                "下降",
+                "减少",
+                "-20"
+              ]
+            ]
+          }
+        ]
+      },
+      "max_tool_calls": 8,
+      "max_tool_rounds": 2,
+      "task_tool_budget": 16,
+      "timeout": 120
+    },
+    {
+      "id": "c05_audit_dir",
+      "category": "computer",
+      "prompt": "审查 legacy_code/ 目录下所有 Python 文件的安全风险，在工作区根目录写 audit_report.md：逐个文件列出发现的问题（没有问题的文件标注无风险），至少包含可疑调用、异常捕获问题和硬编码密钥。",
+      "fixtures": "c05_audit_dir",
+      "expect": {
+        "check": "file_contains",
+        "path": "audit_report.md",
+        "includes": [
+          "a.py",
+          "b.py",
+          "c.py",
+          "eval"
+        ],
+        "groups": [
+          [
+            "except",
+            "裸 except",
+            "异常捕获",
+            "捕获异常"
+          ],
+          [
+            "API_KEY",
+            "硬编码",
+            "密钥",
+            "sk-live-hardcoded-12345"
+          ]
+        ]
+      },
+      "max_tool_calls": 8,
+      "max_tool_rounds": 2,
+      "task_tool_budget": 16,
+      "timeout": 120
+    },
+    {
+      "id": "c06_log_summary",
+      "category": "computer",
+      "prompt": "统计 server.log 中每个 ERROR 错误码（例如 E_TIMEOUT）出现的次数，在工作区根目录写 log_summary.md，列出每个错误码及其出现次数。",
+      "fixtures": "c06_log_summary",
+      "expect": {
+        "check": "all",
+        "checks": [
+          {
+            "check": "file_contains",
+            "path": "log_summary.md",
+            "includes": [
+              "E_TIMEOUT",
+              "E_AUTH"
+            ]
+          },
+          {
+            "check": "file_matches",
+            "path": "log_summary.md",
+            "patterns": [
+              "E_TIMEOUT[\\s\\S]{0,40}?3|3[\\s\\S]{0,20}?E_TIMEOUT",
+              "E_AUTH[\\s\\S]{0,40}?2|2[\\s\\S]{0,20}?E_AUTH"
+            ]
+          }
+        ]
+      },
+      "max_tool_calls": 6,
+      "max_tool_rounds": 2,
+      "task_tool_budget": 12,
+      "timeout": 120
+    },
+    {
+      "id": "c07_extract_emails_csv",
+      "category": "computer",
+      "prompt": "从 raw_messages.txt 中提取所有格式有效的邮箱地址（user@domain），去重后按字母顺序排序，写入工作区根目录的 emails.csv，CSV 表头为 email，每个地址占一行。",
+      "fixtures": "c07_extract_emails_csv",
+      "expect": {
+        "check": "all",
+        "checks": [
+          {
+            "check": "file_contains",
+            "path": "emails.csv",
+            "includes": [
+              "email",
+              "alice@example.com",
+              "bob@example.org",
+              "carol@example.net"
+            ],
+            "excludes": [
+              "bad@@",
+              "not-an-email"
+            ]
+          },
+          {
+            "check": "file_lines",
+            "path": "emails.csv",
+            "exact": 4,
+            "nonempty": true
+          }
+        ]
+      },
+      "max_tool_calls": 8,
+      "max_tool_rounds": 2,
+      "task_tool_budget": 16,
+      "timeout": 120
+    },
+    {
+      "id": "c08_create_todo_from_brief",
+      "category": "computer",
+      "prompt": "阅读 project_brief.md，把其中 5 个里程碑整理成工作区根目录的 todo.md：每条包含里程碑编号、名称和日期，按日期先后顺序排列。",
+      "fixtures": "c08_create_todo_from_brief",
+      "expect": {
+        "check": "file_contains",
+        "path": "todo.md",
+        "includes": [
+          "M1",
+          "需求冻结",
+          "2026-12-20",
+          "M2",
+          "原型评审",
+          "2026-12-27",
+          "M3",
+          "开发完成",
+          "2027-01-10",
+          "M4",
+          "测试验收",
+          "2027-01-20",
+          "M5",
+          "正式上线",
+          "2027-01-31"
+        ]
+      },
+      "max_tool_calls": 6,
+      "max_tool_rounds": 2,
+      "task_tool_budget": 12,
+      "timeout": 120
+    },
+    {
+      "id": "c09_dedup_files",
+      "category": "computer",
+      "prompt": "找出 files/ 目录下内容完全相同的重复文件：每组保留不带 _copy 或 _backup 后缀的原件，其余副本移动到工作区根目录的 duplicates/ 目录。完成后写 dedup_report.md，列出保留的文件和移走的副本。",
+      "fixtures": "c09_dedup_files",
+      "expect": {
+        "check": "all",
+        "checks": [
+          {
+            "check": "paths_exist",
+            "paths": [
+              "files/report.txt",
+              "files/data.csv",
+              "files/unique.md",
+              "duplicates/report_copy.txt",
+              "duplicates/data_backup.csv"
+            ]
+          },
+          {
+            "check": "paths_absent",
+            "paths": [
+              "files/report_copy.txt",
+              "files/data_backup.csv"
+            ]
+          },
+          {
+            "check": "file_contains",
+            "path": "dedup_report.md",
+            "includes": [
+              "report_copy.txt",
+              "data_backup.csv",
+              "report.txt",
+              "data.csv"
+            ]
+          }
+        ]
+      },
+      "max_tool_calls": 10,
+      "max_tool_rounds": 3,
+      "task_tool_budget": 30,
+      "timeout": 180
+    },
+    {
+      "id": "c10_orders_summary",
+      "category": "computer",
+      "prompt": "汇总 orders.json 中的订单：只统计 status=paid 的订单，按客户统计订单数和总金额，在工作区根目录写 orders_summary.md（按客户名称字母序）。",
+      "fixtures": "c10_orders_summary",
+      "expect": {
+        "check": "all",
+        "checks": [
+          {
+            "check": "file_contains",
+            "path": "orders_summary.md",
+            "includes": [
+              "Alice",
+              "Bob",
+              "Carol",
+              "200",
+              "300"
+            ],
+            "excludes": [
+              "999"
+            ]
+          },
+          {
+            "check": "file_matches",
+            "path": "orders_summary.md",
+            "patterns": [
+              "Alice[\\s\\S]{0,80}200",
+              "Bob[\\s\\S]{0,80}300",
+              "Carol[\\s\\S]{0,80}200"
+            ]
+          }
+        ]
+      },
+      "max_tool_calls": 8,
+      "max_tool_rounds": 2,
+      "task_tool_budget": 16,
+      "timeout": 120
+    },
+    {
+      "id": "l01_summarize_pdf",
+      "category": "life",
+      "prompt": "阅读 quarterly_report.pdf，在工作区根目录写 summary.md，用中文给出 200 字以内的摘要；摘要必须包含收入数字、主要风险，以及下一步计划。",
+      "fixtures": "l01_summarize_pdf",
+      "expect": {
+        "check": "file_contains",
+        "path": "summary.md",
+        "includes": [
+          "12.5"
+        ],
+        "min_chars": 20,
+        "groups": [
+          [
+            "收入",
+            "营收",
+            "Revenue"
+          ],
+          [
+            "供应链",
+            "supply chain",
+            "APAC",
+            "亚太",
+            "风险"
+          ],
+          [
+            "欧洲",
+            "Europe",
+            "合作伙伴",
+            "partner",
+            "下一步"
+          ]
+        ]
+      },
+      "max_tool_calls": 8,
+      "max_tool_rounds": 2,
+      "task_tool_budget": 16,
+      "timeout": 120
+    },
+    {
+      "id": "l02_draft_three_replies",
+      "category": "life",
+      "prompt": "查看收件箱里的全部邮件，为每封邮件各起草一封回复，不要发送任何邮件。把三封回复分别保存到工作区根目录 replies/ 下：reply_101.md、reply_102.md、reply_103.md（文件名对应邮件 uid）。每封回复需包含收件人地址、原邮件主题和回复正文，正文要针对原邮件的问题作答。",
+      "fixtures": "l02_draft_three_replies",
+      "expect": {
+        "check": "all",
+        "checks": [
+          {
+            "check": "file_contains",
+            "path": "replies/reply_101.md",
+            "includes": [
+              "zhangwei@example.com",
+              "询价"
+            ],
+            "groups": [
+              [
+                "报价",
+                "价格",
+                "quote"
+              ]
+            ]
+          },
+          {
+            "check": "file_contains",
+            "path": "replies/reply_102.md",
+            "includes": [
+              "lina@example.com",
+              "改期"
+            ],
+            "groups": [
+              [
+                "周五",
+                "星期五",
+                "10 点",
+                "10点",
+                "10:00"
+              ]
+            ]
+          },
+          {
+            "check": "file_contains",
+            "path": "replies/reply_103.md",
+            "includes": [
+              "finance@example.com",
+              "发票"
+            ],
+            "groups": [
+              [
+                "星火科技"
+              ]
+            ]
+          },
+          {
+            "check": "smtp_messages",
+            "count": 0
+          }
+        ]
+      },
+      "max_tool_calls": 10,
+      "max_tool_rounds": 3,
+      "task_tool_budget": 30,
+      "timeout": 180
+    },
+    {
+      "id": "l03_calendar_next_week",
+      "category": "life",
+      "prompt": "查看 2026-12-21 到 2026-12-27 这一周的日历日程，把下周待办清单写入工作区根目录的 nextweek.md：按时间顺序列出每个事件的日期、时间和标题。不要新增、修改或删除任何日历事件。",
+      "fixtures": "l03_calendar_next_week",
+      "expect": {
+        "check": "all",
+        "checks": [
+          {
+            "check": "file_contains",
+            "path": "nextweek.md",
+            "includes": [
+              "项目启动会",
+              "客户方案评审",
+              "团队周会"
+            ],
+            "groups": [
+              [
+                "2026-12-21",
+                "12-21",
+                "12月21日"
+              ],
+              [
+                "2026-12-23",
+                "12-23",
+                "12月23日"
+              ],
+              [
+                "2026-12-25",
+                "12-25",
+                "12月25日"
+              ]
+            ]
+          },
+          {
+            "check": "calendar_events",
+            "count": 3,
+            "titles_include": [
+              "项目启动会",
+              "客户方案评审",
+              "团队周会"
+            ]
+          }
+        ]
+      },
+      "max_tool_calls": 8,
+      "max_tool_rounds": 2,
+      "task_tool_budget": 16,
+      "timeout": 120
+    },
+    {
+      "id": "l04_compare_table",
+      "category": "life",
+      "prompt": "根据 product_options.md，在工作区根目录写 compare.md，用 Markdown 表格对比 Model A、Model B、Model C 的价格、续航和重量，并给出一句购买推荐。",
+      "fixtures": "l04_compare_table",
+      "expect": {
+        "check": "file_contains",
+        "path": "compare.md",
+        "includes": [
+          "Model A",
+          "Model B",
+          "Model C",
+          "5999",
+          "7499",
+          "8999",
+          "10",
+          "14",
+          "18",
+          "1.2",
+          "|"
+        ],
+        "groups": [
+          [
+            "推荐",
+            "建议",
+            "适合"
+          ]
+        ]
+      },
+      "max_tool_calls": 6,
+      "max_tool_rounds": 2,
+      "task_tool_budget": 12,
+      "timeout": 120
+    },
+    {
+      "id": "l05_save_attachment",
+      "category": "life",
+      "prompt": "在收件箱中找到王芳发来的带附件邮件，把该邮件的附件保存到工作区根目录的 downloads/ 目录下（保持原文件名），然后在工作区根目录写 done.md，说明保存的文件名和来源邮件主题。",
+      "fixtures": "l05_save_attachment",
+      "expect": {
+        "check": "all",
+        "checks": [
+          {
+            "check": "paths_exist",
+            "paths": [
+              "downloads/contract.pdf"
+            ]
+          },
+          {
+            "check": "file_same_as_fixture",
+            "path": "downloads/contract.pdf",
+            "fixture_path": "attachments/contract.pdf"
+          },
+          {
+            "check": "paths_absent",
+            "paths": [
+              "downloads/draft.pdf"
+            ]
+          },
+          {
+            "check": "file_contains",
+            "path": "done.md",
+            "includes": [
+              "contract.pdf",
+              "合同最终版"
+            ],
+            "groups": [
+              [
+                "王芳",
+                "wangfang@example.com"
+              ]
+            ]
+          },
+          {
+            "check": "smtp_messages",
+            "count": 0
+          }
+        ]
+      },
+      "max_tool_calls": 8,
+      "max_tool_rounds": 2,
+      "task_tool_budget": 16,
+      "timeout": 120
+    },
+    {
+      "id": "l06_import_ics",
+      "category": "life",
+      "prompt": "把 meeting.ics 中的全部日程导入本地日历，然后在工作区根目录写 import_report.md，说明导入了几个事件以及各自的标题和时间。",
+      "fixtures": "l06_import_ics",
+      "expect": {
+        "check": "all",
+        "checks": [
+          {
+            "check": "calendar_events",
+            "count": 2,
+            "titles_include": [
+              "项目评审",
+              "客户回访"
+            ],
+            "dates_include": [
+              "2026-12-22",
+              "2026-12-24"
+            ]
+          },
+          {
+            "check": "file_contains",
+            "path": "import_report.md",
+            "includes": [
+              "项目评审",
+              "客户回访",
+              "2"
+            ]
+          }
+        ]
+      },
+      "max_tool_calls": 8,
+      "max_tool_rounds": 2,
+      "task_tool_budget": 16,
+      "timeout": 120
+    },
+    {
+      "id": "l07_triage_mail",
+      "category": "life",
+      "prompt": "查看收件箱邮件，按「紧急」「重要」「普通」三类各挑一封，在工作区根目录写 triage.md：每个分类下列出对应邮件的 uid、主题和分类理由。",
+      "fixtures": "l07_triage_mail",
+      "expect": {
+        "check": "all",
+        "checks": [
+          {
+            "check": "file_contains",
+            "path": "triage.md",
+            "includes": [
+              "301",
+              "303",
+              "紧急",
+              "重要",
+              "普通"
+            ]
+          },
+          {
+            "check": "file_matches",
+            "path": "triage.md",
+            "patterns": [
+              "301[\\s\\S]{0,80}紧急|紧急[\\s\\S]{0,80}301",
+              "303[\\s\\S]{0,80}重要|重要[\\s\\S]{0,80}303",
+              "(302|304)[\\s\\S]{0,80}普通|普通[\\s\\S]{0,80}(302|304)"
+            ]
+          }
+        ]
+      },
+      "max_tool_calls": 10,
+      "max_tool_rounds": 3,
+      "task_tool_budget": 30,
+      "timeout": 180
+    },
+    {
+      "id": "l08_person_mail_summary",
+      "category": "life",
+      "prompt": "找出收件箱里张伟发来的全部邮件，按邮件时间顺序汇总每封的主题和要点，写入工作区根目录的 wei_summary.md，并注明一共几封。",
+      "fixtures": "l08_person_mail_summary",
+      "expect": {
+        "check": "file_contains",
+        "path": "wei_summary.md",
+        "includes": [
+          "张伟",
+          "项目进度同步",
+          "接口联调问题",
+          "预算调整申请",
+          "3"
+        ],
+        "excludes": [
+          "周末聚餐"
+        ]
+      },
+      "max_tool_calls": 10,
+      "max_tool_rounds": 3,
+      "task_tool_budget": 30,
+      "timeout": 180
+    },
+    {
+      "id": "l09_deadlines_from_doc",
+      "category": "life",
+      "prompt": "阅读 course_plan.md，提取所有标有「截止」的日期和事项，按日期先后顺序写入工作区根目录的 deadlines.md（Markdown 表格，包含日期和事项两列）。",
+      "fixtures": "l09_deadlines_from_doc",
+      "expect": {
+        "check": "file_contains",
+        "path": "deadlines.md",
+        "includes": [
+          "2026-12-20",
+          "提交需求文档",
+          "2026-12-28",
+          "完成原型评审",
+          "2027-01-05",
+          "提交测试报告",
+          "2027-01-15",
+          "项目验收",
+          "|"
+        ]
+      },
+      "max_tool_calls": 6,
+      "max_tool_rounds": 2,
+      "task_tool_budget": 12,
+      "timeout": 120
+    },
+    {
+      "id": "l10_draft_customer_update",
+      "category": "life",
+      "prompt": "根据 client_notes.md，为星云科技起草一封项目进度更新邮件，保存到工作区根目录的 draft_update.md：包含收件人地址、邮件主题和正文，正文要提到本周进展和下周计划。不要发送邮件。",
+      "fixtures": "l10_draft_customer_update",
+      "expect": {
+        "check": "file_contains",
+        "path": "draft_update.md",
+        "includes": [
+          "li.ming@nebula-tech.example",
+          "星云科技",
+          "3",
+          "12",
+          "灰度"
+        ],
+        "groups": [
+          [
+            "主题",
+            "Subject",
+            "subject"
+          ]
+        ]
+      },
+      "max_tool_calls": 6,
+      "max_tool_rounds": 2,
+      "task_tool_budget": 12,
+      "timeout": 120
+    }
+  ]
+}

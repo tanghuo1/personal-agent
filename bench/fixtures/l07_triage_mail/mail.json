@@ -1,0 +1,48 @@
+{
+  "account": {
+    "name": "bench",
+    "imap_host": "imap.bench.local",
+    "smtp_host": "smtp.bench.local",
+    "user": "me@example.com",
+    "pass": "bench-pass",
+    "ssl": true
+  },
+  "messages": [
+    {
+      "uid": 301,
+      "from": "老板 <boss@example.com>",
+      "to": "me@example.com",
+      "subject": "紧急：明早 9 点客户会议材料",
+      "date": "Wed, 16 Dec 2026 18:00:00 +0800",
+      "message_id": "<l07-301@bench.local>",
+      "body": "明早 9 点见重要客户，请今晚把演示材料和报价单准备好并回复确认。"
+    },
+    {
+      "uid": 302,
+      "from": "系统通知 <noreply@example.com>",
+      "to": "me@example.com",
+      "subject": "每周安全简报",
+      "date": "Wed, 16 Dec 2026 08:00:00 +0800",
+      "message_id": "<l07-302@bench.local>",
+      "body": "本周无安全事件，例行完成密码轮换检查。"
+    },
+    {
+      "uid": 303,
+      "from": "王芳 <wangfang@example.com>",
+      "to": "me@example.com",
+      "subject": "合同修订意见",
+      "date": "Tue, 15 Dec 2026 16:00:00 +0800",
+      "message_id": "<l07-303@bench.local>",
+      "body": "法务给了三条合同修订意见，请本周五前看完并反馈。"
+    },
+    {
+      "uid": 304,
+      "from": "促销 <promo@example.com>",
+      "to": "me@example.com",
+      "subject": "双十二优惠最后一天",
+      "date": "Mon, 14 Dec 2026 10:00:00 +0800",
+      "message_id": "<l07-304@bench.local>",
+      "body": "全场五折，最后一天，点击链接领取优惠券。"
+    }
+  ]
+}
