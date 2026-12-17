@@ -2102,12 +2102,19 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         return JSONResponse(report)
 
     async def memory_endpoint(request: Request) -> JSONResponse:
-        """阶段 3：长期记忆事实与用户偏好。"""
+        """阶段 3：长期记忆事实与用户偏好；``?q=`` 走混合检索过滤。"""
         from agent import memory as agent_memory
 
+        query = str(request.query_params.get("q") or "").strip()
+
         def _collect() -> dict[str, Any]:
+            source = (
+                agent_memory.search_facts(query)
+                if query
+                else agent_memory.list_facts()
+            )
             facts = []
-            for fact in agent_memory.list_facts():
+            for fact in source:
                 row: dict[str, Any] = {
                     "id": str(fact.get("id") or ""),
                     "text": str(fact.get("text") or ""),

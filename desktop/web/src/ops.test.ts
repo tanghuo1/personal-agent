@@ -447,6 +447,15 @@ describe("memory fetching", () => {
     expect(result.data).toBeUndefined();
     expect(result.error).toBe("记忆获取失败（HTTP 500）");
   });
+
+  it("passes a search query as q= on GET /api/memory", async () => {
+    const mock = stubFetch(() => json({ facts: [], preferences: {} }));
+    await fetchMemory(conn, undefined, "乌龙茶");
+    const [url] = mock.mock.calls[0];
+    expect(String(url)).toBe(
+      `http://127.0.0.1:8765/api/memory?q=${encodeURIComponent("乌龙茶")}`,
+    );
+  });
 });
 
 describe("preference saving", () => {

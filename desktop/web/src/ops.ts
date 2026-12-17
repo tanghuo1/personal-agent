@@ -900,8 +900,15 @@ export function fetchTools(conn: ConnectionInfo, signal?: AbortSignal): Promise<
   return request(conn, "/api/tools", { method: "GET", signal }, normalizeTools, "工具清单获取");
 }
 
-export function fetchMemory(conn: ConnectionInfo, signal?: AbortSignal): Promise<Fetched<MemoryPayload>> {
-  return request(conn, "/api/memory", { method: "GET", signal }, normalizeMemory, "记忆获取");
+/** F3：query 非空时以 ``?q=`` 走 daemon 的混合检索过滤。 */
+export function fetchMemory(
+  conn: ConnectionInfo,
+  signal?: AbortSignal,
+  query?: string,
+): Promise<Fetched<MemoryPayload>> {
+  const q = (query ?? "").trim();
+  const path = q ? `/api/memory?q=${encodeURIComponent(q)}` : "/api/memory";
+  return request(conn, path, { method: "GET", signal }, normalizeMemory, "记忆获取");
 }
 
 /** M13：POST /api/memory/{id}/confirm：确认推断事实（inferred 置 False）。 */

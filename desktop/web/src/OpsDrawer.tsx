@@ -454,6 +454,18 @@ export default function OpsDrawer({
   // M13：记忆事实筛选（all / pending=仅 inferred 待确认）与操作中的事实 id。
   const [memoryFilter, setMemoryFilter] = useState<"all" | "pending">("all");
   const [memoryBusyId, setMemoryBusyId] = useState<string | null>(null);
+  // F3：记忆搜索框与「忘掉…」关键词批量删除（二次确认后删除并再检索确认为空）。
+  const [memoryQuery, setMemoryQuery] = useState("");
+  const [memorySearch, setMemorySearch] = useState<{ query: string; facts: MemoryFact[] } | null>(
+    null,
+  );
+  const [memorySearching, setMemorySearching] = useState(false);
+  const [forgetQuery, setForgetQuery] = useState("");
+  const [forgetMatches, setForgetMatches] = useState<{ query: string; facts: MemoryFact[] } | null>(
+    null,
+  );
+  const [forgetting, setForgetting] = useState(false);
+  const [forgetNotice, setForgetNotice] = useState<string | null>(null);
 
   const [checkpoints, setCheckpoints] = useState<Checkpoint[] | null>(null);
   const [checkpointsError, setCheckpointsError] = useState<string | null>(null);
@@ -1080,6 +1092,9 @@ export default function OpsDrawer({
     setMemoryLoading(true);
     setPrefSaved(false);
     setPrefError(null);
+    setMemorySearch(null);
+    setForgetMatches(null);
+    setForgetNotice(null);
     void fetchMemory(conn, controller.signal).then((result) => {
       if (controller.signal.aborted) return;
       setMemoryLoading(false);
@@ -1163,8 +1178,85 @@ export default function OpsDrawer({
       setMemory((prev) =>
         prev ? { ...prev, facts: prev.facts.filter((item) => item.id !== fact.id) } : prev,
       );
+      setMemorySearch((prev) =>
+        prev ? { ...prev, facts: prev.facts.filter((item) => item.id !== fact.id) } : prev,
+      );
     } else if (result.error) {
       setMemoryError(result.error);
+    }
+  };
+
+  // F3：按关键词搜索记忆（GET /api/memory?q=），命中结果替代事实列表展示。
+  const runMemorySearch = async () => {
+    const q = memoryQuery.trim();
+    if (!q) {
+      setMemorySearch(null);
+      return;
+    }
+    setMemorySearching(true);
+    setMemoryError(null);
+    const result = await fetchMemory(conn, undefined, q);
+    setMemorySearching(false);
+    if (result.data) {
+      setMemorySearch({ query: q, facts: result.data.facts });
+    } else if (result.error) {
+      setMemoryError(result.error);
+    }
+  };
+
+  // F3：「忘掉…」第一步：只列出命中的全部事实，等待二次确认。
+  const handleFindForgetMatches = async () => {
+    const q = forgetQuery.trim();
+    if (!q || forgetting) return;
+    setMemoryError(null);
+    setForgetNotice(null);
+    const result = await fetchMemory(conn, undefined, q);
+    if (result.data) {
+      setForgetMatches({ query: q, facts: result.data.facts });
+    } else if (result.error) {
+      setForgetMatches(null);
+      setMemoryError(result.error);
+    }
+  };
+
+  // F3：「忘掉…」第二步：确认后逐条 DELETE，再按同一关键词检索确认为空。
+  const handleConfirmForget = async () => {
+    if (!forgetMatches || forgetting) return;
+    const { query, facts: hits } = forgetMatches;
+    if (hits.length === 0) return;
+    setForgetting(true);
+    setMemoryError(null);
+    const deletedIds: string[] = [];
+    for (const fact of hits) {
+      const result = await deleteMemoryFact(conn, fact.id);
+      if (result.data) deletedIds.push(fact.id);
+      else if (result.error) setMemoryError(result.error);
+    }
+    if (deletedIds.length > 0) {
+      setMemory((prev) =>
+        prev
+          ? { ...prev, facts: prev.facts.filter((item) => !deletedIds.includes(item.id)) }
+          : prev,
+      );
+      setMemorySearch((prev) =>
+        prev
+          ? { ...prev, facts: prev.facts.filter((item) => !deletedIds.includes(item.id)) }
+          : prev,
+      );
+    }
+    const recheck = await fetchMemory(conn, undefined, query);
+    setForgetting(false);
+    if (recheck.data) {
+      setForgetMatches({ query, facts: recheck.data.facts });
+      if (recheck.data.facts.length === 0) {
+        setForgetNotice(`已忘掉 ${deletedIds.length} 条事实，再检索为空。`);
+      } else if (deletedIds.length > 0) {
+        setForgetNotice(
+          `已忘掉 ${deletedIds.length} 条，仍有 ${recheck.data.facts.length} 条命中。`,
+        );
+      }
+    } else if (recheck.error) {
+      setMemoryError(recheck.error);
     }
   };
 
@@ -2641,6 +2733,113 @@ export default function OpsDrawer({
                 </div>
               )}
               {memory && memoryEmpty && <div className="ops-empty">暂无记忆数据。</div>}
+              <section className="ops-group memory-search-section">
+                <h3 className="ops-group-title">搜索记忆</h3>
+                <div className="checkpoint-form">
+                  <input
+                    type="text"
+                    value={memoryQuery}
+                    onChange={(e) => setMemoryQuery(e.target.value)}
+                    placeholder="输入关键词搜索记忆事实"
+                    aria-label="搜索记忆"
+                  />
+                  <button
+                    type="button"
+                    className="ops-btn"
+                    onClick={() => void runMemorySearch()}
+                    disabled={memorySearching}
+                  >
+                    {memorySearching ? "搜索中…" : "搜索"}
+                  </button>
+                  {memorySearch && (
+                    <button
+                      type="button"
+                      className="ops-btn"
+                      onClick={() => {
+                        setMemorySearch(null);
+                        setMemoryQuery("");
+                      }}
+                    >
+                      清除搜索
+                    </button>
+                  )}
+                </div>
+                {memorySearch && (
+                  <div className="ops-meta" role="status">
+                    {memorySearch.facts.length === 0
+                      ? `未找到匹配“${memorySearch.query}”的事实。`
+                      : `命中 ${memorySearch.facts.length} 条事实`}
+                  </div>
+                )}
+              </section>
+              <section className="ops-group memory-forget-section">
+                <h3 className="ops-group-title">忘掉…</h3>
+                <div className="checkpoint-form">
+                  <input
+                    type="text"
+                    value={forgetQuery}
+                    onChange={(e) => setForgetQuery(e.target.value)}
+                    placeholder="输入关键词，先列出命中的事实"
+                    aria-label="忘掉关键词"
+                  />
+                  <button
+                    type="button"
+                    className="ops-btn"
+                    onClick={() => void handleFindForgetMatches()}
+                    disabled={forgetting || !forgetQuery.trim()}
+                  >
+                    忘掉…
+                  </button>
+                </div>
+                {forgetMatches && forgetMatches.facts.length > 0 && (
+                  <div className="forget-confirm" role="group" aria-label="确认忘掉">
+                    <div className="ops-meta">
+                      命中 {forgetMatches.facts.length} 条事实，确认后将全部删除：
+                    </div>
+                    <ul className="task-list">
+                      {forgetMatches.facts.map((fact) => (
+                        <li key={fact.id} className="mcp-item">
+                          <div className="mcp-head">
+                            <span className="mcp-name">{redactSecrets(fact.id)}</span>
+                          </div>
+                          <div className="memory-fact-text">
+                            {fact.text ? redactSecrets(fact.text) : "（空）"}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="ops-toolbar">
+                      <button
+                        type="button"
+                        className="ops-btn"
+                        onClick={() => void handleConfirmForget()}
+                        disabled={forgetting}
+                      >
+                        {forgetting ? "删除中…" : "确认忘掉"}
+                      </button>
+                      <button
+                        type="button"
+                        className="ops-btn"
+                        onClick={() => {
+                          setForgetMatches(null);
+                          setForgetNotice(null);
+                        }}
+                        disabled={forgetting}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {forgetMatches && forgetMatches.facts.length === 0 && !forgetNotice && (
+                  <div className="ops-meta">未找到匹配“{forgetMatches.query}”的事实。</div>
+                )}
+                {forgetNotice && (
+                  <div className="pref-status" role="status">
+                    {forgetNotice}
+                  </div>
+                )}
+              </section>
               <section className="ops-group checkpoint-section">
                 <h3 className="ops-group-title">检查点</h3>
                 {!sessionId ? (
@@ -2706,15 +2905,19 @@ export default function OpsDrawer({
                   </>
                 )}
               </section>
-              {memory && memory.facts.length > 0 && (
+              {memory && (memorySearch !== null || memory.facts.length > 0) && (
                 <section className="ops-group">
                   <h3 className="ops-group-title">记忆事实</h3>
                   {(() => {
+                    const baseFacts = memorySearch ? memorySearch.facts : memory.facts;
                     const visibleFacts =
                       memoryFilter === "pending"
-                        ? memory.facts.filter((fact) => fact.inferred === true)
-                        : memory.facts;
+                        ? baseFacts.filter((fact) => fact.inferred === true)
+                        : baseFacts;
                     if (visibleFacts.length === 0) {
+                      if (memorySearch) {
+                        return <div className="ops-empty">未找到匹配的事实。</div>;
+                      }
                       return <div className="ops-empty">暂无待确认的推断事实。</div>;
                     }
                     return (

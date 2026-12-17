@@ -100,6 +100,9 @@ jobs:
       - name: Run prompt-injection redteam drill
         run: python scripts/redteam_drill.py
 
+      - name: Run memory evaluation
+        run: python scripts/memory_eval.py
+
   desktop:
     name: Desktop shell + installer
     runs-on: windows-latest

@@ -1262,6 +1262,106 @@ describe("ops drawer memory confirm (M13)", () => {
   });
 });
 
+describe("ops drawer memory search and forget (F3)", () => {
+  const facts = [
+    { id: "f1", text: "用户喜欢喝乌龙茶", created_at: "2026-12-01T08:00:00Z", inferred: false },
+    { id: "f2", text: "用户养了一只猫", created_at: "2026-12-02T08:00:00Z", inferred: false },
+  ];
+
+  it("searches facts via GET /api/memory?q= and lists only hits", async () => {
+    const mock = stubFetch((url) => {
+      if (url.includes("/api/memory?q=")) {
+        const q = decodeURIComponent(url.split("q=")[1] ?? "");
+        return json({
+          facts: facts.filter((fact) => fact.text.includes(q)),
+          preferences: {},
+        });
+      }
+      if (url.endsWith("/api/memory")) return json({ facts, preferences: {} });
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("记忆");
+    await flush();
+    expect(scope!.textContent).toContain("用户养了一只猫");
+
+    setInputValue(findInput("搜索记忆"), "乌龙茶");
+    clickButton("搜索");
+    await flush();
+
+    const searchCall = mock.mock.calls.find(([url]) => String(url).includes("/api/memory?q="));
+    expect(searchCall).toBeTruthy();
+    expect(String(searchCall![0])).toBe(
+      `http://127.0.0.1:8765/api/memory?q=${encodeURIComponent("乌龙茶")}`,
+    );
+    expect(scope!.textContent).toContain("用户喜欢喝乌龙茶");
+    expect(scope!.textContent).not.toContain("用户养了一只猫");
+
+    clickButton("清除搜索");
+    await flush();
+    expect(scope!.textContent).toContain("用户养了一只猫");
+  });
+
+  it("forgets matched facts after a second confirmation and re-searches empty", async () => {
+    const deleted = new Set<string>();
+    const mock = stubFetch((url, init) => {
+      if (url.includes("/api/memory?q=")) {
+        const q = decodeURIComponent(url.split("q=")[1] ?? "");
+        const remaining = facts.filter(
+          (fact) => fact.text.includes(q) && !deleted.has(fact.id),
+        );
+        return json({ facts: remaining, preferences: {} });
+      }
+      if (url.endsWith("/api/memory")) {
+        return json({
+          facts: facts.filter((fact) => !deleted.has(fact.id)),
+          preferences: {},
+        });
+      }
+      const deleteMatch = /\/api\/memory\/([^/?]+)$/.exec(url);
+      if (deleteMatch && init?.method === "DELETE") {
+        deleted.add(decodeURIComponent(deleteMatch[1]));
+        return json({ ok: true, deleted: decodeURIComponent(deleteMatch[1]) });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("记忆");
+    await flush();
+
+    setInputValue(findInput("忘掉关键词"), "乌龙茶");
+    clickButton("忘掉…");
+    await flush();
+
+    // 第一次点击只列出命中的全部事实，不删除，等待二次确认。
+    expect(scope!.textContent).toContain("命中 1 条事实");
+    expect(
+      mock.mock.calls.some(([url, init]) => String(url).includes("/api/memory/") && init?.method === "DELETE"),
+    ).toBe(false);
+
+    clickButton("确认忘掉");
+    await flush();
+
+    const deleteCalls = mock.mock.calls.filter(
+      ([url, init]) => /\/api\/memory\/f\d+$/.test(String(url)) && init?.method === "DELETE",
+    );
+    expect(deleteCalls.map(([url]) => String(url))).toEqual([
+      "http://127.0.0.1:8765/api/memory/f1",
+    ]);
+    const searchCalls = mock.mock.calls.filter(([url]) =>
+      String(url).includes("/api/memory?q="),
+    );
+    expect(searchCalls.length).toBeGreaterThanOrEqual(2);
+    expect(scope!.textContent).toContain("已忘掉 1 条事实，再检索为空。");
+    expect(scope!.textContent).not.toContain("用户喜欢喝乌龙茶");
+    expect(scope!.textContent).toContain("用户养了一只猫");
+  });
+});
+
 describe("ops drawer settings tab", () => {
   it("renders system notification switch and quiet hours with defaults and saves changes", async () => {
     const saved: unknown[] = [];

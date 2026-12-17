@@ -14,6 +14,7 @@ from .facts import (
     list_entities,
     list_facts,
     prompt_block as facts_prompt_block,
+    search_facts,
     upsert_entity,
     vectors_path,
 )
@@ -56,6 +57,7 @@ __all__ = [
     "confirm_fact",
     "list_facts",
     "forget_fact",
+    "search_facts",
     "facts_path",
     "facts_prompt_block",
     "list_entities",

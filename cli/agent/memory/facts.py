@@ -692,6 +692,66 @@ def _is_stale_inferred(item: dict, now: datetime | None = None) -> bool:
     return current - reference > timedelta(days=STALE_INFERRED_DAYS)
 
 
+def _score_items(
+    items: list[dict], query: str, now: datetime | None = None
+) -> tuple[list[tuple[float, int]], list[bool]]:
+    """混合检索打分：返回命中的 (score, index)（按相关度降序）与过期标记。"""
+    features = _text_features(query)
+    fact_vectors = _ensure_fact_vectors(items)
+    query_vector: list[float] | None = None
+    if fact_vectors:
+        query_vectors = _embed_texts([str(query)])
+        if query_vectors:
+            query_vector = query_vectors[0]
+    current = now or datetime.now()
+    stale = [_is_stale_inferred(item, current) for item in items]
+    scored: list[tuple[float, int]] = []
+    for index, item in enumerate(items):
+        keyword_score = _relevance_score(features, item.get("text"))
+        fact_id = str(item.get("id") or "").strip()
+        vector = (
+            fact_vectors.get(fact_id)
+            if fact_vectors is not None and query_vector is not None
+            else None
+        )
+        if vector is not None and query_vector is not None:
+            semantic = _cosine_similarity(query_vector, vector)
+            score = (
+                semantic * HYBRID_VECTOR_WEIGHT
+                + keyword_score * HYBRID_KEYWORD_WEIGHT
+            )
+        else:
+            score = keyword_score
+        if stale[index]:
+            score *= STALE_INFERRED_PENALTY
+        scored.append((score, index))
+    matched = sorted(
+        ((score, index) for score, index in scored if score > 0),
+        key=lambda pair: (-pair[0], stale[pair[1]], -pair[1]),
+    )
+    return matched, stale
+
+
+def search_facts(query: str, limit: int | None = None) -> list[dict]:
+    """按 query 混合检索事实：只返回命中的条目（按相关度降序）。
+
+    ``query`` 为空（None / 纯空白）时返回全部事实（保持原有全量语义）；
+    ``limit`` 为 None 时返回全部命中条目。复用与 :func:`prompt_block`
+    相同的打分（关键词 + 可选 fastembed 向量加权、过期推断事实降权）。
+    """
+    items = list_facts()
+    text = str(query or "").strip()
+    if not text:
+        return items if limit is None else items[: max(1, int(limit))]
+    if not items:
+        return []
+    matched, _stale = _score_items(items, text)
+    results = [items[index] for _score, index in matched]
+    if limit is not None:
+        results = results[: max(1, int(limit))]
+    return results
+
+
 def _select_items(
     items: list[dict], max_items: int, query: str | None
 ) -> list[dict]:
@@ -717,37 +777,7 @@ def _select_items(
         )
         return [items[index] for index in chosen]
 
-    features = _text_features(query)
-    fact_vectors = _ensure_fact_vectors(items)
-    query_vector: list[float] | None = None
-    if fact_vectors:
-        query_vectors = _embed_texts([str(query)])
-        if query_vectors:
-            query_vector = query_vectors[0]
-    scored: list[tuple[float, int]] = []
-    for index, item in enumerate(items):
-        keyword_score = _relevance_score(features, item.get("text"))
-        fact_id = str(item.get("id") or "").strip()
-        vector = (
-            fact_vectors.get(fact_id)
-            if fact_vectors is not None and query_vector is not None
-            else None
-        )
-        if vector is not None and query_vector is not None:
-            semantic = _cosine_similarity(query_vector, vector)
-            score = (
-                semantic * HYBRID_VECTOR_WEIGHT
-                + keyword_score * HYBRID_KEYWORD_WEIGHT
-            )
-        else:
-            score = keyword_score
-        if stale[index]:
-            score *= STALE_INFERRED_PENALTY
-        scored.append((score, index))
-    matched = sorted(
-        ((score, index) for score, index in scored if score > 0),
-        key=lambda pair: (-pair[0], stale[pair[1]], -pair[1]),
-    )
+    matched, stale = _score_items(items, str(query), now)
     chosen = [index for _, index in matched[:max_items]]
     if len(chosen) < max_items:
         taken = set(chosen)
