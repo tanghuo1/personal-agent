@@ -1271,6 +1271,67 @@ export function deleteSchedule(
 }
 
 // ---------------------------------------------------------------------------
+// F2 每日早报预置任务（设置页开关 + 时间，默认 08:00）
+// ---------------------------------------------------------------------------
+export const DEFAULT_BRIEFING_TIME = "08:00";
+const BRIEFING_TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+export interface BriefingPreset {
+  enabled: boolean;
+  time: string;
+  scheduleId: string | null;
+}
+
+export function normalizeBriefingPreset(raw: unknown): BriefingPreset {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const rawTime = asString(body.time).trim();
+  const time = BRIEFING_TIME_RE.test(rawTime) ? rawTime : DEFAULT_BRIEFING_TIME;
+  const enabled =
+    typeof body.enabled === "boolean"
+      ? body.enabled
+      : typeof body.enabled === "number"
+        ? body.enabled !== 0
+        : false;
+  const schedule =
+    typeof body.schedule === "object" && body.schedule !== null
+      ? (body.schedule as Record<string, unknown>)
+      : null;
+  const scheduleId =
+    asString(body.scheduleId).trim() || asString(schedule?.id).trim() || null;
+  return { enabled, time, scheduleId };
+}
+
+export function fetchBriefingPreset(
+  conn: ConnectionInfo,
+  signal?: AbortSignal,
+): Promise<Fetched<BriefingPreset>> {
+  return requestWithDetail(
+    conn,
+    "/api/briefing-preset",
+    { method: "GET", signal },
+    normalizeBriefingPreset,
+    "每日早报设置获取",
+  );
+}
+
+export function saveBriefingPreset(
+  conn: ConnectionInfo,
+  input: { enabled: boolean; time: string },
+): Promise<Fetched<BriefingPreset>> {
+  return requestWithDetail(
+    conn,
+    "/api/briefing-preset",
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    normalizeBriefingPreset,
+    "每日早报设置保存",
+  );
+}
+
+// ---------------------------------------------------------------------------
 // R14 四个只读面板：今日 / 收件箱 / 日历周视图 / 监控
 // 后端直接返回工具结果信封 {"ok", "data", "message"}，这里统一解包并归一化。
 // ---------------------------------------------------------------------------

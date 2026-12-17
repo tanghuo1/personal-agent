@@ -133,6 +133,23 @@ export function buildNotificationContent(event) {
 }
 
 /**
+ * 把 /api/notifications 的通知行转成系统通知事件。
+ * F2：silent 通知（如早报「今日无事」）只留在通知中心，不弹系统通知。
+ */
+export function notificationEventFromRow(row) {
+  const source = row && typeof row === "object" ? row : {};
+  return {
+    id: typeof source.id === "string" && source.id ? source.id : null,
+    kind: "notification",
+    title: source.title,
+    source: source.source,
+    sender: typeof source.sender === "string" ? source.sender : undefined,
+    sessionId: source.sessionId ?? source.session_id ?? null,
+    silent: source.silent === true,
+  };
+}
+
+/**
  * 创建系统通知器。
  * deps:
  *  - NotificationCtor：Electron Notification 或测试用假类（需有 isSupported/构造/on/show）
@@ -161,6 +178,9 @@ export function createSystemNotifier(deps = {}) {
       typeof getPrefs === "function" ? getPrefs() : getPrefs,
     );
     if (!prefs.enabled) return { shown: false, reason: "disabled" };
+    if (event && event.silent === true) {
+      return { shown: false, reason: "silent" };
+    }
     if (typeof isForeground === "function" && isForeground()) {
       return { shown: false, reason: "foreground" };
     }

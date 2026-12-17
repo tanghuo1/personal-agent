@@ -1301,4 +1301,70 @@ describe("ops drawer settings tab", () => {
     });
     delete window.personalAgent;
   });
+
+  it("loads and saves daily briefing preset through /api/briefing-preset", async () => {
+    let state = { enabled: false, time: "08:00" };
+    const requests: { url: string; init?: RequestInit }[] = [];
+    stubFetch((url, init) => {
+      if (url.endsWith("/api/briefing-preset")) {
+        requests.push({ url, init });
+        if ((init?.method ?? "GET") === "GET") return json({ ...state });
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          enabled?: unknown;
+          time?: unknown;
+        };
+        state = {
+          enabled: body.enabled === true,
+          time: typeof body.time === "string" ? body.time : state.time,
+        };
+        return json({ ...state });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("设置");
+    await flush();
+
+    const toggle = findInput("每日早报");
+    expect(toggle.type).toBe("checkbox");
+    expect(toggle.checked).toBe(false);
+    expect(findInput("每日早报时间").value).toBe("08:00");
+
+    await act(async () => {
+      toggle.click();
+    });
+    await flush();
+    expect(state.enabled).toBe(true);
+    expect(toggle.checked).toBe(true);
+    let putCall = requests.filter((item) => item.init?.method === "PUT").pop();
+    expect(putCall).toBeTruthy();
+    expect(JSON.parse(String(putCall!.init!.body))).toEqual({
+      enabled: true,
+      time: "08:00",
+    });
+
+    setInputValue(findInput("每日早报时间"), "07:30");
+    await flush();
+    expect(state.time).toBe("07:30");
+    putCall = requests.filter((item) => item.init?.method === "PUT").pop();
+    expect(JSON.parse(String(putCall!.init!.body))).toEqual({
+      enabled: true,
+      time: "07:30",
+    });
+
+    await act(async () => {
+      toggle.click();
+    });
+    await flush();
+    expect(state.enabled).toBe(false);
+    expect(toggle.checked).toBe(false);
+    putCall = requests.filter((item) => item.init?.method === "PUT").pop();
+    expect(JSON.parse(String(putCall!.init!.body))).toEqual({
+      enabled: false,
+      time: "07:30",
+    });
+    expect(scope!.textContent).toContain("每日早报设置已保存");
+  });
 });

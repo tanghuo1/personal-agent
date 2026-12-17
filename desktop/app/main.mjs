@@ -39,6 +39,7 @@ import {
   createSystemNotifier,
   DEFAULT_NOTIFICATION_PREFS,
   normalizeNotificationPrefs,
+  notificationEventFromRow,
 } from "./system-notifications.mjs";
 import { classifyNavigation, NavigationKind } from "./navigation-policy.mjs";
 import { cleanupPortableTempIfNeeded } from "./portable-cleanup.mjs";
@@ -968,14 +969,7 @@ function startNotificationObserver(conn) {
         const id = typeof row?.id === "string" ? row.id : "";
         if (!id || seenNotifications.has(id)) continue;
         rememberBounded(seenNotifications, id);
-        systemNotifier.notify({
-          id,
-          kind: "notification",
-          title: row.title,
-          source: row.source,
-          sender: typeof row.sender === "string" ? row.sender : undefined,
-          sessionId: row.sessionId ?? row.session_id ?? null,
-        });
+        systemNotifier.notify(notificationEventFromRow(row));
       }
     } finally {
       pollInFlight = false;

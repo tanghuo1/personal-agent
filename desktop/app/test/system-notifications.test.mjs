@@ -12,6 +12,7 @@ import {
   truncateBody,
   NOTIFICATION_JUMP_CHANNEL,
 } from "../system-notifications.mjs";
+import * as systemNotifications from "../system-notifications.mjs";
 
 class FakeNotification {
   static supported = true;
@@ -190,6 +191,40 @@ test("通知正文只用来源摘要，不包含 untrusted 原文", () => {
   assert.equal(approval.title, "待确认操作");
   assert.equal(approval.body, "来自工具：shell");
   assert.ok(!approval.body.includes("rm -rf"));
+});
+
+test("今日无事 silent 通知只写通知中心，不弹系统通知", () => {
+  assert.equal(typeof systemNotifications.notificationEventFromRow, "function");
+  const event = systemNotifications.notificationEventFromRow({
+    id: "briefing-quiet-1",
+    title: "每日早报",
+    source: "schedule",
+    sessionId: "daily-briefing",
+    silent: true,
+  });
+  assert.equal(event.silent, true);
+  assert.equal(event.sessionId, "daily-briefing");
+  const { notifier } = makeNotifier({ now: "2026-12-17T12:00:00" });
+  const result = notifier.notify(event);
+  assert.equal(result.shown, false);
+  assert.equal(result.reason, "silent");
+  assert.equal(FakeNotification.instances.length, 0);
+});
+
+test("普通通知 silent=false 照常弹出", () => {
+  assert.equal(typeof systemNotifications.notificationEventFromRow, "function");
+  const event = systemNotifications.notificationEventFromRow({
+    id: "briefing-busy-1",
+    title: "每日早报",
+    source: "schedule",
+    sessionId: "daily-briefing",
+    silent: false,
+  });
+  assert.equal(event.silent, false);
+  const { notifier } = makeNotifier({ now: "2026-12-17T12:00:00" });
+  const result = notifier.notify(event);
+  assert.equal(result.shown, true);
+  assert.equal(FakeNotification.instances.length, 1);
 });
 
 test("isQuietHours 支持跨午夜与同日时段", () => {

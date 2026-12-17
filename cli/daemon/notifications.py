@@ -70,7 +70,8 @@ def _ensure_schema(db_path: Path | None = None) -> None:
                     schedule_id TEXT,
                     read INTEGER DEFAULT 0,
                     action_label TEXT DEFAULT '',
-                    action_ref TEXT
+                    action_ref TEXT,
+                    silent INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS notifications_unread_idx
                     ON notifications(read, created_at);
@@ -96,6 +97,12 @@ def _ensure_schema(db_path: Path | None = None) -> None:
                 connection.execute(
                     "ALTER TABLE notifications ADD COLUMN action_ref TEXT"
                 )
+            # F2：静默通知（如早报「今日无事」）只入通知中心，不弹系统通知。
+            if "silent" not in columns:
+                connection.execute(
+                    "ALTER TABLE notifications "
+                    "ADD COLUMN silent INTEGER NOT NULL DEFAULT 0"
+                )
         _INITIALIZED.add(key)
 
 
@@ -118,6 +125,7 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         "action_ref": (
             str(row["action_ref"]) if row["action_ref"] is not None else None
         ),
+        "silent": bool(row["silent"]),
         "read": bool(row["read"]),
     }
 
@@ -131,8 +139,9 @@ def add_notification(
     schedule_id: str | None = None,
     action_label: str = "",
     action_ref: str | None = None,
+    silent: bool = False,
 ) -> dict[str, Any]:
-    """写入一条通知并触发外部推送（免打扰/未配置渠道时不推送）。"""
+    """写入一条通知并触发外部推送（免打扰/未配置渠道/静默时不推送）。"""
     db_path = default_db_path()
     _ensure_schema(db_path)
     notification_id = uuid.uuid4().hex
@@ -156,13 +165,14 @@ def add_notification(
         if isinstance(action_ref, str) and action_ref.strip()
         else None
     )
+    silent_flag = bool(silent)
     with _SCHEMA_LOCK, _connection(db_path) as connection:
         connection.execute(
             """
             INSERT INTO notifications(
                 id, created_at, title, body, source, session_id,
-                schedule_id, read, action_label, action_ref
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                schedule_id, read, action_label, action_ref, silent
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
             """,
             (
                 notification_id,
@@ -174,12 +184,14 @@ def add_notification(
                 schedule_text,
                 action_label_text,
                 action_ref_text,
+                1 if silent_flag else 0,
             ),
         )
-    try:
-        dispatch_push(title_text, body_text, source=source_text)
-    except Exception as exc:  # noqa: BLE001 - 推送失败不能影响通知入库
-        logger.warning("通知外部推送失败：%s", exc)
+    if not silent_flag:
+        try:
+            dispatch_push(title_text, body_text, source=source_text)
+        except Exception as exc:  # noqa: BLE001 - 推送失败不能影响通知入库
+            logger.warning("通知外部推送失败：%s", exc)
     return {
         "id": notification_id,
         "created_at": created_at,
@@ -190,6 +202,7 @@ def add_notification(
         "schedule_id": schedule_text,
         "action_label": action_label_text,
         "action_ref": action_ref_text,
+        "silent": silent_flag,
         "read": False,
     }
 
@@ -211,7 +224,7 @@ def list_notifications(
         query += " WHERE read = 0"
     query += " ORDER BY created_at DESC, id DESC LIMIT ?"
     params.append(bound)
-    with _connection(db_path) as connection:
+    with _SCHEMA_LOCK, _connection(db_path) as connection:
         rows = connection.execute(query, params).fetchall()
     return [item for item in (_row(row) for row in rows) if item is not None]
 
@@ -258,7 +271,7 @@ def latest_schedule_results() -> dict[str, dict[str, Any]]:
     """每个定时任务最近一条结果通知（``source='schedule'`` 且带 schedule_id）。"""
     db_path = default_db_path()
     _ensure_schema(db_path)
-    with _connection(db_path) as connection:
+    with _SCHEMA_LOCK, _connection(db_path) as connection:
         rows = connection.execute(
             """
             SELECT * FROM (
@@ -284,7 +297,7 @@ def unread_count() -> int:
     """返回未读通知数量。"""
     db_path = default_db_path()
     _ensure_schema(db_path)
-    with _connection(db_path) as connection:
+    with _SCHEMA_LOCK, _connection(db_path) as connection:
         row = connection.execute(
             "SELECT COUNT(*) AS count FROM notifications WHERE read = 0"
         ).fetchone()

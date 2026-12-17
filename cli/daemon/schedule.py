@@ -225,18 +225,24 @@ class ScheduleStore:
                     last_run_at REAL,
                     next_run_at REAL,
                     name TEXT NOT NULL DEFAULT '',
-                    created_by TEXT NOT NULL DEFAULT 'user'
+                    created_by TEXT NOT NULL DEFAULT 'user',
+                    source TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS schedules_due_idx
                     ON schedules(enabled, next_run_at);
                 """
             )
-            # 旧库迁移：schedules 表早期没有 name / created_by 列，缺失时补上。
+            # 旧库迁移：schedules 表早期没有 name / created_by / source 列，
+            # 缺失时先备份再补列（幂等，重复打开不重复备份）。
             columns = {
                 str(row["name"])
                 for row in connection.execute("PRAGMA table_info(schedules)").fetchall()
             }
-            if "name" not in columns or "created_by" not in columns:
+            if (
+                "name" not in columns
+                or "created_by" not in columns
+                or "source" not in columns
+            ):
                 self._backup_before_migration()
             if "name" not in columns:
                 connection.execute(
@@ -246,6 +252,11 @@ class ScheduleStore:
                 connection.execute(
                     "ALTER TABLE schedules "
                     "ADD COLUMN created_by TEXT NOT NULL DEFAULT 'user'"
+                )
+            if "source" not in columns:
+                connection.execute(
+                    "ALTER TABLE schedules "
+                    "ADD COLUMN source TEXT NOT NULL DEFAULT ''"
                 )
 
     @staticmethod
@@ -259,6 +270,7 @@ class ScheduleStore:
             "cron": str(row["cron"]),
             "name": str(row["name"] or ""),
             "created_by": str(row["created_by"] or CREATED_BY_USER),
+            "source": str(row["source"] or ""),
             "enabled": bool(row["enabled"]),
             "created_at": float(row["created_at"]),
             "last_run_at": (
@@ -288,6 +300,15 @@ class ScheduleStore:
             ).fetchone()
         return self._row(row)
 
+    def list_by_source(self, source: str) -> list[dict[str, Any]]:
+        """Schedules created from a given preset source, oldest first."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM schedules WHERE source = ? ORDER BY created_at, id",
+                (str(source),),
+            ).fetchall()
+        return [self._row(row) for row in rows if row is not None]
+
     def create(
         self,
         session_id: str,
@@ -298,6 +319,7 @@ class ScheduleStore:
         now: float | None = None,
         name: str | None = None,
         created_by: str = CREATED_BY_USER,
+        source: str = "",
     ) -> dict[str, Any]:
         if not isinstance(session_id, str) or not session_id.strip():
             raise ValueError("session_id 不能为空")
@@ -306,20 +328,21 @@ class ScheduleStore:
         if not isinstance(cron, str) or not cron.strip():
             raise ValueError("cron 不能为空")
         parse_cron(cron)
-        source = str(created_by or CREATED_BY_USER).strip().lower()
-        if source not in CREATED_BY_VALUES:
+        creator = str(created_by or CREATED_BY_USER).strip().lower()
+        if creator not in CREATED_BY_VALUES:
             raise ValueError("created_by 只能是 user 或 agent")
         created_at = float(now if now is not None else time.time())
         next_at = next_run(cron, created_at) if enabled else None
         identifier = uuid.uuid4().hex
         label = str(name).strip() if isinstance(name, str) else ""
+        source_text = str(source).strip() if isinstance(source, str) else ""
         with self._lock, self._connection() as connection:
             connection.execute(
                 """
                 INSERT INTO schedules(
                     id, session_id, prompt, cron, enabled, created_at,
-                    last_run_at, next_run_at, name, created_by
-                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+                    last_run_at, next_run_at, name, created_by, source
+                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
                 """,
                 (
                     identifier,
@@ -330,7 +353,8 @@ class ScheduleStore:
                     created_at,
                     next_at,
                     label,
-                    source,
+                    creator,
+                    source_text,
                 ),
             )
             row = connection.execute(

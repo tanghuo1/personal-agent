@@ -25,7 +25,9 @@ import {
   deleteMemoryFact,
   deleteSchedule,
   diagnosticsOverallStatus,
+  DEFAULT_BRIEFING_TIME,
   fetchActions,
+  fetchBriefingPreset,
   fetchCalendar,
   fetchCheckpoints,
   fetchDiagnostics,
@@ -49,6 +51,7 @@ import {
   parseLogLines,
   reloadMcp,
   restoreCheckpoint,
+  saveBriefingPreset,
   saveMailAccount,
   savePreferences,
   testMailAccount,
@@ -61,6 +64,7 @@ import {
   type ActionFilter,
   type ActionItem,
   type ActionsPayload,
+  type BriefingPreset,
   type CalendarPayload,
   type Checkpoint,
   type DiagnosticStatus,
@@ -388,6 +392,15 @@ export default function OpsDrawer({
     setNotifPrefs(saved);
     setNotifSaved(true);
   };
+  // F2：每日早报开关与时间（默认 08:00），由 daemon 管理预设定时任务。
+  const [briefingPreset, setBriefingPreset] = useState<BriefingPreset>({
+    enabled: false,
+    time: DEFAULT_BRIEFING_TIME,
+    scheduleId: null,
+  });
+  const [briefingError, setBriefingError] = useState<string | null>(null);
+  const [briefingSaved, setBriefingSaved] = useState(false);
+  const briefingAbortRef = useRef<AbortController | null>(null);
 
   const [tasks, setTasks] = useState<TasksPayload | null>(null);
   const [tasksError, setTasksError] = useState<string | null>(null);
@@ -626,6 +639,50 @@ export default function OpsDrawer({
       schedulesAbortRef.current?.abort();
     }
   }, [tab, loadSchedules]);
+
+  const loadBriefingPreset = useCallback(async () => {
+    briefingAbortRef.current?.abort();
+    const controller = new AbortController();
+    briefingAbortRef.current = controller;
+    const result = await fetchBriefingPreset(conn, controller.signal);
+    if (controller.signal.aborted) return;
+    if (result.data) {
+      setBriefingPreset(result.data);
+      setBriefingError(null);
+    } else if (result.error) {
+      setBriefingError(result.error);
+    }
+  }, [conn]);
+
+  // 设置页签：切入时读取每日早报设置；离开时中止。
+  useEffect(() => {
+    if (tab === "settings") {
+      void loadBriefingPreset();
+    } else {
+      briefingAbortRef.current?.abort();
+    }
+  }, [tab, loadBriefingPreset]);
+
+  const updateBriefingPreset = (patch: Partial<{ enabled: boolean; time: string }>) => {
+    const next = {
+      enabled: briefingPreset.enabled,
+      time: briefingPreset.time,
+      ...patch,
+    };
+    setBriefingPreset((prev) => ({ ...prev, ...patch }));
+    setBriefingError(null);
+    setBriefingSaved(false);
+    void saveBriefingPreset(conn, { enabled: next.enabled, time: next.time }).then(
+      (result) => {
+        if (result.data) {
+          setBriefingPreset(result.data);
+          setBriefingSaved(true);
+        } else if (result.error) {
+          setBriefingError(result.error);
+        }
+      },
+    );
+  };
 
   const loadActions = useCallback(async () => {
     actionsAbortRef.current?.abort();
@@ -3028,6 +3085,46 @@ export default function OpsDrawer({
                 {notifSaved && (
                   <div className="pref-status" role="status">
                     通知设置已保存
+                  </div>
+                )}
+              </section>
+              <section className="ops-group briefing-preset-settings">
+                <h3 className="ops-group-title">每日早报</h3>
+                <label className="notif-toggle">
+                  <input
+                    type="checkbox"
+                    aria-label="每日早报"
+                    checked={briefingPreset.enabled}
+                    onChange={(event) =>
+                      updateBriefingPreset({ enabled: event.target.checked })
+                    }
+                  />
+                  <span>每天定时生成早报（默认 08:00）</span>
+                </label>
+                <div className="notif-quiet">
+                  <label>
+                    早报时间{" "}
+                    <input
+                      type="time"
+                      aria-label="每日早报时间"
+                      value={briefingPreset.time}
+                      onChange={(event) =>
+                        updateBriefingPreset({ time: event.target.value })
+                      }
+                    />
+                  </label>
+                </div>
+                <div className="ops-meta dim">
+                  开启后由后台每天调用 daily_briefing 并按「有事才说」推送；今日无事时只记入通知中心，不弹系统通知。关闭即删除该定时任务。
+                </div>
+                {briefingError && (
+                  <div className="ops-error" role="alert">
+                    {redactSecrets(briefingError)}
+                  </div>
+                )}
+                {briefingSaved && (
+                  <div className="pref-status" role="status">
+                    每日早报设置已保存
                   </div>
                 )}
               </section>

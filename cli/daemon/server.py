@@ -56,6 +56,7 @@ from .token_perms import restrict_token_file
 from .schedule import ScheduleStore, parse_cron
 from .automation import AutomationRunner
 from . import notifications as notifications_store
+from . import briefing_preset as briefing_preset_store
 from . import actions as actions_store
 from . import mail_queue as mail_queue_store
 from . import transcribe
@@ -522,6 +523,7 @@ def _schedule_payload(
         "prompt": str(row.get("prompt") or ""),
         "cron": str(row.get("cron") or ""),
         "createdBy": str(row.get("created_by") or "user"),
+        "source": str(row.get("source") or ""),
         "enabled": bool(row.get("enabled")),
         "createdAt": float(row.get("created_at") or 0.0),
         "lastRunAt": float(last_run) if last_run is not None else None,
@@ -549,6 +551,7 @@ def _notification_payload(row: dict[str, Any]) -> dict[str, Any]:
         "actionRef": (
             str(row["action_ref"]) if row.get("action_ref") is not None else None
         ),
+        "silent": bool(row.get("silent")),
         "read": bool(row.get("read")),
     }
 
@@ -826,6 +829,7 @@ class Daemon:
                     self._schedule_notification_title(item),
                     last_seq,
                     schedule_id=schedule_id,
+                    source=str(item.get("source") or ""),
                 )
             fired += 1
         return fired
@@ -848,11 +852,14 @@ class Daemon:
         title: str,
         after_seq: int,
         schedule_id: str | None = None,
+        source: str = "",
     ) -> None:
         """等该定时回合的终态事件（turn.end）后写一条通知。
 
         用 ``subscribe_replay`` 从启动前的游标补发，避免回合在订阅前就
         结束导致漏掉通知；写入通知失败只记日志，不影响调度。
+        预置早报（``preset:briefing``）判定「今日无事」时只写通知中心，
+        标记 ``silent`` 不弹系统通知。
         """
         state: dict[str, Any] = {
             "done": False,
@@ -868,6 +875,10 @@ class Daemon:
                 status = str(event_data.get("status") or "").strip()
                 summary = f"状态：{status}" if status else ""
             body = summary[:200]
+            silent = (
+                source == briefing_preset_store.PRESET_SOURCE
+                and briefing_preset_store.is_briefing_quiet(summary)
+            )
 
             def _record() -> None:
                 try:
@@ -877,6 +888,7 @@ class Daemon:
                         "schedule",
                         session_id,
                         schedule_id=schedule_id,
+                        silent=silent,
                     )
                 except Exception as exc:  # noqa: BLE001 - 通知失败只记日志
                     logger.warning(
@@ -1696,6 +1708,59 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
                     )
                     for row in rows
                 ]
+            }
+        )
+
+    async def briefing_preset_endpoint(request: Request) -> JSONResponse:
+        """F2：GET/PUT /api/briefing-preset 读取/设置每日早报预置任务。"""
+        if request.method == "GET":
+            try:
+                state = await asyncio.to_thread(
+                    briefing_preset_store.get_briefing_preset,
+                    daemon.config.data_dir,
+                    daemon.schedules,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("读取每日早报设置失败")
+                return JSONResponse({"error": str(exc)}, status_code=502)
+            row = state.get("schedule")
+            return JSONResponse(
+                {
+                    "enabled": bool(state["enabled"]),
+                    "time": str(state["time"]),
+                    "schedule": _schedule_payload(row) if row else None,
+                }
+            )
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            logger.exception("更新每日早报设置请求体解析失败")
+            return JSONResponse({"error": "请求体不是合法的 JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "请求体必须是 JSON 对象"}, status_code=400)
+        if "enabled" not in body:
+            return JSONResponse({"error": "enabled 不能为空"}, status_code=400)
+        enabled = body.get("enabled")
+        raw_time = body.get("time")
+        try:
+            state = await asyncio.to_thread(
+                briefing_preset_store.set_briefing_preset,
+                daemon.config.data_dir,
+                daemon.schedules,
+                enabled=enabled,
+                time=raw_time,
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("更新每日早报设置失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        row = state.get("schedule")
+        return JSONResponse(
+            {
+                "enabled": bool(state["enabled"]),
+                "time": str(state["time"]),
+                "schedule": _schedule_payload(row) if row else None,
             }
         )
 
@@ -2930,6 +2995,11 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         Route("/api/runs", runs_endpoint, methods=["GET"]),
         Route("/api/schedules", list_schedules_endpoint, methods=["GET"]),
         Route("/api/schedules", create_schedule_endpoint, methods=["POST"]),
+        Route(
+            "/api/briefing-preset",
+            briefing_preset_endpoint,
+            methods=["GET", "PUT"],
+        ),
         Route(
             "/api/schedules/{schedule_id}",
             patch_schedule_endpoint,
