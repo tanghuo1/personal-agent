@@ -84,7 +84,7 @@
 | R15 | 完成 | `4ad4ec3` | +10 后端 +3 前端 | 新增测试：test_r15_mail_accounts_api（10）+ MailAccountsTab.test.tsx | POST /api/mail/accounts 授权码进 keyring、DATA_DIR/mail_accounts.json 只存 secret://；get_mail_accounts 合并读；桌面「添加邮箱」表单（presets 自动填、测试连接、保存） |
 | R16 | 完成 | `e0f30f4` | +5 后端 +3 前端 | 新增测试：test_r16_mobile_pair_status + MobilePairTab.test.tsx | 桌面「手机端」页：/api/mobile/pair QR 码（qrcode npm）；Tailscale 地址；未找到 Tailscale / MOBILE_ENABLED 关闭提示 |
 | R17 | 完成 | `0acba21` | +6 | 新增测试：test_r17_save_attachment + daily_drill 21 | mail_save_attachment：mutating、confirm_required=False、写工作区、文件名清洗、受 R1 守卫；daily_drill 第 21 场景（附件存工作区+回复带 In-Reply-To）；场景数 21/21 |
-| R18 | 未开始 | | | | |
+| R18 | 完成 | `5712495` | +10 后端 +4 前端 | 新增测试：test_r18_auto_schedule_origin（10 项） | 默认 ask 不变；设置页 auto 说明；三模式×tainted 拦截矩阵测试；schedules.created_by 迁移（幂等+备份）；tool→agent / API→user；agent 任务强制 ask + 审批通知；定时任务页「由助手创建」标记 |
 | R19 | 未开始 | | | | |
 | R20 | 未开始 | | | | |
 | F1 | 未开始 | | | | |
