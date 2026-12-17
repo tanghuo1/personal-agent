@@ -81,7 +81,7 @@
 | R12 | 完成 | `7c67a41` | +8 后端 +7 前端 | 新增测试：test_r12_notifications_api（8 项）+ NotificationsBell.test.tsx | GET /api/notifications、POST /{id}/read、read-all；tick_schedules 终态写通知；桌面铃铛 + 未读数 + 跳会话已读 |
 | R13 | 完成 | `10234c1` | +5 后端 +4 前端 | 新增测试：test_r13_schedules_api + SchedulesTab.test.tsx | 桌面「定时任务」页签：名字/cron/下次运行/最近结果（取通知）＋删除二次确认；/api/schedules 补 last result 字段 |
 | R14 | 完成 | `c8cf31b` | +3 后端 +6 前端 | 新增测试：ReadonlyPanelsTab.test.tsx + test_readonly_panels | 桌面四个只读页签（今日/收件箱/日历周视图/监控）；「起草回复」新会话首条消息带 `<untrusted source="mail:` 包裹，不自动发信 |
-| R15 | 未开始 | | | | |
+| R15 | 完成 | `4ad4ec3` | +10 后端 +3 前端 | 新增测试：test_r15_mail_accounts_api（10）+ MailAccountsTab.test.tsx | POST /api/mail/accounts 授权码进 keyring、DATA_DIR/mail_accounts.json 只存 secret://；get_mail_accounts 合并读；桌面「添加邮箱」表单（presets 自动填、测试连接、保存） |
 | R16 | 未开始 | | | | |
 | R17 | 未开始 | | | | |
 | R18 | 未开始 | | | | |
