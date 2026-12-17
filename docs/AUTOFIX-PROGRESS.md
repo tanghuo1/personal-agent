@@ -97,7 +97,7 @@
 | F8 | 未开始 | | | | |
 | F9 | 未开始 | | | | |
 | F10 | 未开始 | | | | |
-| F11 | 未开始 | | | | |
+| F11 | 完成 | `308ebe1` | +11 后端 +6 前端 | 新增测试：test_r21_actions（11）+ ActionsTab.test.tsx | actions 表（events.db，90 天清理）；registry 带能力标签工具执行后写行（失败也写 error），摘要不含正文/密钥（脱敏测试）；GET /api/actions?since=&capability=&session= + 清空；桌面「操作记录」页按天分组+类型筛选+跳会话 |
 | F12 | 未开始 | | | | |
 | F13 | 未开始 | | | | |
 
