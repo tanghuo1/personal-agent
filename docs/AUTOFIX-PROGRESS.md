@@ -96,7 +96,7 @@
 | F7 | 完成 | `cbc05e9` | +6 后端 | 新增测试：test_f7_crash_resume（6） | recover_running_turns 为被改状态会话生成断点（completed 成功工具摘要 / blockedAt 最后未返回调用；高危标签注明「该步结果未知，继续前先核实」）写 sessions.pending + 发通知；说「继续」注入断点上下文；高危工具续做重新审批 |
 | F8 | 未开始 | | | | |
 | F9 | 未开始 | | | | |
-| F10 | 未开始 | | | | |
+| F10 | 完成 | `f54939c` | +6 后端 +3 前端 | 新增测试：test_f10_usage_api（6）+ 前端 | GET /api/usage（今日/本月/上限/按模型拆分）；设置页进度条；超过 80% 发一条通知（每天最多一次，无上限不触发） |
 | F11 | 完成 | `308ebe1` | +11 后端 +6 前端 | 新增测试：test_r21_actions（11）+ ActionsTab.test.tsx | actions 表（events.db，90 天清理）；registry 带能力标签工具执行后写行（失败也写 error），摘要不含正文/密钥（脱敏测试）；GET /api/actions?since=&capability=&session= + 清空；桌面「操作记录」页按天分组+类型筛选+跳会话 |
 | F12 | 完成 | `3c71f72` | +7 后端 +2 前端 | 新增测试：test_f12_mail_delay（7） | MAIL_SEND_DELAY_SECONDS 默认 0（原行为）；>0 时审批后进 daemon 发送队列（daemon/mail_queue.py，磁盘恢复）+通知；通知与操作记录页「撤回」按钮；到点发；撤回记 F11 result=cancelled |
 | F13 | 完成 | `deb2182` | +6 后端 +1 前端 | 新增测试：test_f13_file_undo | 写/改文件工具（write_file/edit_file/apply_patch/write_office_document）改前备份到 DATA_DIR/file-history/<turn_id>/<相对路径>；>20MB 不备份提示；/undo 恢复最近一轮（新建删/修改还原，冲突提示跳过，撤销也写 F11）；50 轮或 1GB 配额；顺带修 _FakeProxyHandler 未读 body 导致的偶发 10053 |
