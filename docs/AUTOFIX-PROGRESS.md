@@ -80,7 +80,7 @@
 | R11 | 完成 | `f5c0c6a` | +10 后端 +1 前端 | 新增测试：test_r11_desktop_commands（8）+ commands_core | /api/command 带 sessionId 按会话构造上下文；CommandDef.surfaces（/exit 仅 CLI）；/secret set 桌面端不调 getpass 返回提示；前端传 sessionId |
 | R12 | 完成 | `7c67a41` | +8 后端 +7 前端 | 新增测试：test_r12_notifications_api（8 项）+ NotificationsBell.test.tsx | GET /api/notifications、POST /{id}/read、read-all；tick_schedules 终态写通知；桌面铃铛 + 未读数 + 跳会话已读 |
 | R13 | 完成 | `10234c1` | +5 后端 +4 前端 | 新增测试：test_r13_schedules_api + SchedulesTab.test.tsx | 桌面「定时任务」页签：名字/cron/下次运行/最近结果（取通知）＋删除二次确认；/api/schedules 补 last result 字段 |
-| R14 | 未开始 | | | | |
+| R14 | 完成 | `c8cf31b` | +3 后端 +6 前端 | 新增测试：ReadonlyPanelsTab.test.tsx + test_readonly_panels | 桌面四个只读页签（今日/收件箱/日历周视图/监控）；「起草回复」新会话首条消息带 `<untrusted source="mail:` 包裹，不自动发信 |
 | R15 | 未开始 | | | | |
 | R16 | 未开始 | | | | |
 | R17 | 未开始 | | | | |
