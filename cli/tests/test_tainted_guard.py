@@ -359,6 +359,7 @@ _WRITE_WORKSPACE_ONLY_TOOLS = (
     "download_url",
     "add_todo",
     "complete_todo",
+    "mail_save_attachment",
 )
 
 
@@ -490,7 +491,7 @@ class CapabilitySpecTest(unittest.TestCase):
     def test_registry_tools_labelled_and_counts(self) -> None:
         from tools.specs import base as specs_base
 
-        self.assertEqual(len(registry.TOOL_REGISTRY), 70)
+        self.assertEqual(len(registry.TOOL_REGISTRY), 71)
         mutating = 0
         for name, spec in registry.TOOL_REGISTRY.items():
             with self.subTest(tool=name):
@@ -503,7 +504,7 @@ class CapabilitySpecTest(unittest.TestCase):
                 if spec.mutating:
                     mutating += 1
                     self.assertTrue(caps)
-        self.assertEqual(mutating, 30)
+        self.assertEqual(mutating, 31)
 
     def test_docs_match_registry(self) -> None:
         path = Path(__file__).resolve().parents[2] / "docs" / "tool-capabilities.md"
@@ -512,7 +513,7 @@ class CapabilitySpecTest(unittest.TestCase):
         actual = path.read_text(encoding="utf-8")
         self.assertEqual(actual, expected, "docs/tool-capabilities.md 与 TOOL_REGISTRY 不一致")
         table_rows = [line for line in actual.splitlines() if line.startswith("| `")]
-        self.assertEqual(len(table_rows), 70)
+        self.assertEqual(len(table_rows), 71)
 
 
 class TaintedCapabilityGuardTest(unittest.TestCase):

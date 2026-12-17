@@ -22,7 +22,7 @@ tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_exter
 与权限模式无关；只带 `write_workspace` 的写工作区调用放行。MCP 工具一律视为
 `execute`、`send_external`、`read_external`。
 
-## 全部内置工具（70 个）
+## 全部内置工具（71 个）
 
 | 工具 | mutating | confirm_required | capabilities | 按调用判定 |
 |---|---|---|---|---|
@@ -49,6 +49,7 @@ tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_exter
 | `calendar_remind_due` | 否 | 否 | `read_local` | 否 |
 | `mail_list` | 否 | 否 | `read_external` | 否 |
 | `mail_read` | 否 | 否 | `read_external` | 否 |
+| `mail_save_attachment` | 是 | 否 | `write_workspace` | 否 |
 | `mail_send` | 是 | 是 | `send_external` | 否 |
 | `mail_mark` | 是 | 是 | `delete` | 否 |
 | `mail_move` | 是 | 是 | `delete` | 否 |

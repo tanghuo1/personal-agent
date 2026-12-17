@@ -46,6 +46,7 @@ _ORDER = (
     "calendar_remind_due",
     "mail_list",
     "mail_read",
+    "mail_save_attachment",
     "mail_send",
     "mail_mark",
     "mail_move",

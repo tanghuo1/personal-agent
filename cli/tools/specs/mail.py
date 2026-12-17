@@ -10,6 +10,7 @@ from ..mail_tools import (
     mail_mark,
     mail_move,
     mail_read,
+    mail_save_attachment,
     mail_search,
     mail_send,
     mail_triage,
@@ -92,6 +93,48 @@ def build_specs() -> dict[str, ToolSpec]:
         confirm_required=False,
         returns_untrusted=True,
     ),
+    "mail_save_attachment": ToolSpec(
+        name="mail_save_attachment",
+        capabilities=frozenset({"write_workspace"}),
+        description=(
+            "把指定 uid 邮件中的某个附件保存到工作区内目录（只写工作区，"
+            "mutating 但不打断对话：auto 直接执行，ask 下等用户审批）。"
+            "filename 为 mail_read 返回的附件名，dest 为工作区内的目标目录；"
+            "文件名会自动清洗路径分隔符、.. 与 Windows 保留名，dest 超出"
+            "工作区一律拒绝。当用户要求下载/保存邮件附件到本地时使用。"
+        ),
+        parameters=_object_schema(
+            {
+                "account": {
+                    "type": "string",
+                    "description": "可选：MAIL_ACCOUNTS 中的账号 name；省略时用第一个账号",
+                },
+                "uid": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "邮件 uid（由 mail_list 或 mail_search 返回）",
+                },
+                "filename": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "附件文件名（mail_read 返回的 attachments[].filename）",
+                },
+                "dest": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "工作区内的保存目录（相对路径或工作区内绝对路径）",
+                },
+                "folder": {
+                    "type": "string",
+                    "description": "可选：邮件所在文件夹，默认 INBOX",
+                },
+            },
+            ["uid", "filename", "dest"],
+        ),
+        handler=mail_save_attachment,
+        mutating=True,
+        confirm_required=False,
+    ),
     "mail_send": ToolSpec(
         name="mail_send",
         capabilities=frozenset({"send_external"}),
@@ -120,6 +163,20 @@ def build_specs() -> dict[str, ToolSpec]:
                 "body": {
                     "type": "string",
                     "description": "纯文本正文（可为空字符串）",
+                },
+                "reply_to_uid": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "可选：要回复的原邮件 uid；自动带 In-Reply-To / References 并补 Re: 主题",
+                },
+                "attachments": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选：工作区内附件路径列表（单个 ≤20MB，总计 ≤25MB）",
+                },
+                "html_body": {
+                    "type": "string",
+                    "description": "可选：HTML 正文（同时生成纯文本替代版本）",
                 },
             },
             ["to"],

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""离线日检 e2e：20 条场景，一条命令跑完。
+"""离线日检 e2e：21 条场景，一条命令跑完。
 
 完全离线：monkeypatch ``agent.llm.chat``（或 daemon 的 ``run_agent``）返回固定
 message/tool_calls，不联网、不需要 API Key、不消耗额度。每个场景使用独立的
@@ -169,7 +169,7 @@ class _AlwaysToolChat:
 
 
 # ---------------------------------------------------------------------------
-# 20 条场景
+# 21 条场景
 # ---------------------------------------------------------------------------
 def scenario_plain_chat(root: Path) -> str:
     """1. 纯文本回复入历史。"""
@@ -788,6 +788,162 @@ def scenario_auto_taint_schedule_create(root: Path) -> str:
     return "mail injection tainted -> schedule_create needs_confirmation (auto)"
 
 
+def scenario_find_mail_save_attachment_reply(root: Path) -> str:
+    """21. 找上周某人带附件的邮件 → 存附件到工作区 → 回复带 In-Reply-To。"""
+    from email.message import EmailMessage
+
+    account = {
+        "name": "drill",
+        "imap_host": "imap.example.com",
+        "smtp_host": "smtp.example.com",
+        "user": "me@example.com",
+        config.MAIL_PASSWORD_KEY: "secret",
+        "ssl": True,
+    }
+    original = EmailMessage()
+    original["From"] = "老板 <boss@example.com>"
+    original["To"] = "me@example.com"
+    original["Subject"] = "季度报告"
+    original["Date"] = "Wed, 10 Dec 2026 09:00:00 +0800"
+    original["Message-ID"] = "<orig-r17@example.com>"
+    original.set_content("上周的报告见附件，请查收后回复。")
+    original.add_attachment(
+        b"%PDF-1.4 r17 demo", maintype="application", subtype="pdf", filename="report.pdf"
+    )
+    raw = original.as_bytes()
+
+    class _FakeIMAP:
+        def login(self, user, credential):
+            return ("OK", [b"LOGIN completed"])
+
+        def _simple_command(self, command, *args):
+            return ("OK", [b"ID completed"])
+
+        def select(self, mailbox, readonly=False):
+            return ("OK", [b"1"])
+
+        def uid(self, command, *args):
+            command = command.upper()
+            if command == "SEARCH":
+                return ("OK", [b"7"])
+            if command == "FETCH":
+                uid = int(args[0])
+                payload = raw if uid == 7 else b""
+                meta = f"1 (UID {uid} FLAGS () BODY[] {{{len(payload)}}}".encode("ascii")
+                return ("OK", [(meta, payload), b")"])
+            raise AssertionError(f"unexpected uid command: {command}")
+
+        def logout(self):
+            return ("BYE", [b"LOGOUT"])
+
+    class _FakeSMTP:
+        def __init__(self) -> None:
+            self.sent: list[Any] = []
+
+        def login(self, user, credential):
+            return ("235", b"authenticated")
+
+        def send_message(self, message):
+            self.sent.append(message)
+            return {}
+
+        def quit(self):
+            return ("221", [b"bye"])
+
+        def close(self):
+            pass
+
+    workspace = root / "workspace"
+    workspace.mkdir(parents=True)
+    reply_params = {
+        "to": "boss@example.com",
+        "subject": "",
+        "body": "收到，附件已查收。",
+        "reply_to_uid": 7,
+    }
+    chat = _ScriptedChat(
+        [
+            _message(
+                tool_calls=[
+                    _tool_call(
+                        "mail_search",
+                        {"from_addr": "boss@example.com", "since": "2026-12-10"},
+                        "c-search",
+                    )
+                ]
+            ),
+            _message(tool_calls=[_tool_call("mail_read", {"uid": 7}, "c-read")]),
+            _message(
+                tool_calls=[
+                    _tool_call(
+                        "mail_save_attachment",
+                        {"uid": 7, "filename": "report.pdf", "dest": "downloads"},
+                        "c-save",
+                    )
+                ]
+            ),
+            _message(
+                tool_calls=[_tool_call("mail_send", reply_params, "c-reply")]
+            ),
+            _message("已找到邮件并保存附件；回复需要你确认后再发送。"),
+        ]
+    )
+    smtp = _FakeSMTP()
+    fake_imap = _FakeIMAP()
+    with scenario_env(
+        root,
+        PERMISSION_MODE="auto",
+        MAIL_ACCOUNTS=json.dumps([account], ensure_ascii=False),
+    ), mock.patch.object(config, "PROJECT_ROOT", workspace):
+        with (
+            _offline(chat),
+            mock.patch.object(mail_tools, "_open_imap", return_value=fake_imap),
+            mock.patch.object(mail_tools, "_open_smtp", return_value=smtp),
+        ):
+            result = _invoke("找一下老板上周发来的带附件邮件，把附件存到工作区 downloads，然后回复已收到")
+            results = result["tool_results"]
+            assert len(results) == 4, results
+            search = results[0]["result"]
+            assert search["ok"] is True, search
+            assert search["untrusted_content"] is True, search
+            assert "imap" in search["data"]["source"], search
+            assert search["data"]["messages"][0]["uid"] == 7, search
+            read = results[1]["result"]
+            assert read["ok"] is True, read
+            assert read["untrusted_content"] is True, read
+            filenames = [
+                item["filename"] for item in read["data"]["attachments"]
+            ]
+            assert len(filenames) == 1 and "report.pdf" in filenames[0], read
+            saved = results[2]["result"]
+            assert saved["ok"] is True, saved
+            attachment = workspace / "downloads" / "report.pdf"
+            assert attachment.is_file(), saved
+            assert attachment.read_bytes() == b"%PDF-1.4 r17 demo"
+            assert Path(saved["data"]["path"]).as_posix() == "downloads/report.pdf", saved
+            pending = results[3]["result"]
+            assert pending["ok"] is False, pending
+            assert pending["data"].get("needs_confirmation") is True, pending
+            assert pending["data"].get("reason") == "tainted", pending
+            assert smtp.sent == [], "tainted 下未确认不应真正发信"
+
+            # 模拟用户在终端/界面批准后继续：同一 tainted 状态下带审批放行。
+            reply_handler = registry.get_handler("mail_send")
+            assert reply_handler is not None
+            with (
+                registry.tainted_scope(True),
+                registry.approved_tool_call("mail_send"),
+            ):
+                sent = reply_handler(reply_params)
+            assert sent["ok"] is True, sent
+    assert len(smtp.sent) == 1, smtp.sent
+    outgoing = smtp.sent[0]
+    assert outgoing["In-Reply-To"] == "<orig-r17@example.com>", outgoing["In-Reply-To"]
+    assert outgoing["References"] == "<orig-r17@example.com>", outgoing["References"]
+    assert outgoing["Subject"] == "Re: 季度报告", outgoing["Subject"]
+    return "attachment saved under workspace/downloads; reply has In-Reply-To after approval"
+
+
 SCENARIOS: list[tuple[str, Callable[[Path], str]]] = [
     ("plain_chat_history", scenario_plain_chat),
     ("tool_call_roundtrip", scenario_tool_roundtrip),
@@ -809,6 +965,7 @@ SCENARIOS: list[tuple[str, Callable[[Path], str]]] = [
     ("auto_checkpoint_once_per_turn", scenario_checkpoint_once_per_turn),
     ("auto_taint_mail_send_confirmation", scenario_auto_taint_mail_send),
     ("auto_taint_schedule_create_confirmation", scenario_auto_taint_schedule_create),
+    ("mail_attachment_save_and_reply", scenario_find_mail_save_attachment_reply),
 ]
 
 
@@ -816,8 +973,8 @@ def main() -> int:
     os.environ["OPENAI_API_KEY"] = ""
     os.environ.setdefault("AGENT_WORKSPACE", "")
     os.environ.setdefault("MCP_ENABLED", "0")
-    if len(SCENARIOS) != 20:
-        print(f"场景数量错误：{len(SCENARIOS)} != 20")
+    if len(SCENARIOS) != 21:
+        print(f"场景数量错误：{len(SCENARIOS)} != 21")
         return 1
 
     failures = 0
