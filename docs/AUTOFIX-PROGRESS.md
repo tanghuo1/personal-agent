@@ -101,6 +101,8 @@
 | F12 | 未开始 | | | | |
 | F13 | 未开始 | | | | |
 
+- 阶段 C 结束发布：`desktop-v0.1.16` / cli 0.1.13（提交 `544a98f`，tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全，2026-12-17）
+
 ### 待人工验证
 
 ### 阻塞
