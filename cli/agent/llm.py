@@ -305,7 +305,20 @@ def _extract_usage(response: Any) -> dict[str, int | None] | None:
     return result
 
 
-def _record_usage(response: Any) -> None:
+def _resolve_usage_model(response: Any, model: str | None) -> str | None:
+    if isinstance(model, str) and model.strip():
+        return model.strip()
+    raw = None
+    if isinstance(response, dict):
+        raw = response.get("model")
+    else:
+        raw = getattr(response, "model", None)
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return None
+
+
+def _record_usage(response: Any, model: str | None = None) -> None:
     """记录一次成功响应的 usage（覆盖“最近一次”，并累加到会话）。"""
     usage = _extract_usage(response)
     if usage is None:
@@ -323,7 +336,9 @@ def _record_usage(response: Any) -> None:
         if tokens:
             from . import usage_limits
 
-            usage_limits.record_usage(int(tokens))
+            usage_limits.record_usage(
+                int(tokens), model=_resolve_usage_model(response, model)
+            )
     except Exception as exc:  # noqa: BLE001 - 用量统计失败不影响对话
         logger.debug("记录本地用量上限台账失败（已忽略）：%s", exc)
 
@@ -677,7 +692,7 @@ def _finalize_full_response(
     if message is None:
         logger.warning("模型响应缺少 message 字段 duration=%.3fs", elapsed)
         return ChatMessage(content=GENERIC_ERROR_MESSAGE)
-    _record_usage(response)
+    _record_usage(response, model=model)
     _record_metrics(
         duration_s=elapsed,
         usage=_extract_usage(response),
@@ -776,7 +791,7 @@ def _consume_stream(
     elapsed = time.perf_counter() - started
     usage = _extract_usage({"usage": state.usage}) if state.usage is not None else None
     if usage is not None:
-        _record_usage({"usage": state.usage})
+        _record_usage({"usage": state.usage}, model=model)
     _record_metrics(
         duration_s=elapsed,
         usage=usage,
@@ -1039,7 +1054,7 @@ def _chat_once(
         choice = response.choices[0]
         message = choice.message
         # F4：记录 usage（不改变返回值），供 CLI 底部状态栏展示。
-        _record_usage(response)
+        _record_usage(response, model=use_model)
         # 规格 9.1 / 9.2：非流式请求没有“首个内容块到达”的中间事件，
         # 因此 TTFT 留空（不伪造）；耗时与 TPS 照常记录。
         _record_metrics(

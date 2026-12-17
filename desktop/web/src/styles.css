@@ -2099,3 +2099,37 @@ button {
 .action-item .task-command {
   word-break: break-word;
 }
+
+/* F10 用量面板 */
+.usage-settings .usage-row { margin: 10px 0; }
+.usage-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.usage-progress {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--border-muted, #333);
+  overflow: hidden;
+}
+.usage-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #3b82f6;
+  transition: width 0.2s ease;
+}
+.usage-progress-fill[data-level="warn"] { background: #f59e0b; }
+.usage-model-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  margin: 8px 0;
+}
+.usage-model-table th,
+.usage-model-table td {
+  text-align: left;
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--border-muted, #333);
+}

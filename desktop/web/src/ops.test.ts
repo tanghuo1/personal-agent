@@ -13,12 +13,14 @@ import {
   fetchRuns,
   fetchTasks,
   fetchTools,
+  fetchUsage,
   filterLogEntries,
   normalizeCheckpoints,
   normalizeDiagnostics,
   normalizeNotifications,
   normalizeRuns,
   normalizeTasks,
+  normalizeUsage,
   markAllNotificationsRead,
   markNotificationRead,
   parseLogLine,
@@ -786,5 +788,55 @@ describe("notification center API", () => {
     const all = await markAllNotificationsRead(conn);
     expect(all.data).toBe(3);
     expect((mock.mock.calls[2][1] as RequestInit).method).toBe("POST");
+  });
+});
+
+describe("F10 usage panel", () => {
+  it("normalizes snake_case usage with limits, ratios and model rows", () => {
+    const payload = normalizeUsage({
+      date: "2026-12-18",
+      month: "2026-12",
+      daily_used: 800,
+      daily_limit: 1000,
+      monthly_used: 900,
+      monthly_limit: null,
+      models: [
+        { model: "model-b", daily_used: 200, monthly_used: 300 },
+        { model: "model-a", daily_used: 600, monthly_used: 600 },
+        { model: "", daily_used: 1, monthly_used: 1 },
+      ],
+    });
+    expect(payload.date).toBe("2026-12-18");
+    expect(payload.month).toBe("2026-12");
+    expect(payload.dailyUsed).toBe(800);
+    expect(payload.dailyLimit).toBe(1000);
+    expect(payload.monthlyUsed).toBe(900);
+    expect(payload.monthlyLimit).toBeNull();
+    expect(payload.dailyRatio).toBeCloseTo(0.8);
+    expect(payload.monthlyRatio).toBeNull();
+    expect(payload.models).toEqual([
+      { model: "model-a", dailyUsed: 600, monthlyUsed: 600 },
+      { model: "model-b", dailyUsed: 200, monthlyUsed: 300 },
+    ]);
+  });
+
+  it("fetches GET /api/usage with the token header", async () => {
+    const mock = stubFetch(() =>
+      json({
+        date: "2026-12-18",
+        month: "2026-12",
+        dailyUsed: 10,
+        dailyLimit: null,
+        monthlyUsed: 20,
+        monthlyLimit: null,
+        models: [],
+      }),
+    );
+    const result = await fetchUsage(conn);
+    expect(result.data?.dailyUsed).toBe(10);
+    const url = String(mock.mock.calls[0][0]);
+    expect(url).toContain("/api/usage");
+    const init = mock.mock.calls[0][1] as RequestInit;
+    expect((init.headers as Record<string, string>)["X-PA-Token"]).toBe("tk");
   });
 });

@@ -1467,4 +1467,44 @@ describe("ops drawer settings tab", () => {
     });
     expect(scope!.textContent).toContain("每日早报设置已保存");
   });
+
+  it("loads and renders usage progress bars and model breakdown from /api/usage", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/api/usage")) {
+        return json({
+          date: "2026-12-18",
+          month: "2026-12",
+          daily_used: 800,
+          daily_limit: 1000,
+          monthly_used: 900,
+          monthly_limit: 1000,
+          models: [
+            { model: "model-a", daily_used: 500, monthly_used: 500 },
+            { model: "model-b", daily_used: 300, monthly_used: 400 },
+          ],
+        });
+      }
+      if (url.endsWith("/api/briefing-preset")) {
+        return json({ enabled: false, time: "08:00", scheduleId: null });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("设置");
+    await flush();
+
+    expect(scope!.textContent).toContain("用量");
+    expect(scope!.textContent).toContain("800");
+    expect(scope!.textContent).toContain("1000");
+    expect(scope!.textContent).toContain("90%");
+    expect(scope!.textContent).toContain("model-a");
+    expect(scope!.textContent).toContain("model-b");
+    const bars = scope!.querySelectorAll<HTMLElement>("[data-usage-bar]");
+    expect(bars.length).toBe(2);
+    expect(bars[0].getAttribute("data-usage-bar")).toBe("daily");
+    expect(bars[0].querySelector<HTMLElement>(".usage-progress-fill")!.style.width).toBe("80%");
+    expect(bars[1].getAttribute("data-usage-bar")).toBe("monthly");
+  });
 });

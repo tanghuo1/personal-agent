@@ -45,6 +45,7 @@ import {
   fetchTasks,
   fetchToday,
   fetchTools,
+  fetchUsage,
   fetchWatches,
   filterLogEntries,
   groupActionsByDay,
@@ -91,6 +92,7 @@ import {
   type TasksPayload,
   type TodayPayload,
   type ToolsPayload,
+  type UsagePayload,
   type WatchesPayload,
 } from "./ops";
 
@@ -401,6 +403,11 @@ export default function OpsDrawer({
   const [briefingError, setBriefingError] = useState<string | null>(null);
   const [briefingSaved, setBriefingSaved] = useState(false);
   const briefingAbortRef = useRef<AbortController | null>(null);
+  // F10：用量面板（今日/本月/上限/按模型拆分）。
+  const [usage, setUsage] = useState<UsagePayload | null>(null);
+  const [usageError, setUsageError] = useState<string | null>(null);
+  const [usageLoading, setUsageLoading] = useState(false);
+  const usageAbortRef = useRef<AbortController | null>(null);
 
   const [tasks, setTasks] = useState<TasksPayload | null>(null);
   const [tasksError, setTasksError] = useState<string | null>(null);
@@ -666,14 +673,32 @@ export default function OpsDrawer({
     }
   }, [conn]);
 
-  // 设置页签：切入时读取每日早报设置；离开时中止。
+  const loadUsage = useCallback(async () => {
+    usageAbortRef.current?.abort();
+    const controller = new AbortController();
+    usageAbortRef.current = controller;
+    setUsageLoading(true);
+    const result = await fetchUsage(conn, controller.signal);
+    if (controller.signal.aborted) return;
+    setUsageLoading(false);
+    if (result.data) {
+      setUsage(result.data);
+      setUsageError(null);
+    } else if (result.error) {
+      setUsageError(result.error);
+    }
+  }, [conn]);
+
+  // 设置页签：切入时读取每日早报设置与用量；离开时中止。
   useEffect(() => {
     if (tab === "settings") {
       void loadBriefingPreset();
+      void loadUsage();
     } else {
       briefingAbortRef.current?.abort();
+      usageAbortRef.current?.abort();
     }
-  }, [tab, loadBriefingPreset]);
+  }, [tab, loadBriefingPreset, loadUsage]);
 
   const updateBriefingPreset = (patch: Partial<{ enabled: boolean; time: string }>) => {
     const next = {
@@ -3330,6 +3355,102 @@ export default function OpsDrawer({
                     每日早报设置已保存
                   </div>
                 )}
+              </section>
+              <section className="ops-group usage-settings">
+                <h3 className="ops-group-title">用量</h3>
+                {usageError && (
+                  <div className="ops-error" role="alert">
+                    {redactSecrets(usageError)}
+                  </div>
+                )}
+                {usage ? (
+                  <>
+                    {(
+                      [
+                        {
+                          key: "daily",
+                          label: "今日",
+                          used: usage.dailyUsed,
+                          limit: usage.dailyLimit,
+                          ratio: usage.dailyRatio,
+                        },
+                        {
+                          key: "monthly",
+                          label: "本月",
+                          used: usage.monthlyUsed,
+                          limit: usage.monthlyLimit,
+                          ratio: usage.monthlyRatio,
+                        },
+                      ] as const
+                    ).map((row) => {
+                      const pct =
+                        row.limit != null
+                          ? Math.round((row.used / row.limit) * 100)
+                          : row.ratio != null
+                            ? Math.round(row.ratio * 100)
+                            : null;
+                      const width = pct != null ? Math.max(0, Math.min(100, pct)) : 0;
+                      return (
+                        <div
+                          className="usage-row"
+                          data-usage-bar={row.key}
+                          key={row.key}
+                        >
+                          <div className="usage-head">
+                            <span>{row.label}</span>
+                            <span className="usage-numbers">
+                              {row.used} / {row.limit != null ? row.limit : "未设置上限"}
+                              {pct != null ? `（${pct}%）` : ""}
+                            </span>
+                          </div>
+                          <div
+                            className="usage-progress"
+                            role="progressbar"
+                            aria-label={`${row.label}用量`}
+                            aria-valuenow={pct ?? 0}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                          >
+                            <div
+                              className="usage-progress-fill"
+                              style={{ width: `${width}%` }}
+                              data-level={pct != null && pct >= 80 ? "warn" : "ok"}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <div className="usage-models">
+                      {usage.models.length === 0 ? (
+                        <div className="ops-meta dim">暂无按模型用量记录。</div>
+                      ) : (
+                        <table className="usage-model-table">
+                          <thead>
+                            <tr>
+                              <th>模型</th>
+                              <th>今日</th>
+                              <th>本月</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {usage.models.map((row) => (
+                              <tr key={row.model}>
+                                <td>{redactSecrets(row.model)}</td>
+                                <td>{row.dailyUsed}</td>
+                                <td>{row.monthlyUsed}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
+                    <div className="ops-meta dim">
+                      上限通过 .env 的 USAGE_DAILY_LIMIT / USAGE_MONTHLY_LIMIT 配置；达到 80% 时发送一次通知（每天最多一次）。
+                    </div>
+                  </>
+                ) : usageLoading ? (
+                  <div className="ops-meta">加载中…</div>
+                ) : null}
               </section>
             </div>
           )}

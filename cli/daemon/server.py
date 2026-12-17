@@ -2101,6 +2101,17 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse(report)
 
+    async def usage_endpoint(request: Request) -> JSONResponse:
+        """F10：用量面板数据（今日/本月/上限/按模型拆分），首次达 80% 补发通知。"""
+        from agent import usage_limits
+
+        try:
+            payload = await asyncio.to_thread(usage_limits.get_report)
+        except Exception as exc:  # noqa: BLE001 - usage ledger failure must not crash the app
+            logger.exception("读取用量失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse(payload)
+
     async def memory_endpoint(request: Request) -> JSONResponse:
         """阶段 3：长期记忆事实与用户偏好；``?q=`` 走混合检索过滤。"""
         from agent import memory as agent_memory
@@ -3038,6 +3049,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         Route("/api/transcribe", transcribe_endpoint, methods=["POST"]),
         Route("/api/tools", tools_endpoint, methods=["GET"]),
         Route("/api/diagnostics", diagnostics_endpoint, methods=["GET"]),
+        Route("/api/usage", usage_endpoint, methods=["GET"]),
         Route("/api/memory", memory_endpoint, methods=["GET"]),
         Route(
             "/api/memory/{fact_id}/confirm",

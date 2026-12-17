@@ -65,8 +65,11 @@ def get_limits() -> tuple[int | None, int | None]:
     )
 
 
+MODEL_UNKNOWN = "unknown"
+
+
 def _empty_ledger() -> dict[str, Any]:
-    return {"daily": {}, "monthly": {}, "notified": {}}
+    return {"daily": {}, "monthly": {}, "models": {}, "notified": {}}
 
 
 def _load_ledger(path: Path | None = None) -> dict[str, Any]:
@@ -85,6 +88,16 @@ def _load_ledger(path: Path | None = None) -> dict[str, Any]:
         section = raw.get(key)
         if isinstance(section, dict):
             ledger[key] = {
+                str(name): int(value)
+                for name, value in section.items()
+                if isinstance(value, (int, float)) and not isinstance(value, bool)
+            }
+    models = raw.get("models")
+    if isinstance(models, dict):
+        for day_key, section in models.items():
+            if not isinstance(section, dict):
+                continue
+            ledger["models"][str(day_key)] = {
                 str(name): int(value)
                 for name, value in section.items()
                 if isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -133,6 +146,11 @@ def _prune_ledger(ledger: dict[str, Any], day: date) -> None:
     )
     for key in monthly_keys[:-13]:
         ledger["monthly"].pop(key, None)
+    model_keys = sorted(
+        key for key in ledger["models"].keys() if key <= daily_key
+    )
+    for key in model_keys[:-35]:
+        ledger["models"].pop(key, None)
     notified = ledger.get("notified") or {}
     if isinstance(notified, dict):
         # 通知标记只保留当前周期及之后的（旧的按 key 排序裁剪）。
@@ -152,6 +170,23 @@ def _compute_status(
     daily_limit, monthly_limit = limits
     daily_used = int(ledger["daily"].get(daily_key, 0))
     monthly_used = int(ledger["monthly"].get(monthly_key, 0))
+    daily_models: dict[str, int] = {}
+    monthly_models: dict[str, int] = {}
+    for key, section in (ledger.get("models") or {}).items():
+        if not isinstance(section, dict) or not key.startswith(monthly_key):
+            continue
+        for name, value in section.items():
+            try:
+                amount = int(value)
+            except (TypeError, ValueError):
+                continue
+            monthly_models[name] = monthly_models.get(name, 0) + amount
+            if key == daily_key:
+                daily_models[name] = daily_models.get(name, 0) + amount
+    model_names = sorted(
+        set(daily_models) | set(monthly_models),
+        key=lambda name: (-monthly_models.get(name, 0), -daily_models.get(name, 0), name),
+    )
     return {
         "date": daily_key,
         "month": monthly_key,
@@ -161,6 +196,14 @@ def _compute_status(
         "monthly_limit": monthly_limit,
         "daily_ratio": (daily_used / daily_limit) if daily_limit else None,
         "monthly_ratio": (monthly_used / monthly_limit) if monthly_limit else None,
+        "models": [
+            {
+                "model": name,
+                "daily_used": daily_models.get(name, 0),
+                "monthly_used": monthly_models.get(name, 0),
+            }
+            for name in model_names
+        ],
     }
 
 
@@ -214,8 +257,13 @@ def get_status(now: date | datetime | str | None = None) -> dict[str, Any]:
         return _compute_status(ledger, day, get_limits())
 
 
-def record_usage(tokens: int, *, now: date | datetime | str | None = None) -> dict[str, Any]:
-    """把一次响应的 token 数累加到台账；首次达到 80% 时发一次通知。"""
+def record_usage(
+    tokens: int,
+    *,
+    now: date | datetime | str | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """把一次响应的 token 数累加到台账（含按模型拆分）；首次达到 80% 时发一次通知。"""
     day = _coerce_day(now)
     try:
         amount = max(0, int(tokens or 0))
@@ -231,10 +279,30 @@ def record_usage(tokens: int, *, now: date | datetime | str | None = None) -> di
         daily_key, monthly_key = _period_keys(day)
         ledger["daily"][daily_key] = int(ledger["daily"].get(daily_key, 0)) + amount
         ledger["monthly"][monthly_key] = int(ledger["monthly"].get(monthly_key, 0)) + amount
+        model_name = str(model).strip() if model is not None else ""
+        if not model_name:
+            model_name = MODEL_UNKNOWN
+        day_models = ledger["models"].setdefault(daily_key, {})
+        day_models[model_name] = int(day_models.get(model_name, 0)) + amount
         _prune_ledger(ledger, day)
         status = _compute_status(ledger, day, limits)
         _mark_and_notify(ledger, day, status)
         _save_ledger(ledger)
+        return status
+
+
+def get_report(
+    now: date | datetime | str | None = None, *, notify: bool = True
+) -> dict[str, Any]:
+    """用量面板数据（含按模型拆分）；有上限且首次达到 80% 时补发一次通知。"""
+    day = _coerce_day(now)
+    with _LOCK:
+        limits = get_limits()
+        ledger = _load_ledger()
+        status = _compute_status(ledger, day, limits)
+        if notify and limits != (None, None) and _mark_and_notify(ledger, day, status):
+            _prune_ledger(ledger, day)
+            _save_ledger(ledger)
         return status
 
 
@@ -286,10 +354,12 @@ __all__ = [
     "USAGE_DAILY_LIMIT_ENV",
     "USAGE_FILENAME",
     "USAGE_MONTHLY_LIMIT_ENV",
+    "MODEL_UNKNOWN",
     "before_chat_hint",
     "check_before_chat",
     "check_usage_limits",
     "get_limits",
+    "get_report",
     "get_status",
     "record_usage",
     "usage_file",

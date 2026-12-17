@@ -2060,3 +2060,81 @@ export function withdrawQueuedMail(
     "撤回邮件",
   );
 }
+
+// ---------------------------------------------------------------------------
+// F10 用量面板：GET /api/usage（今日/本月/上限/按模型拆分）
+// ---------------------------------------------------------------------------
+export interface UsageModelRow {
+  model: string;
+  dailyUsed: number;
+  monthlyUsed: number;
+}
+
+export interface UsagePayload {
+  date: string;
+  month: string;
+  dailyUsed: number;
+  dailyLimit: number | null;
+  monthlyUsed: number;
+  monthlyLimit: number | null;
+  dailyRatio: number | null;
+  monthlyRatio: number | null;
+  models: UsageModelRow[];
+}
+
+function positiveLimit(value: unknown): number | null {
+  const n = asNumber(value);
+  return n != null && n > 0 ? n : null;
+}
+
+export function normalizeUsage(raw: unknown): UsagePayload {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const dailyUsed = pickNumber(body, "dailyUsed", "daily_used") ?? 0;
+  const monthlyUsed = pickNumber(body, "monthlyUsed", "monthly_used") ?? 0;
+  const dailyLimit = positiveLimit(body.dailyLimit ?? body.daily_limit);
+  const monthlyLimit = positiveLimit(body.monthlyLimit ?? body.monthly_limit);
+  const rawDailyRatio = pickNumber(body, "dailyRatio", "daily_ratio");
+  const rawMonthlyRatio = pickNumber(body, "monthlyRatio", "monthly_ratio");
+  const models: UsageModelRow[] = [];
+  for (const entry of Array.isArray(body.models) ? body.models : []) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const row = entry as Record<string, unknown>;
+    const model = asString(row.model).trim();
+    if (!model) continue;
+    models.push({
+      model,
+      dailyUsed: pickNumber(row, "dailyUsed", "daily_used") ?? 0,
+      monthlyUsed: pickNumber(row, "monthlyUsed", "monthly_used") ?? 0,
+    });
+  }
+  models.sort(
+    (a, b) =>
+      b.monthlyUsed - a.monthlyUsed ||
+      b.dailyUsed - a.dailyUsed ||
+      a.model.localeCompare(b.model),
+  );
+  return {
+    date: asString(body.date),
+    month: asString(body.month),
+    dailyUsed,
+    dailyLimit,
+    monthlyUsed,
+    monthlyLimit,
+    dailyRatio: rawDailyRatio ?? (dailyLimit ? dailyUsed / dailyLimit : null),
+    monthlyRatio: rawMonthlyRatio ?? (monthlyLimit ? monthlyUsed / monthlyLimit : null),
+    models,
+  };
+}
+
+export function fetchUsage(
+  conn: ConnectionInfo,
+  signal?: AbortSignal,
+): Promise<Fetched<UsagePayload>> {
+  return request(
+    conn,
+    "/api/usage",
+    { method: "GET", signal },
+    normalizeUsage,
+    "用量获取",
+  );
+}
