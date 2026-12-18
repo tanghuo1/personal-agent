@@ -22,20 +22,12 @@ logger = logging.getLogger(__name__)
 _httpx = importlib.import_module("httpx")
 
 
-class ProviderError(Exception):
-    """Provider 层异常基类，上层可捕获并转成可读中文提示。"""
-
-
-class GatewayUnavailableError(ProviderError):
-    """网关未启动、连接失败或请求超时。"""
-
-
-class GatewayResponseError(ProviderError):
-    """网关响应异常：状态码、JSON 解析或字段结构不符。"""
-
-
-class ProviderConfigError(ProviderError):
-    """模型配置缺失或会话模型输入非法。"""
+from .provider_errors import (  # noqa: E402,F401 - F9：异常类独立成模块，reload 后类对象身份稳定
+    GatewayResponseError,
+    GatewayUnavailableError,
+    ProviderConfigError,
+    ProviderError,
+)
 
 
 @dataclass(frozen=True)
