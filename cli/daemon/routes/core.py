@@ -76,7 +76,7 @@ def build_routes(daemon: Any) -> list[Route]:
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=400)
         try:
-            from cli.commands import CommandContext, dispatch_command
+            from cli.commands import CommandContext, dispatch, parse_command
         except Exception as exc:  # noqa: BLE001 - 命令模块不可用时返回可读错误
             logger.warning("命令模块加载失败：%s", exc)
             return JSONResponse(
@@ -93,10 +93,22 @@ def build_routes(daemon: Any) -> list[Route]:
                 session_manager=desktop_session.session_manager,
                 surface="desktop",
             )
-        output = await asyncio.to_thread(dispatch_command, text, ctx)
-        return JSONResponse(
-            {"output": output if isinstance(output, str) else str(output)}
-        )
+        parsed = parse_command(text)
+        if parsed is None:
+            output = ""
+            target_session_id = None
+        else:
+            name, args = parsed
+            outcome = await asyncio.to_thread(dispatch, name, args, ctx)
+            output = outcome.output
+            target_session_id = outcome.session_id
+        payload: dict[str, Any] = {
+            "output": output if isinstance(output, str) else str(output)
+        }
+        # B1：/session new|switch 返回目标会话 id，桌面端据此切换界面。
+        if target_session_id:
+            payload["sessionId"] = target_session_id
+        return JSONResponse(payload)
 
     return [
         Route("/api/health", health_endpoint, methods=["GET"]),

@@ -206,6 +206,7 @@ export type Action =
   | { type: "command-result"; sessionId: string; id: string; text: string; error?: boolean }
   | { type: "abort-intent"; sessionId: string }
   | { type: "new-session"; sessionId: string }
+  | { type: "open-session"; sessionId: string }
   | { type: "switch"; sessionId: string }
   | { type: "reset-cursor"; sessionId: string }
   | {

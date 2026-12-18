@@ -154,6 +154,16 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, activeId: action.sessionId, lastError: undefined };
     }
 
+    case "open-session": {
+      // 命令（/session new、/session switch）返回目标会话 id：必要时把 daemon
+      // 侧已存在的会话纳入本地列表，并切为活动会话（不是本地草稿）。
+      const next = { ...state, sessions: state.sessions.map(cloneSession), lastError: undefined };
+      const s = upsertSession(next, action.sessionId);
+      s.local = false;
+      next.activeId = action.sessionId;
+      return next;
+    }
+
     case "reset-cursor": {
       // 服务端事件日志回退（恢复检查点/数据回滚）：本地转录与游标都不可信，
       // 清零后由 ws 侧重新 subscribe(0) 的 backlog 从头重建。

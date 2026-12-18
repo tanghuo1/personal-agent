@@ -131,9 +131,6 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [opsOpen]);
-  /** 已按摘要初始化的会话：避免 session.updated 覆盖用户正在修改的控件。 */
-  const appliedConfigRef = useRef<{ id: string; hadSummary: boolean } | null>(null);
-
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   /** 已发送提示的历史；只存内存，刷新即清空。 */
@@ -251,15 +248,12 @@ export default function App() {
     prevReady.current = ws.ready;
   }, [ws.ready, loadModels]);
 
-  // 切换会话时用摘要初始化控件；快照先于 /api/sessions 到达时，
-  // 同一会话的摘要首次可用后再补一次。之后 session.updated 不再覆盖控件。
+  // 切换会话时用摘要初始化控件；当前会话的 session.updated（以及其它摘要更新）
+  // 到达时同步 model / permissionMode / mode，避免 /plan、/apply、/model 被下一条
+  // 消息里的旧控件值冲掉。
   useEffect(() => {
     const s = sessionsRef.current.find((x) => x.info.id === activeIdRef.current);
     if (!s) return;
-    const hasSummary =
-      s.info.model != null || s.info.permissionMode != null || s.info.mode != null;
-    const previous = appliedConfigRef.current;
-    if (previous && previous.id === s.info.id && (previous.hadSummary || !hasSummary)) return;
     const next = configFromSummary(s.info, {
       model,
       permission,
@@ -269,7 +263,6 @@ export default function App() {
     setPermission(next.permission);
     setPlanMode(next.mode === "plan");
     setConfigWarning(null);
-    appliedConfigRef.current = { id: s.info.id, hadSummary: hasSummary };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.activeId, active?.info.model, active?.info.permissionMode, active?.info.mode]);
 
@@ -400,6 +393,10 @@ export default function App() {
         text: failed ? result.error ?? "命令执行失败" : result.data ?? "",
         error: failed,
       });
+      // B1：/session new、/session switch 的结果带目标会话 id，据此切到目标会话。
+      if (!failed && result.sessionId && result.sessionId !== sessionId) {
+        dispatch({ type: "open-session", sessionId: result.sessionId });
+      }
     });
   };
 

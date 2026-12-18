@@ -7,6 +7,8 @@ export interface Fetched<T> {
   data?: T;
   error?: string;
   aborted?: boolean;
+  /** 命令类响应的附加元数据（如 /session new|switch 的目标会话 id）。 */
+  sessionId?: string;
 }
 
 export function asNumber(value: unknown): number | null {
@@ -72,6 +74,7 @@ export async function requestWithDetail<T>(
   init: RequestInit,
   parse: (raw: unknown) => T,
   label: string,
+  meta?: (raw: unknown) => Partial<Fetched<T>>,
 ): Promise<Fetched<T>> {
   try {
     const response = await fetch(`${httpOrigin(conn.wsUrl)}${path}`, {
@@ -95,7 +98,7 @@ export async function requestWithDetail<T>(
     } catch {
       // 空响应体按空对象处理。
     }
-    return { data: parse(raw) };
+    return { data: parse(raw), ...(meta ? meta(raw) : {}) };
   } catch (err) {
     if (init.signal?.aborted) return { aborted: true };
     const detail = err instanceof Error ? err.message : String(err);

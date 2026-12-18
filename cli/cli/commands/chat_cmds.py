@@ -196,14 +196,17 @@ def cmd_clear(ctx: CommandContext, args: str = "") -> CommandOutcome:
     if ctx.session is None or not hasattr(ctx.session, "clear"):
         return CommandOutcome(output="当前没有可清空的会话上下文。")
     ctx.session.clear()
-    # F4：/clear 同时重置会话累计用量（不影响持久化文件）。
-    try:
-        from agent import llm
+    surface = getattr(ctx, "surface", "cli") or "cli"
+    if surface != "desktop":
+        # F4：/clear 同时重置会话累计用量（不影响持久化文件）。
+        # B1：桌面端 daemon 的累计用量是进程级、跨会话共享的，桌面 /clear 不得清它。
+        try:
+            from agent import llm
 
-        llm.reset_usage()
-    except Exception:  # noqa: BLE001 - 用量模块不可用不影响清空会话
-        pass
-    if getattr(ctx, "surface", "cli") == "desktop":
+            llm.reset_usage()
+        except Exception:  # noqa: BLE001 - 用量模块不可用不影响清空会话
+            pass
+    if surface == "desktop":
         output = "已清空当前会话上下文。"
     else:
         output = "已清空当前会话上下文（data/history.json 保留，未删除）。"

@@ -115,6 +115,47 @@ class DesktopCommandSessionTests(unittest.TestCase):
             ["b-question"],
         )
 
+    def test_clear_keeps_history_file_and_global_usage(self) -> None:
+        self.create_session("sess-a")
+        history = self.history_path("sess-a")
+        history_module.write_history(
+            [{"role": "user", "content": "keep-file"}], path=history
+        )
+        from agent import llm
+
+        self.addCleanup(llm.reset_usage)
+        llm._record_usage(
+            {"usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}}
+        )
+        before_usage = llm.get_session_usage()
+        before_last = llm.get_last_usage()
+        self.assertGreater(before_usage["total"], 0)
+
+        response = self.post_command("/clear", "sess-a")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("已清空", response.json()["output"])
+        self.assertTrue(history.exists())
+        self.assertEqual(llm.get_session_usage(), before_usage)
+        self.assertEqual(llm.get_last_usage(), before_last)
+
+    def test_session_new_and_switch_return_target_session_id(self) -> None:
+        self.create_session("sess-a")
+        self.create_session("sess-b")
+        created = self.post_command("/session new 工作", "sess-a")
+        self.assertEqual(created.status_code, 200)
+        data = created.json()
+        new_id = data.get("sessionId")
+        self.assertIsInstance(new_id, str)
+        self.assertTrue(new_id)
+        self.assertNotEqual(new_id, "sess-a")
+        self.assertIn(new_id, data["output"])
+        self.assertIsNotNone(self.daemon.store.get_session(new_id))
+
+        switched = self.post_command(f"/session switch {new_id}", "sess-b")
+        self.assertEqual(switched.status_code, 200)
+        self.assertEqual(switched.json().get("sessionId"), new_id)
+        self.assertIn(new_id, switched.json()["output"])
+
     def test_secret_set_returns_hint_without_blocking_or_getpass(self) -> None:
         self.create_session("sess-a")
         with mock.patch(
@@ -125,7 +166,10 @@ class DesktopCommandSessionTests(unittest.TestCase):
                 future = pool.submit(self.post_command, "/secret set mail/qq", "sess-a")
                 response = future.result(timeout=10)
         self.assertEqual(response.status_code, 200)
-        self.assertIn("请在 设置 → 凭据 中输入", response.json()["output"])
+        self.assertIn(
+            "请在 设置 → 添加邮箱 中填写授权码，其他密钥请在 CLI 用 /secret set",
+            response.json()["output"],
+        )
 
     def test_chat_save_and_resume_use_current_session_data(self) -> None:
         self.create_session("sess-a", "model-a")

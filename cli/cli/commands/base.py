@@ -76,7 +76,9 @@ _SECRET_USAGE = (
     "用法：/secret set <名称> | /secret list | /secret delete <名称>"
     "（名称形如 mail/qq，也可写完整 secret://mail/qq）"
 )
-DESKTOP_SECRET_SET_MESSAGE = "请在 设置 → 凭据 中输入凭据值（桌面端不在对话中读取凭据）。"
+DESKTOP_SECRET_SET_MESSAGE = (
+    "请在 设置 → 添加邮箱 中填写授权码，其他密钥请在 CLI 用 /secret set"
+)
 DESKTOP_SECRET_DELETE_MESSAGE = "桌面端请在 设置 → 凭据 中管理凭据。"
 
 # ---------------------------------------------------------------------------
@@ -101,6 +103,8 @@ class CommandOutcome:
     output: str = ""
     exit_requested: bool = False
     session_cleared: bool = False
+    # B1：/session new|switch 的目标会话 id（桌面端据此切换界面）。
+    session_id: str | None = None
 
 
 @dataclass

@@ -1141,6 +1141,123 @@ describe("F13 file undo session menu", () => {
   });
 });
 
+describe("B1 desktop session config sync", () => {
+  it("keeps plan mode after /plan when the next message is sent", async () => {
+    await receive({
+      type: "event",
+      seq: 100,
+      turnId: "t-cfg",
+      sessionId: "s1",
+      name: "session.updated",
+      ts: 0,
+      data: { id: "s1", model: "test/model", permissionMode: "ask", mode: "normal" },
+    });
+    await settle();
+    const textarea = await setDraftValue("/plan");
+    await pressEnter(textarea);
+    await settle();
+    await settle();
+    await receive({
+      type: "event",
+      seq: 101,
+      turnId: "t-cfg",
+      sessionId: "s1",
+      name: "session.updated",
+      ts: 0,
+      data: { id: "s1", model: "test/model", permissionMode: "ask", mode: "plan" },
+    });
+    await settle();
+    const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    expect(checkbox?.checked).toBe(true);
+
+    const next = await setDraftValue("继续任务");
+    await pressEnter(next);
+    const prompts = promptFrames();
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].mode).toBe("plan");
+  });
+
+  it("syncs the model control from session.updated after /model", async () => {
+    await receive({
+      type: "event",
+      seq: 100,
+      turnId: "t-cfg",
+      sessionId: "s1",
+      name: "session.updated",
+      ts: 0,
+      data: { id: "s1", model: "test/model", permissionMode: "ask", mode: "normal" },
+    });
+    await settle();
+    const textarea = await setDraftValue("/model x");
+    await pressEnter(textarea);
+    await settle();
+    await settle();
+    await receive({
+      type: "event",
+      seq: 101,
+      turnId: "t-cfg",
+      sessionId: "s1",
+      name: "session.updated",
+      ts: 0,
+      data: { id: "s1", model: "x", permissionMode: "ask", mode: "normal" },
+    });
+    await settle();
+
+    const next = await setDraftValue("用新模型回答");
+    await pressEnter(next);
+    const prompts = promptFrames();
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].model).toBe("x");
+  });
+
+  it("switches to the new session returned by /session new", async () => {
+    const commandMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const href = String(url);
+      if (href.includes("/api/commands")) {
+        return { ok: true, status: 200, json: async () => [] };
+      }
+      if (href.includes("/api/command")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { text?: string };
+        return {
+          ok: true,
+          status: 200,
+          json: async () =>
+            body.text === "/session new"
+              ? { output: "已新建并切换到会话 s-new（工作）。", sessionId: "s-new" }
+              : { output: `已执行 ${body.text ?? ""}` },
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () =>
+          href.includes("/api/models")
+            ? { models: [{ id: "test/model", name: "Test" }], source: "test" }
+            : { sessions: [{ id: "s1", title: "Session" }, { id: "s2", title: "Session 2" }] },
+      };
+    });
+    vi.stubGlobal("fetch", commandMock);
+
+    const textarea = await setDraftValue("/session new");
+    await pressEnter(textarea);
+    await settle();
+    await settle();
+
+    expect(
+      container
+        .querySelector('.session-item[data-session-id="s-new"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(".session-item.active")?.getAttribute("data-session-id"),
+    ).toBe("s-new");
+    expect(
+      sentFrames(socket).filter(
+        (frame) => frame.type === "subscribe" && frame.sessionId === "s-new",
+      ),
+    ).toHaveLength(1);
+  });
+});
+
 describe("F5 rule proposal card", () => {
   it("shows the pending rule card after turn.end and saves via POST", async () => {
     const ruleMock = vi.fn(async (url: string, init?: RequestInit) => {

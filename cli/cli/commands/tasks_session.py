@@ -155,7 +155,8 @@ def cmd_session(ctx: CommandContext, args: str = "") -> CommandOutcome:
         _apply_session_to_context(ctx, manager, chat)
         return CommandOutcome(
             output=f"已新建并切换到会话 {chat.id}（{chat.label}）。\n"
-            "  新会话有独立的对话历史与会话模型；待办、事实记忆与偏好共享。"
+            "  新会话有独立的对话历史与会话模型；待办、事实记忆与偏好共享。",
+            session_id=chat.id,
         )
 
     if sub in {"switch", "use", "select"}:
@@ -168,7 +169,10 @@ def cmd_session(ctx: CommandContext, args: str = "") -> CommandOutcome:
         except Exception as exc:  # noqa: BLE001 - 切换失败转可读提示
             return CommandOutcome(output=f"切换会话失败：{_error_text(exc)}")
         _apply_session_to_context(ctx, manager, chat)
-        return CommandOutcome(output=_session_switch_notice(manager, chat))
+        return CommandOutcome(
+            output=_session_switch_notice(manager, chat),
+            session_id=chat.id,
+        )
 
     return CommandOutcome(output=_SESSION_USAGE)
 

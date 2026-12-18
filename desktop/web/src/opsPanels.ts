@@ -460,7 +460,15 @@ export function normalizeCommandOutput(raw: unknown): string {
   return "";
 }
 
-/** POST /api/command：执行整行斜杠命令，返回纯文本 output。 */
+function commandMeta(raw: unknown): { sessionId?: string } {
+  if (raw && typeof raw === "object") {
+    const sid = (raw as Record<string, unknown>).sessionId;
+    if (typeof sid === "string" && sid.trim()) return { sessionId: sid.trim() };
+  }
+  return {};
+}
+
+/** POST /api/command：执行整行斜杠命令，返回纯文本 output（以及目标会话 id）。 */
 export function runCommand(
   conn: ConnectionInfo,
   text: string,
@@ -477,6 +485,7 @@ export function runCommand(
     },
     normalizeCommandOutput,
     "命令执行",
+    commandMeta,
   );
 }
 
