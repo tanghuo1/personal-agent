@@ -15,6 +15,7 @@ from .file_history_base import (
     _safe_turn_id,
     _sha256_file,
     _workspace_root_for,
+    ensure_history_schema,
     history_root,
     load_manifest,
     turn_dir,
@@ -27,6 +28,7 @@ def list_turns(
     session_id: str | None = None, data_dir: str | Path | None = None
 ) -> list[dict[str, Any]]:
     """按时间从新到旧列出历史回合（可按会话筛选）。"""
+    ensure_history_schema(data_dir)
     base = history_root(data_dir)
     if not base.is_dir():
         return []

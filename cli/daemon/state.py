@@ -90,6 +90,13 @@ class Daemon:
             actions_store.purge_expired()
         except Exception as exc:  # noqa: BLE001 - 清理失败不阻止 daemon 启动
             logger.warning("启动清理过期操作记录失败：%s", exc)
+        # F13：旧数据目录的文件历史在启动时迁移（迁移前自行备份，幂等）。
+        try:
+            from agent import file_history
+
+            file_history.ensure_history_schema(config.data_dir)
+        except Exception as exc:  # noqa: BLE001 - 迁移失败不阻止 daemon 启动
+            logger.warning("启动迁移文件历史失败：%s", exc)
         # Turns left "running" belong to a process that died: close them
         # before anything looks at the session, or the session looks busy
         # forever.

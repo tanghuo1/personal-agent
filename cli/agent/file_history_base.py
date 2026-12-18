@@ -40,6 +40,56 @@ def history_root(data_dir: str | Path | None = None) -> Path:
     return base / _config.FILE_HISTORY_DIRNAME
 
 
+#: 文件历史目录结构的当前版本（根目录 ``.schema-version`` 标记）。
+FILE_HISTORY_SCHEMA_VERSION = 1
+SCHEMA_MARKER_NAME = ".schema-version"
+
+
+def ensure_history_schema(data_dir: str | Path | None = None) -> bool:
+    """确保 ``file-history`` 目录带当前结构版本标记。
+
+    目录已存在但缺少版本标记（旧版本留下的）时，先调用
+    ``daemon/backups.py`` 的 ``create_daily_backup`` 备份数据目录，再把
+    旧清单一并规范到当前版本并写标记；返回是否执行了迁移。幂等：标记
+    已是最新时不做任何写入/备份。
+    """
+    base = Path(data_dir) if data_dir is not None else _config.get_settings().data_dir
+    root = history_root(base)
+    marker = root / SCHEMA_MARKER_NAME
+    if root.is_dir():
+        current: int | None = None
+        try:
+            current = int(marker.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            current = None
+        if current is not None and current >= FILE_HISTORY_SCHEMA_VERSION:
+            return False
+        try:
+            from daemon.backups import create_daily_backup
+
+            create_daily_backup(base)
+        except Exception as exc:  # noqa: BLE001 - 备份失败不阻止迁移
+            logger.warning("文件历史迁移前备份失败（已忽略）：%s", exc)
+        with _LOCK:
+            for directory in sorted(root.iterdir()):
+                if not directory.is_dir():
+                    continue
+                manifest = load_manifest(directory.name, base)
+                if (
+                    manifest is not None
+                    and manifest.get("version") != FILE_HISTORY_SCHEMA_VERSION
+                ):
+                    manifest["version"] = FILE_HISTORY_SCHEMA_VERSION
+                    _save_manifest(manifest, base)
+            _atomic_write_bytes(
+                marker, f"{FILE_HISTORY_SCHEMA_VERSION}\n".encode("utf-8")
+            )
+        return True
+    root.mkdir(parents=True, exist_ok=True)
+    _atomic_write_bytes(marker, f"{FILE_HISTORY_SCHEMA_VERSION}\n".encode("utf-8"))
+    return False
+
+
 def turn_dir(turn_id: str, data_dir: str | Path | None = None) -> Path:
     return history_root(data_dir) / _safe_turn_id(turn_id)
 

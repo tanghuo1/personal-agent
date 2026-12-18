@@ -75,12 +75,87 @@ def _connection(db_path: Path | None = None):
         connection.close()
 
 
+#: 后续版本补过的 mail_queue 列（幂等迁移用；id 是主键，不参与补列）。
+_MAIL_QUEUE_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("created_at", "REAL"),
+    ("send_at", "REAL"),
+    ("status", "TEXT"),
+    ("account_name", "TEXT"),
+    ("recipients", "TEXT"),
+    ("recipient_contacts", "TEXT"),
+    ("message_bytes", "BLOB"),
+    ("message_id", "TEXT"),
+    ("reply_to_uid", "INTEGER"),
+    ("attachments", "TEXT"),
+    ("session_id", "TEXT"),
+    ("turn_id", "TEXT"),
+    ("approved_by", "TEXT"),
+    ("summary", "TEXT"),
+    ("target", "TEXT"),
+    ("notification_id", "TEXT"),
+    ("action_id", "TEXT"),
+    ("recovered_overdue", "INTEGER DEFAULT 0"),
+    ("detail", "TEXT"),
+    ("completed_at", "REAL"),
+)
+
+
+def _inspect_mail_queue_schema(path: Path) -> tuple[bool, list[tuple[str, str]]]:
+    """检查旧库是否需要创建/补列，返回 (是否迁移, 缺失列)。"""
+    connection = sqlite3.connect(str(path))
+    try:
+        tables = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        app_tables = {name for name in tables if not name.startswith("sqlite_")}
+        if "mail_queue" not in app_tables:
+            # 旧库（含其它表）缺 mail_queue 表：新建表前先备份；空库不算迁移。
+            return bool(app_tables), []
+        columns = {
+            str(row[1])
+            for row in connection.execute("PRAGMA table_info(mail_queue)").fetchall()
+        }
+        missing = [
+            (name, ddl)
+            for name, ddl in _MAIL_QUEUE_MIGRATION_COLUMNS
+            if name not in columns
+        ]
+        return bool(missing), missing
+    finally:
+        connection.close()
+
+
+def _backup_before_migration(path: Path) -> None:
+    """迁移前按 daemon.backups 的备份逻辑打包数据目录（失败只记日志）。"""
+    try:
+        from .backups import create_daily_backup
+
+        base = path.parent
+        if base.name == "daemon":
+            base = base.parent
+        create_daily_backup(base)
+    except Exception as exc:  # noqa: BLE001 - 备份失败不阻止迁移
+        logger.warning("发送队列表迁移前备份失败（已忽略）：%s", exc)
+
+
 def _ensure_schema(db_path: Path | None = None) -> None:
     path = Path(db_path) if db_path is not None else default_db_path()
     key = str(path.resolve())
     with _SCHEMA_LOCK:
         if key in _INITIALIZED and path.exists():
             return
+        needs_backup = False
+        missing_columns: list[tuple[str, str]] = []
+        if path.exists() and path.stat().st_size > 0:
+            try:
+                needs_backup, missing_columns = _inspect_mail_queue_schema(path)
+            except sqlite3.Error:
+                needs_backup, missing_columns = False, []
+        if needs_backup:
+            _backup_before_migration(path)
         with _connection(path) as connection:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.executescript(
@@ -112,6 +187,8 @@ def _ensure_schema(db_path: Path | None = None) -> None:
                     ON mail_queue(status, send_at);
                 """
             )
+            for name, ddl in missing_columns:
+                connection.execute(f"ALTER TABLE mail_queue ADD COLUMN {name} {ddl}")
         _INITIALIZED.add(key)
 
 

@@ -50,6 +50,7 @@ from .file_history_base import (  # noqa: F401
     _sha256,
     _sha256_file,
     _workspace_root_for,
+    ensure_history_schema,
     history_root,
     load_manifest,
     turn_dir,
@@ -239,6 +240,7 @@ def record_change(
             action = "deleted"
 
         base = history_root(data_dir)
+        ensure_history_schema(data_dir)
         with _LOCK:
             manifest = load_manifest(tid, data_dir)
             now = time.time()
@@ -512,6 +514,7 @@ __all__ = [
     "attach_history_notices",
     "clear_pending",
     "current_scope",
+    "ensure_history_schema",
     "format_plan",
     "format_result",
     "history_root",
