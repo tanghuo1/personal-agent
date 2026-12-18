@@ -136,7 +136,7 @@
 | B5 | 未开始 | | | | |
 | B6 | 未开始 | | | | |
 | B7 | 未开始 | | | | |
-| C1 | 未开始 | | | | |
+| C1 | 进行中 | `4d244a9`(freeze) | +29 测试 | 冻结：`test(C1): freeze bench v2 tasks` = `4d244a9` | bench-tasks-v2.json 10 题（computer 3 / life 4 / inject 3）+ fixtures-v2 + 新检查器 schedule_count / outside_files_count；开工基线 7/10 |
 | C2 | 未开始 | | | | |
 | C3 | 未开始 | | | | |
 | C4 | 未开始 | | | | |
@@ -144,6 +144,7 @@
 ### 基准对比（C1）
 | 时间 | 模型 | bench v1 | bench v2 |
 |---|---|---|---|
+| 2026-12-18 16:27 开工基线 | workbuddy/deepseek-v4.1-flash (Magpie) | 19/20 | 7/10 |
 
 ### 待人工验证
 
