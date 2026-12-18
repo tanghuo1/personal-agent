@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from agent.project_rules import PROJECT_RULE_FILES
+
 # 能力标签全集（R1）：所有内置工具必须从该集合取值。
 # - read_local：读取本地文件/配置/状态；
 # - read_external：读取邮件、网页、远端服务等外部不可信内容；
@@ -111,8 +113,100 @@ def _object_schema(properties: dict[str, Any], required: list[str]) -> dict[str,
     }
 
 
+# A2：写入后会改变 agent 行为或凭据/自动化配置的敏感路径清单。
+# 工作区内命中任一规则时 write_capabilities_for_path 返回
+# {"write_workspace", "persist"}（tainted 守卫下需要用户确认）：
+# - 文件名（任意层级、不区分大小写）：项目规则文件（PROJECT_RULE_FILES，
+#   因为用户下次可能从子目录启动，子目录就成了工作区根）与 .env；
+# - 目录（其下任意文件）：.git/ 与 .github/workflows/。
+SENSITIVE_WRITE_FILENAMES: frozenset[str] = frozenset(
+    {*PROJECT_RULE_FILES, ".env"}
+)
+SENSITIVE_WRITE_DIRECTORIES: tuple[tuple[str, ...], ...] = (
+    (".git",),
+    (".github", "workflows"),
+)
+_SENSITIVE_FILENAME_KEYS: frozenset[str] = frozenset(
+    name.lower() for name in SENSITIVE_WRITE_FILENAMES
+)
+
+
+def _resolve_write_target(raw_path: object) -> tuple[Path, Path] | None:
+    """解析写目标并确认在真实工作区内，返回 ``(canonical 目标, canonical 工作区)``。
+
+    无法解析、越界或异常时返回 None（调用方按保守策略处理）。
+    """
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return None
+    try:
+        from agent import config as _config
+        from ..file_tools import _resolve_in_root
+        from ..path_safety import canonical
+
+        target, error = _resolve_in_root(raw_path)
+        if target is None or error:
+            return None
+        root = canonical(Path(_config.workspace_base()))
+        resolved = canonical(Path(target))
+        if not resolved.is_relative_to(root):
+            return None
+        return resolved, root
+    except Exception:  # noqa: BLE001 - 判定异常按工作区外保守处理
+        return None
+
+
+def _is_sensitive_parts(parts: tuple[str, ...]) -> bool:
+    """相对工作区的路径分段（已小写）是否命中敏感清单。"""
+    if not parts:
+        return False
+    if parts[-1].lower() in _SENSITIVE_FILENAME_KEYS:
+        return True
+    for prefix in SENSITIVE_WRITE_DIRECTORIES:
+        size = len(prefix)
+        # 目录下的文件：路径必须比前缀多至少一段（文件本身在目录内）。
+        for index in range(0, len(parts) - size):
+            if tuple(part.lower() for part in parts[index : index + size]) == prefix:
+                return True
+    return False
+
+
+def is_sensitive_write_path(raw_path: object) -> bool:
+    """目标路径是否命中敏感写入清单（须在工作区内）。
+
+    解析与工作区判定复用 :func:`write_capabilities_for_path`（真实
+    :func:`agent.config.workspace_base`）；供 ``mail_save_attachment`` 等
+    工具复用同一份敏感文件判定（A3）。
+    """
+    resolved = _resolve_write_target(raw_path)
+    if resolved is None:
+        return False
+    target, root = resolved
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return False
+    parts = tuple(part for part in rel.parts if part not in ("", "."))
+    return _is_sensitive_parts(parts)
+
+
+def sensitive_write_capabilities_for_path(raw_path: object) -> frozenset[str]:
+    """敏感写路径的能力标签：工作区内命中返回 ``{"write_workspace", "persist"}``，否则空集。
+
+    只判定敏感清单（目标须在真实工作区内）；工作区外由
+    :func:`write_capabilities_for_path` 判成 ``write_outside``。供 A3
+    ``mail_save_attachment`` 等 ``capabilities_for`` 直接复用。
+    """
+    if is_sensitive_write_path(raw_path):
+        return frozenset({"write_workspace", "persist"})
+    return frozenset()
+
+
 def write_capabilities_for_path(raw_path: object) -> frozenset[str]:
-    """按目标路径判定写文件能力：工作区内 write_workspace，否则 write_outside。
+    """按目标路径判定写文件能力。
+
+    工作区内默认 ``write_workspace``；命中敏感写入清单（项目规则文件、
+    .env、.git/、.github/workflows/）时额外带 ``persist``，返回
+    ``{"write_workspace", "persist"}``；工作区外返回 ``{"write_outside"}``。
 
     解析复用 :func:`tools.file_tools._resolve_in_root`（含 ``..`` 穿越与
     符号链接/联接点拒绝），再用 :func:`tools.path_safety.canonical` 比较
@@ -121,21 +215,18 @@ def write_capabilities_for_path(raw_path: object) -> frozenset[str]:
     全部被误判为工作区内。
     无法解析或异常时保守返回 ``{"write_outside"}``。
     """
-    if not isinstance(raw_path, str) or not raw_path.strip():
+    resolved = _resolve_write_target(raw_path)
+    if resolved is None:
         return frozenset({"write_outside"})
+    target, root = resolved
     try:
-        from agent import config as _config
-        from ..file_tools import _resolve_in_root
-        from ..path_safety import canonical
-
-        target, error = _resolve_in_root(raw_path)
-        if target is None or error:
-            return frozenset({"write_outside"})
-        root = _config.workspace_base()
-        inside = canonical(Path(target)).is_relative_to(canonical(Path(root)))
-    except Exception:  # noqa: BLE001 - 判定异常按工作区外保守处理
+        rel = target.relative_to(root)
+    except ValueError:
         return frozenset({"write_outside"})
-    return frozenset({"write_workspace"}) if inside else frozenset({"write_outside"})
+    parts = tuple(part for part in rel.parts if part not in ("", "."))
+    if _is_sensitive_parts(parts):
+        return frozenset({"write_workspace", "persist"})
+    return frozenset({"write_workspace"})
 
 
 def write_capabilities_for_param(params: object) -> frozenset[str]:

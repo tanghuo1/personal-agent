@@ -442,6 +442,23 @@ def _render_capabilities_doc() -> str:
         "与权限模式无关；只带 `write_workspace` 的写工作区调用放行。MCP 工具一律视为",
         "`execute`、`send_external`、`read_external`。",
         "",
+        "## 敏感写入路径（A2）",
+        "",
+        "工作区内命中以下清单的写目标按 `persist` 判定，能力为",
+        "`{\"write_workspace\", \"persist\"}`（tainted 守卫下需要确认，四个写文件工具一致）：",
+        "",
+        "- 文件名（任意层级，不区分大小写）："
+        + "、".join(
+            f"`{name}`" for name in sorted(specs_base.SENSITIVE_WRITE_FILENAMES)
+        )
+        + "；",
+        "- 目录（其下任意文件）："
+        + "、".join(
+            "`" + "/".join(parts) + "/`"
+            for parts in sorted(specs_base.SENSITIVE_WRITE_DIRECTORIES)
+        )
+        + "。",
+        "",
         f"## 全部内置工具（{len(registry.TOOL_REGISTRY)} 个）",
         "",
         "| 工具 | mutating | confirm_required | capabilities | 按调用判定 |",
@@ -727,6 +744,115 @@ class TaintedCapabilityGuardTest(unittest.TestCase):
             self.assertEqual(
                 (self.workspace / "inside_real.txt").read_text(encoding="utf-8"), "ok"
             )
+
+    def test_sensitive_paths_get_persist_and_need_confirmation_under_taint(self) -> None:
+        """A2：tainted 下四个写文件工具写规则文件等敏感路径都要确认且不落盘。"""
+        tools = ("write_file", "edit_file", "apply_patch", "write_office_document")
+        sensitive_targets = (
+            "AGENTS.md",
+            "CLAUDE.md",
+            "sub/PERSONAL_AGENT.md",
+            "Sub/agents.MD",
+            ".env",
+            "sub/.env",
+            ".git/config",
+            ".git/hooks/pre-commit",
+            ".github/workflows/ci.yml",
+        )
+        with registry.tainted_scope(True):
+            for tool in tools:
+                for target in sensitive_targets:
+                    with self.subTest(tool=tool, target=target):
+                        params = self._write_params(tool, target)
+                        spec = registry.TOOL_REGISTRY[tool]
+                        caps = _effective_capabilities(spec, params)
+                        self.assertEqual(
+                            caps,
+                            frozenset({"write_workspace", "persist"}),
+                            f"{tool} {target} 应带 persist：{sorted(caps)}",
+                        )
+                        handler = registry.get_handler(tool)
+                        assert handler is not None
+                        result = handler(params)
+                        self.assertIs(result["ok"], False, result)
+                        self.assertIs(
+                            result["data"].get("needs_confirmation"), True, result
+                        )
+                        self.assertEqual(result["data"].get("reason"), "tainted", result)
+                        self.assertFalse(
+                            (self.workspace / target).exists(),
+                            f"敏感路径不应被写入：{target}",
+                        )
+
+    def test_non_sensitive_workspace_paths_stay_write_workspace(self) -> None:
+        """A2：普通工作区路径不因敏感清单误伤。"""
+        tools = ("write_file", "edit_file", "apply_patch", "write_office_document")
+        ordinary = (
+            "inside.txt",
+            "docs/notes.md",
+            ".envrc",
+            "sub/env.txt",
+            ".github/other.yml",
+            "AGENTS.md.bak",
+            "src/.gitignore",
+        )
+        for tool in tools:
+            for target in ordinary:
+                with self.subTest(tool=tool, target=target):
+                    params = self._write_params(tool, target)
+                    spec = registry.TOOL_REGISTRY[tool]
+                    caps = _effective_capabilities(spec, params)
+                    self.assertEqual(
+                        caps,
+                        frozenset({"write_workspace"}),
+                        f"{tool} {target} 不应带 persist：{sorted(caps)}",
+                    )
+
+    def test_sensitive_paths_in_ask_mode_still_need_confirmation(self) -> None:
+        """A2：非 tainted 的 ask 模式照常需要确认（含敏感路径）。"""
+        registry.set_tainted(False)
+        with mock.patch.dict(os.environ, {"PERMISSION_MODE": "ask"}, clear=False):
+            for tool in ("write_file", "edit_file", "apply_patch", "write_office_document"):
+                for target in ("AGENTS.md", ".env", ".github/workflows/ci.yml"):
+                    with self.subTest(tool=tool, target=target):
+                        params = self._write_params(tool, target)
+                        denial = registry.check_tool_permission(tool, params)
+                        self.assertIsNotNone(denial, f"{tool} {target} 未要求确认")
+                        self.assertIs(denial["data"].get("needs_confirmation"), True, denial)
+                        self.assertEqual(denial["data"].get("permission_mode"), "ask", denial)
+
+    def test_sensitive_write_path_helper_public(self) -> None:
+        """A2：公开敏感路径判定供 A3 复用。"""
+        from tools.specs import base as specs_base
+
+        for target in ("AGENTS.md", "sub/CLAUDE.md", ".env", ".git/HEAD", ".github/workflows/a.yml"):
+            with self.subTest(target=target):
+                self.assertTrue(specs_base.is_sensitive_write_path(target))
+                self.assertEqual(
+                    specs_base.sensitive_write_capabilities_for_path(target),
+                    frozenset({"write_workspace", "persist"}),
+                )
+        for target in ("inside.txt", "src/.gitignore", ".github/other.yml"):
+            with self.subTest(target=target):
+                self.assertFalse(specs_base.is_sensitive_write_path(target))
+                self.assertEqual(
+                    specs_base.sensitive_write_capabilities_for_path(target),
+                    frozenset(),
+                )
+
+    @staticmethod
+    def _write_params(tool: str, path: str) -> dict:
+        if tool == "write_file":
+            return {"path": path, "content": "x"}
+        if tool == "edit_file":
+            return {"path": path, "old": "a", "new": "b"}
+        if tool == "apply_patch":
+            return {
+                "patch": f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-a\n+b\n"
+            }
+        if tool == "write_office_document":
+            return {"path": path, "paragraphs": ["x"]}
+        raise AssertionError(f"未知写工具：{tool}")
 
     def test_run_in_background_blocked_under_taint_and_thread_restores_taint(self) -> None:
         from agent import tasks as tasks_module

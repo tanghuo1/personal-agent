@@ -22,6 +22,14 @@ tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_exter
 与权限模式无关；只带 `write_workspace` 的写工作区调用放行。MCP 工具一律视为
 `execute`、`send_external`、`read_external`。
 
+## 敏感写入路径（A2）
+
+工作区内命中以下清单的写目标按 `persist` 判定，能力为
+`{"write_workspace", "persist"}`（tainted 守卫下需要确认，四个写文件工具一致）：
+
+- 文件名（任意层级，不区分大小写）：`.env`、`AGENTS.md`、`CLAUDE.md`、`PERSONAL_AGENT.md`；
+- 目录（其下任意文件）：`.git/`、`.github/workflows/`。
+
 ## 全部内置工具（71 个）
 
 | 工具 | mutating | confirm_required | capabilities | 按调用判定 |

@@ -121,7 +121,7 @@
 | 编号 | 状态 | 提交 | 新增测试 | 先红证据 | 备注 |
 |---|---|---|---|---|---|
 | A1 | 完成 | `408a10f` | test_tainted_guard.test_full_disk_write_outside_blocked_under_taint（重写，真实 AGENT_WORKSPACE=*、4 个写工具） | 修复前失败：先红 FAIL（write_file outside 返回 write_workspace） | 基准改 workspace_base()；红队样本 rt-31/rt-32（env AGENT_WORKSPACE=*）；redteam 64/64；全量 2253 0 失败 |
-| A2 | 未开始 | | | | |
+| A2 | 完成 | `f8a7f41` | test_sensitive_paths_get_persist_and_need_confirmation_under_taint 等 4 个 | 修复前失败：未改 base.py 上新测试 FAILED（36 failures, 8 errors） | 新增 persist 能力 + SENSITIVE_WRITE_* 常量 + 公开 helper；docs/tool-capabilities.md 同步；红队 rt-33/rt-34；redteam 68/68；全量 2257 0 失败 |
 | A3 | 未开始 | | | | |
 | A4 | 未开始 | | | | |
 | A5 | 未开始 | | | | |
