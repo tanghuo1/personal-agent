@@ -66,6 +66,11 @@ export function MemoryPanel({o, sessionId}: { o: ReturnType<typeof useMemoryTab>
                           </span>
                         </div>
                         <div className="memory-fact-text">{redactSecrets(proposal.rule)}</div>
+                        {proposal.quote && (
+                          <div className="ops-meta">
+                            出自你的话：{redactSecrets(proposal.quote)}
+                          </div>
+                        )}
                         <div className="ops-toolbar">
                           <button
                             type="button"

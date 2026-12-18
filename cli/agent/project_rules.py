@@ -232,6 +232,7 @@ def _normalize_proposal(item: Any) -> dict[str, Any] | None:
         "id": proposal_id,
         "rule": rule,
         "scope": _normalize_scope(item.get("scope")),
+        "quote": normalize_rule_text(item.get("quote")),
         "created_at": str(item.get("created_at") or ""),
     }
 
@@ -286,16 +287,19 @@ def list_rule_proposals() -> list[dict[str, Any]]:
 
 
 def add_rule_proposal(
-    rule: Any, scope: Any = "project"
+    rule: Any, scope: Any = "project", *, quote: Any = ""
 ) -> dict[str, Any] | None:
     """登记一条待确认规则；只写提议文件，不写任何规则文件。
 
+    ``quote`` 为该规则出自的用户原话片段，随待确认卡片一起展示，
+    让用户确认规则确实来自自己的消息。
     相同规则文本（忽略空白/大小写）已处于待确认状态时返回已有条目，
     不重复生成。
     """
     text = normalize_rule_text(rule)
     if not text:
         return None
+    quote_text = normalize_rule_text(quote)
     proposals = _read_proposals()
     key = _rule_key(text)
     for item in proposals:
@@ -310,6 +314,7 @@ def add_rule_proposal(
         "id": f"rule_{max_index + 1:03d}",
         "rule": text,
         "scope": _normalize_scope(scope),
+        "quote": quote_text,
         "created_at": _now_iso(),
     }
     proposals.append(entry)

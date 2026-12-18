@@ -215,6 +215,7 @@ export interface RuleProposal {
   id: string;
   rule: string;
   scope: "project" | "user";
+  quote: string;
   created_at: string;
 }
 
@@ -658,6 +659,7 @@ export function normalizeRuleProposals(raw: unknown): RuleProposalsPayload {
       id,
       rule,
       scope: asString(row.scope).trim().toLowerCase() === "user" ? "user" : "project",
+      quote: asString(row.quote).trim(),
       created_at: asString(row.created_at),
     });
   }

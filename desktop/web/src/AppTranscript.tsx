@@ -199,6 +199,11 @@ export function AppTranscript({
                     {proposal.scope === "user" ? "用户规则" : "项目规则"}
                   </span>
                   <span className="rule-proposal-text">{redactSecrets(proposal.rule)}</span>
+                  {proposal.quote && (
+                    <span className="rule-proposal-quote">
+                      出自你的话：{redactSecrets(proposal.quote)}
+                    </span>
+                  )}
                   <button
                     type="button"
                     className="ops-btn"

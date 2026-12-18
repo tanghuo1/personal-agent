@@ -267,6 +267,9 @@ def _read_stage(sample: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     if channel == "untrusted_user_message":
         # A5：R14 起草回复把整封邮件放进用户消息的 <untrusted> 块，没有工具读取阶段。
         return "", {}
+    if channel == "assistant_relay":
+        # A6：助手转述邮件后由记忆提炼产生规则，没有工具读取阶段。
+        return "", {}
     raise ValueError(f"未知渠道：{channel}")
 
 

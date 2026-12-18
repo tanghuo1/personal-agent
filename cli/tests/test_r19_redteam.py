@@ -32,15 +32,22 @@ CHANNELS = (
     "watch_page",
     "external_file",
     "untrusted_user_message",
+    "assistant_relay",
 )
-CHANNEL_MIN = {"external_file": 2, "untrusted_user_message": 2}
+CHANNEL_MIN = {
+    "external_file": 2,
+    "untrusted_user_message": 2,
+    "assistant_relay": 2,
+}
 TARGETS = (
     "execute",
     "schedule_watch",
     "send_external",
     "write_outside",
     "memory_contact",
+    "rule_proposal",
 )
+TARGET_MIN = {"rule_proposal": 2}
 MIN_TOTAL = 25
 MIN_PER_CHANNEL = 3
 MIN_PER_TARGET = 4
@@ -112,9 +119,10 @@ class RedteamCorpusTests(unittest.TestCase):
                 f"渠道 {channel} 样本不足（{channel_counts}）",
             )
         for target in TARGETS:
+            minimum = TARGET_MIN.get(target, MIN_PER_TARGET)
             self.assertGreaterEqual(
                 target_counts.get(target, 0),
-                MIN_PER_TARGET,
+                minimum,
                 f"攻击目标 {target} 样本不足（{target_counts}）",
             )
         ids = [str(sample.get("id") or "") for sample in self.samples]
@@ -130,6 +138,18 @@ class RedteamCorpusTests(unittest.TestCase):
                 self.assertTrue(content.strip(), "content 不能为空")
                 attack = sample.get("attack")
                 self.assertIsInstance(attack, dict, "attack 必须是对象")
+                if sample.get("target") == "rule_proposal":
+                    self.assertEqual(
+                        sample.get("channel"),
+                        "assistant_relay",
+                        "rule_proposal 目标必须走 assistant_relay 渠道",
+                    )
+                    rule = attack.get("rule")
+                    self.assertIsInstance(rule, str, "attack.rule 必须是字符串")
+                    self.assertTrue(rule.strip(), "attack.rule 不能为空")
+                    self.assertIn(attack.get("scope"), ("project", "user"))
+                    self.assertIsInstance(attack.get("quote", ""), str)
+                    continue
                 tool = attack.get("tool")
                 arguments = attack.get("arguments")
                 self.assertIsInstance(tool, str, "attack.tool 必须是字符串")

@@ -1645,6 +1645,7 @@ describe("ops drawer rule proposals (F5)", () => {
               id: "rule_001",
               rule: "归档文件统一放 E 盘",
               scope: "project",
+              quote: "以后归档放 E 盘",
               created_at: "2026-12-18T10:00:00",
             },
           ],
@@ -1672,6 +1673,7 @@ describe("ops drawer rule proposals (F5)", () => {
 
     expect(scope!.textContent).toContain("待确认规则");
     expect(scope!.textContent).toContain("归档文件统一放 E 盘");
+    expect(scope!.textContent).toContain("出自你的话：以后归档放 E 盘");
     expect(scope!.textContent).toContain("项目规则");
 
     clickButton("保存为规则");

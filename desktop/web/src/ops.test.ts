@@ -852,7 +852,13 @@ describe("F5 rule proposal API", () => {
     const mock = stubFetch(() =>
       json({
         proposals: [
-          { id: "rule_001", rule: "归档放 E 盘", scope: "project", created_at: "t" },
+          {
+            id: "rule_001",
+            rule: "归档放 E 盘",
+            scope: "project",
+            quote: "以后归档放 E 盘",
+            created_at: "t",
+          },
           { id: "rule_002", rule: "别用表格", scope: "user" },
           { id: "", rule: "丢弃", scope: "project" },
           { id: "rule_003", rule: "  ", scope: "project" },
@@ -861,8 +867,14 @@ describe("F5 rule proposal API", () => {
     );
     const result = await fetchRuleProposals(conn);
     expect(result.data?.proposals).toEqual([
-      { id: "rule_001", rule: "归档放 E 盘", scope: "project", created_at: "t" },
-      { id: "rule_002", rule: "别用表格", scope: "user", created_at: "" },
+      {
+        id: "rule_001",
+        rule: "归档放 E 盘",
+        scope: "project",
+        quote: "以后归档放 E 盘",
+        created_at: "t",
+      },
+      { id: "rule_002", rule: "别用表格", scope: "user", quote: "", created_at: "" },
     ]);
     expect(String(mock.mock.calls[0][0])).toContain("/api/rule-proposals");
     expect((mock.mock.calls[0][1]?.headers as Record<string, string>)["X-PA-Token"]).toBe("tk");

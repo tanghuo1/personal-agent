@@ -101,6 +101,9 @@ def rule_proposal_hint_lines() -> list[str]:
             f"- {rule_id} [{scope}] {item.get('rule') or ''}"
             f"（保存：/rule save {rule_id}）"
         )
+        quote = str(item.get("quote") or "").strip()
+        if quote:
+            lines.append(f"  出自你的话：{quote}")
     return lines
 
 
@@ -126,6 +129,9 @@ def cmd_rule(ctx: CommandContext, args: str = "") -> CommandOutcome:
                 f"- {rule_id} [{scope}] {item.get('rule') or ''}"
                 f"（保存：/rule save {rule_id}）"
             )
+            quote = str(item.get("quote") or "").strip()
+            if quote:
+                lines.append(f"  出自你的话：{quote}")
         return CommandOutcome(output="\n".join(lines))
     if sub == "save":
         if not rest:
@@ -136,9 +142,12 @@ def cmd_rule(ctx: CommandContext, args: str = "") -> CommandOutcome:
                 output=f"未找到待确认规则 {rest}（用 /rule 查看现有 id）。"
             )
         scope = "用户规则" if saved.get("scope") == "user" else "项目规则"
+        quote = str(saved.get("quote") or "").strip()
+        quote_line = f"\n出自你的话：{quote}" if quote else ""
         return CommandOutcome(
             output=(
-                f"已保存到{scope}：{saved.get('rule') or ''}\n"
+                f"已保存到{scope}：{saved.get('rule') or ''}"
+                f"{quote_line}\n"
                 f"文件：{saved.get('path') or ''}"
             )
         )

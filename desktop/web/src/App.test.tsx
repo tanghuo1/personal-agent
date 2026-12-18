@@ -1161,7 +1161,13 @@ describe("F5 rule proposal card", () => {
           status: 200,
           json: async () => ({
             proposals: [
-              { id: "rule_001", rule: "归档放 E 盘", scope: "project", created_at: "t" },
+              {
+                id: "rule_001",
+                rule: "归档放 E 盘",
+                scope: "project",
+                quote: "以后归档放 E 盘",
+                created_at: "t",
+              },
             ],
           }),
         };
@@ -1186,6 +1192,7 @@ describe("F5 rule proposal card", () => {
 
     expect(document.body.textContent).toContain("要不要把这条记成规则？");
     expect(document.body.textContent).toContain("归档放 E 盘");
+    expect(document.body.textContent).toContain("出自你的话：以后归档放 E 盘");
     const saveButton = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.trim() === "保存为规则",
     );
