@@ -1,0 +1,483 @@
+// App 的展示常量与转录/工具卡片子组件（从 App.tsx 拆出）。
+
+import { memo, useEffect, useMemo, useState } from "react";
+import { toolLabel, type AppState, type Block, type ToolCard, type UsageInfo } from "./state";
+import type { ApprovalPreview, ApprovalRespondMessage, PermissionMode } from "./protocol";
+import { redactSecrets, renderMarkdown } from "./markdown";
+import { editFileDiff, type DiffRow } from "./diff";
+import { parseDownloadResult, parseSearchResult } from "./toolResult";
+
+export const PERMISSION_LABELS: Record<PermissionMode, string> = {
+  readonly: "只读",
+  ask: "询问",
+  auto: "自动",
+};
+
+export const CONN_LABELS: Record<AppState["conn"], string> = {
+  connecting: "连接中",
+  open: "已连接",
+  reconnecting: "重连中",
+  closed: "已断开",
+  error: "连接错误",
+  unconfigured: "未配置连接",
+};
+
+export const DECISION_LABELS: Record<string, string> = {
+  allow_once: "允许一次",
+  allow_always: "始终允许",
+  deny: "拒绝",
+};
+
+/** 断线时点下的审批决定：等重连成功后补发。 */
+export interface QueuedApprovalResponse {
+  sessionId: string;
+  decision: ApprovalRespondMessage["decision"];
+}
+
+/** 语音输入四态：空闲 / 录音 / 转写 / 错误（错误后点麦克风可重试）。 */
+export type DictationState = "idle" | "recording" | "transcribing" | "error";
+
+/** 录音计时显示为 m:ss。 */
+export function formatRecordTime(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, "0")}`;
+}
+
+/** 会话 id 需匹配 daemon 的 ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$。 */
+export function newSessionId(): string {
+  return `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** 人类可读字节数；下载卡用它把 bytes 显示得更紧凑。 */
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "-";
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KiB", "MiB", "GiB", "TiB"];
+  let value = bytes / 1024;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${units[index]}`;
+}
+
+/** 哈希只展示前 12 位，完整值放 title。 */
+function shortHash(value: string): string {
+  return value.length > 16 ? `${value.slice(0, 12)}…` : value;
+}
+
+export function formatTime(seconds?: number): string {
+  if (!seconds) return "";
+  const d = new Date(seconds * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours().toString().padStart(2, "0")}:${d
+    .getMinutes()
+    .toString()
+    .padStart(2, "0")}`;
+}
+
+/** 单行化并按字符数截断；失败轮摘要与错误原因共用。 */
+export function clipOneLine(text: string, limit: number): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.length > limit ? `${oneLine.slice(0, limit)}…` : oneLine;
+}
+
+/** 运行中徽标的紧迫度：>60s 黄，>300s 红。 */
+export function activeUrgency(elapsedSec: number): "normal" | "warning" | "danger" {
+  if (elapsedSec > 300) return "danger";
+  if (elapsedSec > 60) return "warning";
+  return "normal";
+}
+
+/** 无依赖的转圈指示器（SVG SMIL，不引入 CSS/依赖）。 */
+export function Spinner({ size = 12 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 12 12"
+      aria-hidden="true"
+      focusable="false"
+      style={{ flex: "0 0 auto" }}
+    >
+      <circle
+        cx="6"
+        cy="6"
+        r="4.5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeDasharray="7 5"
+      />
+      <animateTransform
+        attributeName="transform"
+        type="rotate"
+        from="0 6 6"
+        to="360 6 6"
+        dur="1s"
+        repeatCount="indefinite"
+      />
+    </svg>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 小组件
+// ---------------------------------------------------------------------------
+
+/** 根据 old/new 参数渲染的行级预览；文本仍过 redactSecrets。 */
+export function DiffPreview({ rows }: { rows: DiffRow[] }) {
+  return (
+    <div className="diff-preview" title="根据参数中的 old/new 本地生成的预览，不是后端补丁">
+      {rows.map((row, i) => (
+        <div className="diff-row" data-kind={row.kind} key={i}>
+          <span className="diff-sign">{row.kind === "add" ? "+" : row.kind === "remove" ? "-" : " "}</span>
+          <span className="diff-text">{redactSecrets(row.text)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** apply_patch / browser_act 的规范化审批预览；raw params 只在没有 preview 时兜底。 */
+export function ApprovalPreviewView({ preview }: { preview: ApprovalPreview }) {
+  if (preview.kind === "browser_act") {
+    return (
+      <div className="approval-preview" data-kind={preview.kind}>
+        <div className="approval-preview-summary">
+          浏览器操作审批预览（未执行）：{preview.tool ?? ""}
+        </div>
+        <div className="approval-preview-url">页面 URL：{redactSecrets(preview.url ?? "")}</div>
+        {preview.selector ? (
+          <div className="approval-preview-selector">目标选择器：{redactSecrets(preview.selector)}</div>
+        ) : null}
+        <div className="approval-preview-element">
+          目标元素文本：{redactSecrets(preview.elementText ?? "")}
+        </div>
+        {preview.value !== undefined ? (
+          <div className="approval-preview-value">要填的值：{redactSecrets(preview.value)}</div>
+        ) : null}
+      </div>
+    );
+  }
+  const files = preview.files;
+  return (
+    <div className="approval-preview" data-kind={preview.kind}>
+      <div className="approval-preview-summary">
+        补丁预览（未写入）：{preview.fileCount ?? files.length} 个文件，+{preview.additions ?? 0} -
+        {preview.deletions ?? 0}
+      </div>
+      <ul className="approval-preview-files">
+        {files.map((file) => (
+          <li key={file.path} data-path={file.path}>
+            <span className="tool-name">{redactSecrets(file.path)}</span>{" "}
+            <span className="counts">
+              +{file.additions} -{file.deletions}
+            </span>{" "}
+            <span className="hash" title={`${file.beforeSha256} → ${file.afterSha256}`}>
+              {shortHash(file.beforeSha256)} → {shortHash(file.afterSha256)}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {preview.diff.length > 0 && (
+        <pre className="approval-preview-diff">{redactSecrets(preview.diff)}</pre>
+      )}
+      {preview.diffTruncated && <div className="approval-preview-truncated">diff 已截断</div>}
+    </div>
+  );
+}
+
+const ERROR_FIELD_LABELS: ReadonlyArray<[string, string]> = [
+  ["exit_code", "退出码"],
+  ["timed_out", "超时"],
+  ["error_code", "错误码"],
+  ["retryable", "可重试"],
+  ["side_effect_state", "副作用"],
+  ["bytes_downloaded", "已下载字节"],
+  ["max_bytes", "大小上限"],
+  ["cwd", "工作目录"],
+];
+
+const SIDE_EFFECT_LABELS: Record<string, string> = {
+  none: "无",
+  created: "已创建",
+  overwritten: "已覆盖",
+  unknown: "未知",
+};
+
+function formatErrorValue(key: string, value: unknown): string {
+  if (key === "timed_out" || key === "retryable") return value === true ? "是" : "否";
+  if (key === "side_effect_state" && typeof value === "string") {
+    return SIDE_EFFECT_LABELS[value] ?? value;
+  }
+  if (value === "" || value == null) return "无";
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+/** 只展示失败证据里的关键字段，不把整个 data 当原始 JSON 倒出来。 */
+function errorFieldRows(data: Record<string, unknown> | undefined): Array<{ label: string; value: string }> {
+  if (!data) return [];
+  return ERROR_FIELD_LABELS.filter(([key]) => data[key] !== undefined).map(([key, label]) => ({
+    label,
+    value: formatErrorValue(key, data[key]),
+  }));
+}
+
+function ToolCardView({ tool }: { tool: ToolCard }) {
+  const [open, setOpen] = useState(tool.status === "error" || tool.name === "download_url");
+  useEffect(() => {
+    // download_url 的产物卡默认展开，避免成功后被折叠在头部下面。
+    if (tool.name === "download_url" && tool.status === "success") setOpen(true);
+  }, [tool.name, tool.status]);
+  const icon =
+    tool.status === "success" ? "✓" : tool.status === "error" ? "✗" : tool.status === "pending" ? "…" : "▸";
+  const statusLabel =
+    tool.status === "success" ? "完成" : tool.status === "error" ? "失败" : tool.status === "pending" ? "待执行" : "运行中";
+  const paramsText = useMemo(() => {
+    const entries = Object.entries(tool.params);
+    if (entries.length === 0) return "";
+    return entries.map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join("\n");
+  }, [tool.params]);
+  const diff = useMemo(
+    () => (tool.name === "edit_file" ? editFileDiff(tool.params) : null),
+    [tool.name, tool.params],
+  );
+  const search = useMemo(
+    () => (tool.name === "web_search" && tool.status === "success" ? parseSearchResult(tool.result) : null),
+    [tool.name, tool.status, tool.result],
+  );
+  const download = useMemo(
+    () => (tool.name === "download_url" && tool.status === "success" ? parseDownloadResult(tool.result) : null),
+    [tool.name, tool.status, tool.result],
+  );
+  const errorRows = errorFieldRows(tool.errorData);
+
+  return (
+    <div className="tool-card" data-status={tool.status}>
+      <div className="head" onClick={() => setOpen(!open)}>
+        <span className="icon">{icon}</span>
+        <span className="name">{toolLabel(tool.name)}</span>
+        <span className="status">{statusLabel}</span>
+      </div>
+      {open && (
+        <div className="body">
+          {diff && diff.length > 0 && (
+            <>
+              <div className="label">修改预览</div>
+              <DiffPreview rows={diff} />
+            </>
+          )}
+          {paramsText && (
+            <>
+              <div className="label">参数</div>
+              <pre>{redactSecrets(paramsText)}</pre>
+            </>
+          )}
+          {search && search.results.length > 0 && (
+            <>
+              <div className="label">搜索结果{search.provider ? `（${search.provider}）` : ""}</div>
+              <ol className="search-results">
+                {search.results.map((hit) => (
+                  <li key={hit.url}>
+                    <a href={hit.url} target="_blank" rel="noopener noreferrer">
+                      {redactSecrets(hit.title)}
+                    </a>
+                    {hit.published && <span className="search-published">{hit.published}</span>}
+                    {hit.snippet && <div className="search-snippet">{redactSecrets(hit.snippet)}</div>}
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
+          {search && search.results.length === 0 && (
+            <div className="search-empty">搜索没有返回结果；请换关键词，或检查搜索 Key / 配额。</div>
+          )}
+          {download && (
+            <div className="artifact-card">
+              <div className="artifact-head">
+                <span className="artifact-file" title={redactSecrets(download.path || download.filename)}>
+                  {redactSecrets(download.filename)}
+                </span>
+                <span className="artifact-size">
+                  {formatBytes(download.bytes)}（{download.bytes} 字节）
+                </span>
+              </div>
+              <div className="artifact-row">
+                <span className="artifact-key">SHA-256</span>
+                {download.sha256 ? (
+                  <code title={download.sha256}>{shortHash(download.sha256)}</code>
+                ) : (
+                  <span className="artifact-muted">无</span>
+                )}
+              </div>
+              <div className="artifact-row">
+                <span className="artifact-key">来源</span>
+                {download.url ? (
+                  <a href={download.url} target="_blank" rel="noopener noreferrer">
+                    {redactSecrets(download.url)}
+                  </a>
+                ) : (
+                  <span className="artifact-muted">无</span>
+                )}
+              </div>
+              {download.finalUrl && download.finalUrl !== download.url && (
+                <div className="artifact-row">
+                  <span className="artifact-key">最终地址</span>
+                  <a href={download.finalUrl} target="_blank" rel="noopener noreferrer">
+                    {redactSecrets(download.finalUrl)}
+                  </a>
+                </div>
+              )}
+              {download.path && (
+                <div className="artifact-row">
+                  <span className="artifact-key">保存位置</span>
+                  <code title={redactSecrets(download.path)}>{redactSecrets(download.path)}</code>
+                </div>
+              )}
+              {download.contentType && (
+                <div className="artifact-row">
+                  <span className="artifact-key">类型</span>
+                  <span className="artifact-muted">{download.contentType}</span>
+                </div>
+              )}
+            </div>
+          )}
+          {tool.result != null && !search && !download && (
+            <>
+              <div className="label">结果</div>
+              <pre>{redactSecrets(tool.result)}</pre>
+            </>
+          )}
+          {tool.error != null && (
+            <>
+              <div className="label">错误原因</div>
+              <pre className="tool-error">{redactSecrets(tool.error)}</pre>
+            </>
+          )}
+          {errorRows.length > 0 && (
+            <>
+              <div className="label">错误详情</div>
+              <dl className="tool-error-data">
+                {errorRows.map((row) => (
+                  <div className="row" key={row.label}>
+                    <dt>{row.label}</dt>
+                    <dd>{redactSecrets(row.value)}</dd>
+                  </div>
+                ))}
+              </dl>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 把一次 usage 事件渲染成紧凑的一行；缺失字段不编造。 */
+function usageText(usage: UsageInfo): string {
+  const parts: string[] = [];
+  if (usage.totalTokens != null) {
+    parts.push(`${usage.totalTokens} tokens`);
+    if (usage.inputTokens != null || usage.outputTokens != null) {
+      parts.push(`输入 ${usage.inputTokens ?? "?"} / 输出 ${usage.outputTokens ?? "?"}`);
+    }
+  } else {
+    if (usage.inputTokens != null) parts.push(`输入 ${usage.inputTokens} tokens`);
+    if (usage.outputTokens != null) parts.push(`输出 ${usage.outputTokens} tokens`);
+  }
+  if (usage.cacheRead != null) parts.push(`缓存读 ${usage.cacheRead}`);
+  if (usage.cacheWrite != null) parts.push(`缓存写 ${usage.cacheWrite}`);
+  if (usage.requests != null) parts.push(`请求 ${usage.requests} 次`);
+  if (usage.errors != null) parts.push(`错误 ${usage.errors}`);
+  if (usage.cost != null) parts.push(`$${usage.cost}`);
+  return parts.join(" · ");
+}
+
+function sameTool(a: ToolCard, b: ToolCard): boolean {
+  return (
+    a.key === b.key &&
+    a.callId === b.callId &&
+    a.name === b.name &&
+    a.status === b.status &&
+    a.params === b.params &&
+    a.result === b.result &&
+    a.error === b.error &&
+    a.errorData === b.errorData
+  );
+}
+
+function areBlocksEqual(prev: { block: Block }, next: { block: Block }): boolean {
+  const a = prev.block;
+  const b = next.block;
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "user" && b.kind === "user") {
+    return a.text === b.text && a.rejected === b.rejected;
+  }
+  if (a.kind === "command" && b.kind === "command") {
+    return (
+      a.id === b.id &&
+      a.command === b.command &&
+      a.text === b.text &&
+      a.pending === b.pending &&
+      a.error === b.error
+    );
+  }
+  if (a.kind === "user" || b.kind === "user") return false;
+  if (a.kind === "command" || b.kind === "command") return false;
+  if (a.text !== b.text || a.reasoning !== b.reasoning || a.streaming !== b.streaming) return false;
+  if (a.turnError !== b.turnError || a.usage !== b.usage) return false;
+  if (a.tools.length !== b.tools.length) return false;
+  for (let i = 0; i < a.tools.length; i += 1) {
+    if (!sameTool(a.tools[i], b.tools[i])) return false;
+  }
+  return true;
+}
+
+export const BlockView = memo(function BlockView({ block }: { block: Block }) {
+  if (block.kind === "user") {
+    return (
+      <div className={`msg user${block.rejected ? " rejected" : ""}`}>
+        {redactSecrets(block.text)}
+        {block.rejected && <span className="rejected-label">未发送（被拒）</span>}
+      </div>
+    );
+  }
+  if (block.kind === "command") {
+    const html = block.text.length > 0 ? renderMarkdown(block.text) : "";
+    return (
+      <div
+        className={`msg assistant command${block.error ? " command-error" : ""}`}
+        data-command={block.command}
+      >
+        <span className="cmd-badge">命令</span>
+        <span className="cmd-text">{redactSecrets(block.command)}</span>
+        {block.pending ? (
+          <div className="cmd-pending">执行中…</div>
+        ) : (
+          html && <div className="md" dangerouslySetInnerHTML={{ __html: html }} />
+        )}
+      </div>
+    );
+  }
+  const html = block.text.length > 0 ? renderMarkdown(block.text) : "";
+  return (
+    <div className="msg assistant">
+      {block.reasoning.length > 0 && (
+        <details className="reasoning">
+          <summary>思考过程</summary>
+          <pre>{redactSecrets(block.reasoning)}</pre>
+        </details>
+      )}
+      {block.tools.map((t) => (
+        <ToolCardView key={t.key} tool={t} />
+      ))}
+      {(block.text.length > 0 || block.streaming) && <div className="md" dangerouslySetInnerHTML={{ __html: html }} />}
+      {block.streaming && <span className="cursor" aria-hidden="true" />}
+      {block.turnError && <div className="turn-error">{redactSecrets(block.turnError)}</div>}
+      {block.usage && usageText(block.usage) && <div className="usage">用量：{usageText(block.usage)}</div>}
+    </div>
+  );
+}, areBlocksEqual);
+
