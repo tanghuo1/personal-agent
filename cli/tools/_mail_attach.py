@@ -52,7 +52,8 @@ def _sanitize_attachment_filename(name: str) -> str:
     text = text.strip().rstrip(". ")
     if not text or text in {".", ".."}:
         text = "attachment"
-    stem = text.split(".", 1)[0].upper()
+    # B5：主名先去掉尾随空格和点再判保留名（Windows 会忽略 "con .txt" 里的空格）。
+    stem = text.split(".", 1)[0].rstrip(" .").upper()
     if stem in _WINDOWS_RESERVED_NAMES:
         text = "_" + text
     if len(text) > 200:

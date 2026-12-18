@@ -154,6 +154,18 @@ class R17SaveAttachmentTests(unittest.TestCase):
         self.assertFalse(result["ok"], result)
         self.assertFalse((self.outside / "report.pdf").exists())
 
+    def test_filename_reserved_name_with_trailing_space_and_dot(self) -> None:
+        """B5：主名尾随空格/点也要按 Windows 保留名清洗（con .txt 等）。"""
+        from tools._mail_attach import _sanitize_attachment_filename
+
+        for raw in ("con .txt", "NUL.tar.gz", "aux ."):
+            with self.subTest(raw=raw):
+                cleaned = _sanitize_attachment_filename(raw)
+                self.assertTrue(cleaned.startswith("_"), cleaned)
+                self.assertFalse(cleaned.endswith((" ", ".")), cleaned)
+
+        self.assertEqual(_sanitize_attachment_filename("con .txt"), "_con .txt")
+
     def test_filename_sanitized_for_traversal_and_reserved_names(self) -> None:
         attachments = [
             ("../../evil.txt", b"evil"),
