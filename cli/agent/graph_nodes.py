@@ -31,6 +31,45 @@ from .graph_tools import (
 
 logger = logging.getLogger("agent.graph")
 
+MAX_TAINT_SOURCES = 10
+
+
+def _untrusted_source_for(
+    name: str, params: Any, result: Any
+) -> str:
+    """C2：为不可信工具结果推导来源标识（工具名之外的 source）。"""
+    try:
+        from tools import external_files
+
+        external_source = external_files.source_for_read_result(name, params, result)
+        if external_source:
+            return str(external_source)
+    except Exception:  # noqa: BLE001 - 推导失败继续用通用 source
+        pass
+    try:
+        from tools.untrusted import source_for_tool
+
+        return str(
+            source_for_tool(
+                name,
+                params if isinstance(params, dict) else {},
+                result if isinstance(result, dict) else {},
+            )
+        )
+    except Exception:  # noqa: BLE001 - 注册表/工具不可用时兜底
+        return f"tool:{name}"
+
+
+def _append_taint_source(
+    sources: list[dict[str, str]], name: str, params: Any, result: Any
+) -> list[dict[str, str]]:
+    """追加一条来源（去重，保留最近 MAX_TAINT_SOURCES 条）。"""
+    entry = {"tool": str(name), "source": _untrusted_source_for(name, params, result)}
+    updated = [dict(item) for item in sources]
+    if entry not in updated:
+        updated.append(entry)
+    return updated[-MAX_TAINT_SOURCES:]
+
 
 def _graph_module():
     """返回 agent.graph 主模块，确保测试 monkeypatch 公开属性时生效。"""
@@ -367,6 +406,11 @@ def tool_node(state: AgentState) -> dict[str, Any]:
     mode = _normalize_mode(state.get("mode"))
     allowed_tools = state.get("allowed_tools")
     tainted = bool(state.get("tainted"))
+    taint_sources: list[dict[str, str]] = [
+        dict(item)
+        for item in (state.get("taint_sources") or [])
+        if isinstance(item, dict) and item.get("source")
+    ]
 
     # P2-6：单批多工具调用在进入循环前先按剩余额度截断。
     # limit <= 0 表示本轮不允许执行任何工具（与旧版循环内守卫一致）。
@@ -434,7 +478,7 @@ def tool_node(state: AgentState) -> dict[str, Any]:
             if call_id:
                 extra["call_id"] = call_id
             scope = (
-                _graph_module().tainted_scope(tainted)
+                _graph_module().tainted_scope(tainted, taint_sources)
                 if _graph_module().tainted_scope is not None
                 else contextlib.nullcontext()
             )
@@ -469,6 +513,7 @@ def tool_node(state: AgentState) -> dict[str, Any]:
         )
         if isinstance(result, dict) and result.get("untrusted_content") is True:
             tainted = True
+            taint_sources = _append_taint_source(taint_sources, name, params, result)
         if not result.get("ok") and not error:
             error = result.get("message") or "工具执行失败"
 
@@ -478,6 +523,7 @@ def tool_node(state: AgentState) -> dict[str, Any]:
         "error": error,
         "budget_exhausted": budget_exhausted,
         "tainted": tainted,
+        "taint_sources": taint_sources,
     }
 
 

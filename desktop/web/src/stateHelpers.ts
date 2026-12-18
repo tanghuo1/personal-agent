@@ -1,7 +1,57 @@
 // 状态机的纯工具函数（从 state.ts 拆出）。
 
-import type { ApprovalPayload } from "./protocol";
-import type { AppState, Block, SessionState, ToolCard } from "./stateTypes";
+import {
+  parseCapabilities,
+  parseTaintSources,
+  type ApprovalPayload,
+} from "./protocol";
+import type { AppState, ApprovalHistoryItem, Block, SessionState, ToolCard } from "./stateTypes";
+
+export type ApprovalMeta = Pick<
+  ApprovalPayload,
+  "capabilities" | "taintSources" | "reason" | "permissionMode"
+>;
+
+/** C2：从 approval 事件/快照 data 规范化能力、来源与原因字段。 */
+export function approvalMetaFromData(data: Record<string, unknown>): ApprovalMeta {
+  const meta: ApprovalMeta = {};
+  const capabilities = parseCapabilities(data.capabilities);
+  if (capabilities) meta.capabilities = capabilities;
+  const taintSources = parseTaintSources(
+    data.taintSources ?? data.taint_sources ?? data.sources,
+  );
+  if (taintSources) meta.taintSources = taintSources;
+  if (typeof data.reason === "string" && data.reason) meta.reason = data.reason;
+  if (typeof data.permissionMode === "string" && data.permissionMode) {
+    meta.permissionMode = data.permissionMode;
+  } else if (typeof data.permission_mode === "string" && data.permission_mode) {
+    meta.permissionMode = data.permission_mode;
+  }
+  return meta;
+}
+
+/** C2：把审批元数据复制到历史条目（缺失字段不写入，保持旧形状）。 */
+export function copyApprovalMeta(
+  target: {
+    capabilities?: string[];
+    taintSources?: ApprovalPayload["taintSources"];
+    reason?: string;
+  },
+  source:
+    | {
+        capabilities?: string[];
+        taintSources?: ApprovalPayload["taintSources"];
+        reason?: string;
+      }
+    | undefined,
+): void {
+  if (!source) return;
+  if (source.capabilities) target.capabilities = [...source.capabilities];
+  if (source.taintSources) {
+    target.taintSources = source.taintSources.map((item) => ({ ...item }));
+  }
+  if (source.reason) target.reason = source.reason;
+}
 
 // ---------------------------------------------------------------------------
 // 工具函数（纯函数，便于测试）
@@ -107,20 +157,34 @@ export function trimReceipts(
   return kept;
 }
 
+export function cloneApprovalMeta<T extends ApprovalPayload>(a: T): T {
+  const out: T = { ...a, preview: clonePreview(a.preview) };
+  if (a.capabilities) out.capabilities = [...a.capabilities];
+  if (a.taintSources) out.taintSources = a.taintSources.map((item) => ({ ...item }));
+  return out;
+}
+
 export function cloneSession(s: SessionState): SessionState {
-  return {
+  const out: SessionState = {
     ...s,
     info: { ...s.info },
     blocks: s.blocks.map((b) =>
       b.kind === "assistant" ? { ...b, tools: b.tools.map((t) => ({ ...t })) } : { ...b },
     ),
-    pendingApprovals: s.pendingApprovals.map((a) => ({ ...a, preview: clonePreview(a.preview) })),
-    approvalHistory: s.approvalHistory.map((a) => ({
-      ...a,
-      params: { ...a.params },
-      preview: clonePreview(a.preview),
-    })),
+    pendingApprovals: s.pendingApprovals.map((a) => cloneApprovalMeta(a)),
+    approvalHistory: s.approvalHistory.map((a) => {
+      const copy: ApprovalHistoryItem = {
+        ...a,
+        params: { ...a.params },
+        preview: clonePreview(a.preview),
+      };
+      if (a.capabilities) copy.capabilities = [...a.capabilities];
+      if (a.taintSources) copy.taintSources = a.taintSources.map((item) => ({ ...item }));
+      return copy;
+    }),
   };
+  if (s.taintSources) out.taintSources = s.taintSources.map((item) => ({ ...item }));
+  return out;
 }
 
 export function findSession(state: AppState, id: string): SessionState | undefined {

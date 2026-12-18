@@ -95,12 +95,15 @@ class RuntimeTurnMixin:
             # P0-2 ③：用户手动「继续」时先注入历史断点；后续轮次的上下文
             # 由上一轮真实的 pending 自动构造（见循环内）。
             # F7：崩溃恢复断点里标记的高危工具续做时必须重新审批。
-            round_text, resume_force_tools, resume_tainted = (
+            round_text, resume_force_tools, resume_tainted, resume_sources = (
                 self._apply_pending_resume_state(active.session_id, text)
             )
             # A5：同一任务内的 tainted 状态跨自动续跑轮继承；用户主动发起的
             # 新消息仍从 False 开始（断点续做除外，用断点里的值，老数据按 True）。
             next_tainted = bool(resume_tainted)
+            next_taint_sources = list(resume_sources)
+            # C2：会话级污染状态变化时通知客户端（新用户回合从 False 开始 → 清徽标）。
+            self._publish_session_taint(active, next_tainted, next_taint_sources)
             while True:
                 # 用户 abort 后必须立刻停，不允许再开下一轮。
                 self._check_cancel(active)
@@ -108,9 +111,17 @@ class RuntimeTurnMixin:
                 budget = {"limit": round_limit, "used": 0, "exhausted": False}
                 budget_observer = lambda info, _budget=budget: _budget.update(info)  # noqa: E731
                 # A5：记录本轮最终的 tainted，供下一自动续跑轮作为初值。
-                taint_state = {"tainted": next_tainted}
+                taint_state = {
+                    "tainted": next_tainted,
+                    "sources": list(next_taint_sources),
+                }
                 taint_observer = lambda value, _state=taint_state: _state.update(  # noqa: E731
                     {"tainted": bool(value)}
+                )
+                taint_sources_observer = (  # noqa: E731
+                    lambda sources, _state=taint_state: _state.update(
+                        {"sources": list(sources or [])}
+                    )
                 )
                 self._emit(
                     active,
@@ -148,11 +159,16 @@ class RuntimeTurnMixin:
                     budget_observer=budget_observer,
                     tainted=next_tainted,
                     taint_observer=taint_observer,
+                    taint_sources=next_taint_sources,
+                    taint_sources_observer=taint_sources_observer,
                     **agent_extra,
                 )
                 self._check_cancel(active)
                 round_tainted = bool(taint_state.get("tainted", next_tainted))
+                round_sources = list(taint_state.get("sources") or [])
                 next_tainted = round_tainted
+                next_taint_sources = round_sources
+                self._publish_session_taint(active, round_tainted, round_sources)
                 round_used = max(0, int(budget.get("used") or 0))
                 task_used += round_used
                 empty_reply = _runtime_module().pop_last_empty_reply()
@@ -160,7 +176,11 @@ class RuntimeTurnMixin:
                     pending = budget.get("pending")
                     if isinstance(pending, dict):
                         # A5：断点里记录本轮最终污染状态，F7「继续」时作为初值。
-                        last_pending = {**pending, "tainted": round_tainted}
+                        last_pending = {
+                            **pending,
+                            "tainted": round_tainted,
+                            "taint_sources": list(round_sources),
+                        }
                     elapsed = time.monotonic() - task_started
                     # 任务级额度：总工具调用量与总时长都没超时才自动续跑。
                     can_continue = (
@@ -340,6 +360,42 @@ class RuntimeTurnMixin:
                 _settle()
 
 
+    def _publish_session_taint(
+        self,
+        active: ActiveTurn,
+        tainted: bool,
+        sources: list[dict[str, str]] | None,
+    ) -> None:
+        """C2：tainted 或来源变化时推送 ``session.tainted`` 事件。"""
+        normalized = [
+            {"tool": str(item.get("tool") or ""), "source": str(item.get("source") or "")}
+            for item in list(sources or [])[-10:]
+            if isinstance(item, dict) and item.get("source")
+        ]
+        state = {
+            "tainted": bool(tainted),
+            "sources": normalized if tainted else [],
+        }
+        with self._state_lock:
+            previous = self._session_taint.get(active.session_id)
+            if previous == state:
+                return
+            self._session_taint[active.session_id] = state
+            if previous is None and not state["tainted"]:
+                # 初始 False 不算变化，不推送。
+                return
+        try:
+            self.events.publish(
+                active.session_id,
+                active.id,
+                protocol.EVENT_SESSION_TAINTED,
+                state,
+            )
+        except Exception:  # noqa: BLE001 - bookkeeping must not break a turn
+            logger.exception(
+                "Could not publish session.tainted for %s", active.session_id
+            )
+
     def _publish_session_updated(
         self,
         active: ActiveTurn,
@@ -511,6 +567,7 @@ class RuntimeTurnMixin:
             "params": params,
             "risk": risk,
         }
+        request_data.update(self._approval_denial_fields(denial))
         if client_preview is not None:
             request_data["preview"] = client_preview
         try:
@@ -547,6 +604,32 @@ class RuntimeTurnMixin:
             self.approvals.resolve(approval_id, protocol.APPROVAL_DENY)
             self.store.resolve_approval(approval_id, protocol.APPROVAL_DENY)
             raise
+
+    @staticmethod
+    def _approval_denial_fields(denial: dict[str, Any]) -> dict[str, Any]:
+        """C2：从守卫拒绝结果提取能力标签、污染来源与确认原因。"""
+        data = denial.get("data") if isinstance(denial, dict) else None
+        if not isinstance(data, dict):
+            return {}
+        fields: dict[str, Any] = {}
+        capabilities = data.get("capabilities")
+        if isinstance(capabilities, list):
+            fields["capabilities"] = [str(item) for item in capabilities]
+        sources = data.get("taint_sources")
+        if isinstance(sources, list):
+            fields["taintSources"] = [
+                {"tool": str(item.get("tool") or ""), "source": str(item.get("source") or "")}
+                for item in sources
+                if isinstance(item, dict) and item.get("source")
+            ]
+        reason = data.get("reason")
+        if not reason and data.get("permission_blocked") == "dangerous_command":
+            reason = "dangerous_command"
+        if not reason and data.get("permission_mode") == "ask":
+            reason = "ask"
+        if isinstance(reason, str) and reason:
+            fields["reason"] = reason
+        return fields
 
     @staticmethod
     def _notify_agent_schedule_approval(active: ActiveTurn, tool: str) -> None:

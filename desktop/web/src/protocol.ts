@@ -131,6 +131,12 @@ export interface ApprovalPreview {
   tool?: string;
 }
 
+/** C2：外部内容来源（工具名 + 来源标识，不含外部原文）。 */
+export interface TaintSource {
+  tool: string;
+  source: string;
+}
+
 /** approval.request / snapshot.pendingApprovals 共用形状。 */
 export interface ApprovalPayload {
   id: string;
@@ -140,6 +146,37 @@ export interface ApprovalPayload {
   sessionId?: string;
   /** 仅 apply_patch 等可复核工具提供；缺失时 UI 回退到 params。 */
   preview?: ApprovalPreview;
+  /** C2：本次调用的能力标签（中文说明由前端渲染）。 */
+  capabilities?: string[];
+  /** C2：本轮已读外部内容的来源（不含 untrusted 原文）。 */
+  taintSources?: TaintSource[];
+  /** C2：需要确认的原因代码（tainted / ask / unknown_recipient 等）。 */
+  reason?: string;
+  permissionMode?: string;
+}
+
+/** 校验并规范化能力标签列表；接受数组，忽略非法项。 */
+export function parseCapabilities(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const items = value.filter((item): item is string => typeof item === "string" && item.length > 0);
+  return items.length > 0 ? items : undefined;
+}
+
+/** 校验并规范化污染来源列表；接受 {tool, source} 对象或字符串。 */
+export function parseTaintSources(value: unknown): TaintSource[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const items: TaintSource[] = [];
+  for (const entry of value) {
+    if (typeof entry === "object" && entry !== null) {
+      const raw = entry as Record<string, unknown>;
+      const source = typeof raw.source === "string" ? raw.source : "";
+      if (!source) continue;
+      items.push({ tool: typeof raw.tool === "string" ? raw.tool : "", source });
+    } else if (typeof entry === "string" && entry) {
+      items.push({ tool: "", source: entry });
+    }
+  }
+  return items.length > 0 ? items : undefined;
 }
 
 function previewNumber(value: unknown): number | undefined {
@@ -225,6 +262,7 @@ export type EventName =
   | "error"
   | "turn.end"
   | "session.updated"
+  | "session.tainted"
   | "schedule.fired";
 
 export interface EventMessage {

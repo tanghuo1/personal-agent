@@ -19,6 +19,13 @@ from collections.abc import Iterable
 from typing import Any, Callable
 
 from . import external_files as _external_files
+from ._taint_guard import (
+    HIGH_RISK_CAPABILITIES as _HIGH_RISK_CAPABILITIES,
+    guard_details as _guard_details,
+    parse_mail_recipients as _parse_mail_recipients,
+    requires_tainted_confirmation as _requires_tainted_confirmation,
+    tainted_guard_denial as _tainted_guard_denial,
+)
 from .mail_contacts import known_recipients
 from .shell_tool import dangerous_command_reason
 from .specs import CAPABILITIES, ToolSpec, build_tool_specs
@@ -50,6 +57,11 @@ _APPROVAL_TOKENS: contextvars.ContextVar[dict[str, str] | None] = contextvars.Co
 # 在执行工具时设置作用域；get_handler 的包装层据此强制外发/写操作需确认。
 _TAINTED: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "tool_result_tainted", default=False
+)
+
+# C2：本轮已经读过的外部内容来源（工具名 + source，最多 10 条）。
+_TAINT_SOURCES: contextvars.ContextVar[tuple[dict[str, str], ...]] = (
+    contextvars.ContextVar("tool_taint_sources", default=())
 )
 
 # R21（阶段 E · F11）：操作记录作用域。由 graph.tool_node 按 TurnContext
@@ -88,14 +100,34 @@ def set_tainted(value: bool) -> None:
     _TAINTED.set(bool(value))
 
 
+def _normalize_taint_sources(raw: Any) -> list[dict[str, str]]:
+    """规范化污染来源列表：只保留 {tool, source}，忽略空来源与非法项。"""
+    items: list[dict[str, str]] = []
+    if isinstance(raw, (list, tuple)):
+        for item in raw:
+            if isinstance(item, dict):
+                tool = str(item.get("tool") or "").strip()
+                source = str(item.get("source") or "").strip()
+                if source:
+                    items.append({"tool": tool, "source": source})
+    return items[-10:]
+
+
+def current_taint_sources() -> list[dict[str, str]]:
+    """当前调用作用域里已读外部内容的来源列表（副本）。"""
+    return [dict(item) for item in _TAINT_SOURCES.get()]
+
+
 @contextlib.contextmanager
-def tainted_scope(value: bool = True):
-    """在 ``with`` 作用域内设置 tainted 标记，退出时恢复原值。"""
+def tainted_scope(value: bool = True, sources: Any = None):
+    """在 ``with`` 作用域内设置 tainted 标记与来源，退出时恢复原值。"""
     token = _TAINTED.set(bool(value))
+    source_token = _TAINT_SOURCES.set(tuple(_normalize_taint_sources(sources)))
     try:
         yield
     finally:
         _TAINTED.reset(token)
+        _TAINT_SOURCES.reset(source_token)
 
 
 @contextlib.contextmanager
@@ -459,91 +491,6 @@ def _call_is_readonly(spec: ToolSpec, params: dict[str, Any]) -> bool:
         return False
 
 
-def _parse_mail_recipients(raw: Any) -> list[str]:
-    """粗略解析 mail_send 的收件人列表（与 mail_tools 的参数口径一致）。"""
-    if isinstance(raw, str):
-        parts = [item.strip() for item in raw.split(",")]
-    elif isinstance(raw, (list, tuple)):
-        parts = [str(item).strip() for item in raw]
-    else:
-        return []
-    return [item for item in parts if item and "@" in item]
-
-
-def _requires_tainted_confirmation(spec: ToolSpec, values: dict[str, Any]) -> bool:
-    """tainted 状态下该工具调用是否必须返回 needs_confirmation。
-
-    R1：按能力标签默认拦截——带 execute / send_external / persist / delete /
-    write_outside 任一即拦截；只带 write_workspace 的写工作区调用放行；
-    run_shell 的只读白名单通过 capabilities_for 视为 read_local 而放行。
-    """
-    return bool(effective_capabilities(spec, values) & _HIGH_RISK_CAPABILITIES)
-
-
-def _tainted_guard_denial(
-    spec: ToolSpec, values: dict[str, Any]
-) -> dict[str, Any] | None:
-    """S3 守卫：返回 needs_confirmation 拒绝结果，或 None（放行）。
-
-    - tainted 状态下，写/外发类调用无论权限模式都需要确认（reason=tainted）；
-    - mail_send 的任一收件人不在本地发送日志地址簿中，任何状态都需要确认
-      （reason=unknown_recipient）；
-    - 已获真实用户/UI 审批（approved_tool_call 作用域）时放行。
-    """
-    if is_tool_call_approved(spec.name):
-        return None
-    reason = ""
-    recipients = (
-        _parse_mail_recipients(values.get("to"))
-        if spec.name == "mail_send"
-        else []
-    )
-    if is_tainted() and _requires_tainted_confirmation(spec, values):
-        reason = "tainted"
-    elif spec.name == "mail_send" and recipients:
-        try:
-            known = {
-                str(item).strip().lower()
-                for item in known_recipients()
-                if isinstance(item, str)
-            }
-        except Exception as exc:  # noqa: BLE001 - 地址簿不可读按空集合处理
-            logger.warning("读取收件人地址簿失败，按空集合处理：%s", exc)
-            known = set()
-        if any(address.lower() not in known for address in recipients):
-            reason = "unknown_recipient"
-    if not reason:
-        return None
-
-    data: dict[str, Any] = {
-        "needs_confirmation": True,
-        "reason": reason,
-        "tool": spec.name,
-        "action": spec.name,
-        "side_effect_state": "none",
-    }
-    if isinstance(values.get("path"), str):
-        data["path"] = values["path"]
-    if isinstance(values.get("command"), str):
-        data["command"] = values["command"]
-    if recipients:
-        data["recipients"] = recipients
-
-    if reason == "tainted":
-        message = (
-            f"读过外部内容后，{spec.name} 需要用户确认后才能执行（reason=tainted）："
-            "请先向用户说明动作、目标与影响，等待用户在终端/界面确认；"
-            "不要自行补 confirm 或反复重试。"
-        )
-    else:
-        message = (
-            f"收件人不在本地已发送地址簿中，{spec.name} 需要用户确认后才能执行"
-            "（reason=unknown_recipient）：请让用户确认收件人；"
-            "不要自行补 confirm 或反复重试。"
-        )
-    return {"ok": False, "data": data, "message": message}
-
-
 def check_tool_permission(
     name: str,
     params: Any,
@@ -633,6 +580,12 @@ def check_tool_permission(
             except Exception:  # noqa: BLE001
                 act_denial = None
             if act_denial is not None:
+                act_data = act_denial.get("data")
+                if isinstance(act_data, dict):
+                    act_denial = {
+                        **act_denial,
+                        "data": {**act_data, **_guard_details(spec, values)},
+                    }
                 return act_denial
 
     # A3：邮件附件写入敏感路径（项目规则文件、.env、.git/、.github/workflows/）。
@@ -648,6 +601,7 @@ def check_tool_permission(
                 "permission_mode": mode,
                 "error_code": "needs_confirmation",
                 "side_effect_state": "none",
+                **_guard_details(spec, values),
             }
             if isinstance(values.get("filename"), str):
                 data["filename"] = values["filename"]
@@ -668,6 +622,13 @@ def check_tool_permission(
                 "action": name,
                 "tool": name,
                 "permission_mode": "ask",
+                "reason": (
+                    "tainted"
+                    if is_tainted()
+                    and _requires_tainted_confirmation(spec, values)
+                    else "ask"
+                ),
+                **_guard_details(spec, values),
             }
             if isinstance(values.get("path"), str):
                 data["path"] = values["path"]
@@ -692,8 +653,10 @@ def check_tool_permission(
                     "permission_blocked": "dangerous_command",
                     "permission_mode": "auto",
                     "tool": "run_shell",
+                    "reason": "dangerous_command",
                     "command": command if isinstance(command, str) else "",
                     "dangerous_reason": reason,
+                    **_guard_details(spec, values),
                 },
             )
 

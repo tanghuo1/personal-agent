@@ -47,6 +47,12 @@ class AgentState(TypedDict, total=False):
     重置为 False。为 True 时外发与写操作强制需要确认。
     """
 
+    taint_sources: list[dict[str, str]]
+    """C2：本轮已读外部内容的来源（``{"tool", "source"}``，最多 10 条）。
+
+    只记录工具名与来源标识（如 ``mail:INBOX/uid=123``），不保存外部原文。
+    """
+
     error: str | None
     """本轮可读错误信息；正常为 None。"""
 

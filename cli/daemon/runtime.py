@@ -73,6 +73,7 @@ class Runtime(RuntimeTurnMixin):
         self._state_lock = threading.RLock()
         self._session_locks: dict[str, threading.Lock] = {}
         self._active: dict[str, ActiveTurn] = {}
+        self._session_taint: dict[str, dict[str, Any]] = {}
         self._closed = False
 
     def _session_lock(self, session_id: str) -> threading.Lock:
@@ -321,19 +322,37 @@ class Runtime(RuntimeTurnMixin):
             return bool(data.get("tainted"))
         return True
 
+    @staticmethod
+    def _pending_taint_sources(pending: Any) -> list[dict[str, str]]:
+        """C2：断点里记录的外部来源；老数据没有时为空。"""
+        data = pending if isinstance(pending, dict) else {}
+        raw = data.get("taint_sources")
+        if not isinstance(raw, list):
+            return []
+        sources: list[dict[str, str]] = []
+        for item in raw:
+            if isinstance(item, dict) and item.get("source"):
+                sources.append(
+                    {
+                        "tool": str(item.get("tool") or ""),
+                        "source": str(item.get("source") or ""),
+                    }
+                )
+        return sources[-10:]
+
     def _apply_pending_resume_state(
         self, session_id: str, text: str
-    ) -> tuple[str, list[str], bool]:
-        """续做时返回（并入断点的输入，必须重新审批的工具名，tainted 初值）。"""
+    ) -> tuple[str, list[str], bool, list[dict[str, str]]]:
+        """续做时返回（输入、重新审批工具、tainted 初值、污染来源）。"""
         if not self._is_resume_prompt(text):
-            return text, [], False
+            return text, [], False, []
         try:
             pending = self.store.get_session_pending(session_id)
         except Exception:  # noqa: BLE001 - 读断点失败不得阻断本轮
             logger.exception("Could not read session pending for %s", session_id)
-            return text, [], False
+            return text, [], False, []
         if not pending:
-            return text, [], False
+            return text, [], False, []
         return (
             self._with_pending_context(
                 text,
@@ -342,13 +361,14 @@ class Runtime(RuntimeTurnMixin):
             ),
             self._pending_force_tools(pending),
             self._pending_tainted(pending),
+            self._pending_taint_sources(pending),
         )
 
     def _apply_pending_resume_with_tools(
         self, session_id: str, text: str
     ) -> tuple[str, list[str]]:
         """续做时返回（并入断点的输入，必须重新审批的工具名）。"""
-        round_text, forced, _tainted = self._apply_pending_resume_state(
+        round_text, forced, _tainted, _sources = self._apply_pending_resume_state(
             session_id, text
         )
         return round_text, forced

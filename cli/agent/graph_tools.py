@@ -318,6 +318,19 @@ def _forced_reapproval_denial(name: str, params: dict[str, Any]) -> dict[str, An
         data["path"] = params["path"]
     if isinstance(params.get("command"), str):
         data["command"] = params["command"]
+    try:
+        from tools.registry import (
+            TOOL_REGISTRY,
+            current_taint_sources,
+            effective_capabilities,
+        )
+
+        spec = TOOL_REGISTRY.get(name)
+        if spec is not None:
+            data["capabilities"] = sorted(effective_capabilities(spec, params))
+        data["taint_sources"] = current_taint_sources()
+    except Exception:  # noqa: BLE001 - 注册表不可用时保持旧形状
+        pass
     return {
         "ok": False,
         "data": data,

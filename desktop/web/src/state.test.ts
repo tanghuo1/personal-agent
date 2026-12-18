@@ -1216,3 +1216,74 @@ describe("failed turn binding", () => {
     expect(state.lastError).toBeUndefined();
   });
 });
+
+describe("C2 approval metadata and session taint state", () => {
+  it("stores capabilities, taintSources and reason from approval.request and snapshot", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(
+      state,
+      event(1, "approval.request", {
+        id: "a-c2",
+        tool: "write_file",
+        params: { path: "a.txt" },
+        capabilities: ["write_workspace"],
+        taintSources: [{ tool: "mail_read", source: "mail:INBOX/uid=123" }],
+        reason: "tainted",
+      }),
+    );
+    const item = state.sessions[0].pendingApprovals.find((a) => a.id === "a-c2");
+    expect(item?.capabilities).toEqual(["write_workspace"]);
+    expect(item?.taintSources).toEqual([
+      { tool: "mail_read", source: "mail:INBOX/uid=123" },
+    ]);
+    expect(item?.reason).toBe("tainted");
+
+    const snapState = reducer(initialState(), {
+      type: "snapshot",
+      msg: {
+        type: "snapshot",
+        sessionId: "s1",
+        stateVersion: 1,
+        lastSeq: 0,
+        isStreaming: false,
+        pendingApprovals: [
+          {
+            id: "a-c2-snap",
+            tool: "mail_send",
+            params: { to: "x@x.com" },
+            capabilities: ["send_external"],
+            taintSources: [{ tool: "mail_read", source: "mail:INBOX/uid=7" }],
+            reason: "tainted",
+          },
+        ],
+      },
+    });
+    expect(snapState.sessions[0].pendingApprovals[0].capabilities).toEqual([
+      "send_external",
+    ]);
+    expect(snapState.sessions[0].pendingApprovals[0].taintSources).toEqual([
+      { tool: "mail_read", source: "mail:INBOX/uid=7" },
+    ]);
+  });
+
+  it("applies session.tainted events and clears them when untainted", () => {
+    let state = reducer(initialState(), snap("s1", 0));
+    state = reducer(
+      state,
+      event(1, "session.tainted", {
+        tainted: true,
+        sources: [{ tool: "mail_read", source: "mail:INBOX/uid=123" }],
+      }),
+    );
+    expect(state.sessions[0].tainted).toBe(true);
+    expect(state.sessions[0].taintSources).toEqual([
+      { tool: "mail_read", source: "mail:INBOX/uid=123" },
+    ]);
+    state = reducer(
+      state,
+      event(2, "session.tainted", { tainted: false, sources: [] }),
+    );
+    expect(state.sessions[0].tainted).toBe(false);
+    expect(state.sessions[0].taintSources).toEqual([]);
+  });
+});

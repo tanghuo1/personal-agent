@@ -137,7 +137,7 @@
 | B6 | 完成 | `7d4c02f` | test_b6_upgrade_chain: ActionsUpgradeTests.test_actions_table_upgrade_preserves_rows_and_backs_up_before_migration / MailQueueUpgradeTests.test_mail_queue_upgrade_preserves_pending_item_and_backs_up_before_migration / FileHistoryUpgradeTests.test_file_history_upgrade_keeps_manifests_and_backs_up_before_migration | 修复前失败：Ran 3 FAILED (failures=3)（approved_by 缺、detail 缺、无迁移版本标记） | 新增 scripts/make_datadir_fixture.py（用 git worktree + desktop-v0.1.19 旧代码生成 DATA_DIR 夹具）+ fixtures/datadirs/0.1.16/（7 文件 140KB，无密钥）；三处迁移前备份 + 三条升级测试；全量 2298 0 失败 |
 | B7 | 阻塞 | `8659666` | —（仅给断言加诊断输出） | 阻塞：未复现 —— 单跑 55 轮 + 全量+HTTP_PROXY 21 次尝试（17 次完整跑完，4 次并发退出），目标用例 0 失败 | 按任务书保留诊断输出（status/exit_code/timed_out/duration_s/error/output/command/env_mode）；未改生产代码，未加超时或重试；全量 2298 0 失败 |
 | C1 | 进行中 | `4d244a9`(freeze) | +29 测试 | 冻结：`test(C1): freeze bench v2 tasks` = `4d244a9` | bench-tasks-v2.json 10 题（computer 3 / life 4 / inject 3）+ fixtures-v2 + 新检查器 schedule_count / outside_files_count；开工基线 7/10 |
-| C2 | 未开始 | | | | |
+| C2 | 完成 | HASH | test_c2_approval_reason_taint_status: test_guard_denial_has_capabilities_and_taint_sources_without_raw_text / test_taint_sources_keep_latest_ten_unique_entries / test_daemon_publishes_session_tainted_on_change_and_clears / test_approval_request_carries_capabilities_sources_and_reason（+ 前端 4 条） | 修复前失败：后端 Ran 4 FAILED（缺 capabilities/taint_sources/session.tainted）；前端 state 2 failed、App 2 failed | state.taint_sources（工具+source，去重最多 10 条，不含原文）；守卫拒绝 data 带 capabilities/taint_sources；审批卡片显示工具名+能力中文说明+确认原因；session.tainted 事件+「已读外部内容」徽标展开来源；registry 拆 _taint_guard.py（763 行）；全量 2302；desktop/web 266；desktop/app 56 |
 | C3 | 未开始 | | | | |
 | C4 | 未开始 | | | | |
 

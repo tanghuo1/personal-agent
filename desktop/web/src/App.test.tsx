@@ -1327,3 +1327,66 @@ describe("F5 rule proposal card", () => {
     expect(document.body.textContent).not.toContain("归档放 E 盘");
   });
 });
+
+describe("C2 approval reason and taint badge", () => {
+  it("renders tool name, Chinese capability labels and taint reason", async () => {
+    await receive({
+      type: "approval.request",
+      id: "c2-approval-1",
+      sessionId: "s1",
+      tool: "mail_send",
+      params: { to: "x@x.com", subject: "hi" },
+      risk: "high",
+      capabilities: ["send_external"],
+      taintSources: [{ tool: "mail_read", source: "mail:boss@example.com" }],
+      reason: "tainted",
+    });
+    await settle();
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("请求批准执行");
+    expect(text).toContain("mail_send");
+    expect(text).toContain("涉及能力");
+    expect(text).toContain("对外发送数据");
+    expect(text).toContain("这一轮读过");
+    expect(text).toContain("来自邮件 boss@example.com");
+    expect(text).not.toContain("RAW-UNTRUSTED-BODY");
+  });
+
+  it("shows the taint badge, lists sources on click, and clears on false", async () => {
+    await receive({
+      type: "event",
+      seq: 3001,
+      turnId: "t-taint",
+      sessionId: "s1",
+      name: "session.tainted",
+      ts: 0,
+      data: {
+        tainted: true,
+        sources: [{ tool: "mail_read", source: "mail:boss@example.com" }],
+      },
+    });
+    await settle();
+    expect(document.body.textContent).toContain("已读外部内容");
+    const badge = container.querySelector<HTMLButtonElement>("button.taint-badge");
+    expect(badge).toBeTruthy();
+    await act(async () => {
+      badge!.click();
+    });
+    await settle();
+    const opened = document.body.textContent ?? "";
+    expect(opened).toContain("来自邮件 boss@example.com");
+    expect(opened).not.toContain("RAW-UNTRUSTED-BODY");
+
+    await receive({
+      type: "event",
+      seq: 3002,
+      turnId: "t-taint",
+      sessionId: "s1",
+      name: "session.tainted",
+      ts: 0,
+      data: { tainted: false, sources: [] },
+    });
+    await settle();
+    expect(document.body.textContent).not.toContain("已读外部内容");
+  });
+});

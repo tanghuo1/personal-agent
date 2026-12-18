@@ -1,6 +1,13 @@
 // 状态机 reducer 与事件归并（从 state.ts 拆出）。
 
-import { parseApprovalPreview, type ApprovalPayload, type EventMessage, type SessionMode, type SnapshotMessage } from "./protocol";
+import {
+  parseApprovalPreview,
+  parseTaintSources,
+  type ApprovalPayload,
+  type EventMessage,
+  type SessionMode,
+  type SnapshotMessage,
+} from "./protocol";
 import type {
   Action,
   AppState,
@@ -9,7 +16,9 @@ import type {
   SessionState,
 } from "./stateTypes";
 import {
+  approvalMetaFromData,
   cloneSession,
+  copyApprovalMeta,
   currentAssistant,
   errorMessage,
   findSession,
@@ -349,6 +358,8 @@ function applySnapshot(state: AppState, msg: SnapshotMessage): AppState {
     s.approvalHistory = [];
     s.historyTruncatedBefore = undefined;
     s.failedTurn = undefined;
+    s.tainted = false;
+    s.taintSources = [];
   }
   const truncated = msg.truncatedBeforeSeq;
   if (
@@ -386,17 +397,24 @@ function applySnapshot(state: AppState, msg: SnapshotMessage): AppState {
   const local = new Map(s.pendingApprovals.map((a) => [a.id, a]));
   const merged: ApprovalItem[] = [];
   for (const payload of msg.pendingApprovals) {
+    const meta = approvalMetaFromData(payload as unknown as Record<string, unknown>);
     const existing = local.get(payload.id);
     if (existing) {
       merged.push({
         ...existing,
+        ...meta,
         tool: payload.tool || existing.tool,
         params: payload.params ?? existing.params,
         preview: parseApprovalPreview(payload.preview) ?? existing.preview,
       });
       local.delete(payload.id);
     } else {
-      merged.push({ ...payload, preview: parseApprovalPreview(payload.preview), status: "pending" });
+      merged.push({
+        ...payload,
+        ...meta,
+        preview: parseApprovalPreview(payload.preview),
+        status: "pending",
+      });
     }
   }
   s.pendingApprovals = merged;
@@ -408,7 +426,13 @@ function applyApproval(state: AppState, sessionId: string, payload: ApprovalPayl
   const next = { ...state, sessions: state.sessions.map(cloneSession) };
   const s = upsertSession(next, sessionId);
   if (s.pendingApprovals.some((a) => a.id === payload.id)) return state; // 幂等。
-  s.pendingApprovals.push({ ...payload, preview: parseApprovalPreview(payload.preview), status: "pending" });
+  const meta = approvalMetaFromData(payload as unknown as Record<string, unknown>);
+  s.pendingApprovals.push({
+    ...payload,
+    ...meta,
+    preview: parseApprovalPreview(payload.preview),
+    status: "pending",
+  });
   s.isStreaming = true;
   if (!next.activeId) next.activeId = s.info.id;
   return next;
@@ -587,6 +611,7 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
           params: (data.params as Record<string, unknown>) ?? {},
           risk: typeof data.risk === "string" ? data.risk : undefined,
           preview: parseApprovalPreview(data.preview),
+          ...approvalMetaFromData(data),
           status: "pending",
         });
       }
@@ -611,6 +636,7 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
         decision,
         at: msg.ts,
       };
+      copyApprovalMeta(item, pending);
       const existing = s.approvalHistory.find((h) => h.id === id);
       if (existing) Object.assign(existing, item);
       else s.approvalHistory.push(item);
@@ -742,6 +768,15 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
         next.sessions.splice(index, 1);
         next.sessions.unshift(s);
       }
+      break;
+    }
+
+    case "session.tainted": {
+      const tainted = data.tainted === true;
+      s.tainted = tainted;
+      s.taintSources = tainted
+        ? parseTaintSources(data.sources ?? data.taintSources ?? data.taint_sources) ?? []
+        : [];
       break;
     }
   }

@@ -355,6 +355,8 @@ def run_agent(
     budget_observer: Callable[[dict[str, Any]], None] | None = None,
     tainted: bool = False,
     taint_observer: Callable[[bool], None] | None = None,
+    taint_sources: list[dict[str, str]] | None = None,
+    taint_sources_observer: Callable[[list[dict[str, str]]], None] | None = None,
     force_approval_tools: list[str] | None = None,
 ) -> str:
     """内核对外唯一入口：处理一轮用户输入，返回最终回复文本。
@@ -394,6 +396,10 @@ def run_agent(
         taint_observer 为本轮污染状态观察者（A5）：图运行结束后调用一次，
             参数为本轮最终的 tainted（bool）；daemon 据此让同一任务的续跑轮
             继承污染状态。
+        taint_sources 为初始污染来源（C2，续跑/断点续做时继承）；本轮读到的
+            新来源去重追加，最多保留 10 条。
+        taint_sources_observer 为本轮污染来源观察者（C2）：图运行结束后调用
+            一次，参数为来源列表 ``[{"tool", "source"}]``。
         force_approval_tools 为 F7 续做时必须重新审批的工具名列表（崩溃恢复
             断点里未返回的高危工具）；非空时这些工具即使 auto 模式也必须经过
             ``approval_handler``。
@@ -414,6 +420,11 @@ def run_agent(
         or f"turn-{uuid.uuid4().hex[:16]}"
     )
     initial_tainted = bool(tainted) or "<untrusted" in (user_input or "").lower()
+    initial_sources = [
+        {"tool": str(item.get("tool") or ""), "source": str(item.get("source") or "")}
+        for item in (taint_sources or [])
+        if isinstance(item, dict) and item.get("source")
+    ][-10:]
     initial: AgentState = {
         "user_input": user_input,
         "pending_tool_calls": [],
@@ -431,6 +442,7 @@ def run_agent(
         "approval_handler": approval_handler,
         "budget_exhausted": False,
         "tainted": initial_tainted,
+        "taint_sources": initial_sources,
         "force_approval_tools": list(force_approval_tools or []),
     }
     if history is not None:
@@ -475,6 +487,20 @@ def run_agent(
             taint_observer(bool(result.get("tainted", initial_tainted)))
         except Exception as exc:  # noqa: BLE001 - 观察者异常不得吞掉本轮回复
             logger.warning("污染状态观察者异常（已忽略）：%s", exc)
+    if taint_sources_observer is not None:
+        try:
+            final_sources = result.get("taint_sources")
+            if not isinstance(final_sources, list):
+                final_sources = initial_sources
+            taint_sources_observer(
+                [
+                    {"tool": str(item.get("tool") or ""), "source": str(item.get("source") or "")}
+                    for item in final_sources
+                    if isinstance(item, dict) and item.get("source")
+                ]
+            )
+        except Exception as exc:  # noqa: BLE001 - 观察者异常不得吞掉本轮回复
+            logger.warning("污染来源观察者异常（已忽略）：%s", exc)
     # 阶段 C′ M1：图走到终态后尝试一次长期事实提炼（失败静默，不阻塞回复）。
     _autoextract_facts_after_turn(result, persist_history=persist_history)
     return result.get("reply") or ""

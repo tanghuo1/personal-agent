@@ -34,6 +34,23 @@ class PendingApproval:
         }
         if self.preview is not None:
             payload["preview"] = dict(self.preview)
+        denial_data = self.denial.get("data") if isinstance(self.denial, dict) else None
+        if isinstance(denial_data, dict):
+            capabilities = denial_data.get("capabilities")
+            if isinstance(capabilities, list):
+                payload["capabilities"] = [str(item) for item in capabilities]
+            sources = denial_data.get("taint_sources")
+            if isinstance(sources, list):
+                payload["taintSources"] = [
+                    {"tool": str(item.get("tool") or ""), "source": str(item.get("source") or "")}
+                    for item in sources
+                    if isinstance(item, dict) and item.get("source")
+                ]
+            reason = denial_data.get("reason")
+            if not reason and denial_data.get("permission_mode") == "ask":
+                reason = "ask"
+            if isinstance(reason, str) and reason:
+                payload["reason"] = reason
         return payload
 
 

@@ -1,9 +1,14 @@
 // 转录区：消息列表、审批历史/待审批卡片、错误横幅与待确认规则（从 App.tsx 拆出）。
 
-import type { Dispatch, RefObject, SetStateAction } from "react";
+import { useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { APPROVAL_UI_DECISIONS } from "./protocol";
 import { hasLiveTurn, toolLabel, type Action, type AppState, type SessionState } from "./state";
 import { redactSecrets } from "./markdown";
+import {
+  capabilityTexts,
+  describeApprovalReason,
+  describeTaintSource,
+} from "./taint";
 import { editFileDiff } from "./diff";
 import type { RuleProposal } from "./ops";
 import type { WsClient } from "./ws";
@@ -68,8 +73,40 @@ export function AppTranscript({
   queuedApprovalsRef: { current: Map<string, QueuedApprovalResponse> };
   setApprovalQueueVersion: Dispatch<SetStateAction<number>>;
 }) {
+  const [taintOpen, setTaintOpen] = useState(false);
   return (
     <>
+        {active?.tainted && (
+          <div className="taint-banner" role="status" data-tainted="true">
+            <button
+              type="button"
+              className="taint-badge"
+              aria-expanded={taintOpen}
+              onClick={() => setTaintOpen((open) => !open)}
+            >
+              已读外部内容
+            </button>
+            {taintOpen && (
+              <div className="taint-sources">
+                <div className="taint-sources-title">本轮读过的外部内容来源：</div>
+                {(active.taintSources ?? []).length > 0 ? (
+                  <ul>
+                    {(active.taintSources ?? []).map((source, index) => (
+                      <li key={`${source.tool}-${source.source}-${index}`}>
+                        <span>{describeTaintSource(source)}</span>
+                        {source.tool && (
+                          <span className="taint-source-tool">（{toolLabel(source.tool)}）</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="taint-sources-empty">来源信息不可用</div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         <div className="transcript" ref={transcriptRef} onScroll={handleTranscriptScroll}>
           {active?.historyTruncatedBefore != null && (
             <div
@@ -240,11 +277,24 @@ export function AppTranscript({
               a.tool === "apply_patch" || a.tool === "browser_click" || a.tool === "browser_fill"
                 ? a.preview
                 : undefined;
+            const capabilityLabels = capabilityTexts(a.capabilities);
+            const reasonText = describeApprovalReason(a);
             return (
               <div className="approval-bar" key={a.id}>
                 <span>
                   请求批准执行 <span className="tool-name">{toolLabel(a.tool)}</span>
+                  {toolLabel(a.tool) !== a.tool && (
+                    <span className="tool-raw">（{a.tool}）</span>
+                  )}
                 </span>
+                {capabilityLabels.length > 0 && (
+                  <span className="approval-capabilities">
+                    涉及能力：{capabilityLabels.join("、")}
+                  </span>
+                )}
+                {reasonText && (
+                  <span className="approval-reason">确认原因：{reasonText}</span>
+                )}
                 {preview ? (
                   <ApprovalPreviewView preview={preview} />
                 ) : (

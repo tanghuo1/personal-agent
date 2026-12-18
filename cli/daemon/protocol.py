@@ -76,6 +76,7 @@ EVENT_CONTEXT: Final = "context"
 EVENT_ERROR: Final = "error"
 EVENT_TURN_END: Final = "turn.end"
 EVENT_SESSION_UPDATED: Final = "session.updated"
+EVENT_SESSION_TAINTED: Final = "session.tainted"
 EVENT_SCHEDULE_FIRED: Final = "schedule.fired"
 
 EVENT_NAMES: Final = (
@@ -94,6 +95,7 @@ EVENT_NAMES: Final = (
     EVENT_ERROR,
     EVENT_TURN_END,
     EVENT_SESSION_UPDATED,
+    EVENT_SESSION_TAINTED,
     EVENT_SCHEDULE_FIRED,
 )
 

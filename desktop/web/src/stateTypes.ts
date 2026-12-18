@@ -9,6 +9,7 @@ import type {
   SessionMode,
   SessionSummary,
   SnapshotMessage,
+  TaintSource,
   WelcomeMessage,
 } from "./protocol";
 
@@ -112,6 +113,9 @@ export interface ApprovalHistoryItem {
   risk?: string;
   /** 可复核工具的规范化预览；缺失时回退到 params。 */
   preview?: ApprovalPayload["preview"];
+  capabilities?: string[];
+  taintSources?: TaintSource[];
+  reason?: string;
   decision: string;
   at?: number;
 }
@@ -141,6 +145,10 @@ export interface SessionState {
   local?: boolean;
   /** 本地草稿上的标题，等会话落库后再 PATCH 持久化。 */
   pendingTitle?: string;
+  /** C2：会话当前是否读过外部内容（session.tainted 事件）。 */
+  tainted?: boolean;
+  /** C2：外部内容来源列表（只含工具名与来源标识，不含原文）。 */
+  taintSources?: TaintSource[];
 }
 
 /** 是否有可停止的活跃回合：streaming 且已绑定 requestId 且未 abort。 */
