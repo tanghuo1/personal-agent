@@ -18,6 +18,7 @@ import threading
 from collections.abc import Iterable
 from typing import Any, Callable
 
+from . import external_files as _external_files
 from .mail_contacts import known_recipients
 from .shell_tool import dangerous_command_reason
 from .specs import CAPABILITIES, ToolSpec, build_tool_specs
@@ -414,6 +415,8 @@ def get_handler(name: str) -> Callable[[dict], dict] | None:
             wrapped = wrap_untrusted(result, source)
             _record_tool_action(spec, values, result)
             return wrapped
+        # A4：读取工具命中外部来源文件登记表且 sha256 未变时按不可信包裹并置 tainted。
+        result = _external_files.wrap_if_external_read(spec.name, values, result)
         _record_tool_action(
             spec, values, result if isinstance(result, dict) else {"ok": False}
         )

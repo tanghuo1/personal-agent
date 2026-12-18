@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import tempfile
@@ -59,6 +60,7 @@ _USER_AGENT = outbound_policy.USER_AGENT
 
 # 共享策略与下载器使用同一异常类型；保留私有别名避免大面积改名。
 _DownloadAbort = outbound_policy.OutboundPolicyError
+logger = logging.getLogger(__name__)
 
 
 def _workspace_root() -> Path:
@@ -547,6 +549,17 @@ def _download(
         )
 
     assert target_path is not None
+    # A4：登记下载文件为外部来源文件，读取时标不可信。
+    try:
+        from .external_files import record_external_file
+
+        record_external_file(
+            target_path,
+            sha256=digest.hexdigest(),
+            source=f"url:{final_url}",
+        )
+    except Exception as exc:  # noqa: BLE001 - 登记失败不影响下载结果
+        logger.warning("登记下载文件为外部来源失败（已忽略）：%s", exc)
     data = {
         "path": _relative(target_path),
         "url": url,

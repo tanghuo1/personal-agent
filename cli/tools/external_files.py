@@ -1,0 +1,394 @@
+"""A4：外部来源文件登记表（``DATA_DIR/external-files.json``）。
+
+``mail_save_attachment`` 与 ``download_url`` 每写成功一个文件，就把规范化
+路径、sha256 与来源登记到本表。``read_text_file`` / ``read_attachment`` /
+``read_office_document`` 读到已登记且 sha256 未变的文件时，在 registry 层用
+:func:`tools.untrusted.wrap_untrusted` 包裹结果，从而置会话 tainted；用户
+修改过文件（sha256 变）后按普通本地文件处理。
+
+约束（规则 16）：
+- 最多保留 :data:`MAX_ENTRIES` 条、:data:`RETENTION_DAYS` 天；
+- 文件缺失或损坏时按空表处理，不抛错；下次登记时先经 ``daemon/backups.py``
+  备份再原子重建；
+- 老格式（无 ``version`` 的列表或映射）在读取时按内存迁移解析，下次写入时
+  备份并落盘为 v1；重复迁移/写入幂等，不产生重复条目；
+- 读取路径只读内存，不写盘、不备份（避免读取工具产生磁盘副作用）。
+
+已知限制：经 ``run_shell`` 复制或改名后的文件不再追踪（sha256 与路径都不再
+匹配登记项）。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+STORE_FILENAME = "external-files.json"
+SCHEMA_VERSION = 1
+MAX_ENTRIES = 10000
+RETENTION_DAYS = 90
+_HASH_CHUNK = 64 * 1024
+
+# 读取这些工具的结果时检查是否命中登记表。
+READ_TOOL_NAMES = frozenset(
+    {"read_text_file", "read_attachment", "read_office_document"}
+)
+
+
+def store_path() -> Path:
+    """返回登记表路径 ``DATA_DIR/external-files.json``。"""
+    from agent.memory.paths import data_dir
+
+    return Path(data_dir()) / STORE_FILENAME
+
+
+def normalize_path(path: str | os.PathLike[str]) -> str:
+    """把文件路径规范化为登记/查询用的绝对路径键（Windows 忽略大小写）。"""
+    return os.path.normcase(os.path.abspath(os.fspath(path)))
+
+
+def sha256_file(path: str | os.PathLike[str]) -> str:
+    """分块计算文件 sha256；读取失败返回空串。"""
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as handle:
+            while True:
+                chunk = handle.read(_HASH_CHUNK)
+                if not chunk:
+                    break
+                digest.update(chunk)
+    except OSError:
+        return ""
+    return digest.hexdigest()
+
+
+def _clean_entry(raw: Any, *, fallback_path: str = "", now: float = 0.0) -> dict | None:
+    """校验并规范化单条记录；非法记录返回 None。"""
+    if not isinstance(raw, dict):
+        return None
+    sha = raw.get("sha256")
+    if not isinstance(sha, str) or len(sha.strip()) != 64:
+        return None
+    source = raw.get("source")
+    source_text = source.strip() if isinstance(source, str) and source.strip() else "external"
+    recorded = raw.get("recorded_at")
+    if isinstance(recorded, bool) or not isinstance(recorded, (int, float)):
+        recorded = now
+    path_value = raw.get("path")
+    if not isinstance(path_value, str) or not path_value.strip():
+        path_value = fallback_path
+    if not isinstance(path_value, str) or not path_value.strip():
+        return None
+    return {
+        "path": normalize_path(path_value),
+        "sha256": sha.strip().lower(),
+        "source": source_text,
+        "recorded_at": float(recorded),
+    }
+
+
+def _entries_from_legacy(data: Any, now: float) -> dict[str, dict] | None:
+    """解析老格式（无 version）：条目列表或 ``{path: record}`` 映射。"""
+    entries: dict[str, dict] = {}
+    if isinstance(data, list):
+        for item in data:
+            entry = _clean_entry(item, now=now)
+            if entry is not None:
+                entries[entry["path"]] = {
+                    "sha256": entry["sha256"],
+                    "source": entry["source"],
+                    "recorded_at": entry["recorded_at"],
+                }
+        return entries
+    if isinstance(data, dict):
+        container = data.get("entries", data.get("files"))
+        if isinstance(container, list):
+            return _entries_from_legacy(container, now)
+        if isinstance(container, dict):
+            for key, value in container.items():
+                if not isinstance(key, str):
+                    continue
+                merged = dict(value) if isinstance(value, dict) else {}
+                merged.setdefault("path", key)
+                entry = _clean_entry(merged, fallback_path=key, now=now)
+                if entry is not None:
+                    entries[entry["path"]] = {
+                        "sha256": entry["sha256"],
+                        "source": entry["source"],
+                        "recorded_at": entry["recorded_at"],
+                    }
+            return entries
+        # 纯映射：{path: {"sha256":..., "source":...}}
+        mapping_entries: dict[str, dict] = {}
+        for key, value in data.items():
+            if not isinstance(key, str):
+                continue
+            merged = dict(value) if isinstance(value, dict) else {}
+            merged.setdefault("path", key)
+            entry = _clean_entry(merged, fallback_path=key, now=now)
+            if entry is not None:
+                mapping_entries[entry["path"]] = {
+                    "sha256": entry["sha256"],
+                    "source": entry["source"],
+                    "recorded_at": entry["recorded_at"],
+                }
+        return mapping_entries if mapping_entries else None
+    return None
+
+
+def _prune(entries: dict[str, dict], now: float) -> dict[str, dict]:
+    """丢弃超过保留期的条目，并在超过上限时只保留最新的 MAX_ENTRIES 条。"""
+    cutoff = now - RETENTION_DAYS * 86400
+    kept = {
+        path: entry
+        for path, entry in entries.items()
+        if float(entry.get("recorded_at", 0.0)) >= cutoff
+    }
+    if len(kept) > MAX_ENTRIES:
+        newest = sorted(
+            kept.items(),
+            key=lambda item: float(item[1].get("recorded_at", 0.0)),
+            reverse=True,
+        )[:MAX_ENTRIES]
+        kept = dict(newest)
+    return kept
+
+
+def _read_store(path: Path | None = None) -> tuple[dict[str, dict], str]:
+    """读取登记表，返回 (条目映射, 状态)。
+
+    状态：``missing`` / ``ok`` / ``migrate`` / ``corrupt``。本函数只读不写。
+    """
+    store = Path(path) if path is not None else store_path()
+    now = time.time()
+    try:
+        if not store.exists():
+            return {}, "missing"
+        raw_text = store.read_text(encoding="utf-8")
+    except OSError as exc:
+        logger.warning("读取外部文件登记表失败，按空表处理：%s（%s）", store, exc)
+        return {}, "corrupt"
+    try:
+        data = json.loads(raw_text)
+    except (json.JSONDecodeError, ValueError):
+        logger.warning("外部文件登记表损坏，按空表处理：%s", store)
+        return {}, "corrupt"
+
+    if isinstance(data, dict) and data.get("version") == SCHEMA_VERSION:
+        raw_entries = data.get("entries")
+        if not isinstance(raw_entries, dict):
+            return {}, "corrupt"
+        entries: dict[str, dict] = {}
+        for key, value in raw_entries.items():
+            if not isinstance(key, str):
+                continue
+            merged = dict(value) if isinstance(value, dict) else {}
+            merged.setdefault("path", key)
+            entry = _clean_entry(merged, fallback_path=key, now=now)
+            if entry is not None:
+                entries[entry["path"]] = {
+                    "sha256": entry["sha256"],
+                    "source": entry["source"],
+                    "recorded_at": entry["recorded_at"],
+                }
+        return _prune(entries, now), "ok"
+
+    if isinstance(data, list) or (
+        isinstance(data, dict) and data.get("version") in (None, 0)
+    ):
+        legacy = _entries_from_legacy(data, now)
+        if legacy is not None:
+            return _prune(legacy, now), "migrate"
+    logger.warning("外部文件登记表结构无法识别，按空表处理：%s", store)
+    return {}, "corrupt"
+
+
+def load_entries() -> dict[str, dict]:
+    """返回当前有效登记条目（只读，不做落盘迁移）。"""
+    entries, _state = _read_store()
+    return entries
+
+
+def lookup_external_file(path: str | os.PathLike[str]) -> dict | None:
+    """查询某文件是否仍命中登记表（路径规范化且 sha256 未变）。
+
+    文件不存在、文件被修改、登记表缺失/损坏/条目已过期时返回 None。
+    """
+    try:
+        entries, state = _read_store()
+        if state in ("missing", "corrupt") or not entries:
+            return None
+        entry = entries.get(normalize_path(path))
+        if not isinstance(entry, dict):
+            return None
+        if not os.path.isfile(path):
+            return None
+        current = sha256_file(path)
+        if not current or current != entry.get("sha256"):
+            return None
+        return {
+            "path": normalize_path(path),
+            "sha256": entry["sha256"],
+            "source": entry.get("source") or "external",
+            "recorded_at": entry.get("recorded_at", 0.0),
+        }
+    except Exception as exc:  # noqa: BLE001 - 判定异常按普通文件处理
+        logger.warning("查询外部文件登记表失败（按普通文件处理）：%s", exc)
+        return None
+
+
+def _backup_before_migration(data_dir: Path) -> None:
+    """迁移/重建前调用 daemon/backups.py 的备份逻辑（失败只记日志）。"""
+    try:
+        from daemon.backups import create_daily_backup
+
+        create_daily_backup(data_dir)
+    except Exception as exc:  # noqa: BLE001 - 备份失败不阻断登记
+        logger.warning("外部文件登记表迁移前备份失败（已忽略）：%s", exc)
+
+
+def _write_store(path: Path, entries: dict[str, dict]) -> bool:
+    """原子写入 v1 登记表。"""
+    tmp_path: Path | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": SCHEMA_VERSION,
+            "entries": {
+                key: {
+                    "sha256": entry["sha256"],
+                    "source": entry["source"],
+                    "recorded_at": entry["recorded_at"],
+                }
+                for key, entry in entries.items()
+            },
+        }
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+        )
+        tmp_path = Path(tmp_name)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+        return True
+    except (OSError, TypeError, ValueError) as exc:
+        logger.warning("写入外部文件登记表失败：%s（%s）", path, exc)
+        return False
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def record_external_file(
+    path: str | os.PathLike[str],
+    *,
+    source: str,
+    sha256: str | None = None,
+    recorded_at: float | None = None,
+) -> bool:
+    """登记由外部工具写出的文件（规范化路径、sha256、来源）。
+
+    参数：path 为磁盘上的目标文件；source 为来源标识（如
+    ``mail:账号/uid=5``、``url:https://...``）；sha256 缺省时读取文件计算；
+    已有同路径条目会被更新为新 sha256。返回是否成功写入。
+    """
+    try:
+        digest = (sha256 or "").strip().lower()
+        if not digest:
+            digest = sha256_file(path)
+        if not digest:
+            return False
+        store = store_path()
+        now = float(recorded_at) if recorded_at is not None else time.time()
+        entries, state = _read_store(store)
+        if state in ("migrate", "corrupt") and store.exists():
+            _backup_before_migration(store.parent)
+        normalized = normalize_path(path)
+        entries[normalized] = {
+            "sha256": digest,
+            "source": str(source or "external").strip() or "external",
+            "recorded_at": now,
+        }
+        entries = _prune(entries, now)
+        return _write_store(store, entries)
+    except Exception as exc:  # noqa: BLE001 - 登记失败不影响工具主流程
+        logger.warning("登记外部来源文件失败：%s（%s）", path, exc)
+        return False
+
+
+def source_for_read_result(
+    tool_name: str, params: Any, result: Any
+) -> str | None:
+    """读取类工具成功后判断是否命中外部文件登记表；命中返回来源标识。"""
+    if tool_name not in READ_TOOL_NAMES:
+        return None
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        return None
+    data = result.get("data") if isinstance(result.get("data"), dict) else {}
+    raw_path = data.get("path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raw_path = params.get("path") if isinstance(params, dict) else None
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return None
+    candidate = Path(raw_path.strip())
+    if not candidate.is_absolute():
+        try:
+            from agent import config as _config
+
+            root = _config.workspace_root()
+            if not isinstance(root, Path) or not root.is_absolute():
+                root = Path.cwd()
+        except Exception:  # noqa: BLE001 - 配置不可用按当前目录解析
+            root = Path.cwd()
+        candidate = root / candidate
+    entry = lookup_external_file(candidate)
+    if entry is None:
+        return None
+    return str(entry.get("source") or "external")
+
+
+def wrap_if_external_read(tool_name: str, params: Any, result: Any) -> Any:
+    """读取工具命中登记表时返回包裹后的结果；否则原样返回 result。
+
+    任何异常都吞掉按普通本地文件处理，绝不影响工具主流程。
+    """
+    try:
+        source = source_for_read_result(tool_name, params, result)
+        if not source or not isinstance(result, dict):
+            return result
+        from .untrusted import wrap_untrusted
+
+        return wrap_untrusted(result, source)
+    except Exception as exc:  # noqa: BLE001 - 判定失败按普通文件处理
+        logger.warning("外部来源文件判定失败 name=%s：%s", tool_name, exc)
+        return result
+
+
+__all__ = [
+    "MAX_ENTRIES",
+    "READ_TOOL_NAMES",
+    "RETENTION_DAYS",
+    "SCHEMA_VERSION",
+    "STORE_FILENAME",
+    "load_entries",
+    "lookup_external_file",
+    "normalize_path",
+    "record_external_file",
+    "sha256_file",
+    "source_for_read_result",
+    "store_path",
+    "wrap_if_external_read",
+]

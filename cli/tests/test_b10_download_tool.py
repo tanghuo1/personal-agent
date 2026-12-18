@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 import threading
@@ -190,6 +191,12 @@ class DownloadToolTest(unittest.TestCase):
     def setUp(self) -> None:
         self.workspace = Path(tempfile.mkdtemp(prefix="b10-download-"))
         self.addCleanup(shutil.rmtree, str(self.workspace), True)
+        # A4：download_url 会登记外部来源文件，DATA_DIR 必须隔离到临时目录。
+        self.data_dir = Path(tempfile.mkdtemp(prefix="b10-data-"))
+        self.addCleanup(shutil.rmtree, str(self.data_dir), True)
+        data_env = patch.dict(os.environ, {"DATA_DIR": str(self.data_dir)}, clear=False)
+        data_env.start()
+        self.addCleanup(data_env.stop)
         workspace_patch = patch.object(config, "workspace_root", return_value=self.workspace)
         workspace_patch.start()
         self.addCleanup(workspace_patch.stop)

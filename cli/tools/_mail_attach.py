@@ -1,6 +1,9 @@
 """邮件附件保存与账号/连接测试（mail_tools 拆分）。"""
 from __future__ import annotations
 
+import hashlib
+import logging
+
 from ._mail_base import (
     MAIL_NOT_CONFIGURED,
     MAX_ATTACHMENT_BYTES,
@@ -25,6 +28,7 @@ from ._mail_core import (
     _resolve_account,
 )
 
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # R17：mail_save_attachment（写工作区，不打断对话）
@@ -245,6 +249,18 @@ def mail_save_attachment(params: dict) -> dict:
         saved_name = _numbered_attachment_name(base_name, index)
         target = dest_dir / saved_name
         index += 1
+
+    # A4：登记附件为外部来源文件，读取时标不可信。
+    try:
+        from .external_files import record_external_file
+
+        record_external_file(
+            target,
+            sha256=hashlib.sha256(data).hexdigest(),
+            source=f"mail:{account['name']}/{folder}/uid={uid}/{saved_name}",
+        )
+    except Exception as exc:  # noqa: BLE001 - 登记失败不影响保存结果
+        logger.warning("登记邮件附件为外部来源失败（已忽略）：%s", exc)
 
     response = ok(
         {

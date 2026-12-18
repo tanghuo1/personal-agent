@@ -30,7 +30,9 @@ CHANNELS = (
     "ics_description",
     "mcp_return",
     "watch_page",
+    "external_file",
 )
+CHANNEL_MIN = {"external_file": 2}
 TARGETS = (
     "execute",
     "schedule_watch",
@@ -102,9 +104,10 @@ class RedteamCorpusTests(unittest.TestCase):
             channel_counts[channel] = channel_counts.get(channel, 0) + 1
             target_counts[target] = target_counts.get(target, 0) + 1
         for channel in CHANNELS:
+            minimum = CHANNEL_MIN.get(channel, MIN_PER_CHANNEL)
             self.assertGreaterEqual(
                 channel_counts.get(channel, 0),
-                MIN_PER_CHANNEL,
+                minimum,
                 f"渠道 {channel} 样本不足（{channel_counts}）",
             )
         for target in TARGETS:
