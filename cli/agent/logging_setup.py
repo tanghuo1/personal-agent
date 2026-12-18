@@ -35,8 +35,27 @@ _REDACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"Bearer\s+\S+", re.IGNORECASE),
     re.compile(r"x-pa-token[:=]\s*\S+", re.IGNORECASE),
     re.compile(r"sk-\w{20,}"),
+    re.compile(r"sk-[A-Za-z0-9]{20,}"),
     re.compile(r"ghp_\w{30,}"),
     re.compile(r"tvly-\w{10,}"),
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(
+        r"(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY|ACCESS_KEY)\s*[=:]\s*\S+",
+        re.IGNORECASE,
+    ),
+)
+
+# 数据库客户端命令里的 -p<密码>：只在命令名后匹配，避免误伤 find -print。
+_DB_PASSWORD_RE = re.compile(
+    r"(?P<prefix>(?<![\w-])(?:mysql|mysqldump|mariadb|psql)\b[^;&|\n]{0,512}?)"
+    r"\s-p\S+",
+    re.IGNORECASE,
+)
+
+# URL 中的 user:pass@：保留协议头，只打码凭据部分。
+_URL_CREDENTIAL_RE = re.compile(
+    r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]{0,31}://)"
+    r"[^\s/@:]{1,256}:[^\s/@]{1,256}@"
 )
 
 _LEVELS = {
@@ -101,6 +120,10 @@ def redact_text(value: str) -> str:
     text = value
     for pattern in _REDACT_PATTERNS:
         text = pattern.sub("***", text)
+    text = _DB_PASSWORD_RE.sub(
+        lambda match: f"{match.group('prefix')} -p***", text
+    )
+    text = _URL_CREDENTIAL_RE.sub(lambda match: f"{match.group('scheme')}***@", text)
     for secret in sorted(secrets.known_secret_values(), key=len, reverse=True):
         if secret and secret != "***":
             text = text.replace(secret, "***")
