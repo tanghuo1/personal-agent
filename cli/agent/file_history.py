@@ -32,8 +32,41 @@ from agent import config as _config
 
 logger = logging.getLogger(__name__)
 
-#: 每轮目录内的清单文件名（内部元数据）。
-MANIFEST_NAME = "manifest.json"
+from .file_history_base import (  # noqa: F401
+    MANIFEST_NAME,
+    _LOCK,
+    _SAFE_TURN_RE,
+    _DEFAULT_TURN_ID,
+    _DEFAULT_SESSION_ID,
+    _absolute_target,
+    _atomic_write_bytes,
+    _backup_relpath,
+    _dir_size,
+    _manifest_path,
+    _next_timestamp,
+    _relative_display,
+    _safe_turn_id,
+    _save_manifest,
+    _sha256,
+    _sha256_file,
+    _workspace_root_for,
+    history_root,
+    load_manifest,
+    turn_dir,
+)
+from .file_history_restore import (  # noqa: F401
+    _ACTION_LABELS,
+    _UNDO_LABELS,
+    _plan_item_for,
+    _prune_empty_parents,
+    apply_undo,
+    format_plan,
+    format_result,
+    latest_turn,
+    list_turns,
+    plan_undo,
+)
+
 #: 配额常量（对外暴露，测试可临时 monkeypatch；环境变量优先）。
 MAX_FILE_BYTES = _config.FILE_HISTORY_MAX_FILE_BYTES
 MAX_TURNS = _config.FILE_HISTORY_MAX_TURNS
@@ -42,16 +75,12 @@ _INITIAL_MAX_FILE_BYTES = MAX_FILE_BYTES
 _INITIAL_MAX_TURNS = MAX_TURNS
 _INITIAL_MAX_BYTES = MAX_BYTES
 
-_SAFE_TURN_RE = re.compile(r"[^A-Za-z0-9._-]+")
-_DEFAULT_TURN_ID = "default"
-_DEFAULT_SESSION_ID = "default"
-
 _SCOPE: contextvars.ContextVar[tuple[str | None, str | None] | None] = (
     contextvars.ContextVar("file_history_turn_scope", default=None)
 )
-_LOCK = threading.RLock()
 #: 预览后等待确认的回合：``session_key -> {"turn_id", "created_at"}``。
 _PENDING: dict[str, dict[str, Any]] = {}
+
 
 
 # ---------------------------------------------------------------------------
@@ -115,14 +144,6 @@ def _resolve_context(
     return safe_sid, safe_tid
 
 
-def _safe_turn_id(turn_id: object) -> str:
-    raw = str(turn_id or "").strip() or _DEFAULT_TURN_ID
-    if raw in {".", ".."}:
-        raw = _DEFAULT_TURN_ID
-    safe = _SAFE_TURN_RE.sub("_", raw)[:80].strip("._-")
-    return safe or _DEFAULT_TURN_ID
-
-
 # ---------------------------------------------------------------------------
 # 配额与路径
 # ---------------------------------------------------------------------------
@@ -149,158 +170,6 @@ def max_bytes() -> int:
     if MAX_BYTES != _INITIAL_MAX_BYTES:
         return int(MAX_BYTES)
     return _config.get_file_history_max_bytes()
-
-
-def history_root(data_dir: str | Path | None = None) -> Path:
-    """返回 ``<DATA_DIR>/file-history``。"""
-    base = Path(data_dir) if data_dir is not None else _config.get_settings().data_dir
-    return base / _config.FILE_HISTORY_DIRNAME
-
-
-def turn_dir(turn_id: str, data_dir: str | Path | None = None) -> Path:
-    return history_root(data_dir) / _safe_turn_id(turn_id)
-
-
-def _sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _workspace_root_for(override: str | Path | None = None) -> Path:
-    if override is not None:
-        try:
-            return Path(override).resolve()
-        except (OSError, RuntimeError):
-            pass
-    try:
-        root = _config.workspace_root()
-        if isinstance(root, Path) and root.is_absolute():
-            return root.resolve()
-    except (AttributeError, OSError, RuntimeError):
-        pass
-    return Path.cwd().resolve()
-
-
-def _absolute_target(path: str | Path) -> Path:
-    target = Path(path)
-    if not target.is_absolute():
-        target = Path.cwd() / target
-    try:
-        return target.resolve(strict=False)
-    except (OSError, RuntimeError):
-        return Path(os.path.abspath(str(target)))
-
-
-def _relative_display(target: Path, root: Path) -> str:
-    try:
-        return target.relative_to(root).as_posix()
-    except ValueError:
-        return str(target)
-
-
-def _backup_relpath(target: Path, root: Path) -> str:
-    """备份文件在回合目录下的相对路径：工作区内用相对路径（任务书口径）。"""
-    try:
-        relative = target.relative_to(root)
-        posix = relative.as_posix()
-    except ValueError:
-        posix = ""
-    if not posix or posix in {".", ".."} or ".." in Path(posix).parts:
-        digest = hashlib.sha1(str(target).encode("utf-8")).hexdigest()[:16]
-        posix = f"_external/{digest}/{target.name}"
-    elif posix == MANIFEST_NAME:
-        # 极端碰撞：工作区里真有名为 manifest.json 的文件，备份改放保留子目录。
-        posix = f"_meta_backup/{posix}"
-    return posix
-
-
-def _atomic_write_bytes(path: Path, payload: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        with open(temp, "wb") as handle:
-            handle.write(payload)
-            handle.flush()
-        os.replace(temp, path)
-    finally:
-        try:
-            if temp.exists():
-                temp.unlink()
-        except OSError:
-            pass
-
-
-def _dir_size(path: Path) -> int:
-    total = 0
-    try:
-        for item in path.rglob("*"):
-            if item.is_file():
-                try:
-                    total += item.stat().st_size
-                except OSError:
-                    pass
-    except OSError:
-        pass
-    return total
-
-
-# ---------------------------------------------------------------------------
-# 清单读写
-# ---------------------------------------------------------------------------
-def _manifest_path(turn_id: str, data_dir: str | Path | None = None) -> Path:
-    return turn_dir(turn_id, data_dir) / MANIFEST_NAME
-
-
-def load_manifest(turn_id: str, data_dir: str | Path | None = None) -> dict[str, Any] | None:
-    """读取某轮清单；不存在/损坏返回 None。"""
-    path = _manifest_path(turn_id, data_dir)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    entries = data.get("entries")
-    if not isinstance(entries, list):
-        data["entries"] = []
-    data["turn_id"] = str(data.get("turn_id") or _safe_turn_id(turn_id))
-    return data
-
-
-def _next_timestamp(base: Path) -> float:
-    now = time.time()
-    latest = 0.0
-    try:
-        for directory in base.iterdir():
-            if not directory.is_dir():
-                continue
-            manifest = load_manifest(directory.name)
-            if manifest:
-                try:
-                    latest = max(latest, float(manifest.get("created_at") or 0.0))
-                except (TypeError, ValueError):
-                    pass
-    except OSError:
-        pass
-    if latest >= now:
-        now = latest + 1e-6
-    return now
-
-
-def _save_manifest(manifest: dict[str, Any], data_dir: str | Path | None = None) -> None:
-    manifest["updated_at"] = time.time()
-    directory = turn_dir(str(manifest["turn_id"]), data_dir)
-    directory.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
-    _atomic_write_bytes(directory / MANIFEST_NAME, payload)
-
 
 # ---------------------------------------------------------------------------
 # 记录改动
@@ -605,248 +474,6 @@ def prune_turns(
             except OSError as exc:
                 logger.warning("清理文件历史失败 %s：%s", item["path"], exc)
         return removed
-
-
-# ---------------------------------------------------------------------------
-# 预览与恢复
-# ---------------------------------------------------------------------------
-def list_turns(
-    session_id: str | None = None, data_dir: str | Path | None = None
-) -> list[dict[str, Any]]:
-    """按时间从新到旧列出历史回合（可按会话筛选）。"""
-    base = history_root(data_dir)
-    if not base.is_dir():
-        return []
-    turns: list[dict[str, Any]] = []
-    for directory in base.iterdir():
-        if not directory.is_dir():
-            continue
-        manifest = load_manifest(directory.name, data_dir)
-        if not manifest:
-            continue
-        if session_id and str(manifest.get("session_id") or "") != str(session_id):
-            continue
-        try:
-            created = float(manifest.get("created_at") or 0.0)
-        except (TypeError, ValueError):
-            created = 0.0
-        manifest["_created_sort"] = (created, directory.name)
-        turns.append(manifest)
-    turns.sort(key=lambda item: item.get("_created_sort"), reverse=True)
-    for item in turns:
-        item.pop("_created_sort", None)
-    return turns
-
-
-def latest_turn(
-    session_id: str | None = None, data_dir: str | Path | None = None
-) -> dict[str, Any] | None:
-    """返回最近一轮（可限定会话）的清单。"""
-    turns = list_turns(session_id=session_id, data_dir=data_dir)
-    return turns[0] if turns else None
-
-
-def _plan_item_for(
-    manifest: dict[str, Any], entry: dict[str, Any], data_dir: str | Path | None
-) -> dict[str, Any]:
-    target = Path(str(entry.get("path") or ""))
-    relative = str(entry.get("relative_path") or target)
-    action = str(entry.get("action") or "modified")
-    directory = turn_dir(str(manifest.get("turn_id") or ""), data_dir)
-    backup_rel = entry.get("backup")
-    backup_path = (directory / str(backup_rel)) if backup_rel else None
-    undo = "delete" if action == "created" else "restore"
-    item: dict[str, Any] = {
-        "path": str(target),
-        "relativePath": relative,
-        "action": action,
-        "undo": undo,
-        "status": "ok",
-        "reason": "",
-        "backup_path": str(backup_path) if backup_path is not None else None,
-    }
-    if action == "created":
-        if not target.exists():
-            item["status"] = "missing"
-            item["reason"] = "文件已不存在，跳过"
-        elif not target.is_file():
-            item["status"] = "conflict"
-            item["reason"] = "目标不再是普通文件（冲突）"
-        elif entry.get("after_sha256") and _sha256_file(target) != entry.get("after_sha256"):
-            item["status"] = "conflict"
-            item["reason"] = "新建文件在撤销前已被手动修改（冲突）"
-        return item
-
-    # modified / deleted 都需要原文件备份
-    if entry.get("oversize"):
-        item["status"] = "unbacked"
-        item["reason"] = _record_notice(entry) or "原文件超过 20 MB，未备份，无法还原"
-        return item
-    if backup_path is None or not backup_path.is_file():
-        item["status"] = "unbacked"
-        item["reason"] = "缺少原文件备份，无法还原"
-        return item
-    if action == "deleted":
-        if target.exists():
-            item["status"] = "conflict"
-            item["reason"] = "文件已重新出现（冲突）"
-        return item
-    if not target.exists():
-        item["status"] = "conflict"
-        item["reason"] = "文件已被删除或移动（冲突）"
-        return item
-    if not target.is_file():
-        item["status"] = "conflict"
-        item["reason"] = "目标不再是普通文件（冲突）"
-        return item
-    if entry.get("after_sha256") and _sha256_file(target) != entry.get("after_sha256"):
-        item["status"] = "conflict"
-        item["reason"] = "文件在撤销前已被手动修改（冲突）"
-        return item
-    return item
-
-
-def plan_undo(
-    manifest: dict[str, Any], data_dir: str | Path | None = None
-) -> list[dict[str, Any]]:
-    """计算撤销计划（纯读，不修改任何文件）。"""
-    entries = [item for item in manifest.get("entries", []) if isinstance(item, dict)]
-    entries.sort(key=lambda item: int(item.get("order") or 0))
-    return [_plan_item_for(manifest, entry, data_dir) for entry in entries]
-
-
-_ACTION_LABELS = {"created": "新建", "modified": "修改", "deleted": "删除"}
-_UNDO_LABELS = {"delete": "删除", "restore": "还原"}
-
-
-def format_plan(manifest: dict[str, Any], plan: list[dict[str, Any]]) -> str:
-    """把撤销计划格式化为给用户确认的清单文本。"""
-    turn_id = str(manifest.get("turn_id") or "")
-    lines = [f"将撤销回合 {turn_id} 的 {len(plan)} 个文件改动："]
-    for item in plan:
-        action = _ACTION_LABELS.get(str(item.get("action")), str(item.get("action")))
-        undo = _UNDO_LABELS.get(str(item.get("undo")), str(item.get("undo")))
-        line = f"  - [{action}] {item.get('relativePath')} → {undo}"
-        status = item.get("status")
-        if status == "conflict":
-            line += f"（冲突，跳过：{item.get('reason')}）"
-        elif status == "unbacked":
-            line += f"（跳过：{item.get('reason')}）"
-        elif status == "missing":
-            line += f"（跳过：{item.get('reason')}）"
-        lines.append(line)
-    conflicts = sum(1 for item in plan if item.get("status") == "conflict")
-    if conflicts:
-        lines.append(f"注意：{conflicts} 个文件与当前磁盘内容不一致（冲突），恢复时将跳过。")
-    return "\n".join(lines)
-
-
-def apply_undo(
-    manifest: dict[str, Any],
-    plan: list[dict[str, Any]],
-    data_dir: str | Path | None = None,
-) -> dict[str, Any]:
-    """执行撤销计划，并消费（删除）该轮历史记录。"""
-    restored: list[str] = []
-    deleted: list[str] = []
-    skipped: list[dict[str, str]] = []
-    errors: list[dict[str, str]] = []
-    workspace_root = manifest.get("workspace_root")
-    root_path = _workspace_root_for(workspace_root) if workspace_root else None
-
-    for item in plan:
-        relative = str(item.get("relativePath") or item.get("path") or "")
-        status = str(item.get("status") or "ok")
-        if status != "ok":
-            skipped.append({"path": relative, "reason": str(item.get("reason") or "跳过")})
-            continue
-        target = Path(str(item.get("path") or ""))
-        try:
-            if item.get("undo") == "delete":
-                if target.exists():
-                    target.unlink()
-                    _prune_empty_parents(target.parent, root_path)
-                deleted.append(relative)
-            else:
-                backup_text = item.get("backup_path")
-                backup = Path(str(backup_text)) if backup_text else None
-                if backup is None or not backup.is_file():
-                    skipped.append({"path": relative, "reason": "缺少原文件备份，无法还原"})
-                    continue
-                payload = backup.read_bytes()
-                _atomic_write_bytes(target, payload)
-                restored.append(relative)
-        except OSError as exc:
-            errors.append({"path": relative, "reason": str(exc)})
-
-    turn_id = str(manifest.get("turn_id") or "")
-    with _LOCK:
-        try:
-            shutil.rmtree(turn_dir(turn_id, data_dir), ignore_errors=True)
-        except OSError:
-            pass
-        prune_turns(data_dir=data_dir)
-    return {
-        "ok": not errors,
-        "turn_id": turn_id,
-        "restored": restored,
-        "deleted": deleted,
-        "skipped": skipped,
-        "errors": errors,
-    }
-
-
-def _prune_empty_parents(parent: Path, root: Path | None) -> None:
-    """删除新建文件后，向上清理因此变空的父目录（不越过工作区根）。"""
-    if root is None:
-        return
-    try:
-        stop = root.resolve()
-    except (OSError, RuntimeError):
-        return
-    current = parent
-    while True:
-        try:
-            resolved = current.resolve()
-        except (OSError, RuntimeError):
-            return
-        if resolved == stop:
-            return
-        try:
-            resolved.relative_to(stop)
-        except ValueError:
-            return
-        try:
-            next(resolved.iterdir())
-            return
-        except StopIteration:
-            try:
-                resolved.rmdir()
-            except OSError:
-                return
-        except OSError:
-            return
-        current = resolved.parent
-
-
-def format_result(result: dict[str, Any]) -> str:
-    """把恢复结果格式化为可读文本。"""
-    lines = [
-        f"已撤销回合 {result.get('turn_id') or ''} 的文件改动："
-        f"还原 {len(result.get('restored') or [])} 个，"
-        f"删除 {len(result.get('deleted') or [])} 个，"
-        f"跳过 {len(result.get('skipped') or [])} 个。"
-    ]
-    for path in result.get("restored") or []:
-        lines.append(f"  - 已还原：{path}")
-    for path in result.get("deleted") or []:
-        lines.append(f"  - 已删除（新建文件）：{path}")
-    for item in result.get("skipped") or []:
-        lines.append(f"  - 跳过（冲突或未备份）：{item.get('path')} —— {item.get('reason')}")
-    for item in result.get("errors") or []:
-        lines.append(f"  - 失败：{item.get('path')} —— {item.get('reason')}")
-    return "\n".join(lines)
-
 
 # ---------------------------------------------------------------------------
 # 待确认预览（/undo 两步式确认）
