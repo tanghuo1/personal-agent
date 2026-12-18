@@ -95,7 +95,7 @@
 | F6 | 完成 | `2e233f6` | +14 后端 +1 前端 | 新增测试：test_f6_browser_act（14）+ 前端 | BROWSER_PERSISTENT_PROFILE（默认关；DATA_DIR/browser-profile + _harden_profile_acl，设置页一键清除）；BROWSER_ACT_ORIGINS（默认空；仅这些域名允许 fill/click，每次都要审批，审批卡片显示 URL/元素/值）；value_secret 从 keyring 直接经 CDP 填（明文不进上下文/日志）；提交/支付按钮 needs_human；CAPTCHA 照旧 |
 | F7 | 完成 | `cbc05e9` | +6 后端 | 新增测试：test_f7_crash_resume（6） | recover_running_turns 为被改状态会话生成断点（completed 成功工具摘要 / blockedAt 最后未返回调用；高危标签注明「该步结果未知，继续前先核实」）写 sessions.pending + 发通知；说「继续」注入断点上下文；高危工具续做重新审批 |
 | F8 | 完成 | `b60b975` | +7 后端 +1 前端 | 新增测试：tests/test_long_session_perf.py（7） | 500 轮含工具调用会话：GET /api/sessions/{id} 首屏（最近 50 轮）< 2s、内存增量 < 200MB（CI 3 倍时限）；不达标 → 加 before_seq/limit 分页（默认 50，clamp 上限）+ 前端滚到顶懒加载更早消息 |
-| F9 | 未开始 | | | | |
+| F9 | 完成 | `64cc124`(guard) … `d20e933`(allowlist 空) + 31 个拆分提交 + `6d49291`(reload 修复) | +3 守卫测试 | 新增测试：test_f9_file_size_guard（3） | 31 个非测试 `.py/.ts/.tsx` >800 行全部拆分（server→daemon/routes/；commands→cli/commands/ 包；web 4 文件→组件/模块；tools 8→_xxx 私有模块；cli/agent/daemon/scripts 按职责拆）；re-export 保持公开导入；guard 允许清单为空；修 provider 异常类 reload 身份不稳定（provider_errors.py）；全量 2240 OK |
 | F10 | 完成 | `f54939c` | +6 后端 +3 前端 | 新增测试：test_f10_usage_api（6）+ 前端 | GET /api/usage（今日/本月/上限/按模型拆分）；设置页进度条；超过 80% 发一条通知（每天最多一次，无上限不触发） |
 | F11 | 完成 | `308ebe1` | +11 后端 +6 前端 | 新增测试：test_r21_actions（11）+ ActionsTab.test.tsx | actions 表（events.db，90 天清理）；registry 带能力标签工具执行后写行（失败也写 error），摘要不含正文/密钥（脱敏测试）；GET /api/actions?since=&capability=&session= + 清空；桌面「操作记录」页按天分组+类型筛选+跳会话 |
 | F12 | 完成 | `3c71f72` | +7 后端 +2 前端 | 新增测试：test_f12_mail_delay（7） | MAIL_SEND_DELAY_SECONDS 默认 0（原行为）；>0 时审批后进 daemon 发送队列（daemon/mail_queue.py，磁盘恢复）+通知；通知与操作记录页「撤回」按钮；到点发；撤回记 F11 result=cancelled |
