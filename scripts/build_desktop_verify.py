@@ -271,8 +271,25 @@ def verify_frozen_archive(
         "输出父目录包含符号链接/联接点，拒绝写入",
     }
     symbols = _frozen_module_symbols(exe, "tools.ooxml_tool") if exe.is_file() else None
+    if symbols is not None:
+        # F9 拆分后一批 ooxml 安全符号与错误文案位于私有子模块（_ooxml_*），
+        # 一起纳入检查（同一批必需符号，不放松要求）。
+        for extra_module in (
+            "tools._ooxml_base",
+            "tools._ooxml_read",
+            "tools._ooxml_write",
+            "tools._ooxml_archive",
+        ):
+            extra_symbols = _frozen_module_symbols(exe, extra_module)
+            if extra_symbols:
+                symbols |= extra_symbols
     if symbols is None and ooxml_files:
-        raw = b"".join(item.read_bytes() for item in ooxml_files)
+        sibling_files = [
+            item
+            for item in ooxml_dir.glob("_ooxml_*.*")
+            if item.suffix in {".py", ".pyc"} and item.is_file()
+        ] if ooxml_dir.is_dir() else []
+        raw = b"".join(item.read_bytes() for item in ooxml_files + sibling_files)
         symbols = {
             needle
             for needle in required_symbols
