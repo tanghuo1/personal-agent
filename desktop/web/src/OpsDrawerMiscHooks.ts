@@ -1,0 +1,230 @@
+// 运维抽屉日志/诊断/设置页签的状态与操作（从 OpsDrawer.tsx 拆出）。
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  DEFAULT_BRIEFING_TIME, clearBrowserProfile, diagnosticsOverallStatus, fetchBriefingPreset, fetchBrowserProfile, fetchDiagnostics, fetchLogs, fetchUsage, filterLogEntries, parseLogLines, saveBriefingPreset,
+  type BriefingPreset, type BrowserProfileStatus, type DiagnosticStatus, type DiagnosticsPayload, type LogLevelFilter, type LogName, type LogsPayload, type UsagePayload,
+} from "./ops";
+import { type OpsTab } from "./OpsDrawerParts";
+import type { ConnectionInfo } from "./protocol";
+import { loadNotificationPrefs, saveNotificationPrefs, type SystemNotificationPrefs } from "./notificationSettings";
+
+export function useLogsTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTab }) {
+  const [logName, setLogName] = useState<LogName>("agent");
+  const [logLevel, setLogLevel] = useState<LogLevelFilter>("all");
+  const [logs, setLogs] = useState<LogsPayload | null>(null);
+  const [logsError, setLogsError] = useState<string | null>(null);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const logAbortRef = useRef<AbortController | null>(null);
+
+  const logEntries = useMemo(() => (logs ? parseLogLines(logs.lines) : []), [logs]);
+  const visibleLogEntries = useMemo(() => filterLogEntries(logEntries, logLevel), [logEntries, logLevel]);
+
+  const loadLogs = useCallback(
+    async (name: LogName) => {
+      logAbortRef.current?.abort();
+      const controller = new AbortController();
+      logAbortRef.current = controller;
+      setLogsLoading(true);
+      const result = await fetchLogs(conn, name, controller.signal);
+      if (controller.signal.aborted) return;
+      setLogsLoading(false);
+      if (result.data) {
+        setLogs(result.data);
+        setLogsError(null);
+      } else if (result.error) {
+        setLogsError(result.error);
+      }
+    },
+    [conn],
+  );
+
+  // 日志页签：切换类型或切入页签时拉取；离开页签中止在途请求。
+  useEffect(() => {
+    if (tab === "logs") void loadLogs(logName);
+    else logAbortRef.current?.abort();
+  }, [tab, logName, loadLogs]);
+
+  const changeLogName = (name: LogName) => {
+    setLogs(null);
+    setLogsError(null);
+    setLogName(name);
+  };
+
+  useEffect(() => () => {
+    logAbortRef.current?.abort();
+  }, []);
+
+  return { logName, setLogName, logLevel, setLogLevel, logs, setLogs, logsError, setLogsError, logsLoading, setLogsLoading, logAbortRef, logEntries, visibleLogEntries, loadLogs, changeLogName };
+}
+
+export function useDiagnosticsTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTab }) {
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsPayload | null>(null);
+  const [diagnosticsError, setDiagnosticsError] = useState<string | null>(null);
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
+  const diagnosticsAbortRef = useRef<AbortController | null>(null);
+
+  const diagnosticsStatus: DiagnosticStatus | null = diagnostics
+    ? diagnosticsOverallStatus(diagnostics)
+    : null;
+
+  const loadDiagnostics = useCallback(async () => {
+    diagnosticsAbortRef.current?.abort();
+    const controller = new AbortController();
+    diagnosticsAbortRef.current = controller;
+    setDiagnosticsLoading(true);
+    const result = await fetchDiagnostics(conn, controller.signal);
+    if (controller.signal.aborted) return;
+    setDiagnosticsLoading(false);
+    if (result.data) {
+      setDiagnostics(result.data);
+      setDiagnosticsError(null);
+    } else if (result.error) {
+      setDiagnosticsError(result.error);
+    }
+  }, [conn]);
+
+  // 诊断页签：切入时拉取一次，只在用户点「刷新」时重取；离开时中止。
+  useEffect(() => {
+    if (tab === "diagnostics") void loadDiagnostics();
+    else diagnosticsAbortRef.current?.abort();
+  }, [tab, loadDiagnostics]);
+
+  useEffect(() => () => {
+    diagnosticsAbortRef.current?.abort();
+  }, []);
+
+  return { diagnostics, setDiagnostics, diagnosticsError, setDiagnosticsError, diagnosticsLoading, setDiagnosticsLoading, diagnosticsAbortRef, diagnosticsStatus, loadDiagnostics };
+}
+
+export function useSettingsTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTab }) {
+  // F1：系统通知开关（默认开）与免打扰时段（默认 23:00–08:00）。
+  const [notifPrefs, setNotifPrefs] = useState<SystemNotificationPrefs>(() =>
+    loadNotificationPrefs(),
+  );
+  const [notifSaved, setNotifSaved] = useState(false);
+  const updateNotifPrefs = (patch: Partial<SystemNotificationPrefs>) => {
+    const saved = saveNotificationPrefs({ ...notifPrefs, ...patch });
+    setNotifPrefs(saved);
+    setNotifSaved(true);
+  };
+  // F2：每日早报开关与时间（默认 08:00），由 daemon 管理预设定时任务。
+  const [briefingPreset, setBriefingPreset] = useState<BriefingPreset>({
+    enabled: false,
+    time: DEFAULT_BRIEFING_TIME,
+    scheduleId: null,
+  });
+  const [briefingError, setBriefingError] = useState<string | null>(null);
+  const [briefingSaved, setBriefingSaved] = useState(false);
+  const briefingAbortRef = useRef<AbortController | null>(null);
+  // F10：用量面板（今日/本月/上限/按模型拆分）。
+  const [usage, setUsage] = useState<UsagePayload | null>(null);
+  const [usageError, setUsageError] = useState<string | null>(null);
+  const [usageLoading, setUsageLoading] = useState(false);
+  const usageAbortRef = useRef<AbortController | null>(null);
+  // F6：浏览器持久 profile 状态与一键清除。
+  const [browserProfile, setBrowserProfile] = useState<BrowserProfileStatus | null>(null);
+  const [browserProfileError, setBrowserProfileError] = useState<string | null>(null);
+  const [browserProfileCleared, setBrowserProfileCleared] = useState(false);
+  const browserProfileAbortRef = useRef<AbortController | null>(null);
+
+  const loadBriefingPreset = useCallback(async () => {
+    briefingAbortRef.current?.abort();
+    const controller = new AbortController();
+    briefingAbortRef.current = controller;
+    const result = await fetchBriefingPreset(conn, controller.signal);
+    if (controller.signal.aborted) return;
+    if (result.data) {
+      setBriefingPreset(result.data);
+      setBriefingError(null);
+    } else if (result.error) {
+      setBriefingError(result.error);
+    }
+  }, [conn]);
+
+  const loadUsage = useCallback(async () => {
+    usageAbortRef.current?.abort();
+    const controller = new AbortController();
+    usageAbortRef.current = controller;
+    setUsageLoading(true);
+    const result = await fetchUsage(conn, controller.signal);
+    if (controller.signal.aborted) return;
+    setUsageLoading(false);
+    if (result.data) {
+      setUsage(result.data);
+      setUsageError(null);
+    } else if (result.error) {
+      setUsageError(result.error);
+    }
+  }, [conn]);
+
+  const loadBrowserProfile = useCallback(async () => {
+    browserProfileAbortRef.current?.abort();
+    const controller = new AbortController();
+    browserProfileAbortRef.current = controller;
+    const result = await fetchBrowserProfile(conn, controller.signal);
+    if (controller.signal.aborted) return;
+    if (result.data) {
+      setBrowserProfile(result.data);
+      setBrowserProfileError(null);
+    } else if (result.error) {
+      setBrowserProfileError(result.error);
+    }
+  }, [conn]);
+
+  const handleClearBrowserProfile = useCallback(() => {
+    setBrowserProfileError(null);
+    setBrowserProfileCleared(false);
+    void clearBrowserProfile(conn).then((result) => {
+      if (result.data) {
+        setBrowserProfile(result.data);
+        setBrowserProfileCleared(true);
+      } else if (result.error) {
+        setBrowserProfileError(result.error);
+      }
+    });
+  }, [conn]);
+
+  // 设置页签：切入时读取每日早报设置、用量与浏览器持久资料；离开时中止。
+  useEffect(() => {
+    if (tab === "settings") {
+      void loadBriefingPreset();
+      void loadUsage();
+      void loadBrowserProfile();
+    } else {
+      briefingAbortRef.current?.abort();
+      usageAbortRef.current?.abort();
+      browserProfileAbortRef.current?.abort();
+      browserProfileAbortRef.current?.abort();
+    }
+  }, [tab, loadBriefingPreset, loadUsage, loadBrowserProfile]);
+
+  const updateBriefingPreset = (patch: Partial<{ enabled: boolean; time: string }>) => {
+    const next = {
+      enabled: briefingPreset.enabled,
+      time: briefingPreset.time,
+      ...patch,
+    };
+    setBriefingPreset((prev) => ({ ...prev, ...patch }));
+    setBriefingError(null);
+    setBriefingSaved(false);
+    void saveBriefingPreset(conn, { enabled: next.enabled, time: next.time }).then(
+      (result) => {
+        if (result.data) {
+          setBriefingPreset(result.data);
+          setBriefingSaved(true);
+        } else if (result.error) {
+          setBriefingError(result.error);
+        }
+      },
+    );
+  };
+
+  useEffect(() => () => {
+    briefingAbortRef.current?.abort();
+    usageAbortRef.current?.abort();
+    browserProfileAbortRef.current?.abort();
+  }, []);
+
+  return { notifPrefs, setNotifPrefs, notifSaved, setNotifSaved, updateNotifPrefs, briefingPreset, setBriefingPreset, briefingError, setBriefingError, briefingSaved, setBriefingSaved, briefingAbortRef, usage, setUsage, usageError, setUsageError, usageLoading, setUsageLoading, usageAbortRef, browserProfile, setBrowserProfile, browserProfileError, setBrowserProfileError, browserProfileCleared, setBrowserProfileCleared, browserProfileAbortRef, loadBriefingPreset, loadUsage, loadBrowserProfile, handleClearBrowserProfile, updateBriefingPreset };
+}
