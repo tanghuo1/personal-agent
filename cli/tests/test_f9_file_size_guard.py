@@ -61,7 +61,12 @@ BASELINE_ALLOWLIST = frozenset(
 )
 
 # 当前允许清单：F9 拆完后应为空。
-ALLOWLIST: frozenset[str] = frozenset(BASELINE_ALLOWLIST)
+ALLOWLIST: frozenset[str] = BASELINE_ALLOWLIST - {
+    "desktop/web/src/OpsDrawer.tsx",
+    "desktop/web/src/App.tsx",
+    "desktop/web/src/ops.ts",
+    "desktop/web/src/state.ts",
+}
 
 
 def _is_test_file(path: Path) -> bool:
