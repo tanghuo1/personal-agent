@@ -296,7 +296,10 @@ class FileHistoryUpgradeTests(_FixtureUpgradeCase):
         # 旧清单和原文件备份完好、当前代码可读。
         self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest_before)
         self.assertEqual(
-            backup_path.read_bytes(), b"first line\nsecond line\n"
+            # Windows checkout（core.autocrlf=true）可能把夹具里的 LF 转成 CRLF；
+            # 比较时统一换行，语义不变。
+            backup_path.read_text(encoding="utf-8").replace(chr(13) + chr(10), chr(10)),
+            "first line" + chr(10) + "second line" + chr(10),
         )
         manifest = file_history.load_manifest(TURN_ID, data_dir=self.data_dir)
         self.assertIsNotNone(manifest)
