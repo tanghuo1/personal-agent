@@ -255,9 +255,15 @@ def cmd_undo(ctx: CommandContext, args: str = "") -> CommandOutcome:
         if manifest_session and manifest_session != session_id:
             manifest = None
     if manifest is None:
+        # B2：没有待确认清单时，带确认词也只列清单，不得直接回退。
         manifest = file_history.latest_turn(session_id=session_id)
-    if manifest is None:
-        return CommandOutcome(output="没有可撤销的文件改动。")
+        if manifest is None:
+            return CommandOutcome(output="没有可撤销的文件改动。")
+        plan = file_history.plan_undo(manifest)
+        file_history.remember_pending(session_id, str(manifest.get("turn_id")))
+        text = file_history.format_plan(manifest, plan)
+        text += "\n确认后输入 /undo confirm 执行恢复（确认前不会修改任何文件）。"
+        return CommandOutcome(output=text)
 
     plan = file_history.plan_undo(manifest)
     listing = file_history.format_plan(manifest, plan)

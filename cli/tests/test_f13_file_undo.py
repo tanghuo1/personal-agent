@@ -236,6 +236,27 @@ class BackupAndUndoTests(_F13Case):
         # 本轮历史已消费；再次 /undo 提示没有可撤销内容。
         self.assertIn("没有可撤销", self.dispatch("/undo", session_id="sess-undo"))
 
+    def test_undo_y_without_prior_listing_only_lists(self) -> None:
+        """B2：没先列过清单时，/undo y 也只列清单，不直接回退。"""
+        self.write_text("undo-y.txt", "original")
+        with self.in_turn(session_id="sess-undoy", turn_id="turn-undoy"):
+            self.assertTrue(
+                file_tools.write_file(
+                    {"path": "undo-y.txt", "content": "changed", "overwrite": True}
+                )["ok"]
+            )
+        self.assertEqual(self.read_text("undo-y.txt"), "changed")
+
+        output = self.dispatch("/undo y", session_id="sess-undoy")
+        self.assertIn("undo-y.txt", output)
+        self.assertNotIn("已撤销", output)
+        self.assertEqual(self.read_text("undo-y.txt"), "changed")
+
+        # 列过清单之后，再确认才会真正恢复。
+        result = self.dispatch("/undo confirm", session_id="sess-undoy")
+        self.assertIn("已撤销", result)
+        self.assertEqual(self.read_text("undo-y.txt"), "original")
+
     def test_conflict_file_is_reported_and_skipped(self) -> None:
         self.write_text("conflict.txt", "v0")
         self.write_text("clean.txt", "clean-0")
