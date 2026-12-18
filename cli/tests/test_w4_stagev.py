@@ -254,7 +254,14 @@ class RunInBackgroundToolCase(_TempDataMixin):
         finished = _wait_task(
             tasks_module.get_manager(), result["data"]["task_id"]
         )
-        self.assertEqual(finished.status, tasks_module.STATUS_OK)
+        self.assertEqual(
+            finished.status,
+            tasks_module.STATUS_OK,
+            f"task={finished.id} status={finished.status} exit_code={finished.exit_code} "
+            f"timed_out={finished.timed_out} duration_s={finished.duration_s} "
+            f"error(message)={finished.error!r} output={finished.output!r} "
+            f"command={finished.command!r} env_mode={os.environ.get('PERMISSION_MODE')!r}",
+        )
 
     def test_invalid_command(self) -> None:
         result = tasks_module.run_in_background({"command": "  "})

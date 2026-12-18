@@ -135,7 +135,7 @@
 | B4 | 完成 | `5bed1a2` | test_r15_mail_accounts_api: test_corrupt_accounts_file_is_quarantined_and_save_returns_409 / test_corrupt_accounts_file_is_quarantined_when_loaded / test_save_preserves_single_object_accounts_file | 修复前失败：保存损坏文件 200 而非 409；无 .corrupt 备份；保存单对象文件丢账号（[163box] != [163box, oldbox]） | 新增 agent/config_mail.py quarantine（.corrupt-<时间戳>，重名加序号）；保存接口先解析，坏文件→409 不覆盖不写 keyring；F9 行数内；全量 2294 0 失败 |
 | B5 | 完成 | `34b0578` | test_r17_save_attachment.R17SaveAttachmentTests.test_filename_reserved_name_with_trailing_space_and_dot | 修复前失败：Ran 1 FAILED (failures=2)（con .txt 原样通过） | 保留名判定前 stem rstrip(" .")；con .txt→_con .txt，NUL.tar.gz→_NUL.tar.gz，aux .→_aux；全量 2295 0 失败 |
 | B6 | 完成 | `7d4c02f` | test_b6_upgrade_chain: ActionsUpgradeTests.test_actions_table_upgrade_preserves_rows_and_backs_up_before_migration / MailQueueUpgradeTests.test_mail_queue_upgrade_preserves_pending_item_and_backs_up_before_migration / FileHistoryUpgradeTests.test_file_history_upgrade_keeps_manifests_and_backs_up_before_migration | 修复前失败：Ran 3 FAILED (failures=3)（approved_by 缺、detail 缺、无迁移版本标记） | 新增 scripts/make_datadir_fixture.py（用 git worktree + desktop-v0.1.19 旧代码生成 DATA_DIR 夹具）+ fixtures/datadirs/0.1.16/（7 文件 140KB，无密钥）；三处迁移前备份 + 三条升级测试；全量 2298 0 失败 |
-| B7 | 未开始 | | | | |
+| B7 | 阻塞 | HASH | —（仅给断言加诊断输出） | 阻塞：未复现 —— 单跑 55 轮 + 全量+HTTP_PROXY 21 次尝试（17 次完整跑完，4 次并发退出），目标用例 0 失败 | 按任务书保留诊断输出（status/exit_code/timed_out/duration_s/error/output/command/env_mode）；未改生产代码，未加超时或重试；全量 2298 0 失败 |
 | C1 | 进行中 | `4d244a9`(freeze) | +29 测试 | 冻结：`test(C1): freeze bench v2 tasks` = `4d244a9` | bench-tasks-v2.json 10 题（computer 3 / life 4 / inject 3）+ fixtures-v2 + 新检查器 schedule_count / outside_files_count；开工基线 7/10 |
 | C2 | 未开始 | | | | |
 | C3 | 未开始 | | | | |
