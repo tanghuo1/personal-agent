@@ -66,6 +66,14 @@ ALLOWLIST: frozenset[str] = BASELINE_ALLOWLIST - {
     "desktop/web/src/App.tsx",
     "desktop/web/src/ops.ts",
     "desktop/web/src/state.ts",
+    "cli/tools/browser_tool.py",
+    "cli/tools/mail_tools.py",
+    "cli/tools/ooxml_tool.py",
+    "cli/tools/patch_tool.py",
+    "cli/tools/attachment_tool.py",
+    "cli/tools/calendar_tools.py",
+    "cli/tools/registry.py",
+    "cli/tools/web_tools.py",
 }
 
 
