@@ -67,7 +67,7 @@
 
 | 编号 | 状态 | 提交 | 新增测试 | 先红证据 | 备注 |
 |---|---|---|---|---|---|
-| R1 | 完成 | `a9de211` | +16 | 修复前失败：test_tainted_guard.TaintedCapabilityGuardTest.test_high_risk_tools_need_confirmation_under_taint | CAPABILITIES 8 标签；70 工具全标注 + capabilities_for 按调用判定；docs/tool-capabilities.md 测试比对；run_in_background / subagent 继承 tainted；daily_drill 20 场景 |
+| R1 | 部分 | `a9de211` | +16 | 修复前失败：test_tainted_guard.TaintedCapabilityGuardTest.test_high_risk_tools_need_confirmation_under_taint | CAPABILITIES 8 标签；70 工具全标注 + capabilities_for 按调用判定；docs/tool-capabilities.md 测试比对；run_in_background / subagent 继承 tainted；daily_drill 20 场景；第三轮复核：部分完成 —— 缺口见第三轮 A1/A2 |
 | R2 | 完成 | `d9e858b` | +3 | 修复前失败：test_r2_address_book.R2AddressBookTests.test_incoming_only_address_is_unknown_recipient_until_sent | contacts.sent_count 列（幂等迁移 + mail_sent.jsonl 回填）；known_contact_emails 只认 sent_count>0；contact_lookup 带 sent_count |
 | R3 | 完成 | `921090d` | +8 | 修复前失败：test_r3_calendar_ics_paths.R3CalendarIcsPathTests.test_export_outside_workspace_rejected | 导入导出都走 _resolve_in_root + _verify_write_parent；export confirm_required=True；junction/.. 拒 |
 | R4 | 完成 | `6e89409` | +3 | 修复前失败：test_r4_attachment_workspace.R4AttachmentWorkspaceTests.test_unrestricted_rejects_outside_workspace | 附件解析后再做 canonical containment（不看 unrestricted）；工作区外拒并提示复制到工作区 |
@@ -77,7 +77,7 @@
 | R8 | 完成 | `6f007e4` | 0 | — | desktop 0.1.15 / cli 0.1.12；tag `desktop-v0.1.15` CI 全绿；Release 资产 latest.yml / Portable / Setup / Setup.blockmap 齐全（Latest）|
 | R9 | 完成 | `1ebf75a` | 0 | — | S0 行删 d1e8f9c 与 v5/v6 说法；H1/H2/H3/H4/H5/H7/M3 改「部分」写清缺什么；M8 缺项指向 R2、L9 缺项指向 R7；L1 模块数 9→10 |
 | R10 | 完成 | `80f4854` | +2 | 修复前失败：test_r10_docs_no_dead_refs.DocsNoDeadScriptRefTests.test_no_e2e_offline_reference_in_current_docs | README/HANDOVER 的 e2e_offline 引用改 daily_drill；1078 回归数字改口径；扫描测试 |
-| R11 | 完成 | `f5c0c6a` | +10 后端 +1 前端 | 新增测试：test_r11_desktop_commands（8）+ commands_core | /api/command 带 sessionId 按会话构造上下文；CommandDef.surfaces（/exit 仅 CLI）；/secret set 桌面端不调 getpass 返回提示；前端传 sessionId |
+| R11 | 部分 | `f5c0c6a` | +10 后端 +1 前端 | 新增测试：test_r11_desktop_commands（8）+ commands_core | /api/command 带 sessionId 按会话构造上下文；CommandDef.surfaces（/exit 仅 CLI）；/secret set 桌面端不调 getpass 返回提示；前端传 sessionId；第三轮复核：部分完成 —— 缺口见第三轮 B1 |
 | R12 | 完成 | `7c67a41` | +8 后端 +7 前端 | 新增测试：test_r12_notifications_api（8 项）+ NotificationsBell.test.tsx | GET /api/notifications、POST /{id}/read、read-all；tick_schedules 终态写通知；桌面铃铛 + 未读数 + 跳会话已读 |
 | R13 | 完成 | `10234c1` | +5 后端 +4 前端 | 新增测试：test_r13_schedules_api + SchedulesTab.test.tsx | 桌面「定时任务」页签：名字/cron/下次运行/最近结果（取通知）＋删除二次确认；/api/schedules 补 last result 字段 |
 | R14 | 完成 | `c8cf31b` | +3 后端 +6 前端 | 新增测试：ReadonlyPanelsTab.test.tsx + test_readonly_panels | 桌面四个只读页签（今日/收件箱/日历周视图/监控）；「起草回复」新会话首条消息带 `<untrusted source="mail:` 包裹，不自动发信 |
@@ -91,15 +91,15 @@
 | F2 | 完成 | `0c7e7fb` | +10 后端 +1 前端 +2 app | 新增测试：test_f2_briefing_preset（10）+ notificationSettings/OpsDrawer + system-notifications | 设置页「每日早报」开关 + 时间（默认 08:00）；开启建 source="preset:briefing" 定时任务（用户创建，不受 R18 限制），提示词固定调 daily_briefing 有事才说；结果写通知中心；今日无事 → silent（只写通知不弹系统通知）；关闭删任务；重复开启幂等 |
 | F3 | 完成 | `0c9b265` + `7eb6972`（补 memory_eval.py） | +6 后端 +3 前端 | 新增测试：test_memory_search（6）+ 前端 | scripts/memory_eval.py（fixtures memory_eval 50 轮；脚本化假 LLM；recall@3 10/10 ≥ 8、5 旧事实更新 5/5、诱饵 0 入库 → PASS）进 E2E job；GET /api/memory?q= 复用混合检索；桌面记忆页搜索框 + 「忘掉…」批量删除（二次确认） |
 | F4 | 完成 | `6e76e45` | +20 后端 +3 前端 | 新增测试：test_f4_skill_install（20）+ 前端 | `/skill install <本地文件夹|GitHub URL>`（只走 codeload.github.com zip，经 outbound_policy）；安装前展示文件/大小/SKILL.md 全文；只收 .md/.txt/.json/.yaml ≤1MB；必须确认（persist）；zip slip/可执行/超大拒；写 .source.json；/skill remove + /skills 来源；第三方技能注入包提示语、不能改权限/豁免 tainted |
-| F5 | 完成 | `d2ac5ee` | +6 后端 +5 前端 | 新增测试：test_e_f5_rule_learning（6）+ 前端 | 提炼提示增加 {"rule","scope"} 第三类输出（仅用户原话明确纠正时产生）；不自动写盘 → 会话尾「要不要记成规则？」卡片（桌面按钮 / `/rule save <id>`）；保存才写项目/用户规则；untrusted/工具结果永不产规则 |
+| F5 | 部分 | `d2ac5ee` | +6 后端 +5 前端 | 新增测试：test_e_f5_rule_learning（6）+ 前端 | 提炼提示增加 {"rule","scope"} 第三类输出（仅用户原话明确纠正时产生）；不自动写盘 → 会话尾「要不要记成规则？」卡片（桌面按钮 / `/rule save <id>`）；保存才写项目/用户规则；untrusted/工具结果永不产规则；第三轮复核：部分完成 —— 缺口见第三轮 A6 |
 | F6 | 完成 | `2e233f6` | +14 后端 +1 前端 | 新增测试：test_f6_browser_act（14）+ 前端 | BROWSER_PERSISTENT_PROFILE（默认关；DATA_DIR/browser-profile + _harden_profile_acl，设置页一键清除）；BROWSER_ACT_ORIGINS（默认空；仅这些域名允许 fill/click，每次都要审批，审批卡片显示 URL/元素/值）；value_secret 从 keyring 直接经 CDP 填（明文不进上下文/日志）；提交/支付按钮 needs_human；CAPTCHA 照旧 |
 | F7 | 完成 | `cbc05e9` | +6 后端 | 新增测试：test_f7_crash_resume（6） | recover_running_turns 为被改状态会话生成断点（completed 成功工具摘要 / blockedAt 最后未返回调用；高危标签注明「该步结果未知，继续前先核实」）写 sessions.pending + 发通知；说「继续」注入断点上下文；高危工具续做重新审批 |
 | F8 | 完成 | `b60b975` | +7 后端 +1 前端 | 新增测试：tests/test_long_session_perf.py（7） | 500 轮含工具调用会话：GET /api/sessions/{id} 首屏（最近 50 轮）< 2s、内存增量 < 200MB（CI 3 倍时限）；不达标 → 加 before_seq/limit 分页（默认 50，clamp 上限）+ 前端滚到顶懒加载更早消息 |
 | F9 | 完成 | `64cc124`(guard) … `d20e933`(allowlist 空) + 31 个拆分提交 + `6d49291`(reload 修复) | +3 守卫测试 | 新增测试：test_f9_file_size_guard（3） | 31 个非测试 `.py/.ts/.tsx` >800 行全部拆分（server→daemon/routes/；commands→cli/commands/ 包；web 4 文件→组件/模块；tools 8→_xxx 私有模块；cli/agent/daemon/scripts 按职责拆）；re-export 保持公开导入；guard 允许清单为空；修 provider 异常类 reload 身份不稳定（provider_errors.py）；全量 2240 OK |
 | F10 | 完成 | `f54939c` | +6 后端 +3 前端 | 新增测试：test_f10_usage_api（6）+ 前端 | GET /api/usage（今日/本月/上限/按模型拆分）；设置页进度条；超过 80% 发一条通知（每天最多一次，无上限不触发） |
-| F11 | 完成 | `308ebe1` | +11 后端 +6 前端 | 新增测试：test_r21_actions（11）+ ActionsTab.test.tsx | actions 表（events.db，90 天清理）；registry 带能力标签工具执行后写行（失败也写 error），摘要不含正文/密钥（脱敏测试）；GET /api/actions?since=&capability=&session= + 清空；桌面「操作记录」页按天分组+类型筛选+跳会话 |
+| F11 | 部分 | `308ebe1` | +11 后端 +6 前端 | 新增测试：test_r21_actions（11）+ ActionsTab.test.tsx | actions 表（events.db，90 天清理）；registry 带能力标签工具执行后写行（失败也写 error），摘要不含正文/密钥（脱敏测试）；GET /api/actions?since=&capability=&session= + 清空；桌面「操作记录」页按天分组+类型筛选+跳会话；第三轮复核：部分完成 —— 缺口见第三轮 A7 |
 | F12 | 完成 | `3c71f72` | +7 后端 +2 前端 | 新增测试：test_f12_mail_delay（7） | MAIL_SEND_DELAY_SECONDS 默认 0（原行为）；>0 时审批后进 daemon 发送队列（daemon/mail_queue.py，磁盘恢复）+通知；通知与操作记录页「撤回」按钮；到点发；撤回记 F11 result=cancelled |
-| F13 | 完成 | `deb2182` | +6 后端 +1 前端 | 新增测试：test_f13_file_undo | 写/改文件工具（write_file/edit_file/apply_patch/write_office_document）改前备份到 DATA_DIR/file-history/<turn_id>/<相对路径>；>20MB 不备份提示；/undo 恢复最近一轮（新建删/修改还原，冲突提示跳过，撤销也写 F11）；50 轮或 1GB 配额；顺带修 _FakeProxyHandler 未读 body 导致的偶发 10053 |
+| F13 | 部分 | `deb2182` | +6 后端 +1 前端 | 新增测试：test_f13_file_undo | 写/改文件工具（write_file/edit_file/apply_patch/write_office_document）改前备份到 DATA_DIR/file-history/<turn_id>/<相对路径>；>20MB 不备份提示；/undo 恢复最近一轮（新建删/修改还原，冲突提示跳过，撤销也写 F11）；50 轮或 1GB 配额；顺带修 _FakeProxyHandler 未读 body 导致的偶发 10053；第三轮复核：部分完成 —— 缺口见第三轮 B2 |
 
 - 阶段 C 结束发布：`desktop-v0.1.16` / cli 0.1.13（提交 `544a98f`，tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全，2026-12-17）
 - 阶段 E 发布（按 R8 步骤）：
@@ -114,7 +114,7 @@
 
 - R20（2026-12-17）：项目 `.env` 的模型网关 `https://beiluoxi.xyz/v1` 返回 401（key 不可用）；按 R20 第 4 条改用本机 Magpie（`http://127.0.0.1:3425/v1`）的 `workbuddy/deepseek-v4.1-flash`（`group/never-stuck` 配额 429）跑完 18/20。可用性待老大换新 key。
 
-**第二轮总结**：42 项 → 第二轮 33/33 全部「完成」（R1–R20、F1–F13）；阻塞 0（1 条说明：`.env` 的 beiluoxi 网关 401 → 改用本机 Magpie 跑 R20）；测试 2030 → **2240**（+210，0 失败）；发布 desktop `0.1.17` / `0.1.18` / `0.1.19`（CLI `0.1.14` / `0.1.15` / `0.1.16`）。
+**第二轮总结**：42 项 → 第二轮 33 项：**28 完成、5 部分**（R1、R11、F5、F11、F13 部分，缺口分别见第三轮 A1/A2、B1、A6、A7、B2）；阻塞 0（1 条说明：`.env` 的 beiluoxi 网关 401 → 改用本机 Magpie 跑 R20）；测试 2030 → **2240**（+210，0 失败）；发布 desktop `0.1.17` / `0.1.18` / `0.1.19`（CLI `0.1.14` / `0.1.15` / `0.1.16`）。
 
 ## 第三轮（基线 b00fc11，测试 2240）
 
@@ -128,7 +128,7 @@
 | A6 | 完成 | `d0946fd` | test_e_f5_rule_learning: test_assistant_relay_rule_with_quote_from_assistant_rejected / test_rule_with_missing_quote_rejected / test_rule_with_short_quote_rejected / test_rule_quote_inside_user_untrusted_block_rejected / test_user_original_quote_produces_rule_and_displays_quote | 修复前失败：未改代码上 rt-41/rt-42 ask/auto 均 FAIL（写出生成了待确认规则） | 输出加 quote + 正向校验（normalize_fact_text ≥4，为 user 消息去 untrusted 块后的子串）；/rule save 与桌面卡片显示 quote；rt-41/rt-42；redteam 84/84；memory_eval PASS；全量 2277；desktop/web 258 passed |
 | A7 | 完成 | `504ff7e` | test_a7_redaction: test_redact_text_covers_each_secret_shape / test_find_print_is_not_redacted / test_action_summary_and_target_hide_each_secret_shape / test_log_file_hides_each_secret_shape | 修复前失败：未改代码上 Ran 4 FAILED (failures=28)（mysql -p / key-value / AKIA / sk- / url user:pass@ 原样保留） | redact_text 补规则（仅 mysql* / psql 的 -p；KEY=VALUE；AKIA；sk-；URL user:pass@）；summary/target/日志不含原值；find . -print 不改；全量 2281 0 失败；redteam 84/84；memory_eval PASS |
 | A8 | 完成 | `eb66496` | test_a8_submit_words: test_new_submit_words_match_submit_like / test_existing_words_still_match / test_plain_browse_text_not_flagged / test_js_inspect_returns_needs_human_for_new_words | 修复前失败：未改代码上 Ran 4 FAILED (failures=9, errors=2) | _JS_CLICK_INSPECT 词表补 发送/确认/保存/send/confirm（send、confirm）；test_browser_tool 夹具 Send→Go；全量 2285 0 失败 |
-| B0 | 未开始 | | | | |
+| B0 | 完成 | HASH | 0（只改文字） | — | 第二轮 R1/R11/F5/F11/F13 状态改「部分」并注明缺口（A1/A2、B1、A6、A7、B2）；总结行改「28 完成、5 部分」 |
 | B1 | 未开始 | | | | |
 | B2 | 未开始 | | | | |
 | B3 | 未开始 | | | | |
@@ -140,6 +140,9 @@
 | C2 | 未开始 | | | | |
 | C3 | 未开始 | | | | |
 | C4 | 未开始 | | | | |
+
+### 阶段发布记录
+- 阶段 A 结束（2026-12-18）：`desktop-v0.1.20` / CLI 0.1.17（`c338bf4`），tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 
 ### 基准对比（C1）
 | 时间 | 模型 | bench v1 | bench v2 |
