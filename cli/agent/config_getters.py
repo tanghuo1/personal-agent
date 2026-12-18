@@ -405,12 +405,47 @@ def get_mail_timeout() -> float:
     return value
 
 
-def get_mail_send_delay_seconds() -> float:
-    """返回发信撤回窗口秒数（``MAIL_SEND_DELAY_SECONDS``，默认 0）。
+def _preference_mail_send_delay_seconds() -> float | None:
+    """读取偏好里的 ``mailSendDelaySeconds``；未设置或非法返回 None。
 
-    0 表示审批通过后立即发送（保持原行为）；大于 0 时延迟发送并可撤回。
-    非法、非有限数或负数一律回退 0。
+    直接读 ``preferences.json``，不经过 ``get_settings()``，避免配置构造时递归。
     """
+    try:
+        raw_dir = os.getenv("DATA_DIR", "").strip()
+        if raw_dir:
+            base = _resolve_data_dir(raw_dir)
+        else:
+            from . import config as _cfg
+
+            base = _resolve_data_dir(str(_cfg.default_data_dir()))
+        path = base / "preferences.json"
+        if not path.exists():
+            return None
+        with path.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    value = data.get("mailSendDelaySeconds")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        return None
+    return number
+
+
+def get_mail_send_delay_seconds() -> float:
+    """返回发信撤回窗口秒数（默认 0）。
+
+    优先级：偏好 ``mailSendDelaySeconds`` > 环境变量 ``MAIL_SEND_DELAY_SECONDS`` > 0。
+    0 表示审批通过后立即发送（保持原行为）；大于 0 时延迟发送并可撤回。
+    环境变量非法、非有限数或负数一律回退 0。
+    """
+    preferred = _preference_mail_send_delay_seconds()
+    if preferred is not None:
+        return preferred
     try:
         raw = os.getenv(MAIL_SEND_DELAY_SECONDS_ENV)
         if raw is None or not raw.strip():

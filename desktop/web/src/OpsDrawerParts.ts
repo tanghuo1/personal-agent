@@ -122,7 +122,10 @@ export const LOG_LEVELS: { id: LogLevelFilter; label: string }[] = [
   { id: "ERROR", label: "ERROR" },
 ];
 
-export const PREFERENCE_ROWS: { key: keyof MemoryPreferences; label: string }[] = [
+export const PREFERENCE_ROWS: {
+  key: Exclude<keyof MemoryPreferences, "mailSendDelaySeconds">;
+  label: string;
+}[] = [
   { key: "name", label: "名称" },
   { key: "persona", label: "人设" },
   { key: "reply_length", label: "回复长度" },

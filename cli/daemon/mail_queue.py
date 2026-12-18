@@ -333,10 +333,70 @@ def due(now: float | None = None, *, db_path: Path | None = None) -> list[dict[s
         return []
 
 
+RESULT_UNKNOWN = "unknown"
+UNKNOWN_DETAIL = "结果未知，请到已发送里核实"
+
+
+def _after_unknown(item: dict[str, Any], *, db_path: Path) -> None:
+    """B3：上次进程在 SMTP 发送中途退出，结果未知时的记录与通知。"""
+    action_id = item.get("action_id")
+    updated = False
+    if isinstance(action_id, str) and action_id:
+        try:
+            updated = actions_store.set_action_result(
+                action_id, RESULT_UNKNOWN, db_path=db_path
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("更新发信操作记录失败：%s", exc)
+    if not updated:
+        recipients = ", ".join(str(addr) for addr in (item.get("recipients") or []))
+        try:
+            actions_store.record_action(
+                "mail_send",
+                {"to": recipients},
+                {"ok": False},
+                ["send_external"],
+                summary=str(
+                    item.get("summary")
+                    or (f"发送邮件给 {recipients}" if recipients else "发送邮件")
+                ),
+                target=str(item.get("target") or recipients),
+                session_id=item.get("session_id"),
+                turn_id=item.get("turn_id"),
+                approved_by=str(item.get("approved_by") or ""),
+                result_status=RESULT_UNKNOWN,
+                db_path=db_path,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("写入发信未知结果操作记录失败：%s", exc)
+    notification_id = item.get("notification_id")
+    if isinstance(notification_id, str) and notification_id:
+        try:
+            notifications_store.clear_notification_action(
+                notification_id, db_path=db_path
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("清除通知撤回按钮失败 id=%s：%s", notification_id, exc)
+    to_text = ", ".join(str(addr) for addr in (item.get("recipients") or []))
+    try:
+        notifications_store.add_notification(
+            "邮件发送结果未知",
+            f"重启时发现给 {to_text} 的邮件发送中途中断，结果未知，请到已发送里核实",
+            "mail",
+            item.get("session_id"),
+            db_path=db_path,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("写入发信结果未知通知失败：%s", exc)
+
+
 def recover_on_startup(
     now: float | None = None, *, db_path: Path | None = None
 ) -> int:
     """daemon 启动恢复：未到点的继续等，已过点的标记为重启补发。
+
+    B3：上次进程停在 ``sending`` 的项可能已交给 SMTP，改为 ``failed`` 并通知
+    「结果未知，请到已发送里核实」，不重新发送。
 
     返回标记为「已过点」的条数。
     """
@@ -345,17 +405,29 @@ def recover_on_startup(
     try:
         _ensure_schema(path)
         with _SCHEMA_LOCK, _connection(path) as connection:
-            # 上次进程在发送中途退出：退回 pending，交给本轮重新投递。
-            connection.execute(
-                "UPDATE mail_queue SET status = ? WHERE status = ?",
-                (STATUS_PENDING, STATUS_SENDING),
-            )
+            sending_rows = connection.execute(
+                "SELECT * FROM mail_queue WHERE status = ?", (STATUS_SENDING,)
+            ).fetchall()
+            stuck = [
+                item
+                for item in (_row(row) for row in sending_rows)
+                if item is not None
+            ]
+            if stuck:
+                connection.execute(
+                    "UPDATE mail_queue SET status = ?, detail = ?, completed_at = ? "
+                    "WHERE status = ?",
+                    (STATUS_FAILED, UNKNOWN_DETAIL, current, STATUS_SENDING),
+                )
             cursor = connection.execute(
                 "UPDATE mail_queue SET recovered_overdue = 1 "
                 "WHERE status = ? AND send_at <= ?",
                 (STATUS_PENDING, current),
             )
-            return int(cursor.rowcount or 0)
+            overdue = int(cursor.rowcount or 0)
+        for item in stuck:
+            _after_unknown(item, db_path=path)
+        return overdue
     except Exception as exc:  # noqa: BLE001
         logger.warning("恢复发信队列失败：%s", exc)
         return 0

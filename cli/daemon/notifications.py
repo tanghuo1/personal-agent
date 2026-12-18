@@ -257,11 +257,13 @@ def mark_all_read() -> int:
         return int(cursor.rowcount or 0)
 
 
-def clear_notification_action(notification_id: str) -> bool:
+def clear_notification_action(
+    notification_id: str, *, db_path: Path | None = None
+) -> bool:
     """清除通知上的操作按钮（例如邮件已撤回/已发出后）。"""
     if not isinstance(notification_id, str) or not notification_id.strip():
         return False
-    db_path = default_db_path()
+    db_path = Path(db_path) if db_path is not None else default_db_path()
     _ensure_schema(db_path)
     with _SCHEMA_LOCK, _connection(db_path) as connection:
         cursor = connection.execute(

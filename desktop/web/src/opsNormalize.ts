@@ -203,6 +203,8 @@ export interface MemoryPreferences {
   structure?: string;
   tone?: string;
   extra?: string;
+  /** B3：发信撤回窗口（秒），优先于环境变量 MAIL_SEND_DELAY_SECONDS。 */
+  mailSendDelaySeconds?: number;
 }
 
 export interface MemoryPayload {
@@ -248,6 +250,7 @@ export interface PreferencesPatch {
   persona?: string;
   reply_length?: string;
   structure?: string;
+  mailSendDelaySeconds?: number;
 }
 
 /** 项目规则文件：GET /api/project-rules（只读）。 */
@@ -612,6 +615,10 @@ export function normalizePreferences(raw: unknown): MemoryPreferences {
   for (const key of PREFERENCE_KEYS) {
     const value = body[key];
     if (typeof value === "string" && value.trim()) preferences[key] = value;
+  }
+  const delay = body.mailSendDelaySeconds;
+  if (typeof delay === "number" && Number.isFinite(delay) && delay >= 0) {
+    preferences.mailSendDelaySeconds = delay;
   }
   return preferences;
 }

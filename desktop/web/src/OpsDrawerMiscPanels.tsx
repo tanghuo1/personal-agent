@@ -156,7 +156,7 @@ export function DiagnosticsPanel({o}: { o: ReturnType<typeof useDiagnosticsTab> 
 }
 
 export function SettingsPanel({o}: { o: ReturnType<typeof useSettingsTab> }) {
-  const { notifPrefs, notifSaved, updateNotifPrefs, briefingPreset, briefingError, briefingSaved, usage, usageError, usageLoading, browserProfile, browserProfileError, browserProfileCleared, handleClearBrowserProfile, updateBriefingPreset } = o;
+  const { notifPrefs, notifSaved, updateNotifPrefs, briefingPreset, briefingError, briefingSaved, usage, usageError, usageLoading, browserProfile, browserProfileError, browserProfileCleared, handleClearBrowserProfile, updateBriefingPreset, mailDelayInput, setMailDelayInput, mailDelaySaving, mailDelaySaved, mailDelayError, handleSaveMailDelay } = o;
   return (
     <>
             <div className="ops-section">
@@ -239,6 +239,44 @@ export function SettingsPanel({o}: { o: ReturnType<typeof useSettingsTab> }) {
                     每日早报设置已保存
                   </div>
                 )}
+              </section>
+              <section className="ops-group mail-delay-settings">
+                <h3 className="ops-group-title">发信撤回窗口</h3>
+                <label className="pref-field">
+                  <span>发信撤回窗口（秒）</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    aria-label="发信撤回窗口（秒）"
+                    placeholder="推荐 30"
+                    value={mailDelayInput}
+                    onChange={(event) => setMailDelayInput(event.target.value)}
+                  />
+                </label>
+                <div className="ops-meta dim">
+                  大于 0 时审批通过后进入发送队列，窗口内可撤回；0 表示立即发送。推荐 30 秒；优先级：此处设置 &gt; 环境变量 MAIL_SEND_DELAY_SECONDS &gt; 0。
+                </div>
+                {mailDelayError && (
+                  <div className="ops-error" role="alert">
+                    {redactSecrets(mailDelayError)}
+                  </div>
+                )}
+                <div className="pref-actions">
+                  <button
+                    type="button"
+                    className="ops-btn"
+                    onClick={() => void handleSaveMailDelay()}
+                    disabled={mailDelaySaving}
+                  >
+                    {mailDelaySaving ? "保存中…" : "保存发信撤回窗口"}
+                  </button>
+                  {mailDelaySaved && (
+                    <span className="pref-status" role="status">
+                      发信撤回窗口已保存
+                    </span>
+                  )}
+                </div>
               </section>
               <section className="ops-group browser-profile-settings">
                 <h3 className="ops-group-title">浏览器持久资料</h3>

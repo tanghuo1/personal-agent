@@ -1564,6 +1564,41 @@ describe("ops drawer settings tab", () => {
     expect(scope!.textContent).toContain("每日早报设置已保存");
   });
 
+  it("loads and saves mail send delay preference through /api/preferences", async () => {
+    let savedDelay = 30;
+    let patchBody: unknown = null;
+    stubFetch((url, init) => {
+      const path = url.replace(/^https?:\/\/[^/]+/, "");
+      if (path === "/api/memory") {
+        return json({ facts: [], preferences: { mailSendDelaySeconds: savedDelay } });
+      }
+      if (path === "/api/preferences" && init?.method === "PATCH") {
+        patchBody = JSON.parse(String(init.body ?? "{}"));
+        savedDelay = (patchBody as { mailSendDelaySeconds: number }).mailSendDelaySeconds;
+        return json({ preferences: { mailSendDelaySeconds: savedDelay } });
+      }
+      if (path === "/api/briefing-preset") {
+        return json({ enabled: false, time: "08:00", scheduleId: null });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("设置");
+    await flush();
+
+    const input = findInput("发信撤回窗口（秒）");
+    expect(input.value).toBe("30");
+
+    setInputValue(input, "45");
+    clickButton("保存发信撤回窗口");
+    await flush();
+
+    expect(patchBody).toEqual({ mailSendDelaySeconds: 45 });
+    expect(scope!.textContent).toContain("发信撤回窗口已保存");
+  });
+
   it("shows browser persistent profile status and clears it via /api/browser-profile/clear", async () => {
     let profile = { persistent: true, profileDir: "D:/data/browser-profile", exists: true };
     const posts: RequestInit[] = [];

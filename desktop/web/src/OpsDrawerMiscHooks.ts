@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  DEFAULT_BRIEFING_TIME, clearBrowserProfile, diagnosticsOverallStatus, fetchBriefingPreset, fetchBrowserProfile, fetchDiagnostics, fetchLogs, fetchUsage, filterLogEntries, parseLogLines, saveBriefingPreset,
+  DEFAULT_BRIEFING_TIME, clearBrowserProfile, diagnosticsOverallStatus, fetchBriefingPreset, fetchBrowserProfile, fetchDiagnostics, fetchLogs, fetchMemory, fetchUsage, filterLogEntries, parseLogLines, saveBriefingPreset, savePreferences,
   type BriefingPreset, type BrowserProfileStatus, type DiagnosticStatus, type DiagnosticsPayload, type LogLevelFilter, type LogName, type LogsPayload, type UsagePayload,
 } from "./ops";
 import { type OpsTab } from "./OpsDrawerParts";
@@ -127,6 +127,55 @@ export function useSettingsTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTa
   const [browserProfileError, setBrowserProfileError] = useState<string | null>(null);
   const [browserProfileCleared, setBrowserProfileCleared] = useState(false);
   const browserProfileAbortRef = useRef<AbortController | null>(null);
+  // B3：发信撤回窗口（秒），通过 /api/preferences 保存为 mailSendDelaySeconds。
+  const [mailDelayInput, setMailDelayInput] = useState("");
+  const [mailDelaySaving, setMailDelaySaving] = useState(false);
+  const [mailDelaySaved, setMailDelaySaved] = useState(false);
+  const [mailDelayError, setMailDelayError] = useState<string | null>(null);
+  const mailDelayAbortRef = useRef<AbortController | null>(null);
+
+  const loadMailDelay = useCallback(async () => {
+    mailDelayAbortRef.current?.abort();
+    const controller = new AbortController();
+    mailDelayAbortRef.current = controller;
+    const result = await fetchMemory(conn, controller.signal);
+    if (controller.signal.aborted) return;
+    if (result.data) {
+      const value = result.data.preferences.mailSendDelaySeconds;
+      setMailDelayInput(
+        typeof value === "number" && Number.isFinite(value) ? String(value) : "",
+      );
+      setMailDelayError(null);
+      setMailDelaySaved(false);
+    } else if (result.error) {
+      setMailDelayError(result.error);
+    }
+  }, [conn]);
+
+  const handleSaveMailDelay = useCallback(async () => {
+    if (mailDelaySaving) return;
+    const raw = mailDelayInput.trim();
+    const parsed = Number(raw);
+    if (!raw || !Number.isFinite(parsed) || parsed < 0) {
+      setMailDelayError("发信撤回窗口必须是不小于 0 的数字");
+      setMailDelaySaved(false);
+      return;
+    }
+    setMailDelaySaving(true);
+    setMailDelaySaved(false);
+    setMailDelayError(null);
+    const result = await savePreferences(conn, { mailSendDelaySeconds: parsed });
+    setMailDelaySaving(false);
+    if (result.data) {
+      const stored = result.data.mailSendDelaySeconds;
+      if (typeof stored === "number" && Number.isFinite(stored)) {
+        setMailDelayInput(String(stored));
+      }
+      setMailDelaySaved(true);
+    } else if (result.error) {
+      setMailDelayError(result.error);
+    }
+  }, [conn, mailDelayInput, mailDelaySaving]);
 
   const loadBriefingPreset = useCallback(async () => {
     briefingAbortRef.current?.abort();
@@ -186,18 +235,20 @@ export function useSettingsTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTa
   }, [conn]);
 
   // 设置页签：切入时读取每日早报设置、用量与浏览器持久资料；离开时中止。
+  // 设置页签：切入时读取每日早报设置、用量、浏览器持久资料与发信撤回窗口；离开时中止。
   useEffect(() => {
     if (tab === "settings") {
       void loadBriefingPreset();
       void loadUsage();
       void loadBrowserProfile();
+      void loadMailDelay();
     } else {
       briefingAbortRef.current?.abort();
       usageAbortRef.current?.abort();
       browserProfileAbortRef.current?.abort();
-      browserProfileAbortRef.current?.abort();
+      mailDelayAbortRef.current?.abort();
     }
-  }, [tab, loadBriefingPreset, loadUsage, loadBrowserProfile]);
+  }, [tab, loadBriefingPreset, loadUsage, loadBrowserProfile, loadMailDelay]);
 
   const updateBriefingPreset = (patch: Partial<{ enabled: boolean; time: string }>) => {
     const next = {
@@ -224,7 +275,8 @@ export function useSettingsTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTa
     briefingAbortRef.current?.abort();
     usageAbortRef.current?.abort();
     browserProfileAbortRef.current?.abort();
+    mailDelayAbortRef.current?.abort();
   }, []);
 
-  return { notifPrefs, setNotifPrefs, notifSaved, setNotifSaved, updateNotifPrefs, briefingPreset, setBriefingPreset, briefingError, setBriefingError, briefingSaved, setBriefingSaved, briefingAbortRef, usage, setUsage, usageError, setUsageError, usageLoading, setUsageLoading, usageAbortRef, browserProfile, setBrowserProfile, browserProfileError, setBrowserProfileError, browserProfileCleared, setBrowserProfileCleared, browserProfileAbortRef, loadBriefingPreset, loadUsage, loadBrowserProfile, handleClearBrowserProfile, updateBriefingPreset };
+  return { notifPrefs, setNotifPrefs, notifSaved, setNotifSaved, updateNotifPrefs, briefingPreset, setBriefingPreset, briefingError, setBriefingError, briefingSaved, setBriefingSaved, briefingAbortRef, usage, setUsage, usageError, setUsageError, usageLoading, setUsageLoading, usageAbortRef, browserProfile, setBrowserProfile, browserProfileError, setBrowserProfileError, browserProfileCleared, setBrowserProfileCleared, browserProfileAbortRef, mailDelayInput, setMailDelayInput, mailDelaySaving, mailDelaySaved, mailDelayError, mailDelayAbortRef, loadMailDelay, handleSaveMailDelay, loadBriefingPreset, loadUsage, loadBrowserProfile, handleClearBrowserProfile, updateBriefingPreset };
 }

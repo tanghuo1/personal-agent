@@ -78,7 +78,9 @@ class Daemon:
         self.schedules = ScheduleStore(self.store.db_path)
         # F12：启动时恢复延迟发信队列（已过点的标记为重启补发）。
         try:
-            overdue = mail_queue_store.recover_on_startup()
+            overdue = mail_queue_store.recover_on_startup(
+                db_path=self.store.db_path
+            )
             if overdue:
                 logger.info("重启恢复：%d 封延迟邮件已过发送时间，将立即发出", overdue)
         except Exception as exc:  # noqa: BLE001 - 恢复失败不阻止 daemon 启动

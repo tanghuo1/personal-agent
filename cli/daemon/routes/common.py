@@ -50,7 +50,15 @@ DEFAULT_SESSION_PAGE_LIMIT = 50
 MAX_SESSION_PAGE_LIMIT = 200
 
 # /api/preferences 的字段与取值约束（与 agent.memory.DEFAULT_PREFERENCES 对齐）。
-PREFERENCES_FIELDS = ("name", "tone", "persona", "reply_length", "structure", "extra")
+PREFERENCES_FIELDS = (
+    "name",
+    "tone",
+    "persona",
+    "reply_length",
+    "structure",
+    "extra",
+    "mailSendDelaySeconds",
+)
 PREFERENCES_PERSONAS = ("companion", "assistant", "analyst", "coach")
 PREFERENCES_REPLY_LENGTHS = ("concise", "detailed")
 PREFERENCES_STRUCTURES = ("conclusion-first", "step-by-step")
@@ -420,6 +428,12 @@ def _validate_preferences_patch(body: dict[str, Any]) -> str | None:
         return "reply_length 必须是 concise 或 detailed"
     if "structure" in body and body["structure"] not in PREFERENCES_STRUCTURES:
         return "structure 必须是 conclusion-first 或 step-by-step"
+    if "mailSendDelaySeconds" in body:
+        delay = body["mailSendDelaySeconds"]
+        if isinstance(delay, bool) or not isinstance(delay, (int, float)):
+            return "mailSendDelaySeconds 必须是数字"
+        if not math.isfinite(float(delay)) or float(delay) < 0:
+            return "mailSendDelaySeconds 必须是大于等于 0 的有限数字"
     if "extra" in body:
         extra = body["extra"]
         if not isinstance(extra, dict):
