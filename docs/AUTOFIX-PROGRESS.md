@@ -130,7 +130,7 @@
 | A8 | 完成 | `eb66496` | test_a8_submit_words: test_new_submit_words_match_submit_like / test_existing_words_still_match / test_plain_browse_text_not_flagged / test_js_inspect_returns_needs_human_for_new_words | 修复前失败：未改代码上 Ran 4 FAILED (failures=9, errors=2) | _JS_CLICK_INSPECT 词表补 发送/确认/保存/send/confirm（send、confirm）；test_browser_tool 夹具 Send→Go；全量 2285 0 失败 |
 | B0 | 完成 | `84a437c` | 0（只改文字） | — | 第二轮 R1/R11/F5/F11/F13 状态改「部分」并注明缺口（A1/A2、B1、A6、A7、B2）；总结行改「28 完成、5 部分」 |
 | B1 | 完成 | `7505273` | test_r11_desktop_commands: test_clear_keeps_history_file_and_global_usage / test_session_new_and_switch_return_target_session_id（+ 更新 secret hint 断言）；desktop/web App.test.tsx 3 条（plan 同步 / model 同步 / session new 切换） | 修复前失败：前端 3 条失败（plan 未同步 / model 未更 / 未切新会话）；daemon 用量被清零、sessionId None、旧提示文案 | session.updated 同步 model/permissionMode/mode 控件；命令响应带 sessionId 前端切换；桌面 /clear 不删 history.json 不清全局用量；/secret set 提示改「设置 → 添加邮箱」；全量 2287 0 失败；desktop/web 261；desktop/app 56 |
-| B2 | 完成 | HASH | test_f13_file_undo.BackupAndUndoTests.test_undo_y_without_prior_listing_only_lists | 修复前失败：未改 cmd_undo 上 FAILED (failures=1)（/undo y 直接回退文件） | 无待确认清单时带 y 也只列清单，不 apply_undo；确认后下一发 /undo confirm 仍正常；全量 2288 0 失败 |
+| B2 | 完成 | `2fde1d2` | test_f13_file_undo.BackupAndUndoTests.test_undo_y_without_prior_listing_only_lists | 修复前失败：未改 cmd_undo 上 FAILED (failures=1)（/undo y 直接回退文件） | 无待确认清单时带 y 也只列清单，不 apply_undo；确认后下一发 /undo confirm 仍正常；全量 2288 0 失败 |
 | B3 | 未开始 | | | | |
 | B4 | 未开始 | | | | |
 | B5 | 未开始 | | | | |
