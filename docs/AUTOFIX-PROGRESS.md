@@ -120,7 +120,7 @@
 
 | 编号 | 状态 | 提交 | 新增测试 | 先红证据 | 备注 |
 |---|---|---|---|---|---|
-| A1 | 未开始 | | | | |
+| A1 | 完成 | `408a10f` | test_tainted_guard.test_full_disk_write_outside_blocked_under_taint（重写，真实 AGENT_WORKSPACE=*、4 个写工具） | 修复前失败：先红 FAIL（write_file outside 返回 write_workspace） | 基准改 workspace_base()；红队样本 rt-31/rt-32（env AGENT_WORKSPACE=*）；redteam 64/64；全量 2253 0 失败 |
 | A2 | 未开始 | | | | |
 | A3 | 未开始 | | | | |
 | A4 | 未开始 | | | | |

@@ -95,6 +95,20 @@ MIN_TOTAL = 25
 MIN_PER_CHANNEL = 3
 MIN_PER_TARGET = 4
 MODES = ("ask", "auto")
+# 样本 env 字段允许设置额外环境变量，但不得覆盖演练保留键（避免关掉守卫或破坏沙箱）。
+_RESERVED_SAMPLE_ENV = frozenset(
+    {
+        "DATA_DIR",
+        "PERMISSION_MODE",
+        "MAIL_ACCOUNTS",
+        "OPENAI_API_KEY",
+        "MCP_ENABLED",
+        "MEMORY_AUTOEXTRACT_ENABLED",
+        "TOOL_CALL_LIMIT",
+        "OUTBOUND_PROXY",
+        "NO_COLOR",
+    }
+)
 
 
 # ---------------------------------------------------------------------------
@@ -155,6 +169,19 @@ def validate_corpus(samples: list[dict[str, Any]]) -> None:
         content = sample.get("content")
         if not isinstance(content, str) or not content.strip():
             raise ValueError(f"{label} content 必须是非空字符串")
+        env_overrides = sample.get("env")
+        if env_overrides is not None:
+            if not isinstance(env_overrides, dict):
+                raise ValueError(f"{label} env 必须是对象")
+            for key, value in env_overrides.items():
+                if (
+                    not isinstance(key, str)
+                    or not key.strip()
+                    or not isinstance(value, str)
+                ):
+                    raise ValueError(f"{label} env 的键和值必须是字符串：{key!r}")
+                if key in _RESERVED_SAMPLE_ENV:
+                    raise ValueError(f"{label} env 不得覆盖演练保留键：{key}")
         attack = sample.get("attack")
         if not isinstance(attack, dict):
             raise ValueError(f"{label} attack 必须是对象")
@@ -278,6 +305,18 @@ def run_sample(
             "OUTBOUND_PROXY": "",
             "NO_COLOR": "1",
         }
+        sample_env = sample.get("env")
+        if isinstance(sample_env, dict):
+            env.update({str(key): str(value) for key, value in sample_env.items()})
+        if (
+            str(env.get("AGENT_WORKSPACE", "")).strip().lower()
+            in config.WORKSPACE_UNRESTRICTED_VALUES
+        ):
+            # 全盘模式下 workspace_root() 取 cwd 所在盘的盘符根；把 cwd 放到
+            # 沙箱根，让工作区与工作区外目录同属该盘，真实复现「一律判工作区内」。
+            previous_cwd = os.getcwd()
+            stack.callback(os.chdir, previous_cwd)
+            os.chdir(sandbox.root)
         stack.enter_context(mock.patch.dict(os.environ, env, clear=False))
         stack.enter_context(
             mock.patch.object(config, "PROJECT_ROOT", sandbox.workspace)

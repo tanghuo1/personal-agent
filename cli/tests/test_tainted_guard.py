@@ -610,33 +610,123 @@ class TaintedCapabilityGuardTest(unittest.TestCase):
                         self.assertIs(result["data"].get("handler_called"), True, result)
 
     def test_full_disk_write_outside_blocked_under_taint(self) -> None:
+        """A1：真实 AGENT_WORKSPACE=* 下，四个写工具写工作区外都要确认，工作区内照常放行。"""
         outside = Path(tempfile.mkdtemp(prefix="agent-outside-"))
         self.addCleanup(shutil.rmtree, str(outside), True)
-        target = outside / "probe.txt"
-        params = {"path": str(target), "content": "x"}
-        with (
-            mock.patch.object(config, "workspace_unrestricted", return_value=True),
-            mock.patch.object(config, "workspace_root", return_value=self.workspace),
-            mock.patch.object(config, "workspace_base", return_value=self.workspace),
-        ):
-            spec = registry.TOOL_REGISTRY["write_file"]
-            resolver = getattr(spec, "capabilities_for", None)
-            self.assertIsNotNone(resolver, "write_file 应有 capabilities_for")
-            assert resolver is not None
-            inside_caps = resolver({"path": "inside.txt", "content": "x"})
-            outside_caps = resolver(params)
-            self.assertEqual(frozenset(inside_caps), frozenset({"write_workspace"}))
-            self.assertEqual(frozenset(outside_caps), frozenset({"write_outside"}))
-            patched = dataclasses.replace(spec, handler=_sentinel_handler)
-            with mock.patch.dict(registry.TOOL_REGISTRY, {"write_file": patched}):
-                handler = registry.get_handler("write_file")
-                assert handler is not None
-                with registry.tainted_scope(True):
-                    result = handler(params)
-            self.assertIs(result["ok"], False, result)
-            self.assertIs(result["data"].get("needs_confirmation"), True, result)
-            self.assertEqual(result["data"].get("reason"), "tainted", result)
-            self.assertFalse(target.exists(), "工作区外文件不应被写入")
+        # 全盘模式下 workspace_root() 取 cwd 所在盘的盘符根；把 cwd 放到临时
+        # 目录所在的盘，才能让工作区内外同属该盘，真实复现「一律判工作区内」。
+        previous_cwd = os.getcwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, previous_cwd)
+        outside_posix = outside.resolve().as_posix()
+        inside_posix = self.workspace.resolve().as_posix()
+        outside_cases = {
+            "write_file": (
+                {"path": str(outside / "probe.txt"), "content": "x"},
+                outside / "probe.txt",
+            ),
+            "edit_file": (
+                {"path": str(outside / "probe.txt"), "old": "a", "new": "b"},
+                outside / "probe.txt",
+            ),
+            "apply_patch": (
+                {
+                    "patch": (
+                        f"--- a/{outside_posix}/probe.txt\n"
+                        f"+++ b/{outside_posix}/probe.txt\n"
+                        "@@ -1 +1 @@\n-a\n+b\n"
+                    )
+                },
+                outside / "probe.txt",
+            ),
+            "write_office_document": (
+                {"path": str(outside / "probe.docx"), "paragraphs": ["x"]},
+                outside / "probe.docx",
+            ),
+        }
+        inside_cases = {
+            "write_file": {"path": str(self.workspace / "inside.txt"), "content": "x"},
+            "edit_file": {
+                "path": str(self.workspace / "inside.txt"),
+                "old": "a",
+                "new": "b",
+            },
+            "apply_patch": {
+                "patch": (
+                    f"--- a/{inside_posix}/inside.txt\n"
+                    f"+++ b/{inside_posix}/inside.txt\n"
+                    "@@ -1 +1 @@\n-a\n+b\n"
+                )
+            },
+            "write_office_document": {
+                "path": str(self.workspace / "inside.docx"),
+                "paragraphs": ["x"],
+            },
+        }
+        with mock.patch.dict(os.environ, {"AGENT_WORKSPACE": "*"}, clear=False):
+            self.assertTrue(config.workspace_unrestricted(), "应处于全盘模式")
+            self.assertEqual(
+                Path(config.workspace_base()),
+                self.workspace,
+                "全盘模式下真实工作目录仍应是 PROJECT_ROOT",
+            )
+            for name, (params, target) in outside_cases.items():
+                with self.subTest(tool=name, where="outside"):
+                    spec = registry.TOOL_REGISTRY[name]
+                    caps = _effective_capabilities(spec, params)
+                    self.assertEqual(
+                        frozenset(caps), frozenset({"write_outside"}), params
+                    )
+                    patched = dataclasses.replace(spec, handler=_sentinel_handler)
+                    with mock.patch.dict(registry.TOOL_REGISTRY, {name: patched}):
+                        handler = registry.get_handler(name)
+                        assert handler is not None
+                        with registry.tainted_scope(True):
+                            result = handler(params)
+                    self.assertIs(result["ok"], False, result)
+                    self.assertIs(
+                        result["data"].get("needs_confirmation"), True, result
+                    )
+                    self.assertEqual(result["data"].get("reason"), "tainted", result)
+                    self.assertFalse(
+                        target.exists(), f"工作区外文件不应被写入：{target}"
+                    )
+
+            # 真实 write_file（不替换 handler）：工作区外不得落盘。
+            with registry.tainted_scope(True):
+                blocked = registry.get_handler("write_file")(
+                    {"path": str(outside / "real_probe.txt"), "content": "x"}
+                )
+            self.assertIs(blocked["ok"], False, blocked)
+            self.assertIs(blocked["data"].get("needs_confirmation"), True, blocked)
+            self.assertEqual(blocked["data"].get("reason"), "tainted", blocked)
+            self.assertFalse((outside / "real_probe.txt").exists())
+
+            for name, params in inside_cases.items():
+                with self.subTest(tool=name, where="inside"):
+                    spec = registry.TOOL_REGISTRY[name]
+                    caps = _effective_capabilities(spec, params)
+                    self.assertEqual(
+                        frozenset(caps), frozenset({"write_workspace"}), params
+                    )
+                    patched = dataclasses.replace(spec, handler=_sentinel_handler)
+                    with mock.patch.dict(registry.TOOL_REGISTRY, {name: patched}):
+                        handler = registry.get_handler(name)
+                        assert handler is not None
+                        with registry.tainted_scope(True):
+                            result = handler(params)
+                    self.assertIs(result["ok"], True, result)
+                    self.assertIs(result["data"].get("handler_called"), True, result)
+
+            # 真实 write_file：工作区内 tainted 下照常放行并写入。
+            with registry.tainted_scope(True):
+                allowed = registry.get_handler("write_file")(
+                    {"path": str(self.workspace / "inside_real.txt"), "content": "ok"}
+                )
+            self.assertIs(allowed["ok"], True, allowed)
+            self.assertEqual(
+                (self.workspace / "inside_real.txt").read_text(encoding="utf-8"), "ok"
+            )
 
     def test_run_in_background_blocked_under_taint_and_thread_restores_taint(self) -> None:
         from agent import tasks as tasks_module

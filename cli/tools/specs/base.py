@@ -116,7 +116,9 @@ def write_capabilities_for_path(raw_path: object) -> frozenset[str]:
 
     解析复用 :func:`tools.file_tools._resolve_in_root`（含 ``..`` 穿越与
     符号链接/联接点拒绝），再用 :func:`tools.path_safety.canonical` 比较
-    目标与 :func:`agent.config.workspace_root`，不看 unrestricted 开关。
+    目标与 :func:`agent.config.workspace_base`（真实工作目录）。不使用
+    ``workspace_root()``：全盘模式下它会放大到盘符根，导致工作区外路径
+    全部被误判为工作区内。
     无法解析或异常时保守返回 ``{"write_outside"}``。
     """
     if not isinstance(raw_path, str) or not raw_path.strip():
@@ -129,7 +131,7 @@ def write_capabilities_for_path(raw_path: object) -> frozenset[str]:
         target, error = _resolve_in_root(raw_path)
         if target is None or error:
             return frozenset({"write_outside"})
-        root = _config.workspace_root()
+        root = _config.workspace_base()
         inside = canonical(Path(target)).is_relative_to(canonical(Path(root)))
     except Exception:  # noqa: BLE001 - 判定异常按工作区外保守处理
         return frozenset({"write_outside"})
