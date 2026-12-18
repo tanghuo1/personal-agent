@@ -195,6 +195,57 @@ def build_routes(daemon: Any) -> list[Route]:
         if not isinstance(ssl_value, bool):
             ssl_value = True
 
+        config_path = agent_config.mail_accounts_file(daemon.config.data_dir)
+        existing: list[dict[str, Any]] = []
+        if config_path.is_file():
+            try:
+                raw_existing = config_path.read_text(encoding="utf-8")
+                parsed = json.loads(raw_existing) if raw_existing.strip() else []
+            except ValueError:
+                backup = agent_config.quarantine_corrupt_mail_accounts(config_path)
+                backup_name = backup.name if backup is not None else ""
+                logger.warning(
+                    "邮箱配置文件 %s 已损坏，已备份为 %s，拒绝覆盖",
+                    config_path.name,
+                    backup_name or "（备份失败）",
+                )
+                return JSONResponse(
+                    {
+                        "error": (
+                            f"邮箱配置文件 {config_path.name} 已损坏，"
+                            f"已备份为 {backup_name or '备份失败'}，请检查后再保存"
+                        )
+                    },
+                    status_code=409,
+                )
+            except OSError:
+                logger.warning("读取 %s 失败，拒绝覆盖", config_path.name)
+                return JSONResponse(
+                    {"error": f"读取 {config_path.name} 失败，请检查权限后重试"},
+                    status_code=500,
+                )
+            if isinstance(parsed, dict):
+                existing = [parsed]
+            elif isinstance(parsed, list):
+                existing = [item for item in parsed if isinstance(item, dict)]
+            else:
+                backup = agent_config.quarantine_corrupt_mail_accounts(config_path)
+                backup_name = backup.name if backup is not None else ""
+                logger.warning(
+                    "邮箱配置文件 %s 内容格式非法，已备份为 %s，拒绝覆盖",
+                    config_path.name,
+                    backup_name or "（备份失败）",
+                )
+                return JSONResponse(
+                    {
+                        "error": (
+                            f"邮箱配置文件 {config_path.name} 内容格式非法，"
+                            f"已备份为 {backup_name or '备份失败'}，请检查后再保存"
+                        )
+                    },
+                    status_code=409,
+                )
+
         ref = f"secret://mail/{name}"
         if not secret_store.set_secret(ref, auth_code):
             logger.warning("邮箱账号 %s 的授权码保存失败（凭据库不可用）", name)
@@ -202,18 +253,6 @@ def build_routes(daemon: Any) -> list[Route]:
                 {"error": "无法保存授权码：系统凭据库不可用"},
                 status_code=503,
             )
-
-        config_path = agent_config.mail_accounts_file(daemon.config.data_dir)
-        existing: list[dict[str, Any]] = []
-        try:
-            if config_path.is_file():
-                raw_existing = config_path.read_text(encoding="utf-8")
-                parsed = json.loads(raw_existing) if raw_existing.strip() else []
-                if isinstance(parsed, list):
-                    existing = [item for item in parsed if isinstance(item, dict)]
-        except (OSError, ValueError):
-            logger.warning("读取 %s 失败，按空配置重写", config_path.name)
-            existing = []
 
         entry: dict[str, Any] = {
             "name": name,

@@ -177,6 +177,59 @@ class MailAccountsApiTests(unittest.TestCase):
         self.assertNotIn(AUTH_CODE, response.text)
         self.assertNotIn(AUTH_CODE, json.dumps(payload, ensure_ascii=False))
 
+    def test_corrupt_accounts_file_is_quarantined_and_save_returns_409(self) -> None:
+        corrupt = '{"name": "oldbox", "user": "old@163.com" BROKEN'
+        accounts_file = self.data_dir / "mail_accounts.json"
+        accounts_file.write_text(corrupt, encoding="utf-8")
+
+        response = self.client.post(
+            "/api/mail/accounts", json=self._preset_body(), headers=self.headers
+        )
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertFalse(response.json().get("ok", False))
+        self.assertNotIn(AUTH_CODE, response.text)
+
+        backups = sorted(self.data_dir.glob("mail_accounts.json.corrupt-*"))
+        self.assertEqual(len(backups), 1, backups)
+        self.assertEqual(backups[0].read_text(encoding="utf-8"), corrupt)
+        self.assertFalse(accounts_file.exists())
+        self.assertIsNone(
+            self.backend.store.get((secrets.SERVICE_NAME, "mail/163box"))
+        )
+
+    def test_corrupt_accounts_file_is_quarantined_when_loaded(self) -> None:
+        corrupt = "[not valid json 已有账号"
+        accounts_file = self.data_dir / "mail_accounts.json"
+        accounts_file.write_text(corrupt, encoding="utf-8")
+        with patch.dict(os.environ, {"MAIL_ACCOUNTS": ""}, clear=False):
+            accounts = config.get_mail_accounts()
+        self.assertEqual(accounts, [])
+        backups = sorted(self.data_dir.glob("mail_accounts.json.corrupt-*"))
+        self.assertEqual(len(backups), 1, backups)
+        self.assertEqual(backups[0].read_text(encoding="utf-8"), corrupt)
+        self.assertFalse(accounts_file.exists())
+
+    def test_save_preserves_single_object_accounts_file(self) -> None:
+        existing = {
+            "name": "oldbox",
+            "imap_host": "imap.old.example",
+            "smtp_host": "smtp.old.example",
+            "user": "old@example.com",
+            "pass": "secret://mail/oldbox",
+        }
+        accounts_file = self.data_dir / "mail_accounts.json"
+        accounts_file.write_text(
+            json.dumps(existing, ensure_ascii=False), encoding="utf-8"
+        )
+        response = self.client.post(
+            "/api/mail/accounts", json=self._preset_body(), headers=self.headers
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        stored = json.loads(accounts_file.read_text(encoding="utf-8"))
+        self.assertEqual(
+            sorted(item["name"] for item in stored), ["163box", "oldbox"]
+        )
+
     def test_save_does_not_log_password(self) -> None:
         capture = _LogCapture()
         root = logging.getLogger()

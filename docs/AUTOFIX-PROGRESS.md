@@ -132,7 +132,7 @@
 | B1 | 完成 | `7505273` | test_r11_desktop_commands: test_clear_keeps_history_file_and_global_usage / test_session_new_and_switch_return_target_session_id（+ 更新 secret hint 断言）；desktop/web App.test.tsx 3 条（plan 同步 / model 同步 / session new 切换） | 修复前失败：前端 3 条失败（plan 未同步 / model 未更 / 未切新会话）；daemon 用量被清零、sessionId None、旧提示文案 | session.updated 同步 model/permissionMode/mode 控件；命令响应带 sessionId 前端切换；桌面 /clear 不删 history.json 不清全局用量；/secret set 提示改「设置 → 添加邮箱」；全量 2287 0 失败；desktop/web 261；desktop/app 56 |
 | B2 | 完成 | `2fde1d2` | test_f13_file_undo.BackupAndUndoTests.test_undo_y_without_prior_listing_only_lists | 修复前失败：未改 cmd_undo 上 FAILED (failures=1)（/undo y 直接回退文件） | 无待确认清单时带 y 也只列清单，不 apply_undo；确认后下一发 /undo confirm 仍正常；全量 2288 0 失败 |
 | B3 | 完成 | `a9b5e64` | test_b3_mail_restart: test_sending_on_restart_becomes_failed_without_resend / test_preference_overrides_environment_variable / test_preferences_api_saves_mail_send_delay_seconds；前端 OpsDrawer.test.tsx「发信撤回窗口」1 条 | 修复前失败：重启后仍重发（sent != []）；10.0 != 30.0；API 400 未知字段；前端找不到输入框 | 重启 sending→failed + 通知「结果未知，请到已发送里核实」+ F11 result=unknown；偏好 mailSendDelaySeconds > MAIL_SEND_DELAY_SECONDS > 0；设置页加「发信撤回窗口（秒）」；全量 2291 0 失败；desktop/web 262 |
-| B4 | 未开始 | | | | |
+| B4 | 完成 | HASH | test_r15_mail_accounts_api: test_corrupt_accounts_file_is_quarantined_and_save_returns_409 / test_corrupt_accounts_file_is_quarantined_when_loaded / test_save_preserves_single_object_accounts_file | 修复前失败：保存损坏文件 200 而非 409；无 .corrupt 备份；保存单对象文件丢账号（[163box] != [163box, oldbox]） | 新增 agent/config_mail.py quarantine（.corrupt-<时间戳>，重名加序号）；保存接口先解析，坏文件→409 不覆盖不写 keyring；F9 行数内；全量 2294 0 失败 |
 | B5 | 未开始 | | | | |
 | B6 | 未开始 | | | | |
 | B7 | 未开始 | | | | |

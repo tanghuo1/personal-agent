@@ -19,6 +19,7 @@ from .config_env import (
     _env_str,
     _resolve_data_dir,
 )
+from .config_mail import quarantine_corrupt_mail_accounts  # noqa: F401
 
 logger = logging.getLogger("agent.config")
 
@@ -337,7 +338,10 @@ def _load_env_mail_accounts() -> list[dict[str, object]]:
 
 
 def _load_file_mail_accounts() -> list[dict[str, object]]:
-    """读取 ``DATA_DIR/mail_accounts.json``（配置向导保存的账号）。"""
+    """读取 ``DATA_DIR/mail_accounts.json``（配置向导保存的账号）。
+
+    解析失败时把原文件改名为 ``.corrupt-<时间戳>`` 保留，避免后续保存覆盖。
+    """
     path = mail_accounts_file()
     try:
         if not path.is_file():
@@ -351,9 +355,13 @@ def _load_file_mail_accounts() -> list[dict[str, object]]:
     try:
         payload = json.loads(raw)
     except ValueError:
+        payload = None
+    if not isinstance(payload, (list, dict)):
+        backup = quarantine_corrupt_mail_accounts(path)
         logger.warning(
-            "%s 不是合法 JSON，已忽略文件配置（不输出配置内容）",
+            "%s 不是合法 JSON 或格式非法，已忽略并备份为 %s（不输出配置内容）",
             MAIL_ACCOUNTS_FILENAME,
+            backup.name if backup is not None else "（备份失败）",
         )
         return []
     return _normalize_mail_items(payload, MAIL_ACCOUNTS_FILENAME)
