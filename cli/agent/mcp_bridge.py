@@ -32,212 +32,60 @@ from __future__ import annotations
 
 import asyncio
 import atexit
-import importlib
-import json
 import logging
-import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import AsyncExitStack
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
 from . import config
+from .mcp_constants import (  # noqa: F401
+    MAX_BINARY_INLINE_CHARS,
+    MAX_TOOL_NAME_LENGTH,
+    MCP_PROMPT_COMMAND_PREFIX,
+    MCP_TOOL_PREFIX,
+    PROMPT_ERROR_PREFIX,
+)
+from .mcp_runtime import (  # noqa: F401
+    _DISCONNECT_ERROR_NAMES,
+    _LOOP,
+    _EventLoopThread,
+    _is_disconnect_error,
+    _mcp_http_module,
+    _mcp_sdk,
+    _mcp_stdio_module,
+    _now_iso,
+    load_mcp_config,
+)
+from .mcp_naming import (  # noqa: F401
+    _block_payload,
+    _make_handler,
+    _normalize_block,
+    _normalize_schema,
+    _safe_segment,
+    normalize_tool_result,
+    tool_full_name,
+)
+from .mcp_prompts import (  # noqa: F401
+    _load_server_prompts,
+    _normalize_prompt,
+    _normalize_prompt_argument,
+    _prompt_content_text,
+    _render_prompt_messages,
+    find_prompt,
+    get_prompt,
+    list_prompts,
+    prompt_command_entries,
+    prompt_command_name,
+)
 
 logger = logging.getLogger(__name__)
-
-# MCP 工具命名空间前缀。
-MCP_TOOL_PREFIX = "mcp__"
-# MCP prompt 的斜杠命令前缀（``/mcp__<server>__<prompt>``）。
-MCP_PROMPT_COMMAND_PREFIX = "mcp__"
-# get_prompt 失败时的错误前缀：调用方据此把返回值识别为“错误”而不是正文。
-PROMPT_ERROR_PREFIX = "MCP prompt 调用失败"
-# OpenAI function calling 的工具名长度上限。
-MAX_TOOL_NAME_LENGTH = 64
-# 二进制内容块（图片/音频）内联到结果里的最大字符数，避免撑爆上下文。
-MAX_BINARY_INLINE_CHARS = 2000
 
 # 进程内状态：连接表、初始化标记与保护锁。
 _STATE_LOCK = threading.RLock()
 _CONNECTIONS: dict[str, "_ServerConnection"] = {}
 _INITIALIZED = False
-
-
-def _now_iso() -> str:
-    """当前本地时间的 ISO8601 字符串（秒级），用于 last_error_at。"""
-    return datetime.now().isoformat(timespec="seconds")
-
-
-# 传输/会话已断开的异常类型名（SDK/anyio 的异常不一定可直接导入）。
-_DISCONNECT_ERROR_NAMES = frozenset(
-    {
-        "BrokenResourceError",
-        "ClosedResourceError",
-        "EndOfStream",
-        "BrokenPipeError",
-        "ConnectionError",
-        "EOFError",
-    }
-)
-
-
-def _is_disconnect_error(exc: BaseException | None) -> bool:
-    """异常是否表示传输/连接已断开（用于把 server 标成 degraded）。"""
-    if exc is None:
-        return False
-    if isinstance(exc, (ConnectionError, EOFError, BrokenPipeError)):
-        return True
-    return type(exc).__name__ in _DISCONNECT_ERROR_NAMES
-
-
-# ---------------------------------------------------------------------------
-# 专用事件循环线程：把异步 SDK 与同步内核隔离开
-# ---------------------------------------------------------------------------
-class _EventLoopThread:
-    """在独立线程里跑一个 asyncio 事件循环。
-
-    之所以不用「在当前线程 ``asyncio.run``」：内核（LangGraph / REPL）是同步的，
-    而调用方有可能已经身处一个运行中的事件循环线程，嵌套运行新循环会直接报错。
-    独立线程 + 独立循环既不冲突，也便于统一管理子进程生命周期。
-    """
-
-    def __init__(self) -> None:
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._thread: threading.Thread | None = None
-        self._lock = threading.RLock()
-
-    @property
-    def running(self) -> bool:
-        """事件循环线程是否已在运行。"""
-        thread = self._thread
-        return bool(thread is not None and thread.is_alive() and self._loop is not None)
-
-    def start(self) -> None:
-        """启动事件循环线程（幂等）。"""
-        with self._lock:
-            if self.running:
-                return
-            ready = threading.Event()
-
-            def _runner() -> None:
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                self._loop = loop
-                ready.set()
-                try:
-                    loop.run_forever()
-                finally:
-                    try:
-                        loop.close()
-                    except Exception:  # pragma: no cover - 关闭失败无需处理
-                        pass
-
-            thread = threading.Thread(target=_runner, name="mcp-event-loop", daemon=True)
-            thread.start()
-            ready.wait(timeout=5)
-            self._thread = thread
-
-    def submit(self, coro: Any, timeout: float | None = None) -> Any:
-        """把协程投递到事件循环线程并同步等待结果。
-
-        参数：coro 为待执行的协程对象；timeout 为等待秒数。
-        返回：协程的返回值；超时或协程抛异常时原样抛出。
-        异常：事件循环未启动时抛 RuntimeError。
-        """
-        loop = self._loop
-        if loop is None or loop.is_closed():
-            raise RuntimeError("MCP 事件循环未启动")
-        future = asyncio.run_coroutine_threadsafe(coro, loop)
-        return future.result(timeout)
-
-    def stop(self) -> None:
-        """停止事件循环线程（幂等）。"""
-        with self._lock:
-            loop, thread = self._loop, self._thread
-            self._loop = None
-            self._thread = None
-        if loop is not None:
-            try:
-                loop.call_soon_threadsafe(loop.stop)
-            except RuntimeError:  # pragma: no cover - 循环已关闭
-                pass
-        if thread is not None:
-            thread.join(timeout=5)
-
-
-_LOOP = _EventLoopThread()
-
-
-def _mcp_sdk() -> Any:
-    """返回 MCP SDK 顶层模块。
-
-    动态导入：MCP SDK 是可选依赖，未安装时抛 ImportError，由调用方降级处理。
-    模块名写成字面量，便于依赖声明与源码导入保持一致。
-
-    返回：``mcp`` 模块对象。
-    """
-    return importlib.import_module("mcp")
-
-
-def _mcp_stdio_module() -> Any:
-    """返回 MCP SDK 的 stdio 传输模块（``mcp.client.stdio``）。"""
-    return importlib.import_module("mcp.client.stdio")
-
-
-def _mcp_http_module() -> Any:
-    """返回 MCP SDK 的 Streamable HTTP 传输模块（``mcp.client.streamable_http``）。"""
-    return importlib.import_module("mcp.client.streamable_http")
-
-
-# ---------------------------------------------------------------------------
-# 配置读取
-# ---------------------------------------------------------------------------
-def load_mcp_config(path: Path | None = None) -> dict[str, Any]:
-    """读取 MCP 配置文件并做基本校验。
-
-    参数：path 为配置文件路径，省略时用配置模块解析出的 ``<data_dir>/mcp.json``。
-    返回：``{"servers": [{"name", "command"|"url", ...}, ...]}``；
-          文件不存在 / 非法 / 没有可用 server 时返回空列表（只记日志，不抛异常）。
-    """
-    target = Path(path) if path is not None else config.mcp_config_file()
-    if not target.is_file():
-        return {"servers": []}
-    try:
-        raw = target.read_text(encoding="utf-8")
-    except OSError as exc:
-        logger.warning("读取 MCP 配置失败（%s）：%s", target, exc)
-        return {"servers": []}
-    try:
-        payload = json.loads(raw)
-    except ValueError as exc:
-        logger.warning("MCP 配置不是合法 JSON（%s）：%s", target, exc)
-        return {"servers": []}
-    if not isinstance(payload, dict):
-        logger.warning("MCP 配置结构异常（应为 JSON 对象）：%s", target)
-        return {"servers": []}
-    servers = payload.get("servers")
-    if not isinstance(servers, list):
-        logger.warning("MCP 配置缺少 servers 数组：%s", target)
-        return {"servers": []}
-
-    valid: list[dict[str, Any]] = []
-    for item in servers:
-        if not isinstance(item, dict):
-            logger.warning("忽略非法的 MCP server 条目：%r", item)
-            continue
-        name = str(item.get("name") or "").strip()
-        if not name:
-            logger.warning("忽略缺少 name 的 MCP server 条目：%r", item)
-            continue
-        command = str(item.get("command") or "").strip()
-        url = str(item.get("url") or "").strip()
-        if not command and not url:
-            logger.warning("MCP server %s 既没有 command 也没有 url，已跳过", name)
-            continue
-        valid.append(item)
-    return {"servers": valid}
-
 
 # ---------------------------------------------------------------------------
 # 单个 server 的连接与会话
@@ -456,400 +304,6 @@ class _ServerConnection:
             if not task.done():
                 task.cancel()
         self.mark_offline("连接已关闭")
-
-
-# ---------------------------------------------------------------------------
-# 工具命名与结果规范化
-# ---------------------------------------------------------------------------
-def _safe_segment(raw: str) -> str:
-    """把任意名字规整成 OpenAI function 名允许的字符集。"""
-    cleaned = re.sub(r"[^0-9A-Za-z_-]+", "_", str(raw or "")).strip("_")
-    return cleaned or "unnamed"
-
-
-def tool_full_name(server_name: str, tool_name: str) -> str:
-    """生成 MCP 工具的注册名：``mcp__<server>__<tool>``。
-
-    参数：server_name 为 server 名，tool_name 为 MCP 侧工具名。
-    返回：符合 OpenAI function 名约束的注册名（长度不超过 64）。
-    """
-    server = _safe_segment(server_name)
-    tool = _safe_segment(tool_name)
-    prefix_len = len(MCP_TOOL_PREFIX) + len(server) + 2
-    budget = MAX_TOOL_NAME_LENGTH - prefix_len
-    if budget < 1:
-        server = server[: max(1, MAX_TOOL_NAME_LENGTH - len(MCP_TOOL_PREFIX) - 3)]
-        budget = max(1, MAX_TOOL_NAME_LENGTH - len(MCP_TOOL_PREFIX) - len(server) - 2)
-    return f"{MCP_TOOL_PREFIX}{server}__{tool[:budget]}"
-
-
-def _normalize_schema(schema: Any) -> dict[str, Any]:
-    """把 MCP 的 inputSchema 规整成工具注册表要求的 object schema。"""
-    if not isinstance(schema, dict):
-        return {"type": "object", "properties": {}}
-    normalized = dict(schema)
-    normalized.setdefault("type", "object")
-    if not isinstance(normalized.get("properties"), dict):
-        normalized["properties"] = {}
-    return normalized
-
-
-def _block_payload(block: Any) -> dict[str, Any]:
-    """把内容块转成可 JSON 序列化的字典。"""
-    dump = getattr(block, "model_dump", None)
-    if callable(dump):
-        try:
-            payload = dump(mode="json")
-        except Exception:
-            payload = None
-        if isinstance(payload, dict):
-            return payload
-    return {}
-
-
-def _normalize_block(block: Any) -> dict[str, Any]:
-    """把一个 MCP 内容块规整成 ``{"type", ...}`` 形式。"""
-    block_type = str(getattr(block, "type", "text") or "text")
-    text = getattr(block, "text", None)
-    if isinstance(text, str):
-        return {"type": block_type, "text": text}
-    payload = _block_payload(block)
-    if block_type in {"image", "audio"}:
-        raw = str(payload.get("data") or "")
-        return {
-            "type": block_type,
-            "mimeType": str(payload.get("mimeType") or getattr(block, "mimeType", "") or ""),
-            "data": raw[:MAX_BINARY_INLINE_CHARS],
-            "truncated": len(raw) > MAX_BINARY_INLINE_CHARS,
-        }
-    return {"type": block_type, "data": payload}
-
-
-def normalize_tool_result(result: Any, display_name: str) -> dict[str, Any]:
-    """把 MCP 的调用结果规范成 ``{"ok", "data", "message"}``。
-
-    参数：result 为 SDK 的 ``CallToolResult``；display_name 为注册名（用于提示）。
-    返回：统一结构的结果字典；``data.content`` 为规整后的内容块列表。
-    """
-    blocks = list(getattr(result, "content", []) or [])
-    content = [_normalize_block(block) for block in blocks]
-    data: dict[str, Any] = {"content": content}
-    structured = getattr(result, "structuredContent", None)
-    if isinstance(structured, dict):
-        data["structured"] = structured
-    is_error = bool(getattr(result, "isError", False))
-    text = "\n".join(
-        str(item.get("text") or "")
-        for item in content
-        if item.get("type") == "text" and item.get("text")
-    )
-    if is_error:
-        # 远端已处理调用并返回 isError：它可能执行了一部分副作用。MCP 工具
-        # 一律按 mutating 注册，因此必须标 unknown 且禁止整轮重试重放。
-        data["error_code"] = "mcp_error"
-        data["retryable"] = False
-        data["side_effect_state"] = "unknown"
-        message = f"{display_name} 返回错误"
-        if text:
-            message = f"{message}：{text[:500]}"
-        return {"ok": False, "data": data, "message": message}
-    return {"ok": True, "data": data, "message": f"{display_name} 执行成功"}
-
-
-def _make_handler(
-    connection: "_ServerConnection", tool_name: str, display_name: str
-) -> Callable[[dict], dict]:
-    """生成 MCP 工具的 handler：调用 SDK 并规范结果。"""
-
-    def handler(params: dict) -> dict:
-        arguments = params if isinstance(params, dict) else {}
-        timeout = config.get_mcp_call_timeout()
-        try:
-            result = connection.request(
-                lambda session: session.call_tool(tool_name, dict(arguments)),
-                timeout=timeout,
-            )
-        except Exception as exc:
-            # 远端调用可能已在 server 上执行（超时/传输中断）或状态未知：
-            # 一律标 unknown 且 retryable=False，避免整轮重试重放副作用。
-            # MCP 工具默认按 mutating 处理，不依据 server 自述的只读标注。
-            error_code = (
-                "mcp_timeout" if isinstance(exc, TimeoutError) else "mcp_transport_error"
-            )
-            logger.warning(
-                "MCP 工具调用失败：%s（%s，%s）", display_name, error_code, exc
-            )
-            return {
-                "ok": False,
-                "data": {
-                    "error_code": error_code,
-                    "retryable": False,
-                    "side_effect_state": "unknown",
-                },
-                "message": f"MCP 工具 {display_name} 调用失败：{exc}",
-            }
-        return normalize_tool_result(result, display_name)
-
-    return handler
-
-
-# ---------------------------------------------------------------------------
-# MCP prompts（MASTER-PLAN 4.3：list_prompts / get_prompt）
-# ---------------------------------------------------------------------------
-def _normalize_prompt_argument(argument: Any) -> dict[str, Any]:
-    """把一个 MCP prompt 参数规整成 ``{"name", "description", "required"}``。
-
-    参数：argument 为 SDK 的 ``PromptArgument`` 或等价的字典。
-    返回：规整后的参数字典（缺名字时名字为空串）。
-    """
-    name = getattr(argument, "name", None)
-    description = getattr(argument, "description", None)
-    required = getattr(argument, "required", None)
-    if isinstance(argument, dict):
-        name = argument.get("name") if name is None else name
-        description = argument.get("description") if description is None else description
-        required = argument.get("required") if required is None else required
-    return {
-        "name": str(name or "").strip(),
-        "description": str(description or "").strip(),
-        "required": bool(required),
-    }
-
-
-def _normalize_prompt(prompt: Any, server_name: str) -> dict[str, Any] | None:
-    """把 MCP 的 prompt 条目规整成统一字典。
-
-    参数：prompt 为 SDK 的 ``Prompt``（或等价字典）；server_name 为所属 server。
-    返回：``{"server", "name", "title", "description", "arguments"}``；
-          条目缺少名字时返回 ``None``（丢弃）。
-    """
-    name = getattr(prompt, "name", None)
-    title = getattr(prompt, "title", None)
-    description = getattr(prompt, "description", None)
-    raw_arguments = getattr(prompt, "arguments", None)
-    if isinstance(prompt, dict):
-        name = prompt.get("name") if name is None else name
-        title = prompt.get("title") if title is None else title
-        description = prompt.get("description") if description is None else description
-        raw_arguments = prompt.get("arguments") if raw_arguments is None else raw_arguments
-    prompt_name = str(name or "").strip()
-    if not prompt_name:
-        return None
-    arguments = [
-        _normalize_prompt_argument(item) for item in (raw_arguments or [])
-    ]
-    return {
-        "server": str(server_name),
-        "name": prompt_name,
-        "title": str(title or "").strip(),
-        "description": str(description or "").strip(),
-        "arguments": arguments,
-    }
-
-
-def prompt_command_name(server_name: Any, prompt_name: Any) -> str:
-    """生成 prompt 的斜杠命令名：``mcp__<server>__<prompt>``。
-
-    参数：server_name 为 server 名，prompt_name 为 MCP 侧的 prompt 名。
-    返回：命令名（不带前导斜杠；非法字符按工具命名规则清洗）。
-    """
-    server = _safe_segment(server_name)
-    prompt = _safe_segment(prompt_name)
-    return f"{MCP_PROMPT_COMMAND_PREFIX}{server}__{prompt}"
-
-
-def _load_server_prompts(connection: "_ServerConnection") -> list[dict[str, Any]]:
-    """拉取并缓存某个 server 的 prompt 清单。
-
-    server 未实现 prompts 能力（老版本 SDK / 纯工具型 server）时按空清单处理，
-    **不会**把 server 标为离线——工具能力才是 MCP 的必需项，prompts 是增强项。
-
-    参数：connection 为已在线的连接。
-    返回：规整后的 prompt 字典列表（同时写入 ``connection.prompts``）。
-    """
-    try:
-        listing = connection.request(
-            lambda session: session.list_prompts(), timeout=connection.timeout
-        )
-    except Exception as exc:  # noqa: BLE001 - 不支持 prompts 的 server 按空处理
-        logger.debug(
-            "MCP server 列出 prompts 失败（按空清单处理）：%s（%s）",
-            connection.name,
-            exc,
-        )
-        connection.prompts = []
-        connection.prompts_loaded = True
-        return []
-
-    raw = getattr(listing, "prompts", None)
-    if raw is None and isinstance(listing, dict):
-        raw = listing.get("prompts")
-    prompts: list[dict[str, Any]] = []
-    for item in list(raw or []):
-        normalized = _normalize_prompt(item, connection.name)
-        if normalized is not None:
-            prompts.append(normalized)
-    connection.prompts = prompts
-    connection.prompts_loaded = True
-    return prompts
-
-
-def list_prompts(refresh: bool = False) -> list[dict[str, Any]]:
-    """聚合各 MCP server 的 prompt 清单。
-
-    参数：refresh 为 True 时强制重新向 server 拉取（默认用初始化时的缓存）。
-    返回：``[{"server", "name", "title", "description", "arguments"}, ...]``；
-          离线 server 被跳过（不产生条目）。
-    """
-    with _STATE_LOCK:
-        connections = list(_CONNECTIONS.values())
-    result: list[dict[str, Any]] = []
-    for connection in connections:
-        if connection.status != "online":
-            continue
-        prompts = connection.prompts
-        if refresh or not connection.prompts_loaded:
-            prompts = _load_server_prompts(connection)
-        result.extend(dict(item) for item in prompts)
-    return result
-
-
-def find_prompt(server: str, name: str) -> dict[str, Any] | None:
-    """按 server + prompt 名查找 prompt 条目（大小写不敏感）。
-
-    参数：server 为 server 名；name 为 prompt 名。
-    返回：匹配的 prompt 字典；找不到返回 ``None``。
-    """
-    server_key = str(server or "").strip().lower()
-    name_key = str(name or "").strip().lower()
-    for item in list_prompts():
-        if str(item.get("server") or "").strip().lower() != server_key:
-            continue
-        if str(item.get("name") or "").strip().lower() == name_key:
-            return item
-    return None
-
-
-def _prompt_content_text(content: Any) -> str:
-    """把一条 prompt 消息的 content 拼成纯文本。
-
-    参数：content 可能是 ``TextContent``、字典或内容块列表。
-    返回：文本（没有可读文本时为空串）。
-    """
-    if content is None:
-        return ""
-    text = getattr(content, "text", None)
-    if isinstance(text, str):
-        return text
-    if isinstance(content, dict):
-        raw = content.get("text")
-        return raw if isinstance(raw, str) else ""
-    if isinstance(content, (list, tuple)):
-        parts = [_prompt_content_text(item) for item in content]
-        return "\n".join(part for part in parts if part)
-    return ""
-
-
-def _render_prompt_messages(result: Any) -> str:
-    """把 ``get_prompt`` 的结果拼成纯文本。
-
-    规则：逐条消息取文本内容；``role`` 非 ``user`` 时加 ``[role]`` 前缀；
-    消息之间用空行分隔。
-    """
-    messages = getattr(result, "messages", None)
-    if messages is None and isinstance(result, dict):
-        messages = result.get("messages")
-    parts: list[str] = []
-    for message in list(messages or []):
-        content = getattr(message, "content", None)
-        if content is None and isinstance(message, dict):
-            content = message.get("content")
-        text = _prompt_content_text(content)
-        if not text.strip():
-            continue
-        role = getattr(message, "role", None)
-        if role is None and isinstance(message, dict):
-            role = message.get("role")
-        role = str(role or "").strip()
-        if role and role != "user":
-            parts.append(f"[{role}]\n{text.strip()}")
-        else:
-            parts.append(text.strip())
-    return "\n\n".join(parts)
-
-
-def get_prompt(
-    server: str, name: str, arguments: dict[str, Any] | None = None
-) -> str:
-    """取回一个 MCP prompt 并把 messages 拼成纯文本。
-
-    参数：server 为 server 名；name 为 prompt 名；arguments 为 prompt 参数表
-          （缺省为空表）。
-    返回：messages 拼成的纯文本；失败时返回以 :data:`PROMPT_ERROR_PREFIX`
-          开头的可读错误（不抛异常）。
-    """
-    server_name = str(server or "").strip()
-    prompt_name = str(name or "").strip()
-    if not server_name:
-        return f"{PROMPT_ERROR_PREFIX}：未指定 MCP server。"
-    if not prompt_name:
-        return f"{PROMPT_ERROR_PREFIX}：未指定 prompt 名。"
-
-    with _STATE_LOCK:
-        connection = _CONNECTIONS.get(server_name)
-        if connection is None:
-            connection = next(
-                (
-                    item
-                    for item in _CONNECTIONS.values()
-                    if item.name.lower() == server_name.lower()
-                ),
-                None,
-            )
-    if connection is None:
-        return f"{PROMPT_ERROR_PREFIX}：未找到 MCP server「{server_name}」。"
-    if connection.status != "online":
-        detail = connection.error or "未连接"
-        return (
-            f"{PROMPT_ERROR_PREFIX}：server「{connection.name}」当前离线（{detail}）。"
-        )
-
-    params = dict(arguments) if isinstance(arguments, dict) else {}
-    timeout = config.get_mcp_call_timeout()
-    try:
-        result = connection.request(
-            lambda session: session.get_prompt(prompt_name, params),
-            timeout=timeout,
-        )
-    except Exception as exc:  # noqa: BLE001 - 失败转可读错误
-        logger.warning(
-            "MCP prompt 调用失败：%s/%s（%s）", connection.name, prompt_name, exc
-        )
-        return (
-            f"{PROMPT_ERROR_PREFIX}：{connection.name}/{prompt_name} 调用失败：{exc}"
-        )
-
-    text = _render_prompt_messages(result)
-    if not text.strip():
-        return f"{PROMPT_ERROR_PREFIX}：{connection.name}/{prompt_name} 返回了空内容。"
-    return text
-
-
-def prompt_command_entries() -> list[tuple[str, str, str]]:
-    """``/mcp__<server>__<prompt>`` 形式的命令候选（供补全表注入）。
-
-    返回：``[(命令名, 说明, 来源标记), ...]``；MCP 不可用时返回空列表。
-    """
-    entries: list[tuple[str, str, str]] = []
-    for item in list_prompts():
-        command = prompt_command_name(item.get("server"), item.get("name"))
-        description = (
-            item.get("description")
-            or item.get("title")
-            or f"MCP prompt {item.get('name')}"
-        )
-        entries.append((command, str(description), "mcp"))
-    return entries
 
 
 # ---------------------------------------------------------------------------
