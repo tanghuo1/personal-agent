@@ -51,8 +51,17 @@ def store_path() -> Path:
 
 
 def normalize_path(path: str | os.PathLike[str]) -> str:
-    """把文件路径规范化为登记/查询用的绝对路径键（Windows 忽略大小写）。"""
-    return os.path.normcase(os.path.abspath(os.fspath(path)))
+    """把文件路径规范化为登记/查询用的绝对路径键（Windows 忽略大小写）。
+
+    用 ``os.path.realpath`` 展开 8.3 短名与符号链接/联接点：Windows 临时
+    目录可能是短名（``C:/Users/RUNNER~1/...``），而读取工具返回的
+    ``data.path`` 是 ``resolve()`` 后的长名，两边不统一会查不到登记项。
+    """
+    try:
+        resolved = os.path.realpath(os.fspath(path))
+    except OSError:
+        resolved = os.path.abspath(os.fspath(path))
+    return os.path.normcase(resolved)
 
 
 def sha256_file(path: str | os.PathLike[str]) -> str:

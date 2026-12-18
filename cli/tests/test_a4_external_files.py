@@ -473,5 +473,34 @@ class A4ExternalFilesTests(unittest.TestCase):
         self.assertIsNotNone(external_files.lookup_external_file(target))
 
 
+class ExternalFilePathNormalizationTests(unittest.TestCase):
+    """CI 回归：Windows 8.3 短名/别名路径与 resolve() 长名必须归一成同一个键。"""
+
+    @staticmethod
+    def _make_alias(link: Path, target: Path) -> None:
+        if os.name == "nt":
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            os.symlink(target, link, target_is_directory=True)
+
+    def test_alias_and_real_path_normalize_to_same_key(self) -> None:
+        from tools import external_files
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real_dir = root / "a4_long_directory_name"
+            real_dir.mkdir()
+            target = real_dir / "note.txt"
+            target.write_text("x", encoding="utf-8")
+            alias = root / "alias_dir"
+            self._make_alias(alias, real_dir)
+            self.assertEqual(
+                external_files.normalize_path(alias / "note.txt"),
+                external_files.normalize_path(target),
+            )
+
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
