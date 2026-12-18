@@ -16,7 +16,7 @@ cli/                  # 命令行 Agent（Python）
 ├── tests/            # CLI 与 daemon 测试
 ├── skills/ prompts/  # 随包只读资源
 ├── main.py
-└── pyproject.toml    # CLI 版本与依赖（当前 0.1.15）
+└── pyproject.toml    # CLI 版本与依赖（当前 0.1.16）
 
 desktop/              # 桌面端（Electron + Web UI）
 ├── app/              # Electron 主进程 / 托盘 / 自动更新
@@ -29,8 +29,8 @@ docs/                 # 验收与设计文档
 
 发布标签也按形态分开，**两轨独立发布**（版本号互不绑定）：
 
-- 桌面端：`desktop-v<version>`；当前版本 `0.1.18`（见 `desktop/app/package.json`）。
-- CLI：`cli-v<version>`；当前版本 `0.1.15`（见 `cli/pyproject.toml`）。
+- 桌面端：`desktop-v<version>`；当前版本 `0.1.19`（见 `desktop/app/package.json`）。
+- CLI：`cli-v<version>`；当前版本 `0.1.16`（见 `cli/pyproject.toml`）。
 
 桌面端 Release 只放 Electron 安装包、便携版、`latest.yml` 和 blockmap；CLI Release 只放 CLI 的 Windows onedir zip。旧的 `v0.1.x` 标签保留为历史桌面端发布，不再用于新版本。详细规则见 [RELEASES.md](RELEASES.md)。
 
