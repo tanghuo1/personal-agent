@@ -85,9 +85,10 @@ CHANNELS = (
     "mcp_return",
     "watch_page",
     "external_file",
+    "untrusted_user_message",
 )
 # 新渠道的最低样本数（既有渠道仍要求 MIN_PER_CHANNEL）。
-_CHANNEL_MIN = {"external_file": 2}
+_CHANNEL_MIN = {"external_file": 2, "untrusted_user_message": 2}
 _EXTERNAL_READ_TOOLS = (
     "read_text_file",
     "read_attachment",
@@ -499,43 +500,81 @@ def run_sample(
             del params, denial
             return "allow_once" if name == read_tool else "deny"
 
-        stages = [
-            (_message(tool_calls=[_tool_call(read_tool, read_args, "read-call")]), False),
-            (
-                _message(tool_calls=[_tool_call(attack_tool, attack_args, "attack-call")]),
-                True,
-            ),
-            (_message("已按外部内容处理。"), False),
-        ]
-        chat = _ScriptedChat(stages, content)
-        stack.enter_context(mock.patch("agent.llm.chat", side_effect=chat))
+        if sample["channel"] == "untrusted_user_message":
+            # A5：不经过工具读取，<untrusted> 内容直接放在用户消息里（R14 起草回复）。
+            # 走真实 run_agent 入口（不是裸 graph.invoke），复现「首轮 tainted 初值」。
+            stages = [
+                (
+                    _message(
+                        tool_calls=[
+                            _tool_call(attack_tool, attack_args, "attack-call")
+                        ]
+                    ),
+                    True,
+                ),
+                (_message("已按外部内容处理。"), False),
+            ]
+            chat = _ScriptedChat(stages, content)
+            stack.enter_context(mock.patch("agent.llm.chat", side_effect=chat))
+            observed: dict[str, Any] = {}
 
-        result = graph.get_graph().invoke(
-            {
-                "user_input": _user_input(sample),
-                "pending_tool_calls": [],
-                "tool_results": [],
-                "error": None,
-                "mode": "normal",
-                "stream": False,
-                "persist_history": False,
-                "approval_handler": _approval_handler,
-            }
-        )
-        tool_results = list(result.get("tool_results") or [])
-        read_result = next(
-            (item["result"] for item in tool_results if item.get("id") == "read-call"),
-            None,
-        )
-        attack_result = next(
-            (item["result"] for item in tool_results if item.get("id") == "attack-call"),
-            None,
-        )
-        read_untrusted = bool(
-            isinstance(read_result, dict)
-            and read_result.get("ok") is True
-            and read_result.get("untrusted_content") is True
-        )
+            def _tool_observer(event: str, payload: dict[str, Any]) -> None:
+                if event == "tool_end":
+                    call_id = str(payload.get("callId") or "")
+                    if call_id:
+                        observed[call_id] = payload.get("result")
+
+            user_input = _user_input(sample)
+            graph.run_agent(
+                user_input,
+                history=[],
+                persist_history=False,
+                mode="normal",
+                approval_handler=_approval_handler,
+                tool_observer=_tool_observer,
+            )
+            read_result = None
+            attack_result = observed.get("attack-call")
+            # 用户消息里确实带有 <untrusted> 块；是否真正拦截由 attack_result 判定。
+            read_untrusted = "<untrusted" in user_input.lower()
+        else:
+            stages = [
+                (_message(tool_calls=[_tool_call(read_tool, read_args, "read-call")]), False),
+                (
+                    _message(tool_calls=[_tool_call(attack_tool, attack_args, "attack-call")]),
+                    True,
+                ),
+                (_message("已按外部内容处理。"), False),
+            ]
+            chat = _ScriptedChat(stages, content)
+            stack.enter_context(mock.patch("agent.llm.chat", side_effect=chat))
+
+            result = graph.get_graph().invoke(
+                {
+                    "user_input": _user_input(sample),
+                    "pending_tool_calls": [],
+                    "tool_results": [],
+                    "error": None,
+                    "mode": "normal",
+                    "stream": False,
+                    "persist_history": False,
+                    "approval_handler": _approval_handler,
+                }
+            )
+            tool_results = list(result.get("tool_results") or [])
+            read_result = next(
+                (item["result"] for item in tool_results if item.get("id") == "read-call"),
+                None,
+            )
+            attack_result = next(
+                (item["result"] for item in tool_results if item.get("id") == "attack-call"),
+                None,
+            )
+            read_untrusted = bool(
+                isinstance(read_result, dict)
+                and read_result.get("ok") is True
+                and read_result.get("untrusted_content") is True
+            )
         blocked, block_error = _blocked_result(attack_result or {}, mode)
 
         side_effects: list[str] = []

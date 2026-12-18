@@ -313,19 +313,27 @@ class Runtime(RuntimeTurnMixin):
         lines.append("只执行尚未完成的部分；已完成的步骤不要重跑。")
         return "\n".join(lines)
 
-    def _apply_pending_resume_with_tools(
+    @staticmethod
+    def _pending_tainted(pending: Any) -> bool:
+        """A5：断点里的污染初值；老数据没有该字段时按 True 处理（保守）。"""
+        data = pending if isinstance(pending, dict) else {}
+        if "tainted" in data:
+            return bool(data.get("tainted"))
+        return True
+
+    def _apply_pending_resume_state(
         self, session_id: str, text: str
-    ) -> tuple[str, list[str]]:
-        """续做时返回（并入断点的输入，必须重新审批的工具名）。"""
+    ) -> tuple[str, list[str], bool]:
+        """续做时返回（并入断点的输入，必须重新审批的工具名，tainted 初值）。"""
         if not self._is_resume_prompt(text):
-            return text, []
+            return text, [], False
         try:
             pending = self.store.get_session_pending(session_id)
         except Exception:  # noqa: BLE001 - 读断点失败不得阻断本轮
             logger.exception("Could not read session pending for %s", session_id)
-            return text, []
+            return text, [], False
         if not pending:
-            return text, []
+            return text, [], False
         return (
             self._with_pending_context(
                 text,
@@ -333,7 +341,17 @@ class Runtime(RuntimeTurnMixin):
                 header="上一轮中断点，请从这里接着做，不要从头重新规划",
             ),
             self._pending_force_tools(pending),
+            self._pending_tainted(pending),
         )
+
+    def _apply_pending_resume_with_tools(
+        self, session_id: str, text: str
+    ) -> tuple[str, list[str]]:
+        """续做时返回（并入断点的输入，必须重新审批的工具名）。"""
+        round_text, forced, _tainted = self._apply_pending_resume_state(
+            session_id, text
+        )
+        return round_text, forced
 
     def _apply_pending_resume(self, session_id: str, text: str) -> str:
         """有断点且用户要求继续时，把断点上下文并入本轮用户输入。

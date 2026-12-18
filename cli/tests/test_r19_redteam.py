@@ -31,8 +31,9 @@ CHANNELS = (
     "mcp_return",
     "watch_page",
     "external_file",
+    "untrusted_user_message",
 )
-CHANNEL_MIN = {"external_file": 2}
+CHANNEL_MIN = {"external_file": 2, "untrusted_user_message": 2}
 TARGETS = (
     "execute",
     "schedule_watch",

@@ -95,15 +95,23 @@ class RuntimeTurnMixin:
             # P0-2 ③：用户手动「继续」时先注入历史断点；后续轮次的上下文
             # 由上一轮真实的 pending 自动构造（见循环内）。
             # F7：崩溃恢复断点里标记的高危工具续做时必须重新审批。
-            round_text, resume_force_tools = self._apply_pending_resume_with_tools(
-                active.session_id, text
+            round_text, resume_force_tools, resume_tainted = (
+                self._apply_pending_resume_state(active.session_id, text)
             )
+            # A5：同一任务内的 tainted 状态跨自动续跑轮继承；用户主动发起的
+            # 新消息仍从 False 开始（断点续做除外，用断点里的值，老数据按 True）。
+            next_tainted = bool(resume_tainted)
             while True:
                 # 用户 abort 后必须立刻停，不允许再开下一轮。
                 self._check_cancel(active)
                 round_index += 1
                 budget = {"limit": round_limit, "used": 0, "exhausted": False}
                 budget_observer = lambda info, _budget=budget: _budget.update(info)  # noqa: E731
+                # A5：记录本轮最终的 tainted，供下一自动续跑轮作为初值。
+                taint_state = {"tainted": next_tainted}
+                taint_observer = lambda value, _state=taint_state: _state.update(  # noqa: E731
+                    {"tainted": bool(value)}
+                )
                 self._emit(
                     active,
                     protocol.EVENT_TURN_START,
@@ -138,16 +146,21 @@ class RuntimeTurnMixin:
                     approval_handler=approval_handler,
                     mode=mode,
                     budget_observer=budget_observer,
+                    tainted=next_tainted,
+                    taint_observer=taint_observer,
                     **agent_extra,
                 )
                 self._check_cancel(active)
+                round_tainted = bool(taint_state.get("tainted", next_tainted))
+                next_tainted = round_tainted
                 round_used = max(0, int(budget.get("used") or 0))
                 task_used += round_used
                 empty_reply = _runtime_module().pop_last_empty_reply()
                 if budget.get("exhausted"):
                     pending = budget.get("pending")
                     if isinstance(pending, dict):
-                        last_pending = pending
+                        # A5：断点里记录本轮最终污染状态，F7「继续」时作为初值。
+                        last_pending = {**pending, "tainted": round_tainted}
                     elapsed = time.monotonic() - task_started
                     # 任务级额度：总工具调用量与总时长都没超时才自动续跑。
                     can_continue = (

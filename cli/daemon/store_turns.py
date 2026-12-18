@@ -274,6 +274,8 @@ class StoreTurnsMixin:
             "recovered": True,
             "source": "crash_recovery",
             "turnId": turn_id,
+            # A5：崩溃前是否读过外部内容无法确定，续做按已污染处理（保守）。
+            "tainted": True,
         }
         if blocked_tool:
             pending["blockedTool"] = blocked_tool
@@ -341,6 +343,7 @@ class StoreTurnsMixin:
                         "recovered": True,
                         "source": "crash_recovery",
                         "turnId": turn_id,
+                        "tainted": True,
                     }
                 connection.execute(
                     "UPDATE sessions SET pending = ? WHERE id = ?",

@@ -354,6 +354,7 @@ def run_agent(
     approval_handler: Callable[[str, dict[str, Any], dict[str, Any]], str] | None = None,
     budget_observer: Callable[[dict[str, Any]], None] | None = None,
     tainted: bool = False,
+    taint_observer: Callable[[bool], None] | None = None,
     force_approval_tools: list[str] | None = None,
 ) -> str:
     """内核对外唯一入口：处理一轮用户输入，返回最终回复文本。
@@ -388,6 +389,11 @@ def run_agent(
             ``exhausted`` 为 True 表示因 ``TOOL_CALL_LIMIT`` 丢弃了工具调用。
             daemon 据此把轮次结束状态标成 ``paused_budget``。
         tainted 为初始 tainted 状态（R1：子代理继承父会话使用；普通一轮为 False）。
+            用户消息里含 ``<untrusted`` 块时（R14 起草回复把邮件整封放进用户
+            消息）本轮初值为 True（A5）。
+        taint_observer 为本轮污染状态观察者（A5）：图运行结束后调用一次，
+            参数为本轮最终的 tainted（bool）；daemon 据此让同一任务的续跑轮
+            继承污染状态。
         force_approval_tools 为 F7 续做时必须重新审批的工具名列表（崩溃恢复
             断点里未返回的高危工具）；非空时这些工具即使 auto 模式也必须经过
             ``approval_handler``。
@@ -407,6 +413,7 @@ def run_agent(
         getattr(context, "turn_id", None)
         or f"turn-{uuid.uuid4().hex[:16]}"
     )
+    initial_tainted = bool(tainted) or "<untrusted" in (user_input or "").lower()
     initial: AgentState = {
         "user_input": user_input,
         "pending_tool_calls": [],
@@ -423,7 +430,7 @@ def run_agent(
         "tool_observer": tool_observer,
         "approval_handler": approval_handler,
         "budget_exhausted": False,
-        "tainted": bool(tainted),
+        "tainted": initial_tainted,
         "force_approval_tools": list(force_approval_tools or []),
     }
     if history is not None:
@@ -463,6 +470,11 @@ def run_agent(
             )
         except Exception as exc:  # noqa: BLE001 - 观察者异常不得吞掉本轮回复
             logger.warning("工具预算观察者异常（已忽略）：%s", exc)
+    if taint_observer is not None:
+        try:
+            taint_observer(bool(result.get("tainted", initial_tainted)))
+        except Exception as exc:  # noqa: BLE001 - 观察者异常不得吞掉本轮回复
+            logger.warning("污染状态观察者异常（已忽略）：%s", exc)
     # 阶段 C′ M1：图走到终态后尝试一次长期事实提炼（失败静默，不阻塞回复）。
     _autoextract_facts_after_turn(result, persist_history=persist_history)
     return result.get("reply") or ""
