@@ -164,7 +164,7 @@ _JS_CLICK_INSPECT = r"""
     element.innerText || element.textContent || element.value ||
     element.getAttribute('aria-label') || element.getAttribute('title') || ''
   ).replace(/\s+/g, ' ').trim().slice(0, 200);
-  const submitLike = /(提交|支付|付款|下单|购买|结账|结算|立即支付|去支付|确认支付|确认下单|submit|\bpay\b|purchase|\bbuy\b|\border\b|checkout|place order)/i.test(text);
+  const submitLike = /(提交|支付|付款|下单|购买|结账|结算|立即支付|去支付|确认支付|确认下单|发送|确认|保存|submit|\bsend\b|\bconfirm\b|\bpay\b|purchase|\bbuy\b|\border\b|checkout|place order)/i.test(text);
   const isSubmit = isButton && (type === 'submit' || type === 'image');
   let form = null;
   try {
