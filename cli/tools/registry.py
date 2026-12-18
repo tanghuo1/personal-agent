@@ -632,6 +632,32 @@ def check_tool_permission(
             if act_denial is not None:
                 return act_denial
 
+    # A3：邮件附件写入敏感路径（项目规则文件、.env、.git/、.github/workflows/）。
+    # 附件内容来自外部，风险高于 agent 自己写的文件：任何权限模式（含未
+    # tainted 的 auto）每次调用都必须经真实用户/UI 审批。
+    if not approved and name == "mail_save_attachment":
+        if "persist" in effective_capabilities(spec, values):
+            data: dict[str, Any] = {
+                "needs_confirmation": True,
+                "action": name,
+                "tool": name,
+                "reason": "tainted" if is_tainted() else "sensitive_attachment",
+                "permission_mode": mode,
+                "error_code": "needs_confirmation",
+                "side_effect_state": "none",
+            }
+            if isinstance(values.get("filename"), str):
+                data["filename"] = values["filename"]
+            if isinstance(values.get("dest"), str):
+                data["dest"] = values["dest"]
+            return _denied(
+                f"邮件附件保存到敏感路径（项目规则文件 / .env / .git / "
+                f".github/workflows）：{name} 在任何权限模式（含 auto）下每次"
+                "都需要用户确认。请把来源邮件、附件名与保存位置告知用户并等待决定，"
+                "不要自行补 confirm 或重试。",
+                data,
+            )
+
     if mode == "ask" and spec.confirm_required:
         if not approved and not _call_is_readonly(spec, values):
             data: dict[str, Any] = {

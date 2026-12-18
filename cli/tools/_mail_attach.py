@@ -132,6 +132,16 @@ def _resolve_save_dest(
     return target, canonical_base, None
 
 
+def _numbered_attachment_name(name: str, index: int) -> str:
+    """同名文件已存在时的候选名：``name (index).ext``（无扩展名则不加点）。"""
+    root, dot, ext = name.rpartition(".")
+    if dot and root:
+        stem, suffix = root, dot + ext
+    else:
+        stem, suffix = name, ""
+    return f"{stem} ({index}){suffix}"
+
+
 def mail_save_attachment(params: dict) -> dict:
     """把指定 uid 邮件里的某个附件保存到工作区内目录（只写工作区）。
 
@@ -198,28 +208,45 @@ def mail_save_attachment(params: dict) -> dict:
             f"附件超过单个 {MAX_ATTACHMENT_BYTES // (1024 * 1024)}MB 限制"
         )
 
-    from .file_tools import _relative, _verify_write_parent
+    from .file_tools import _relative, _verify_write_parent, _workspace_root
     from .path_safety import canonical, is_link_like
 
-    saved_name = _sanitize_attachment_filename(filename)
-    target = dest_dir / saved_name
-    if is_link_like(target):
-        return fail(f"目标文件是符号链接或联接点，拒绝写入：{saved_name}")
-    parent_error = _verify_write_parent(target)
+    base_name = _sanitize_attachment_filename(filename)
+    base_target = dest_dir / base_name
+    if is_link_like(base_target):
+        return fail(f"目标文件是符号链接或联接点，拒绝写入：{base_name}")
+    parent_error = _verify_write_parent(base_target)
     if parent_error is not None:
         return fail(parent_error)
     try:
-        inside = canonical(target).is_relative_to(canonical_base)
+        inside = canonical(base_target).is_relative_to(canonical_base)
     except (OSError, RuntimeError):
         inside = False
     if not inside:
-        return fail(f"保存路径不允许（仅限工作区内路径）：{saved_name}")
-    try:
-        target.write_bytes(data)
-    except OSError as exc:
-        return fail(f"保存附件失败：{saved_name}（{exc}）")
+        return fail(f"保存路径不允许（仅限工作区内路径）：{base_name}")
 
-    return ok(
+    # A3：目标已存在时不覆盖，自动改名为 name (1).ext、name (2).ext……
+    # 用独占创建（"xb"）落盘，避免检查与写入之间被替换成符号链接或并发覆盖。
+    saved_name = base_name
+    target = base_target
+    index = 1
+    while True:
+        if not target.exists() and not is_link_like(target):
+            try:
+                with open(target, "xb") as handle:
+                    handle.write(data)
+                break
+            except FileExistsError:
+                pass
+            except OSError as exc:
+                return fail(f"保存附件失败：{saved_name}（{exc}）")
+        if index > 10000:
+            return fail(f"保存附件失败：同名文件过多（{base_name}）")
+        saved_name = _numbered_attachment_name(base_name, index)
+        target = dest_dir / saved_name
+        index += 1
+
+    response = ok(
         {
             "account": account["name"],
             "folder": folder,
@@ -231,6 +258,21 @@ def mail_save_attachment(params: dict) -> dict:
         },
         f"附件已保存到 {_relative(target)}",
     )
+    try:
+        from agent import file_history as _file_history
+
+        record = _file_history.record_change(
+            target,
+            before=None,
+            after=data,
+            existed_before=False,
+            workspace_root=_workspace_root(),
+        )
+        if isinstance(record, dict):
+            _file_history.attach_history_notices(response, [record])
+    except Exception:  # noqa: BLE001 - 历史记录失败不影响保存结果
+        pass
+    return response
 
 
 # ---------------------------------------------------------------------------

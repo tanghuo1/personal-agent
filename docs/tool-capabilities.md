@@ -57,7 +57,7 @@ tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_exter
 | `calendar_remind_due` | 否 | 否 | `read_local` | 否 |
 | `mail_list` | 否 | 否 | `read_external` | 否 |
 | `mail_read` | 否 | 否 | `read_external` | 否 |
-| `mail_save_attachment` | 是 | 否 | `write_workspace` | 否 |
+| `mail_save_attachment` | 是 | 否 | `write_workspace` | 是 |
 | `mail_send` | 是 | 是 | `send_external` | 否 |
 | `mail_mark` | 是 | 是 | `delete` | 否 |
 | `mail_move` | 是 | 是 | `delete` | 否 |

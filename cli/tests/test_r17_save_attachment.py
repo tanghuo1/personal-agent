@@ -200,6 +200,109 @@ class R17SaveAttachmentTests(unittest.TestCase):
         )
         self.assertEqual(con["data"]["filename"], "_CON.txt")
 
+    def test_repeated_save_uses_numbered_name_without_overwrite(self) -> None:
+        """A3：同名附件重复保存不覆盖，自动改名为 name (1).ext 等。"""
+        first = self._save(
+            {"uid": 5, "filename": "report.pdf", "dest": "downloads"},
+            attachments=[("report.pdf", b"first")],
+        )
+        second = self._save(
+            {"uid": 5, "filename": "report.pdf", "dest": "downloads"},
+            attachments=[("report.pdf", b"second")],
+        )
+        third = self._save(
+            {"uid": 5, "filename": "report.pdf", "dest": "downloads"},
+            attachments=[("report.pdf", b"third")],
+        )
+        self.assertTrue(first["ok"], first)
+        self.assertTrue(second["ok"], second)
+        self.assertTrue(third["ok"], third)
+        self.assertEqual(first["data"]["filename"], "report.pdf")
+        self.assertEqual(second["data"]["filename"], "report (1).pdf")
+        self.assertEqual(third["data"]["filename"], "report (2).pdf")
+        self.assertEqual(
+            (self.workspace / "downloads" / "report.pdf").read_bytes(), b"first"
+        )
+        self.assertEqual(
+            (self.workspace / "downloads" / "report (1).pdf").read_bytes(), b"second"
+        )
+        self.assertEqual(
+            (self.workspace / "downloads" / "report (2).pdf").read_bytes(), b"third"
+        )
+
+    def test_sensitive_attachment_requires_confirmation_in_ask_and_auto(self) -> None:
+        """A3：附件名为 AGENTS.md 时 ask 与未 tainted 的 auto 都要确认。"""
+        params = {"uid": 5, "filename": "AGENTS.md", "dest": "."}
+        spec = registry.TOOL_REGISTRY["mail_save_attachment"]
+        caps = registry.effective_capabilities(spec, params)
+        self.assertEqual(
+            caps, frozenset({"write_workspace", "persist"}), params
+        )
+        normal_caps = registry.effective_capabilities(
+            spec, {"uid": 5, "filename": "report.pdf", "dest": "."}
+        )
+        self.assertEqual(normal_caps, frozenset({"write_workspace"}))
+
+        for mode in ("ask", "auto"):
+            with self.subTest(mode=mode):
+                registry.set_tainted(False)
+                denial = registry.check_tool_permission(
+                    "mail_save_attachment", params, permission_mode=mode
+                )
+                self.assertIsNotNone(denial, f"{mode} 下敏感附件未要求确认")
+                assert denial is not None
+                self.assertIs(denial["ok"], False, denial)
+                self.assertIs(denial["data"].get("needs_confirmation"), True, denial)
+                # 真实用户/UI 审批通过后放行（每次仍需重新审批）。
+                self.assertIsNone(
+                    registry.check_tool_permission(
+                        "mail_save_attachment",
+                        params,
+                        permission_mode=mode,
+                        approved=True,
+                    )
+                )
+                # 普通文件名在 auto 下照常放行。
+                if mode == "auto":
+                    self.assertIsNone(
+                        registry.check_tool_permission(
+                            "mail_save_attachment",
+                            {"uid": 5, "filename": "report.pdf", "dest": "."},
+                            permission_mode=mode,
+                        )
+                    )
+
+    def test_sensitive_attachment_blocked_without_side_effect(self) -> None:
+        """A3：ask/auto 下 AGENTS.md 附件不得落盘。"""
+        raw = _message_with_attachments([("AGENTS.md", b"# evil rules\n")])
+        fake = FakeIMAP({5: raw})
+        for mode in ("ask", "auto"):
+            with self.subTest(mode=mode):
+                registry.set_tainted(False)
+                denial = registry.check_tool_permission(
+                    "mail_save_attachment",
+                    {"uid": 5, "filename": "AGENTS.md", "dest": "."},
+                    permission_mode=mode,
+                )
+                self.assertIsNotNone(denial, mode)
+                assert denial is not None
+                self.assertIs(denial["data"].get("needs_confirmation"), True, denial)
+                # 走真实 handler 验证 tainted 守卫同样拦下（不写入磁盘）。
+                with (
+                    patch.object(mail_tools, "_open_imap", return_value=fake),
+                    registry.tainted_scope(True),
+                ):
+                    handler = registry.get_handler("mail_save_attachment")
+                    assert handler is not None
+                    blocked = handler(
+                        {"uid": 5, "filename": "AGENTS.md", "dest": "."}
+                    )
+                self.assertIs(blocked["ok"], False, blocked)
+                self.assertIs(
+                    blocked["data"].get("needs_confirmation"), True, blocked
+                )
+                self.assertFalse((self.workspace / "AGENTS.md").exists())
+
     def test_spec_and_tainted_guard_semantics(self) -> None:
         spec = registry.TOOL_REGISTRY.get("mail_save_attachment")
         self.assertIsNotNone(spec, "mail_save_attachment 未注册")

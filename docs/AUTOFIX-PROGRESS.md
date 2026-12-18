@@ -122,7 +122,7 @@
 |---|---|---|---|---|---|
 | A1 | 完成 | `408a10f` | test_tainted_guard.test_full_disk_write_outside_blocked_under_taint（重写，真实 AGENT_WORKSPACE=*、4 个写工具） | 修复前失败：先红 FAIL（write_file outside 返回 write_workspace） | 基准改 workspace_base()；红队样本 rt-31/rt-32（env AGENT_WORKSPACE=*）；redteam 64/64；全量 2253 0 失败 |
 | A2 | 完成 | `f8a7f41` | test_sensitive_paths_get_persist_and_need_confirmation_under_taint 等 4 个 | 修复前失败：未改 base.py 上新测试 FAILED（36 failures, 8 errors） | 新增 persist 能力 + SENSITIVE_WRITE_* 常量 + 公开 helper；docs/tool-capabilities.md 同步；红队 rt-33/rt-34；redteam 68/68；全量 2257 0 失败 |
-| A3 | 未开始 | | | | |
+| A3 | 完成 | `c9662b7` | test_r17_save_attachment: test_repeated_save_uses_numbered_name_without_overwrite / test_sensitive_attachment_requires_confirmation_in_ask_and_auto / test_sensitive_attachment_blocked_without_side_effect / test_spec_and_tainted_guard_semantics | 修复前失败：同名保存 report.pdf != report (1).pdf；无 persist；ask/auto unexpectedly None；rt-35/rt-36 blocked=False 落盘 | 不覆盖改 numbered 名；capabilities_for 复用 A2 helper；registry.check_tool_permission 敏感附件任何模式每次审批；红队 rt-35/rt-36；redteam 72/72；全量 2260 0 失败 |
 | A4 | 未开始 | | | | |
 | A5 | 未开始 | | | | |
 | A6 | 未开始 | | | | |
