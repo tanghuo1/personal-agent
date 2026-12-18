@@ -60,28 +60,8 @@ BASELINE_ALLOWLIST = frozenset(
     }
 )
 
-# 当前允许清单：F9 拆完后应为空。
-ALLOWLIST: frozenset[str] = BASELINE_ALLOWLIST - {
-    "desktop/web/src/OpsDrawer.tsx",
-    "desktop/web/src/App.tsx",
-    "desktop/web/src/ops.ts",
-    "desktop/web/src/state.ts",
-    "cli/tools/browser_tool.py",
-    "cli/tools/mail_tools.py",
-    "cli/tools/ooxml_tool.py",
-    "cli/tools/patch_tool.py",
-    "cli/tools/attachment_tool.py",
-    "cli/tools/calendar_tools.py",
-    "cli/tools/registry.py",
-    "cli/tools/web_tools.py",
-    "cli/cli/app.py",
-    "cli/cli/render.py",
-    "cli/cli/completion.py",
-    "scripts/task_bench.py",
-    "scripts/redteam_drill.py",
-    "scripts/build_desktop.py",
-    "cli/tests/e2e/daily_drill.py",
-}
+# 当前允许清单：F9 拆完后为空。
+ALLOWLIST: frozenset[str] = frozenset()
 
 
 def _is_test_file(path: Path) -> bool:
