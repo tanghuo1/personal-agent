@@ -2384,3 +2384,46 @@ export function fetchUsage(
     "用量获取",
   );
 }
+
+// ---------------------------------------------------------------------------
+// F6 受控浏览器办事：持久 profile 状态与一键清除
+// ---------------------------------------------------------------------------
+export interface BrowserProfileStatus {
+  persistent: boolean;
+  profileDir: string;
+  exists: boolean;
+}
+
+export function normalizeBrowserProfileStatus(raw: unknown): BrowserProfileStatus {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  return {
+    persistent: body.persistent === true,
+    profileDir: asString(body.profileDir).trim(),
+    exists: body.exists === true,
+  };
+}
+
+export function fetchBrowserProfile(
+  conn: ConnectionInfo,
+  signal?: AbortSignal,
+): Promise<Fetched<BrowserProfileStatus>> {
+  return requestWithDetail(
+    conn,
+    "/api/browser-profile",
+    { method: "GET", signal },
+    normalizeBrowserProfileStatus,
+    "浏览器持久资料状态获取",
+  );
+}
+
+export function clearBrowserProfile(
+  conn: ConnectionInfo,
+): Promise<Fetched<BrowserProfileStatus>> {
+  return requestWithDetail(
+    conn,
+    "/api/browser-profile/clear",
+    { method: "POST" },
+    normalizeBrowserProfileStatus,
+    "清除浏览器持久资料",
+  );
+}

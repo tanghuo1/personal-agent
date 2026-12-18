@@ -674,6 +674,29 @@ def check_tool_permission(
             },
         )
 
+    # F6：受控浏览器办事。
+    # 1) 提交/支付/下单类按钮在审批之前就按「停在提交前」硬规则拦下（needs_human）；
+    # 2) BROWSER_ACT_ORIGINS 内真实域名上的 click/fill 任何权限模式（含 auto）
+    #    每次调用都必须经真实用户/UI 审批。
+    if not approved and name in ("browser_click", "browser_fill"):
+        try:
+            from . import browser_tool as _browser_tool  # 延迟导入避免注册表循环依赖
+        except Exception:  # noqa: BLE001 - 浏览器模块不可用时保持既有闸门
+            _browser_tool = None  # type: ignore[assignment]
+        if _browser_tool is not None:
+            try:
+                preflight_denial = _browser_tool.preflight_action_denial(name, values)
+            except Exception:  # noqa: BLE001 - 预检失败不阻断后续权限判断
+                preflight_denial = None
+            if preflight_denial is not None:
+                return preflight_denial
+            try:
+                act_denial = _browser_tool.act_origin_approval_denial(name, values)
+            except Exception:  # noqa: BLE001
+                act_denial = None
+            if act_denial is not None:
+                return act_denial
+
     if mode == "ask" and spec.confirm_required:
         if not approved and not _call_is_readonly(spec, values):
             data: dict[str, Any] = {

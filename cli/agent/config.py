@@ -269,6 +269,29 @@ DEFAULT_FILE_HISTORY_MAX_BYTES = FILE_HISTORY_MAX_BYTES
 DEFAULT_FILE_HISTORY_MAX_FILE_BYTES = FILE_HISTORY_MAX_FILE_BYTES
 
 # ---------------------------------------------------------------------------
+# 阶段 E · F6：受控浏览器办事（持久 profile）
+# ---------------------------------------------------------------------------
+# BROWSER_PERSISTENT_PROFILE 默认关：关闭时每次使用临时 profile 并在退出时删除；
+# 开启后排他使用 ``<DATA_DIR>/browser-profile/``，保留登录态（ACL 仅当前用户），
+# 可在设置页一键清除。
+BROWSER_PERSISTENT_PROFILE_ENV = "BROWSER_PERSISTENT_PROFILE"
+BROWSER_PROFILE_DIRNAME = "browser-profile"
+_BROWSER_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+
+def browser_persistent_profile_enabled() -> bool:
+    """是否启用浏览器持久 profile（默认关；只认显式真值）。"""
+    raw = os.getenv(BROWSER_PERSISTENT_PROFILE_ENV, "")
+    return raw.strip().lower() in _BROWSER_TRUTHY
+
+
+def browser_profile_dir(data_dir: Path | None = None) -> Path:
+    """返回浏览器持久 profile 目录：``<DATA_DIR>/browser-profile/``。"""
+    base = data_dir if data_dir is not None else get_settings().data_dir
+    return Path(base) / BROWSER_PROFILE_DIRNAME
+
+
+# ---------------------------------------------------------------------------
 # 显式出站代理（S5）
 # ---------------------------------------------------------------------------
 # OUTBOUND_PROXY：联网工具使用的显式 HTTP 代理；默认空字符串 = 直连。

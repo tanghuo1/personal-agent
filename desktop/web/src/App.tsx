@@ -180,8 +180,27 @@ function DiffPreview({ rows }: { rows: DiffRow[] }) {
   );
 }
 
-/** apply_patch 的规范化审批预览；raw params 只在没有 preview 时兜底。 */
+/** apply_patch / browser_act 的规范化审批预览；raw params 只在没有 preview 时兜底。 */
 function ApprovalPreviewView({ preview }: { preview: ApprovalPreview }) {
+  if (preview.kind === "browser_act") {
+    return (
+      <div className="approval-preview" data-kind={preview.kind}>
+        <div className="approval-preview-summary">
+          浏览器操作审批预览（未执行）：{preview.tool ?? ""}
+        </div>
+        <div className="approval-preview-url">页面 URL：{redactSecrets(preview.url ?? "")}</div>
+        {preview.selector ? (
+          <div className="approval-preview-selector">目标选择器：{redactSecrets(preview.selector)}</div>
+        ) : null}
+        <div className="approval-preview-element">
+          目标元素文本：{redactSecrets(preview.elementText ?? "")}
+        </div>
+        {preview.value !== undefined ? (
+          <div className="approval-preview-value">要填的值：{redactSecrets(preview.value)}</div>
+        ) : null}
+      </div>
+    );
+  }
   const files = preview.files;
   return (
     <div className="approval-preview" data-kind={preview.kind}>
@@ -1931,7 +1950,10 @@ export default function App() {
         {active &&
           active.pendingApprovals.map((a) => {
             const diff = a.tool === "edit_file" ? editFileDiff(a.params) : null;
-            const preview = a.tool === "apply_patch" ? a.preview : undefined;
+            const preview =
+              a.tool === "apply_patch" || a.tool === "browser_click" || a.tool === "browser_fill"
+                ? a.preview
+                : undefined;
             return (
               <div className="approval-bar" key={a.id}>
                 <span>

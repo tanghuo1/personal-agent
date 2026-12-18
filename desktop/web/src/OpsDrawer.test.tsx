@@ -1564,6 +1564,36 @@ describe("ops drawer settings tab", () => {
     expect(scope!.textContent).toContain("每日早报设置已保存");
   });
 
+  it("shows browser persistent profile status and clears it via /api/browser-profile/clear", async () => {
+    let profile = { persistent: true, profileDir: "D:/data/browser-profile", exists: true };
+    const posts: RequestInit[] = [];
+    stubFetch((url, init) => {
+      const path = url.replace(/^https?:\/\/[^/]+/, "");
+      if (path === "/api/browser-profile") return json(profile);
+      if (path === "/api/browser-profile/clear" && (init?.method ?? "GET") === "POST") {
+        posts.push(init ?? {});
+        profile = { ...profile, exists: false };
+        return json({ ok: true, cleared: true, ...profile });
+      }
+      if (path === "/api/briefing-preset") {
+        return json({ enabled: false, time: "08:00", scheduleId: null });
+      }
+      return json({ tasks: [], active: 0 });
+    });
+
+    renderDrawer();
+    await flush();
+    clickTab("设置");
+    await flush();
+
+    expect(scope!.textContent).toContain("D:/data/browser-profile");
+    expect(scope!.textContent).toContain("已开启 BROWSER_PERSISTENT_PROFILE");
+    clickButton("清除浏览器持久资料");
+    await flush();
+    expect(posts.length).toBe(1);
+    expect(scope!.textContent).toContain("浏览器持久资料已清除");
+  });
+
   it("loads and renders usage progress bars and model breakdown from /api/usage", async () => {
     stubFetch((url) => {
       if (url.endsWith("/api/usage")) {

@@ -272,6 +272,14 @@ def _terminal_approval_preview(
         except Exception:  # noqa: BLE001 - 预览失败不能阻断终端审批
             logger.warning("生成 apply_patch 终端预览失败", exc_info=True)
             return None
+    if name in ("browser_click", "browser_fill") and isinstance(params, dict):
+        try:
+            from tools import browser_tool
+
+            return browser_tool.approval_preview(name, params)
+        except Exception:  # noqa: BLE001 - 预览失败不能阻断终端审批
+            logger.warning("生成浏览器操作终端预览失败", exc_info=True)
+            return None
     if isinstance(denial, dict):
         supplied = denial.get("preview")
         if isinstance(supplied, dict):
@@ -280,7 +288,17 @@ def _terminal_approval_preview(
 
 
 def _print_approval_preview(preview: dict[str, Any]) -> None:
-    """在终端打印规范化补丁预览：路径、增删行数、前后哈希与有界 diff。"""
+    """在终端打印规范化审批预览：补丁字段或浏览器操作字段。"""
+    if preview.get("kind") == "browser_act":
+        print("浏览器操作审批预览：")
+        print(f"页面 URL：{preview.get('url') or '（未知）'}")
+        if preview.get("selector"):
+            print(f"目标选择器：{preview.get('selector')}")
+        if preview.get("elementText"):
+            print(f"目标元素文本：{preview.get('elementText')}")
+        if "value" in preview:
+            print(f"要填的值：{preview.get('value')}")
+        return
     files = preview.get("files")
     if isinstance(files, list) and files:
         print("补丁审批预览（未写入）：")

@@ -123,6 +123,12 @@ export interface ApprovalPreview {
   files: ApprovalPreviewFile[];
   diff: string;
   diffTruncated?: boolean;
+  /** F6 browser_click / browser_fill 审批卡片字段。 */
+  url?: string;
+  elementText?: string;
+  value?: string;
+  selector?: string;
+  tool?: string;
 }
 
 /** approval.request / snapshot.pendingApprovals 共用形状。 */
@@ -144,6 +150,18 @@ function previewNumber(value: unknown): number | undefined {
 export function parseApprovalPreview(value: unknown): ApprovalPreview | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const raw = value as Record<string, unknown>;
+  if (raw.kind === "browser_act") {
+    return {
+      kind: "browser_act",
+      files: [],
+      diff: "",
+      url: typeof raw.url === "string" ? raw.url : "",
+      elementText: typeof raw.elementText === "string" ? raw.elementText : "",
+      value: typeof raw.value === "string" ? raw.value : undefined,
+      selector: typeof raw.selector === "string" ? raw.selector : undefined,
+      tool: typeof raw.tool === "string" ? raw.tool : undefined,
+    };
+  }
   if (!Array.isArray(raw.files) || typeof raw.diff !== "string") return undefined;
   const files: ApprovalPreviewFile[] = [];
   for (const entry of raw.files) {

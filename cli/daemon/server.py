@@ -3115,6 +3115,48 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             status_code=409,
         )
 
+    async def browser_profile_endpoint(request: Request) -> JSONResponse:
+        """F6：GET /api/browser-profile：持久 profile 开关与目录状态。"""
+        from tools import browser_tool
+
+        try:
+            payload = await asyncio.to_thread(browser_tool.persistent_profile_status)
+        except Exception as exc:  # noqa: BLE001 - 状态读取失败不崩 daemon
+            logger.exception("读取浏览器 profile 状态失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse(payload)
+
+    async def clear_browser_profile_endpoint(request: Request) -> JSONResponse:
+        """F6：POST /api/browser-profile/clear：设置页一键清除持久 profile。"""
+        from tools import browser_tool
+
+        try:
+            result = await asyncio.to_thread(browser_tool.clear_persistent_profile)
+        except Exception as exc:  # noqa: BLE001 - 清理失败不崩 daemon
+            logger.exception("清除浏览器持久 profile 失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        data = result.get("data") if isinstance(result.get("data"), dict) else {}
+        if not result.get("ok"):
+            return JSONResponse(
+                {
+                    "error": str(result.get("message") or "清除失败"),
+                    "cleared": False,
+                    "persistent": bool(data.get("persistent")),
+                    "profileDir": str(data.get("profileDir") or ""),
+                    "exists": bool(data.get("exists")),
+                },
+                status_code=502,
+            )
+        return JSONResponse(
+            {
+                "ok": True,
+                "cleared": bool(data.get("cleared")),
+                "persistent": bool(data.get("persistent")),
+                "profileDir": str(data.get("profileDir") or ""),
+                "exists": bool(data.get("exists")),
+            }
+        )
+
     async def clear_actions_endpoint(request: Request) -> JSONResponse:
         """POST /api/actions/clear：清空全部操作记录（设置页/操作记录页用）。"""
         try:
@@ -3183,6 +3225,12 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
         ),
         Route("/api/transcribe", transcribe_endpoint, methods=["POST"]),
         Route("/api/tools", tools_endpoint, methods=["GET"]),
+        Route("/api/browser-profile", browser_profile_endpoint, methods=["GET"]),
+        Route(
+            "/api/browser-profile/clear",
+            clear_browser_profile_endpoint,
+            methods=["POST"],
+        ),
         Route("/api/skills/install", skill_install_preview_endpoint, methods=["POST"]),
         Route(
             "/api/skills/install/confirm",

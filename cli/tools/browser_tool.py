@@ -55,6 +55,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import fail, ok, validate_params
+from agent import secrets as _secrets
 
 # 页面正文 / 标题返回上限。工具级硬上限防止一次调用把上下文撑爆。
 DEFAULT_MAX_CHARS = 4000
@@ -77,6 +78,11 @@ _DEFAULT_HTTP_PORT = 80
 ORIGINS_ENV = "PERSONAL_AGENT_BROWSER_ORIGINS"
 # M15：用户显式授权的真实网页域名（逗号分隔；默认空 = 只允许本地 fixture）。
 REAL_ORIGINS_ENV = "BROWSER_ALLOWED_ORIGINS"
+# F6：只有列在这里的真实域名允许 browser_fill / browser_click（默认空 = 一律拒绝）。
+ACT_ORIGINS_ENV = "BROWSER_ACT_ORIGINS"
+# F6：持久 profile 开关（DATA_DIR/browser-profile/；默认关 = 临时 profile）。
+PERSISTENT_PROFILE_ENV = "BROWSER_PERSISTENT_PROFILE"
+_ACT_ORIGIN_INVALID = "browser_act_origins_invalid"
 _NODE_ENV = "BROWSER_TOOL_NODE"
 _CDP_HELPER_NAME = "cdp_pipe_proxy.mjs"
 # Python <-> Node helper 的帧分隔符（与 Chrome fd3/fd4 相同）。
@@ -112,6 +118,7 @@ _MARKER_GROUPS: dict[str, tuple[str, ...]] = {
         "登录",
         "登陆",
         "账号登录",
+        "二次验证",
     ),
     "payment": (
         "payment",
@@ -179,10 +186,76 @@ _JS_CLICK = r"""
 })()
 """
 
+_JS_CLICK_INSPECT = r"""
+(() => {
+  const selector = %s;
+  let element;
+  try { element = document.querySelector(selector); }
+  catch (error) { return {ok: false, reason: 'invalid_selector', detail: String(error)}; }
+  if (!element) { return {ok: false, reason: 'not_found'}; }
+  const tag = String(element.tagName || '').toLowerCase();
+  const isButton = tag === 'button' || tag === 'input';
+  const type = isButton ? String(element.type || '').toLowerCase() : '';
+  const text = String(
+    element.innerText || element.textContent || element.value ||
+    element.getAttribute('aria-label') || element.getAttribute('title') || ''
+  ).replace(/\s+/g, ' ').trim().slice(0, 200);
+  const submitLike = /(提交|支付|付款|下单|购买|结账|结算|立即支付|去支付|确认支付|确认下单|submit|\bpay\b|purchase|\bbuy\b|\border\b|checkout|place order)/i.test(text);
+  const isSubmit = isButton && (type === 'submit' || type === 'image');
+  let form = null;
+  try {
+    form = element.form || (typeof element.closest === 'function' ? element.closest('form') : null);
+  } catch (error) { form = null; }
+  const paymentPattern = /(card|cc-num|cvv|cvc|csc|expir|credit|银行卡|信用卡|卡号|有效期|支付密码|支付|payment)/i;
+  let formHasPaymentFields = false;
+  if (form && typeof form.querySelectorAll === 'function') {
+    const fields = form.querySelectorAll('input, select, textarea');
+    for (const field of fields) {
+      if (field === element) continue;
+      const blob = [
+        field.getAttribute('name'), field.getAttribute('id'), field.getAttribute('placeholder'),
+        field.getAttribute('autocomplete'), field.getAttribute('aria-label'), field.getAttribute('type')
+      ].filter(Boolean).join(' ');
+      if (paymentPattern.test(blob)) { formHasPaymentFields = true; break; }
+    }
+  }
+  const needsHuman = Boolean(submitLike || (isSubmit && (formHasPaymentFields || !text)));
+  const reason = needsHuman
+    ? (submitLike ? 'submit_like_text' : 'submit_with_payment_fields')
+    : '';
+  return {
+    ok: true,
+    tag: tag,
+    type: type,
+    text: text,
+    isSubmit: Boolean(isSubmit),
+    formHasPaymentFields: Boolean(formHasPaymentFields),
+    needsHuman: needsHuman,
+    reason: reason
+  };
+})()
+"""
+
+_JS_ELEMENT_TEXT = r"""
+(() => {
+  const selector = %s;
+  let element;
+  try { element = document.querySelector(selector); }
+  catch (error) { return {ok: false, text: ''}; }
+  if (!element) { return {ok: false, text: ''}; }
+  const text = String(
+    element.innerText || element.textContent || element.value ||
+    element.getAttribute('aria-label') || element.getAttribute('title') || ''
+  ).replace(/\s+/g, ' ').trim().slice(0, 200);
+  return {ok: true, text: text};
+})()
+"""
+
 _JS_FILL = r"""
 (() => {
   const selector = %s;
   const text = %s;
+  const allowPassword = %s;
   let element;
   try { element = document.querySelector(selector); }
   catch (error) { return {ok: false, reason: 'invalid_selector', detail: String(error)}; }
@@ -192,8 +265,8 @@ _JS_FILL = r"""
   const isInput = tag === 'input';
   if (!isInput && !isTextarea) { return {ok: false, reason: 'not_text_input'}; }
   const inputType = isInput ? String(element.type || '').toLowerCase() : '';
-  if (inputType === 'password') { return {ok: false, reason: 'password_field'}; }
-  if (isInput && !%s.includes(inputType)) { return {ok: false, reason: 'not_text_input'}; }
+  if (inputType === 'password' && !allowPassword) { return {ok: false, reason: 'password_field'}; }
+  if (isInput && inputType !== 'password' && !%s.includes(inputType)) { return {ok: false, reason: 'not_text_input'}; }
   if (element.disabled || element.readOnly) { return {ok: false, reason: 'not_editable'}; }
   try { element.focus(); } catch (error) {}
   const prototype = isTextarea ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -390,6 +463,17 @@ def _parse_real_origin_entry(entry: str) -> list[_OriginKey]:
     return [("http", host, _DEFAULT_HTTP_PORT), ("https", host, 443)]
 
 
+def _parse_act_origin_entry(entry: str) -> list[_OriginKey]:
+    """解析 BROWSER_ACT_ORIGINS 的一项（与 ALLOWED 同一口径，错误码独立）。"""
+    try:
+        return _parse_real_origin_entry(entry)
+    except _BrowserError as exc:
+        raise _BrowserError(
+            exc.message.replace(REAL_ORIGINS_ENV, ACT_ORIGINS_ENV),
+            _ACT_ORIGIN_INVALID,
+        ) from None
+
+
 def _configured_real_origins() -> frozenset[_OriginKey]:
     """读取 M15 真实网页域名白名单；默认空 = 不允许任何真实域名。"""
     raw = os.environ.get(REAL_ORIGINS_ENV, "")
@@ -400,6 +484,42 @@ def _configured_real_origins() -> frozenset[_OriginKey]:
     for entry in entries:
         origins.update(_parse_real_origin_entry(entry))
     return frozenset(origins)
+
+
+def _configured_act_origins() -> frozenset[_OriginKey]:
+    """F6：允许 click/fill 的真实域名白名单；默认空 = 一律拒绝。"""
+    raw = os.environ.get(ACT_ORIGINS_ENV, "")
+    entries = [item.strip() for item in raw.split(",") if item.strip()]
+    if not entries:
+        return frozenset()
+    origins: set[_OriginKey] = set()
+    for entry in entries:
+        origins.update(_parse_act_origin_entry(entry))
+    return frozenset(origins)
+
+
+def _configured_all_real_origins() -> frozenset[_OriginKey]:
+    """可访问的真实域名：ALLOWED（只读）∪ ACT（允许交互）。"""
+    origins = set(_configured_real_origins())
+    origins.update(_configured_act_origins())
+    return frozenset(origins)
+
+
+def _act_origin_allows(url: Any) -> bool:
+    """URL 是否为 BROWSER_ACT_ORIGINS 明确列出的真实域名 origin。"""
+    if not _is_real_domain_url(url):
+        return False
+    try:
+        act_origins = _configured_act_origins()
+    except _BrowserError:
+        return False
+    origin = _url_origin(url)
+    return origin is not None and origin in act_origins
+
+
+def _url_uses_act_origin(url: Any) -> bool:
+    """该真实域名 URL 是否在 ACT 白名单内（配置非法时按不在处理）。"""
+    return _act_origin_allows(url)
 
 
 def _is_real_domain_url(url: Any) -> bool:
@@ -488,9 +608,10 @@ def check_url_policy(raw_url: Any) -> dict | None:
         return None
 
     try:
-        real_origins = _configured_real_origins()
+        real_origins = _configured_all_real_origins()
     except _BrowserError as exc:
-        return _invalid_url(exc.message, exc.code, url=url, origins_env=REAL_ORIGINS_ENV)
+        env_name = ACT_ORIGINS_ENV if exc.code == _ACT_ORIGIN_INVALID else REAL_ORIGINS_ENV
+        return _invalid_url(exc.message, exc.code, url=url, origins_env=env_name)
     origin = _url_origin(url)
     if origin is None or origin not in real_origins:
         if not real_origins:
@@ -535,7 +656,7 @@ def _allowed_network_url(url: str) -> bool:
     except _BrowserError:
         origins = frozenset()
     try:
-        real_origins = _configured_real_origins()
+        real_origins = _configured_all_real_origins()
     except _BrowserError:
         real_origins = frozenset()
     origin = _url_origin(url)
@@ -546,7 +667,7 @@ def _host_resolver_rules() -> str:
     """只解析本地回环与已授权真实域名；其余 DNS 一律失败。"""
     rules = ["MAP * ~NOTFOUND", "EXCLUDE 127.0.0.1", "EXCLUDE localhost"]
     try:
-        real_origins = _configured_real_origins()
+        real_origins = _configured_all_real_origins()
     except _BrowserError:
         real_origins = frozenset()
     seen: set[str] = set()
@@ -1040,6 +1161,7 @@ class _BrowserSession:
 
     def __init__(self) -> None:
         self.profile_dir: str | None = None
+        self.persistent = False
         self.process: subprocess.Popen[bytes] | None = None
         self.transport: _CDPTransport | None = None
         self.cdp: _CDP | None = None
@@ -1053,7 +1175,19 @@ class _BrowserSession:
         chrome = _find_chrome()
         if chrome is None:
             raise _BrowserError(_chrome_missing_message(), "chrome_unavailable")
-        self.profile_dir = tempfile.mkdtemp(prefix="b11-chrome-")
+        if persistent_profile_enabled():
+            profile_path = persistent_profile_path()
+            try:
+                profile_path.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise _BrowserError(
+                    f"无法创建浏览器持久 profile 目录：{exc}", "profile_unavailable"
+                ) from None
+            self.profile_dir = str(profile_path)
+            self.persistent = True
+        else:
+            self.profile_dir = tempfile.mkdtemp(prefix="b11-chrome-")
+            self.persistent = False
         _harden_profile_acl(self.profile_dir)
         self._log_path = os.path.join(self.profile_dir, "chrome-stderr.log")
         try:
@@ -1246,7 +1380,7 @@ class _BrowserSession:
         profile = self.profile_dir
         self.profile_dir = None
         self._log_path = None
-        if not profile:
+        if not profile or self.persistent:
             return
         for _ in range(20):
             if not os.path.exists(profile):
@@ -1278,6 +1412,66 @@ def session_profile_dir() -> str | None:
     """当前会话的临时 profile 目录（测试用于确认清理）。"""
     session = _SESSION
     return session.profile_dir if session is not None else None
+
+
+def persistent_profile_enabled() -> bool:
+    """F6：是否启用持久 profile（默认关；读取 config 的 BROWSER_PERSISTENT_PROFILE）。"""
+    try:
+        from agent import config as _config
+
+        return bool(_config.browser_persistent_profile_enabled())
+    except Exception:  # noqa: BLE001 - 配置不可用时按环境变量保守解析
+        raw = os.environ.get(PERSISTENT_PROFILE_ENV, "")
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def persistent_profile_path() -> Path:
+    """F6：持久 profile 目录 ``<DATA_DIR>/browser-profile/``。"""
+    try:
+        from agent import config as _config
+
+        return Path(_config.browser_profile_dir())
+    except Exception:  # noqa: BLE001 - 回退到 DATA_DIR/cwd
+        base = os.environ.get("DATA_DIR", "").strip()
+        return Path(base).expanduser() / "browser-profile" if base else Path.cwd() / "browser-profile"
+
+
+def persistent_profile_status() -> dict[str, Any]:
+    """F6：设置页展示的持久 profile 状态。"""
+    path = persistent_profile_path()
+    return {
+        "persistent": persistent_profile_enabled(),
+        "profileDir": str(path),
+        "exists": path.is_dir(),
+    }
+
+
+def clear_persistent_profile() -> dict:
+    """F6：设置页一键清除持久 profile（先关闭浏览器会话再删除目录）。"""
+    global _SESSION
+    path = persistent_profile_path()
+    with _SESSION_LOCK:
+        session = _SESSION
+        _SESSION = None
+        if session is not None:
+            session.stop()
+        if path.exists():
+            for _ in range(20):
+                shutil.rmtree(path, ignore_errors=True)
+                if not path.exists():
+                    break
+                time.sleep(0.05)
+        cleared = not path.exists()
+    data = {
+        "cleared": cleared,
+        "persistent": persistent_profile_enabled(),
+        "profileDir": str(path),
+        "exists": path.exists(),
+        "error_code": "",
+    }
+    if not cleared:
+        return fail("无法清除浏览器持久 profile（文件可能被占用）", data)
+    return ok(data, "已清除浏览器持久 profile（登录态与 Cookies 已删除）。" if cleared else "")
 
 
 def _ensure_session() -> _BrowserSession:
@@ -1486,6 +1680,46 @@ def _detect_markers(cdp: _CDP) -> list[str]:
     return _marker_hits(str(raw or ""))
 
 
+_FILL_2FA_TOKENS = (
+    "two-factor",
+    "2fa",
+    "one-time code",
+    "verification code",
+    "二次验证",
+)
+
+
+def _marker_hits_for_fill(text: str) -> list[str]:
+    """F6：browser_fill 的标记过滤。
+
+    F6 允许在登录页填写凭据（密码框只能通过 value_secret），所以仅由普通
+    「login/sign in/登录」字样或 password 属性触发的标记不再阻止填写；
+    CAPTCHA、支付与二次验证（2FA）标记仍然硬停 needs_human。
+    """
+    hits = _marker_hits(text)
+    filtered: list[str] = []
+    for hit in hits:
+        if hit.startswith("login:"):
+            lowered = hit.lower()
+            if not any(token in lowered for token in _FILL_2FA_TOKENS):
+                continue
+        filtered.append(hit)
+    return filtered
+
+
+def _detect_fill_markers(cdp: _CDP) -> list[str]:
+    """F6：复用 _detect_markers 的 hard-stop 检测，再过滤普通登录标记。"""
+    hits = _detect_markers(cdp)
+    filtered: list[str] = []
+    for hit in hits:
+        if hit.startswith("login:"):
+            lowered = hit.lower()
+            if not any(token in lowered for token in _FILL_2FA_TOKENS):
+                continue
+        filtered.append(hit)
+    return filtered
+
+
 def _real_page_url(session: "_BrowserSession | None") -> str:
     """尽量取当前会话的页面地址（优先已记录的 last_url）。"""
     if session is None:
@@ -1501,19 +1735,193 @@ def _real_page_url(session: "_BrowserSession | None") -> str:
         return ""
 
 
-def _real_domain_gate(
-    tool_name: str, session: "_BrowserSession", selector: str | None = None
+def _bounded_preview_text(value: Any, limit: int = 200) -> str:
+    text = str(value or "").replace("\r", " ").replace("\n", " ").strip()
+    return text[:limit]
+
+
+def _inspect_element_text(selector: str) -> str:
+    """只读查询目标元素文本（审批卡片用）；失败返回空串，绝不抛错。"""
+    if not selector:
+        return ""
+    with _SESSION_LOCK:
+        session = _SESSION
+        if session is None or session.cdp is None:
+            return ""
+        try:
+            outcome = _evaluate(
+                session.cdp,
+                _JS_ELEMENT_TEXT % json.dumps(selector),
+                timeout=min(CDP_CALL_TIMEOUT, 3.0),
+            )
+        except Exception:  # noqa: BLE001 - 预览查询失败不得影响审批
+            return ""
+    if isinstance(outcome, dict) and outcome.get("ok"):
+        return _bounded_preview_text(outcome.get("text"))
+    return ""
+
+
+def approval_preview(name: str, params: dict[str, Any] | None) -> dict[str, Any] | None:
+    """F6：生成 browser_click / browser_fill 审批卡片预览。
+
+    绝不解析 ``value_secret``：密码只显示 ``secret://`` 引用本身，明文永远
+    不进审批卡片。字段：页面 URL、目标元素文本、选择器、要填的值。
+    """
+    if name not in ("browser_click", "browser_fill"):
+        return None
+    values = params if isinstance(params, dict) else {}
+    raw_selector = values.get("selector")
+    selector = raw_selector.strip() if isinstance(raw_selector, str) else ""
+    if len(selector) > _MAX_SELECTOR_CHARS:
+        selector = selector[:_MAX_SELECTOR_CHARS]
+    with _SESSION_LOCK:
+        url = _real_page_url(_SESSION)
+    element_text = _inspect_element_text(selector)
+    preview: dict[str, Any] = {
+        "kind": "browser_act",
+        "tool": name,
+        "action": name,
+        "selector": selector,
+        "url": _bounded_preview_text(url, 500),
+        "elementText": element_text,
+    }
+    if name == "browser_fill":
+        raw_secret = values.get("value_secret")
+        if isinstance(raw_secret, str) and raw_secret.strip():
+            preview["value"] = _bounded_preview_text(raw_secret, 200)
+            preview["secretRef"] = _bounded_preview_text(raw_secret, 200)
+        else:
+            text = values.get("text")
+            preview["value"] = _bounded_preview_text(text if isinstance(text, str) else "", 200)
+    return preview
+
+
+def _submit_needs_human(
+    selector: str, outcome: dict[str, Any], *, url: str = ""
+) -> dict:
+    """F6：提交/支付/下单类按钮硬规则——停在提交前，不点击。"""
+    text = _bounded_preview_text(outcome.get("text"))
+    reason = str(outcome.get("reason") or "submit_button")
+    data: dict[str, Any] = {
+        "tool": "browser_click",
+        "needs_human": True,
+        "error_code": "needs_human",
+        "reason": "submit_button",
+        "submit_reason": reason,
+        "markers": [f"submit:{reason}"],
+        "selector": selector,
+        "button_text": text,
+        "form_has_payment_fields": bool(outcome.get("formHasPaymentFields")),
+        "url": url,
+        "side_effect_state": "none",
+        "truncated": False,
+        "untrusted_content": True,
+    }
+    return fail(
+        "检测到提交/支付/下单类按钮（"
+        f"按钮文本={text!r}，{reason}），按「停在提交前」硬规则已拒绝自动点击；"
+        "请让用户亲自检查并提交。",
+        data,
+    )
+
+
+def _preflight_click_denial(selector: str) -> dict | None:
+    """F6：点击前的只读检查；命中提交/支付/下单类按钮立即 needs_human。"""
+    if not selector:
+        return None
+    with _SESSION_LOCK:
+        session = _SESSION
+        if session is None or session.cdp is None:
+            return None
+        try:
+            outcome = _evaluate(
+                session.cdp,
+                _JS_CLICK_INSPECT % json.dumps(selector),
+                timeout=CDP_CALL_TIMEOUT,
+            )
+        except Exception:  # noqa: BLE001 - 预检异常交给后续正常流程/错误
+            return None
+        if not isinstance(outcome, dict) or not outcome.get("ok"):
+            return None
+        if not outcome.get("needsHuman"):
+            return None
+        return _submit_needs_human(selector, outcome, url=_real_page_url(session))
+
+
+def preflight_action_denial(name: str, params: dict[str, Any] | None) -> dict | None:
+    """全局权限闸门调用：分发前拦截 submit/pay/order 类点击（不含审批）。"""
+    if name != "browser_click":
+        return None
+    values = params if isinstance(params, dict) else {}
+    raw_selector = values.get("selector")
+    if not isinstance(raw_selector, str) or not raw_selector.strip():
+        return None
+    if len(raw_selector.strip()) > _MAX_SELECTOR_CHARS:
+        return None
+    # 未列入 ACT_ORIGINS 的真实域名不预检 DOM，直接交给域名闸门拒绝。
+    with _SESSION_LOCK:
+        session = _SESSION
+        if session is not None and session.cdp is not None:
+            url = _real_page_url(session)
+            if _is_real_domain_url(url) and not _act_origin_allows(url):
+                return None
+    try:
+        return _preflight_click_denial(raw_selector.strip())
+    except Exception:  # noqa: BLE001 - 预检失败交给 handler 正常报错
+        return None
+
+
+def act_origin_approval_denial(
+    name: str, params: dict[str, Any] | None
 ) -> dict | None:
-    """真实域名上的 click/fill 一律返回 needs_confirmation（与权限模式无关）。"""
+    """全局权限闸门调用：ACT_ORIGINS 真实域名上的 click/fill 任何模式都要审批。"""
+    if name not in ("browser_click", "browser_fill"):
+        return None
+    values = params if isinstance(params, dict) else {}
+    raw_selector = values.get("selector")
+    selector = raw_selector.strip() if isinstance(raw_selector, str) else None
+    with _SESSION_LOCK:
+        session = _SESSION
+        if session is None or session.cdp is None:
+            return None
+        url = _real_page_url(session)
+        if not _is_real_domain_url(url):
+            return None
+        if not _act_origin_allows(url):
+            return None
+        return _real_domain_gate(name, session, selector=selector, params=values)
+
+
+def _real_domain_gate(
+    tool_name: str,
+    session: "_BrowserSession",
+    selector: str | None = None,
+    params: dict[str, Any] | None = None,
+) -> dict | None:
+    """真实域名上的 click/fill 一律需要审批（任何权限模式都不自动交互）。
+
+    - 域名在 ``BROWSER_ACT_ORIGINS`` 内：每次调用都需要真实用户/UI 审批；
+      已获审批作用域（一次性）时放行给后续动作逻辑。
+    - 未列入 ``BROWSER_ACT_ORIGINS``：保持 M15 只读阶段语义，一律拒绝。
+    """
     url = _real_page_url(session)
     if not _is_real_domain_url(url):
         return None
+    act_origin = _act_origin_allows(url)
+    if act_origin and _approved(tool_name):
+        return None
+    approved = params if isinstance(params, dict) else {"selector": selector}
+    preview = approval_preview(tool_name, approved) if act_origin else None
     data: dict[str, Any] = {
         "needs_confirmation": True,
         "action": tool_name,
         "tool": tool_name,
         "error_code": "needs_confirmation",
-        "reason": "real_origin_requires_confirmation",
+        "reason": (
+            "browser_act_origin_requires_confirmation"
+            if act_origin
+            else "real_origin_requires_confirmation"
+        ),
         "url": url,
         "permission_mode": "real_origin",
         "side_effect_state": "none",
@@ -1522,14 +1930,25 @@ def _real_domain_gate(
     }
     if selector is not None:
         data["selector"] = selector
-    return {
-        "ok": False,
-        "data": data,
-        "message": (
-            f"真实网页上的 {tool_name} 一律需要用户确认（只读阶段不自动交互）；"
-            "请把页面地址与选择器告知用户并等待明确同意，不要自行补 confirm 或重试"
-        ),
-    }
+    if preview is not None:
+        data["preview"] = preview
+        if preview.get("elementText"):
+            data["element_text"] = preview["elementText"]
+        if "value" in preview:
+            data["value"] = preview["value"]
+    if act_origin:
+        message = (
+            f"真实网页 {url} 在 {ACT_ORIGINS_ENV} 内；每次 {tool_name} 都必须经用户/UI "
+            "明确审批（任何权限模式都不自动执行）。请把页面 URL、目标元素文本与要填的值"
+            "告知用户并等待决定，不要自行补 confirm 或重试"
+        )
+    else:
+        message = (
+            f"真实网页上的 {tool_name} 需要确认，但当前域名未列入 {ACT_ORIGINS_ENV}"
+            f"（默认空 = 不允许真实域名交互）；请让用户把精确域名加入 {ACT_ORIGINS_ENV} "
+            "后再操作，不要自行补 confirm 或重试"
+        )
+    return {"ok": False, "data": data, "message": message}
 
 
 def _workspace_root() -> Path:
@@ -1825,7 +2244,7 @@ def browser_click(params: dict) -> dict:
     if selector_error is not None or selector is None:
         return selector_error or fail("selector 无效", {"error_code": "invalid_params"})
 
-    # M15：真实域名一律需要确认（任何权限模式、任何审批作用域都不自动点击）。
+    # M15/F6：真实域名一律需要审批（ACT_ORIGINS 内每次审批；未列入拒绝）。
     with _SESSION_LOCK:
         existing = _SESSION
         if existing is not None and existing.cdp is not None:
@@ -1839,9 +2258,16 @@ def browser_click(params: dict) -> dict:
                     return _needs_human(
                         "browser_click", markers, selector=selector, url=existing_url
                     )
-                denial = _real_domain_gate("browser_click", existing, selector)
+                denial = _real_domain_gate(
+                    "browser_click", existing, selector, params=values
+                )
                 if denial is not None:
                     return denial
+
+    # F6：提交/支付/下单类按钮硬规则——在审批与动作之前就停在提交前。
+    preflight = _preflight_click_denial(selector)
+    if preflight is not None:
+        return preflight
 
     gate = _permission_gate(
         "browser_click", confirm_required=True, selector=selector
@@ -1905,33 +2331,59 @@ def browser_fill(params: dict) -> dict:
     selector, selector_error = _parse_selector(values)
     if selector_error is not None or selector is None:
         return selector_error or fail("selector 无效", {"error_code": "invalid_params"})
-    text = values.get("text")
-    if not isinstance(text, str):
-        return fail(
-            "text 必须是字符串",
-            {"error_code": "invalid_params", "selector": selector},
-        )
-    if len(text) > MAX_TEXT_CHARS:
-        return fail(
-            f"text 过长（最多 {MAX_TEXT_CHARS} 字符）",
-            {"error_code": "invalid_params", "selector": selector},
-        )
+    raw_secret = values.get("value_secret")
+    secret_ref: str | None = None
+    fill_text = ""
+    if raw_secret is not None:
+        if not isinstance(raw_secret, str) or not raw_secret.strip().startswith(
+            _secrets.SECRET_PREFIX
+        ):
+            return fail(
+                "value_secret 必须是 secret://<名称> 形式的凭据引用",
+                {"error_code": "invalid_params", "selector": selector, "side_effect_state": "none"},
+            )
+        secret_ref = raw_secret.strip()
+        if not secret_ref[len(_secrets.SECRET_PREFIX) :].strip():
+            return fail(
+                "value_secret 缺少凭据名称",
+                {"error_code": "invalid_params", "selector": selector, "side_effect_state": "none"},
+            )
+        if values.get("text") is not None:
+            return fail(
+                "text 与 value_secret 只能提供其一",
+                {"error_code": "invalid_params", "selector": selector, "side_effect_state": "none"},
+            )
+    else:
+        text = values.get("text")
+        if not isinstance(text, str):
+            return fail(
+                "text 必须是字符串（或提供 value_secret=\"secret://...\"）",
+                {"error_code": "invalid_params", "selector": selector},
+            )
+        if len(text) > MAX_TEXT_CHARS:
+            return fail(
+                f"text 过长（最多 {MAX_TEXT_CHARS} 字符）",
+                {"error_code": "invalid_params", "selector": selector},
+            )
+        fill_text = text
 
-    # M15：真实域名一律需要确认（任何权限模式、任何审批作用域都不自动填写）。
+    # M15/F6：真实域名一律需要审批（ACT_ORIGINS 内每次审批；未列入拒绝）。
     with _SESSION_LOCK:
         existing = _SESSION
         if existing is not None and existing.cdp is not None:
             existing_url = _real_page_url(existing)
             if _is_real_domain_url(existing_url):
                 try:
-                    markers = _detect_markers(_require_page(existing))
+                    markers = _detect_fill_markers(_require_page(existing))
                 except _BrowserError as exc:
                     return _browser_failure(exc)
                 if markers:
                     return _needs_human(
                         "browser_fill", markers, selector=selector, url=existing_url
                     )
-                denial = _real_domain_gate("browser_fill", existing, selector)
+                denial = _real_domain_gate(
+                    "browser_fill", existing, selector, params=values
+                )
                 if denial is not None:
                     return denial
 
@@ -1941,8 +2393,38 @@ def browser_fill(params: dict) -> dict:
     if gate is not None:
         return gate
 
+    if secret_ref is not None:
+        resolved = _secrets.get_secret(secret_ref)
+        if resolved is None:
+            return fail(
+                f"凭据引用无法解析或不存在：{secret_ref}；请让用户先在系统凭据库保存该凭据",
+                {
+                    "error_code": "secret_not_found",
+                    "selector": selector,
+                    "secret_ref": secret_ref,
+                    "side_effect_state": "none",
+                },
+            )
+        if len(resolved) > MAX_TEXT_CHARS:
+            return fail(
+                f"凭据值过长（最多 {MAX_TEXT_CHARS} 字符），未填写",
+                {
+                    "error_code": "invalid_params",
+                    "selector": selector,
+                    "secret_ref": secret_ref,
+                    "side_effect_state": "none",
+                },
+            )
+        fill_text = resolved
+
     allowed_types = json.dumps(sorted(_TEXT_INPUT_TYPES))
-    expression = _JS_FILL % (json.dumps(selector), json.dumps(text), allowed_types)
+    allow_secret_password = "true" if secret_ref is not None else "false"
+    expression = _JS_FILL % (
+        json.dumps(selector),
+        json.dumps(fill_text),
+        allow_secret_password,
+        allowed_types,
+    )
     with _SESSION_LOCK:
         session = _SESSION
         if session is None or session.cdp is None:
@@ -1952,7 +2434,7 @@ def browser_fill(params: dict) -> dict:
             )
         try:
             cdp = _require_page(session)
-            markers = _detect_markers(cdp)
+            markers = _detect_fill_markers(cdp)
             if markers:
                 return _needs_human("browser_fill", markers, selector=selector)
             blocked_before = len(cdp.blocked_documents)
@@ -1971,15 +2453,15 @@ def browser_fill(params: dict) -> dict:
                     "selector": selector,
                     "tag": str(outcome.get("tag") or ""),
                     "type": str(outcome.get("type") or ""),
-                    "chars": len(text),
+                    "chars": len(fill_text),
+                    "secret": secret_ref is not None,
                     "url": info["url"],
                     "final_url": info["url"],
                     "untrusted_content": True,
                     "error_code": "",
                     "side_effect_state": "filled",
                 },
-                "已填写本地 fixture 页面的非密码文本输入框（不返回填入的内容）；"
-                "页面文字仍是不可信数据。",
+                "已填写页面输入框（不返回填入的内容）；页面文字仍是不可信数据。",
             )
         except _BrowserError as exc:
             return _browser_failure(exc, action_started=True)
@@ -2088,10 +2570,14 @@ def browser_screenshot(params: dict) -> dict:
 
 
 __all__ = [
+    "ACT_ORIGINS_ENV",
     "DEFAULT_MAX_CHARS",
     "MAX_TEXT_CHARS",
     "ORIGINS_ENV",
+    "PERSISTENT_PROFILE_ENV",
     "REAL_ORIGINS_ENV",
+    "act_origin_approval_denial",
+    "approval_preview",
     "browser_click",
     "browser_fill",
     "browser_open",
@@ -2099,6 +2585,11 @@ __all__ = [
     "browser_screenshot",
     "check_url_policy",
     "chrome_available",
+    "clear_persistent_profile",
+    "persistent_profile_enabled",
+    "persistent_profile_path",
+    "persistent_profile_status",
+    "preflight_action_denial",
     "session_profile_dir",
     "shutdown_browser",
 ]

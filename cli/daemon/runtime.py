@@ -74,16 +74,24 @@ _TOOL_RISK: dict[str, str] = {
 def _approval_preview(name: str, params: dict[str, Any]) -> dict[str, Any] | None:
     """Build a bounded, read-only preview for reviewable approvals.
 
-    Only apply_patch has a normalized preview today; any failure is non-fatal
-    because the client can always fall back to the raw params.
+    apply_patch 与 F6 的 browser_click/browser_fill 有规范化预览；任何失败都
+    不阻断审批流程（客户端可回退到原始参数，浏览器预览绝不解析 value_secret）。
     """
-    if name != patch_tool.ACTION_APPLY_PATCH:
-        return None
-    try:
-        return patch_tool.approval_preview(params)
-    except Exception:  # noqa: BLE001 - preview must never block an approval
-        logger.warning("生成 %s 审批预览失败", name, exc_info=True)
-        return None
+    if name == patch_tool.ACTION_APPLY_PATCH:
+        try:
+            return patch_tool.approval_preview(params)
+        except Exception:  # noqa: BLE001 - preview must never block an approval
+            logger.warning("生成 %s 审批预览失败", name, exc_info=True)
+            return None
+    if name in ("browser_click", "browser_fill"):
+        try:
+            from tools import browser_tool
+
+            return browser_tool.approval_preview(name, params)
+        except Exception:  # noqa: BLE001 - preview must never block an approval
+            logger.warning("生成 %s 审批预览失败", name, exc_info=True)
+            return None
+    return None
 
 
 def validate_session_id(session_id: str) -> str:

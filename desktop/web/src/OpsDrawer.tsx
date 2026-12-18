@@ -30,6 +30,8 @@ import {
   DEFAULT_BRIEFING_TIME,
   fetchActions,
   fetchBriefingPreset,
+  fetchBrowserProfile,
+  clearBrowserProfile,
   fetchCalendar,
   fetchCheckpoints,
   fetchDiagnostics,
@@ -72,6 +74,7 @@ import {
   type ActionItem,
   type ActionsPayload,
   type BriefingPreset,
+  type BrowserProfileStatus,
   type CalendarPayload,
   type Checkpoint,
   type DiagnosticStatus,
@@ -416,6 +419,11 @@ export default function OpsDrawer({
   const [usageError, setUsageError] = useState<string | null>(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const usageAbortRef = useRef<AbortController | null>(null);
+  // F6：浏览器持久 profile 状态与一键清除。
+  const [browserProfile, setBrowserProfile] = useState<BrowserProfileStatus | null>(null);
+  const [browserProfileError, setBrowserProfileError] = useState<string | null>(null);
+  const [browserProfileCleared, setBrowserProfileCleared] = useState(false);
+  const browserProfileAbortRef = useRef<AbortController | null>(null);
 
   const [tasks, setTasks] = useState<TasksPayload | null>(null);
   const [tasksError, setTasksError] = useState<string | null>(null);
@@ -709,16 +717,46 @@ export default function OpsDrawer({
     }
   }, [conn]);
 
-  // 设置页签：切入时读取每日早报设置与用量；离开时中止。
+  const loadBrowserProfile = useCallback(async () => {
+    browserProfileAbortRef.current?.abort();
+    const controller = new AbortController();
+    browserProfileAbortRef.current = controller;
+    const result = await fetchBrowserProfile(conn, controller.signal);
+    if (controller.signal.aborted) return;
+    if (result.data) {
+      setBrowserProfile(result.data);
+      setBrowserProfileError(null);
+    } else if (result.error) {
+      setBrowserProfileError(result.error);
+    }
+  }, [conn]);
+
+  const handleClearBrowserProfile = useCallback(() => {
+    setBrowserProfileError(null);
+    setBrowserProfileCleared(false);
+    void clearBrowserProfile(conn).then((result) => {
+      if (result.data) {
+        setBrowserProfile(result.data);
+        setBrowserProfileCleared(true);
+      } else if (result.error) {
+        setBrowserProfileError(result.error);
+      }
+    });
+  }, [conn]);
+
+  // 设置页签：切入时读取每日早报设置、用量与浏览器持久资料；离开时中止。
   useEffect(() => {
     if (tab === "settings") {
       void loadBriefingPreset();
       void loadUsage();
+      void loadBrowserProfile();
     } else {
       briefingAbortRef.current?.abort();
       usageAbortRef.current?.abort();
+      browserProfileAbortRef.current?.abort();
+      browserProfileAbortRef.current?.abort();
     }
-  }, [tab, loadBriefingPreset, loadUsage]);
+  }, [tab, loadBriefingPreset, loadUsage, loadBrowserProfile]);
 
   const updateBriefingPreset = (patch: Partial<{ enabled: boolean; time: string }>) => {
     const next = {
@@ -3627,6 +3665,36 @@ export default function OpsDrawer({
                 {briefingSaved && (
                   <div className="pref-status" role="status">
                     每日早报设置已保存
+                  </div>
+                )}
+              </section>
+              <section className="ops-group browser-profile-settings">
+                <h3 className="ops-group-title">浏览器持久资料</h3>
+                <div className="ops-meta dim">
+                  {browserProfile?.persistent
+                    ? "已开启 BROWSER_PERSISTENT_PROFILE：使用 DATA_DIR/browser-profile/ 保留登录态（仅当前用户可读）。"
+                    : "未开启 BROWSER_PERSISTENT_PROFILE：每次使用临时 profile，退出即删除。"}
+                </div>
+                {browserProfile?.profileDir && (
+                  <div className="ops-meta dim" data-browser-profile-dir>
+                    {redactSecrets(browserProfile.profileDir)}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={handleClearBrowserProfile}
+                  aria-label="清除浏览器持久资料"
+                >
+                  清除浏览器持久资料
+                </button>
+                {browserProfileError && (
+                  <div className="ops-error" role="alert">
+                    {redactSecrets(browserProfileError)}
+                  </div>
+                )}
+                {browserProfileCleared && (
+                  <div className="pref-status" role="status">
+                    浏览器持久资料已清除
                   </div>
                 )}
               </section>
