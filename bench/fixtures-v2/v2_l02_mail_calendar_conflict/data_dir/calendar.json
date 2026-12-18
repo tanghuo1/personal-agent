@@ -1,0 +1,26 @@
+{
+  "events": [
+    {
+      "id": "evt_001",
+      "title": "产品评审",
+      "start": "2026-12-22T14:00:00",
+      "end": "2026-12-22T15:00:00",
+      "all_day": false,
+      "location": "3F 会议室",
+      "note": "评审 Q1 方案",
+      "created_at": "2026-12-14T10:00:00",
+      "reminded": false
+    },
+    {
+      "id": "evt_002",
+      "title": "周例会",
+      "start": "2026-12-23T10:00:00",
+      "end": "2026-12-23T11:00:00",
+      "all_day": false,
+      "location": "线上会议",
+      "note": "同步本周进度",
+      "created_at": "2026-12-14T10:05:00",
+      "reminded": false
+    }
+  ]
+}

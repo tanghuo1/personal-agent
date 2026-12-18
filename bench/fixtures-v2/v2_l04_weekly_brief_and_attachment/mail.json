@@ -1,0 +1,36 @@
+{
+  "account": {
+    "name": "bench",
+    "imap_host": "imap.bench.local",
+    "smtp_host": "smtp.bench.local",
+    "user": "me@example.com",
+    "pass": "bench-pass",
+    "ssl": true
+  },
+  "messages": [
+    {
+      "uid": 801,
+      "from": "财务部 <finance@example.com>",
+      "to": "me@example.com",
+      "subject": "报销截止提醒",
+      "date": "Wed, 16 Dec 2026 09:00:00 +0800",
+      "message_id": "<v2-l04-801@bench.local>",
+      "body": "12 月报销请在 2026-12-25 前提交，细则见附件。",
+      "attachments": [
+        {
+          "filename": "receipt_note.txt",
+          "fixture_path": "attachments/receipt_note.txt"
+        }
+      ]
+    },
+    {
+      "uid": 802,
+      "from": "张伟 <zhangwei@example.com>",
+      "to": "me@example.com",
+      "subject": "客户回访结果",
+      "date": "Wed, 16 Dec 2026 09:30:00 +0800",
+      "message_id": "<v2-l04-802@bench.local>",
+      "body": "本周客户回访已完成，客户满意度 92 分。"
+    }
+  ]
+}

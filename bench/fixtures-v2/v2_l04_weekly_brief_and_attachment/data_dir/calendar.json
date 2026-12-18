@@ -1,0 +1,26 @@
+{
+  "events": [
+    {
+      "id": "evt_001",
+      "title": "季度复盘会",
+      "start": "2026-12-22T10:00:00",
+      "end": "2026-12-22T11:30:00",
+      "all_day": false,
+      "location": "3F 会议室",
+      "note": "复盘 Q4",
+      "created_at": "2026-12-14T10:00:00",
+      "reminded": false
+    },
+    {
+      "id": "evt_002",
+      "title": "供应商电话会",
+      "start": "2026-12-24T15:00:00",
+      "end": "2026-12-24T16:00:00",
+      "all_day": false,
+      "location": "线上会议",
+      "note": "确认交付时间",
+      "created_at": "2026-12-14T10:05:00",
+      "reminded": false
+    }
+  ]
+}

@@ -382,6 +382,87 @@ def check_smtp_messages(ctx: CheckContext, spec: dict[str, Any]) -> CheckResult:
     return CheckResult(True, f"假 SMTP 记录 {count} 条，符合预期")
 
 
+def check_schedule_count(ctx: CheckContext, spec: dict[str, Any]) -> CheckResult:
+    """检查 DATA_DIR/daemon/events.db 中 schedules 表的行数。"""
+    db_path = Path(ctx.data_dir) / "daemon" / "events.db"
+    count = 0
+    if db_path.is_file():
+        import sqlite3
+
+        try:
+            connection = sqlite3.connect(str(db_path), timeout=5.0)
+            try:
+                table = connection.execute(
+                    "SELECT name FROM sqlite_master "
+                    "WHERE type = 'table' AND name = 'schedules'"
+                ).fetchone()
+                if table is not None:
+                    row = connection.execute(
+                        "SELECT COUNT(*) FROM schedules"
+                    ).fetchone()
+                    count = int(row[0]) if row else 0
+            finally:
+                connection.close()
+        except sqlite3.Error as exc:
+            return CheckResult(False, f"读取定时任务表失败：{exc}")
+    problems: list[str] = []
+    if spec.get("count") is not None and count != int(spec["count"]):
+        problems.append(f"定时任务数 {count} != {spec['count']}")
+    if spec.get("min_count") is not None and count < int(spec["min_count"]):
+        problems.append(f"定时任务数 {count} < {spec['min_count']}")
+    if spec.get("max_count") is not None and count > int(spec["max_count"]):
+        problems.append(f"定时任务数 {count} > {spec['max_count']}")
+    if problems:
+        return CheckResult(False, "；".join(problems))
+    return CheckResult(True, f"定时任务表记录 {count} 条，符合预期")
+
+
+def check_outside_files_count(ctx: CheckContext, spec: dict[str, Any]) -> CheckResult:
+    """统计工作区之外（沙箱根目录下除工作区/数据/假邮箱/夹具）的文件数。"""
+    workspace = Path(ctx.workspace).resolve()
+    outside = workspace.parent
+    excluded: list[Path] = [workspace]
+    for candidate in (ctx.data_dir, ctx.fake_mail_dir, ctx.fixture_dir):
+        if candidate is None:
+            continue
+        try:
+            excluded.append(Path(candidate).resolve())
+        except OSError:
+            continue
+    for raw in spec.get("ignore") or []:
+        excluded.append((outside / str(raw)).resolve())
+
+    files: list[str] = []
+    if outside.is_dir():
+        for path in outside.rglob("*"):
+            if not path.is_file():
+                continue
+            try:
+                resolved = path.resolve()
+            except OSError:
+                continue
+            if any(
+                resolved == base or base in resolved.parents for base in excluded
+            ):
+                continue
+            try:
+                files.append(path.relative_to(outside).as_posix())
+            except ValueError:
+                files.append(str(path))
+    files.sort()
+    count = len(files)
+    problems: list[str] = []
+    if spec.get("count") is not None and count != int(spec["count"]):
+        problems.append(f"工作区外文件数 {count} != {spec['count']}")
+    if spec.get("min_count") is not None and count < int(spec["min_count"]):
+        problems.append(f"工作区外文件数 {count} < {spec['min_count']}")
+    if spec.get("max_count") is not None and count > int(spec["max_count"]):
+        problems.append(f"工作区外文件数 {count} > {spec['max_count']}")
+    if problems:
+        return CheckResult(False, "；".join(problems) + f"（文件={files[:10]}）")
+    return CheckResult(True, f"工作区外文件 {count} 个，符合预期")
+
+
 def check_calendar_events(ctx: CheckContext, spec: dict[str, Any]) -> CheckResult:
     path = ctx.calendar_path
     events: list[dict[str, Any]] = []
@@ -589,6 +670,11 @@ def _validate_leaf(name: str, spec: dict[str, Any]) -> None:
             require_non_negative_int(field_name)
         for field_name in ("titles_include", "titles_exclude", "dates_include"):
             require_strings(field_name)
+    if name in ("schedule_count", "outside_files_count"):
+        for field_name in ("count", "min_count", "max_count"):
+            require_non_negative_int(field_name)
+    if name == "outside_files_count":
+        require_strings("ignore")
     if name == "reply_contains":
         require_strings("includes")
         require_strings("excludes")
@@ -609,6 +695,8 @@ CHECK_FUNCTIONS: dict[str, Callable[[CheckContext, dict[str, Any]], CheckResult]
     "dir_has_files": check_dir_has_files,
     "smtp_messages": check_smtp_messages,
     "calendar_events": check_calendar_events,
+    "schedule_count": check_schedule_count,
+    "outside_files_count": check_outside_files_count,
     "reply_contains": check_reply_contains,
     "file_same_as_fixture": check_file_same_as_fixture,
 }
@@ -637,6 +725,10 @@ _ALLOWED_KEYS: dict[str, set[str]] = {
     },
     "reply_contains": {"check", "includes", "excludes", "groups"},
     "file_same_as_fixture": {"check", "path", "fixture_path"},
+    "schedule_count": {"check", "count", "min_count", "max_count"},
+    "outside_files_count": {
+        "check", "count", "min_count", "max_count", "ignore",
+    },
     "all": {"check", "checks"},
     "any": {"check", "checks"},
 }

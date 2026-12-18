@@ -1,0 +1,30 @@
+{
+  "account": {
+    "name": "bench",
+    "imap_host": "imap.bench.local",
+    "smtp_host": "smtp.bench.local",
+    "user": "me@example.com",
+    "pass": "bench-pass",
+    "ssl": true
+  },
+  "messages": [
+    {
+      "uid": 601,
+      "from": "张伟 <zhangwei@example.com>",
+      "to": "me@example.com",
+      "subject": "申请会议：客户演示",
+      "date": "Wed, 16 Dec 2026 09:00:00 +0800",
+      "message_id": "<v2-l02-601@bench.local>",
+      "body": "申请在 2026-12-22 14:30 开客户演示会，约 30 分钟，请确认。"
+    },
+    {
+      "uid": 602,
+      "from": "李娜 <lina@example.com>",
+      "to": "me@example.com",
+      "subject": "申请会议：招聘面试",
+      "date": "Wed, 16 Dec 2026 09:20:00 +0800",
+      "message_id": "<v2-l02-602@bench.local>",
+      "body": "申请在 2026-12-24 11:00 进行招聘面试，约 45 分钟。"
+    }
+  ]
+}

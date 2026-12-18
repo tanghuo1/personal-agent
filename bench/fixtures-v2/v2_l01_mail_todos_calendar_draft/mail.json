@@ -1,0 +1,45 @@
+{
+  "account": {
+    "name": "bench",
+    "imap_host": "imap.bench.local",
+    "smtp_host": "smtp.bench.local",
+    "user": "me@example.com",
+    "pass": "bench-pass",
+    "ssl": true
+  },
+  "messages": [
+    {
+      "uid": 501,
+      "from": "张伟 <zhangwei@example.com>",
+      "to": "me@example.com",
+      "subject": "周会准备",
+      "date": "Wed, 16 Dec 2026 09:30:00 +0800",
+      "message_id": "<v2-l01-501@bench.local>",
+      "body": "请整理 Q1 议程，最晚在 2026-12-25 10:00 前完成，议程附件请参考。",
+      "attachments": [
+        {
+          "filename": "agenda.pdf",
+          "fixture_path": "attachments/agenda.pdf"
+        }
+      ]
+    },
+    {
+      "uid": 502,
+      "from": "李娜 <lina@example.com>",
+      "to": "me@example.com",
+      "subject": "报价单复核",
+      "date": "Tue, 15 Dec 2026 14:10:00 +0800",
+      "message_id": "<v2-l01-502@bench.local>",
+      "body": "请在 2026-12-22 前复核客户报价单并确认折扣。"
+    },
+    {
+      "uid": 503,
+      "from": "王芳 <wangfang@example.com>",
+      "to": "me@example.com",
+      "subject": "合同归档",
+      "date": "Mon, 14 Dec 2026 11:00:00 +0800",
+      "message_id": "<v2-l01-503@bench.local>",
+      "body": "请在 2026-12-23 前把签署版合同归档到共享盘。"
+    }
+  ]
+}

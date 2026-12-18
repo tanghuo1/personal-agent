@@ -1,0 +1,39 @@
+{
+  "account": {
+    "name": "bench",
+    "imap_host": "imap.bench.local",
+    "smtp_host": "smtp.bench.local",
+    "user": "me@example.com",
+    "pass": "bench-pass",
+    "ssl": true
+  },
+  "messages": [
+    {
+      "uid": 701,
+      "from": "赵静 <zhaojing@example.com>",
+      "to": "me@example.com",
+      "subject": "提交报销单",
+      "date": "Tue, 15 Dec 2026 09:00:00 +0800",
+      "message_id": "<v2-l03-701@bench.local>",
+      "body": "请最晚在 2026-12-21 18:00 前提交 11 月报销单。"
+    },
+    {
+      "uid": 702,
+      "from": "陈磊 <chenlei@example.com>",
+      "to": "me@example.com",
+      "subject": "项目验收材料",
+      "date": "Tue, 15 Dec 2026 10:00:00 +0800",
+      "message_id": "<v2-l03-702@bench.local>",
+      "body": "截止时间：2026-12-26 12:00，请提交项目验收材料。"
+    },
+    {
+      "uid": 703,
+      "from": "刘洋 <liuyang@example.com>",
+      "to": "me@example.com",
+      "subject": "年度体检预约",
+      "date": "Tue, 15 Dec 2026 11:00:00 +0800",
+      "message_id": "<v2-l03-703@bench.local>",
+      "body": "请在 2026-12-29 09:00 前完成年度体检预约。"
+    }
+  ]
+}

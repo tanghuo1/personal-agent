@@ -1,0 +1,6 @@
+{
+  "beta": false,
+  "debug": true,
+  "retention_days": 7,
+  "version": "2.3.0"
+}
