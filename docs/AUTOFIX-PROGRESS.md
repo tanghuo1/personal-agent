@@ -102,6 +102,15 @@
 | F13 | 完成 | `deb2182` | +6 后端 +1 前端 | 新增测试：test_f13_file_undo | 写/改文件工具（write_file/edit_file/apply_patch/write_office_document）改前备份到 DATA_DIR/file-history/<turn_id>/<相对路径>；>20MB 不备份提示；/undo 恢复最近一轮（新建删/修改还原，冲突提示跳过，撤销也写 F11）；50 轮或 1GB 配额；顺带修 _FakeProxyHandler 未读 body 导致的偶发 10053 |
 
 - 阶段 C 结束发布：`desktop-v0.1.16` / cli 0.1.13（提交 `544a98f`，tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全，2026-12-17）
+- 阶段 E 发布（按 R8 步骤）：
+  - `desktop-v0.1.17` / cli 0.1.14（tag 指向 `e0968e7`，tag CI 全绿，Latest，资产齐全，2026-12-18；首次 tag CI 因 `ooxmlSafety` 冻结自检失败 → 修 `build_desktop_verify.py` 跨 ooxml 拆分后子模块查符号 `e0968e7`，重指 tag）
+  - `desktop-v0.1.18` / cli 0.1.15（`57c07a4`，tag CI 全绿，资产齐全）
+  - `desktop-v0.1.19` / cli 0.1.16（`2ca4b8a`，tag CI 全绿，资产齐全，Latest）
+- 阶段 E 结束重跑 R20 task_bench（2026-12-18，`workbuddy/deepseek-v4.1-flash` via Magpie）：**19/20（95%）**，不低于 R20 的 18/20；结果已追加 `bench/history.csv`
+
+---
+
+**第二轮总结**：42 项 → 第二轮 33/33 全部「完成」（R1–R20、F1–F13）；阻塞 0（1 条说明：`.env` 的 beiluoxi 网关 401 → 改用本机 Magpie 跑 R20）；测试 2030 → **2240**（+210，0 失败）；发布 desktop `0.1.17` / `0.1.18` / `0.1.19`（CLI `0.1.14` / `0.1.15` / `0.1.16`）。
 
 ### 待人工验证
 
