@@ -109,13 +109,20 @@ def _wait_turn(store: Store, turn_id: str, timeout: float = 10.0) -> str:
     raise AssertionError(f"turn {turn_id} 未在 {timeout}s 内结束")
 
 
-def _turn_end_event(store: Store, session_id: str, turn_id: str) -> dict:
-    for event in reversed(store.list_events(session_id, 0)):
-        if (
-            event.get("name") == protocol.EVENT_TURN_END
-            and event.get("turnId") == turn_id
-        ):
-            return event
+def _turn_end_event(
+    store: Store, session_id: str, turn_id: str, timeout: float = 10.0
+) -> dict:
+    # 运行时先 finish_turn（状态变 done）再 publish turn.end：
+    # _wait_turn 看到状态就绪时事件可能还没落库，这里轮询等待。
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for event in reversed(store.list_events(session_id, 0)):
+            if (
+                event.get("name") == protocol.EVENT_TURN_END
+                and event.get("turnId") == turn_id
+            ):
+                return event
+        time.sleep(0.02)
     raise AssertionError("没有找到 turn.end")
 
 
