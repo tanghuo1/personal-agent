@@ -26,6 +26,7 @@ import {
   resolveConnection,
   type ApprovalRespondMessage,
   type ConnectionInfo,
+  type EventMessage,
   type ModelInfo,
   type ServerMessage,
   type SessionConfigPatch,
@@ -63,6 +64,92 @@ export interface SessionUpdateResult {
 export interface SessionDeleteResult {
   deleted?: string;
   error?: string;
+}
+
+/** GET /api/sessions/{id}?before_seq=&limit= 的懒加载结果。 */
+export interface SessionEventsPage {
+  events: EventMessage[];
+  /** 本页最早事件的 seq；后续 before_seq 从它继续向前翻。 */
+  oldestSeq?: number;
+  hasMore: boolean;
+  error?: string;
+}
+
+/**
+ * F8：分页读取更早的历史事件（滚动到顶时的懒加载）。
+ * ``before_seq`` 传当前已加载窗口的起始 seq；limit 按「回合」计数。
+ */
+export async function fetchSessionEvents(
+  conn: ConnectionInfo,
+  sessionId: string,
+  options: { beforeSeq?: number; limit?: number } = { limit: 50 },
+  signal?: AbortSignal,
+): Promise<SessionEventsPage> {
+  if (!conn.configured) return { events: [], hasMore: false, error: "未配置连接" };
+  const params = new URLSearchParams();
+  if (options.beforeSeq !== undefined) params.set("before_seq", String(options.beforeSeq));
+  if (options.limit !== undefined) params.set("limit", String(options.limit));
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  try {
+    const response = await fetch(
+      `${httpOrigin(conn.wsUrl)}/api/sessions/${encodeURIComponent(sessionId)}${suffix}`,
+      {
+        headers: { "X-PA-Token": conn.token },
+        signal,
+      },
+    );
+    if (!response.ok) {
+      const hint =
+        response.status === 401
+          ? "令牌无效"
+          : response.status === 404
+            ? "会话不存在"
+            : `HTTP ${response.status}`;
+      return { events: [], hasMore: false, error: `加载更早消息失败（${hint}）` };
+    }
+    const body = (await response.json()) as {
+      events?: unknown;
+      oldestSeq?: unknown;
+      hasMore?: unknown;
+    };
+    const events: EventMessage[] = [];
+    if (Array.isArray(body.events)) {
+      for (const raw of body.events) {
+        if (!raw || typeof raw !== "object") continue;
+        const item = raw as Partial<EventMessage>;
+        if (
+          typeof item.seq !== "number" ||
+          typeof item.name !== "string" ||
+          !item.data ||
+          typeof item.data !== "object"
+        ) {
+          continue;
+        }
+        events.push({
+          type: "event",
+          seq: item.seq,
+          turnId: typeof item.turnId === "string" ? item.turnId : "",
+          sessionId: typeof item.sessionId === "string" ? item.sessionId : sessionId,
+          name: item.name,
+          ts: typeof item.ts === "number" ? item.ts : 0,
+          data: item.data as Record<string, unknown>,
+        });
+      }
+    }
+    events.sort((a, b) => a.seq - b.seq);
+    return {
+      events,
+      oldestSeq:
+        typeof body.oldestSeq === "number"
+          ? body.oldestSeq
+          : events[0]?.seq,
+      hasMore: body.hasMore === true,
+    };
+  } catch (err) {
+    if (signal?.aborted) return { events: [], hasMore: false };
+    const detail = err instanceof Error ? err.message : String(err);
+    return { events: [], hasMore: false, error: `加载更早消息失败（${detail}）` };
+  }
 }
 
 export interface WsClient {

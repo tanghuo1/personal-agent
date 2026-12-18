@@ -118,6 +118,10 @@ LOG_NAMES = ("agent", "shell")
 DEFAULT_RUNS_LIMIT = 50
 MAX_RUNS_LIMIT = 200
 
+#: GET /api/sessions/{id} 首屏默认返回的回合数（及最大分页回合数）。
+DEFAULT_SESSION_PAGE_LIMIT = 50
+MAX_SESSION_PAGE_LIMIT = 200
+
 # /api/preferences 的字段与取值约束（与 agent.memory.DEFAULT_PREFERENCES 对齐）。
 PREFERENCES_FIELDS = ("name", "tone", "persona", "reply_length", "structure", "extra")
 PREFERENCES_PERSONAS = ("companion", "assistant", "analyst", "coach")
@@ -2378,6 +2382,73 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             return JSONResponse({"error": str(exc)}, status_code=500)
         return JSONResponse({"name": name, "path": str(path), "lines": lines})
 
+    async def get_session_endpoint(request: Request) -> JSONResponse:
+        """F8: one page of a session, default the recent 50 turns.
+
+        ``limit`` counts turns (clamped to ``MAX_SESSION_PAGE_LIMIT``) and
+        ``before_seq`` walks backwards through older turns. The response
+        carries the session summary, the page's turn rows, the page's events
+        in ascending seq order, and cursor metadata for lazy loading.
+        """
+        try:
+            session_id = validate_session_id(request.path_params["session_id"])
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        limit = DEFAULT_SESSION_PAGE_LIMIT
+        raw_limit = request.query_params.get("limit", "")
+        if raw_limit.strip():
+            try:
+                limit = int(raw_limit)
+            except ValueError:
+                return JSONResponse({"error": "limit must be an integer"}, status_code=400)
+            if limit < 1:
+                return JSONResponse({"error": "limit must be positive"}, status_code=400)
+            limit = min(limit, MAX_SESSION_PAGE_LIMIT)
+        before_seq: int | None = None
+        raw_before = request.query_params.get("before_seq", "")
+        if raw_before.strip():
+            try:
+                before_seq = int(raw_before)
+            except ValueError:
+                return JSONResponse(
+                    {"error": "before_seq must be an integer"}, status_code=400
+                )
+            if before_seq < 0:
+                return JSONResponse(
+                    {"error": "before_seq must be non-negative"}, status_code=400
+                )
+        try:
+            session = await asyncio.to_thread(daemon.store.get_session, session_id)
+            if session is None:
+                return JSONResponse({"error": "session not found"}, status_code=404)
+            summary = await asyncio.to_thread(daemon.store.session_summary, session_id)
+            page = await asyncio.to_thread(
+                daemon.store.list_session_page,
+                session_id,
+                limit=limit,
+                before_seq=before_seq,
+            )
+        except Exception as exc:  # noqa: BLE001 - the store must not crash the app
+            logger.exception("读取会话历史失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        payload: dict[str, Any] = {
+            "sessionId": session_id,
+            "session": {
+                **(summary or {"id": session_id}),
+                "createdAt": float(session.get("created_at") or 0),
+            },
+            "turns": page["turns"],
+            "events": page["events"],
+            "lastSeq": page["lastSeq"],
+            "oldestSeq": page["oldestSeq"],
+            "newestSeq": page["newestSeq"],
+            "hasMore": page["hasMore"],
+            "limit": limit,
+        }
+        if before_seq is not None:
+            payload["beforeSeq"] = before_seq
+        return JSONResponse(payload)
+
     async def patch_session_endpoint(request: Request) -> JSONResponse:
         try:
             session_id = validate_session_id(request.path_params["session_id"])
@@ -3303,6 +3374,11 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             "/api/sessions/{session_id}/checkpoints/{checkpoint_id}/restore",
             restore_checkpoint_endpoint,
             methods=["POST"],
+        ),
+        Route(
+            "/api/sessions/{session_id}",
+            get_session_endpoint,
+            methods=["GET"],
         ),
         Route(
             "/api/sessions/{session_id}",

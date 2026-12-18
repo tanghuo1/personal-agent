@@ -552,6 +552,111 @@ describe("truncated replay", () => {
   });
 });
 
+describe("lazy load earlier messages", () => {
+  it("loads older events when the transcript scrolls to the top", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      const href = String(url);
+      if (href.includes("/api/sessions/s1") && href.includes("before_seq=101")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            sessionId: "s1",
+            session: { id: "s1" },
+            turns: [],
+            events: [
+              {
+                type: "event",
+                seq: 99,
+                turnId: "t-old",
+                sessionId: "s1",
+                name: "turn.start",
+                ts: 0,
+                data: { text: "更早的提问", requestId: "req-old" },
+              },
+              {
+                type: "event",
+                seq: 100,
+                turnId: "t-old",
+                sessionId: "s1",
+                name: "assistant.delta",
+                ts: 0,
+                data: { text: "更早的回答" },
+              },
+            ],
+            oldestSeq: 99,
+            newestSeq: 100,
+            lastSeq: 400,
+            hasMore: false,
+            limit: 50,
+          }),
+        };
+      }
+      if (href.includes("/api/commands")) {
+        return { ok: true, status: 200, json: async () => [] };
+      }
+      if (href.includes("/api/models")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ models: [{ id: "test/model", name: "Test" }], source: "test" }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ sessions: [{ id: "s1", title: "Session" }] }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await receive({
+      type: "snapshot",
+      sessionId: "s1",
+      stateVersion: 1,
+      lastSeq: 400,
+      isStreaming: false,
+      pendingApprovals: [],
+      truncatedBeforeSeq: 101,
+    });
+    await receive({
+      type: "event",
+      seq: 101,
+      turnId: "t1",
+      sessionId: "s1",
+      name: "assistant.delta",
+      ts: 0,
+      data: { text: "当前窗口的消息" },
+    });
+    expect(document.body.textContent).toContain("更早的历史未加载（缺口）");
+
+    const transcript = container.querySelector<HTMLDivElement>(".transcript");
+    expect(transcript).not.toBeNull();
+    await act(async () => {
+      transcript!.scrollTop = 0;
+      transcript!.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await settle();
+    await settle();
+
+    const calls = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(
+      calls.some(
+        (url) =>
+          url.includes("/api/sessions/s1") &&
+          url.includes("before_seq=101") &&
+          url.includes("limit=50"),
+      ),
+    ).toBe(true);
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("更早的提问");
+    expect(text).toContain("更早的回答");
+    expect(text).toContain("当前窗口的消息");
+    expect(text.indexOf("更早的提问")).toBeLessThan(text.indexOf("当前窗口的消息"));
+    expect(document.body.textContent).not.toContain("更早的历史未加载（缺口）");
+  });
+});
+
 const FAILED_TEXT =
   "请帮我核对这份很长很长的失败轮输入，它应该被截断到大约四十个字以内，然后再把剩下的内容省略掉，谢谢。";
 const FAILED_MESSAGE = "模型请求超时，请稍后重试。";

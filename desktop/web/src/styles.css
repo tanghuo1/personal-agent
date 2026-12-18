@@ -443,6 +443,21 @@ button {
   font-size: 12px;
 }
 
+.history-load-earlier {
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-muted);
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.history-error {
+  color: var(--error);
+}
+
 .msg {
   max-width: 760px;
   width: fit-content;

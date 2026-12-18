@@ -692,6 +692,102 @@ class Store:
             for row in rows
         ]
 
+    def list_session_page(
+        self,
+        session_id: str,
+        *,
+        limit: int = 50,
+        before_seq: int | None = None,
+    ) -> dict[str, Any]:
+        """One page of the newest turns (and their events) for a session.
+
+        ``limit`` counts turns, not events: the page holds the newest
+        ``limit`` turn groups (each identified by ``turn_id``), ordered by the
+        turn's last event seq. ``before_seq`` keeps only events strictly older
+        than that seq, so callers can walk backwards one page at a time.
+        Events are returned in ascending seq order and turns newest-first.
+
+        Returns a plain dict so the HTTP layer can shape the response; the
+        query never loads the whole event log into memory when only the tail
+        is requested.
+        """
+        page_limit = max(1, int(limit))
+        cutoff = None if before_seq is None else max(0, int(before_seq))
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT COALESCE(MAX(seq), 0) AS seq FROM events WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            last_seq = int(row["seq"]) if row is not None else 0
+
+            group_query = (
+                "SELECT turn_id, MIN(seq) AS min_seq, MAX(seq) AS max_seq "
+                "FROM events WHERE session_id = ?"
+            )
+            group_params: list[Any] = [session_id]
+            if cutoff is not None:
+                group_query += " AND seq < ?"
+                group_params.append(cutoff)
+            group_query += " GROUP BY turn_id ORDER BY max_seq DESC LIMIT ?"
+            group_params.append(page_limit)
+            groups = connection.execute(group_query, group_params).fetchall()
+            if not groups:
+                return {
+                    "events": [],
+                    "turns": [],
+                    "lastSeq": last_seq,
+                    "oldestSeq": None,
+                    "newestSeq": None,
+                    "hasMore": False,
+                }
+
+            turn_ids = [str(item["turn_id"]) for item in groups]
+            placeholders = ",".join("?" for _ in turn_ids)
+            low_seq = min(int(item["min_seq"]) for item in groups)
+            high_seq = max(int(item["max_seq"]) for item in groups)
+            event_rows = connection.execute(
+                f"""
+                SELECT seq, turn_id, name, ts, data FROM events
+                WHERE session_id = ? AND seq >= ? AND seq <= ?
+                  AND turn_id IN ({placeholders})
+                ORDER BY seq
+                """,
+                [session_id, low_seq, high_seq, *turn_ids],
+            ).fetchall()
+            more_row = connection.execute(
+                "SELECT 1 FROM events WHERE session_id = ? AND seq < ? LIMIT 1",
+                (session_id, low_seq),
+            ).fetchone()
+            turn_rows = connection.execute(
+                f"""
+                SELECT * FROM turns
+                WHERE session_id = ? AND id IN ({placeholders})
+                ORDER BY started_at DESC, id DESC
+                """,
+                [session_id, *turn_ids],
+            ).fetchall()
+
+        events = [
+            {
+                "type": "event",
+                "seq": int(item["seq"]),
+                "turnId": str(item["turn_id"]),
+                "sessionId": session_id,
+                "name": str(item["name"]),
+                "ts": float(item["ts"]),
+                "data": json.loads(item["data"]),
+            }
+            for item in event_rows
+        ]
+        return {
+            "events": events,
+            "turns": [_turn_dict(row) for row in turn_rows],
+            "lastSeq": last_seq,
+            "oldestSeq": events[0]["seq"] if events else None,
+            "newestSeq": events[-1]["seq"] if events else None,
+            "hasMore": more_row is not None,
+        }
+
     def list_tool_names_by_turns(
         self, session_id: str, turn_ids: Sequence[str]
     ) -> dict[str, list[str]]:

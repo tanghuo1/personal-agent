@@ -32,7 +32,7 @@ import { appendHistory, idleNavigation, recallDown, recallUp, type HistoryNaviga
 import { editFileDiff, type DiffRow } from "./diff";
 import { parseDownloadResult, parseSearchResult } from "./toolResult";
 import OpsDrawer from "./OpsDrawer";
-import { useWsClient } from "./ws";
+import { fetchSessionEvents, useWsClient } from "./ws";
 import { fetchCommands, runCommand, type CommandInfo } from "./ops";
 import {
   NOTIFICATIONS_POLL_MS,
@@ -700,8 +700,53 @@ export default function App() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   /** 已发送提示的历史；只存内存，刷新即清空。 */
   const promptHistoryRef = useRef<HistoryNavigation>(idleNavigation([]));
+  /** F8：懒加载更早消息时记录滚动位置，载入后保持视口不跳。 */
+  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const loadingEarlierRef = useRef(false);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [earlierError, setEarlierError] = useState<string | null>(null);
 
   const active = state.sessions.find((s) => s.info.id === state.activeId) ?? null;
+  const loadEarlierHistory = useCallback(
+    async (session: SessionState) => {
+      if (loadingEarlierRef.current) return;
+      const beforeSeq = session.historyTruncatedBefore;
+      if (beforeSeq == null || beforeSeq <= 1) return;
+      loadingEarlierRef.current = true;
+      setLoadingEarlier(true);
+      setEarlierError(null);
+      const el = transcriptRef.current;
+      const anchor = el ? { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop } : null;
+      const result = await fetchSessionEvents(ws.conn, session.info.id, {
+        beforeSeq,
+        limit: 50,
+      });
+      loadingEarlierRef.current = false;
+      setLoadingEarlier(false);
+      if (result.error) {
+        setEarlierError(result.error);
+        return;
+      }
+      if (anchor) prependAnchorRef.current = anchor;
+      const nextTruncated =
+        result.hasMore && result.oldestSeq != null ? result.oldestSeq : undefined;
+      dispatch({
+        type: "prepend-events",
+        sessionId: session.info.id,
+        events: result.events,
+        nextTruncatedBefore: nextTruncated,
+      });
+    },
+    [ws.conn],
+  );
+  const handleTranscriptScroll = () => {
+    const el = transcriptRef.current;
+    if (!el || !active) return;
+    if (el.scrollTop > 8) return;
+    if (active.historyTruncatedBefore == null) return;
+    if (loadingEarlierRef.current) return;
+    void loadEarlierHistory(active);
+  };
   const canStop = hasLiveTurn(active);
   /** 侧栏/顶部并行任务计数：只算 /api/sessions 明确报告 active 的会话。 */
   const activeCount = useMemo(
@@ -938,10 +983,17 @@ export default function App() {
 
   const modelOptions = useMemo(() => withSelectedModel(catalog.models, model), [catalog.models, model]);
 
-  // 自动滚动到底部。
+  // 自动滚动到底部；懒加载更早消息时改为保持当前视口位置。
   useEffect(() => {
     const el = transcriptRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    const anchor = prependAnchorRef.current;
+    if (anchor) {
+      prependAnchorRef.current = null;
+      el.scrollTop = el.scrollHeight - anchor.scrollHeight + anchor.scrollTop;
+      return;
+    }
+    el.scrollTop = el.scrollHeight;
   }, [active, active?.blocks]);
 
   // 断线重连后要复活的会话：非草稿且本地状态不是 idle（生成中/已认领回合/待审批）。
@@ -1807,7 +1859,7 @@ export default function App() {
       </aside>
 
       <main className="main">
-        <div className="transcript" ref={transcriptRef}>
+        <div className="transcript" ref={transcriptRef} onScroll={handleTranscriptScroll}>
           {active?.historyTruncatedBefore != null && (
             <div
               className="history-gap"
@@ -1815,6 +1867,24 @@ export default function App() {
               title={`seq < ${active.historyTruncatedBefore} 的历史事件本次未补发`}
             >
               更早的历史未加载（缺口）
+              {loadingEarlier ? (
+                <span> 正在加载…</span>
+              ) : (
+                <button
+                  type="button"
+                  className="history-load-earlier"
+                  onClick={() => void loadEarlierHistory(active)}
+                  disabled={active.historyTruncatedBefore <= 1}
+                >
+                  加载更早消息
+                </button>
+              )}
+              {earlierError && (
+                <span className="history-error" role="alert">
+                  {" "}
+                  {earlierError}
+                </span>
+              )}
             </div>
           )}
           {!active && (

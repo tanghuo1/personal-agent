@@ -214,6 +214,13 @@ export type Action =
   | { type: "new-session"; sessionId: string }
   | { type: "switch"; sessionId: string }
   | { type: "reset-cursor"; sessionId: string }
+  | {
+      type: "prepend-events";
+      sessionId: string;
+      events: EventMessage[];
+      /** 载入后新的缺口起点；undefined 表示历史已完整。 */
+      nextTruncatedBefore: number | undefined;
+    }
   | { type: "dismiss-error" }
   | { type: "sessions"; sessions: SessionSummary[]; error?: string }
   | { type: "session-summary"; sessionId: string; summary: SessionSummary }
@@ -580,6 +587,44 @@ export function reducer(state: AppState, action: Action): AppState {
       s.approvalHistory = [];
       s.historyTruncatedBefore = undefined;
       s.failedTurn = undefined;
+      return next;
+    }
+
+    case "prepend-events": {
+      // F8：滚动到顶懒加载的更早事件。只重建更早的块并前置，不推进
+      // lastSeq（当前窗口水位）也不影响实时事件去重。
+      const next = { ...state, sessions: state.sessions.map(cloneSession) };
+      const s = findSession(next, action.sessionId);
+      if (!s) return state;
+      const cutoff = s.historyTruncatedBefore;
+      const incoming = action.events
+        .filter(
+          (ev) =>
+            Number.isFinite(ev.seq) &&
+            ev.seq > 0 &&
+            (cutoff === undefined || ev.seq < cutoff),
+        )
+        .sort((a, b) => a.seq - b.seq);
+      if (incoming.length > 0) {
+        // 在老事件流上重放 reducer，得到与前缀一致的用户/助手/工具块。
+        let temp: AppState = {
+          conn: state.conn,
+          sessions: [],
+          activeId: null,
+          receipts: {},
+        };
+        for (const ev of incoming) temp = applyEvent(temp, action.sessionId, ev);
+        const older = temp.sessions.find((x) => x.info.id === action.sessionId);
+        if (older) {
+          if (older.blocks.length > 0) s.blocks = [...older.blocks, ...s.blocks];
+          const known = new Set(s.approvalHistory.map((a) => a.id));
+          const extra = older.approvalHistory.filter((a) => !known.has(a.id));
+          if (extra.length > 0) {
+            s.approvalHistory = [...extra, ...s.approvalHistory];
+          }
+        }
+      }
+      s.historyTruncatedBefore = action.nextTruncatedBefore;
       return next;
     }
 
