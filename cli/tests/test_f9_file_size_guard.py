@@ -74,6 +74,13 @@ ALLOWLIST: frozenset[str] = BASELINE_ALLOWLIST - {
     "cli/tools/calendar_tools.py",
     "cli/tools/registry.py",
     "cli/tools/web_tools.py",
+    "cli/cli/app.py",
+    "cli/cli/render.py",
+    "cli/cli/completion.py",
+    "scripts/task_bench.py",
+    "scripts/redteam_drill.py",
+    "scripts/build_desktop.py",
+    "cli/tests/e2e/daily_drill.py",
 }
 
 
