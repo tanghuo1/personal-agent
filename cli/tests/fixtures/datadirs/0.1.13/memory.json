@@ -1,0 +1,22 @@
+{
+  "facts": [
+    {
+      "id": "fact_001",
+      "text": "用户使用夹具数据目录做升级测试",
+      "created_at": "2026-12-15T00:00:00",
+      "source": "user",
+      "inferred": false,
+      "last_used_at": ""
+    }
+  ],
+  "entities": [
+    {
+      "id": "ent_001",
+      "type": "project",
+      "name": "夹具项目",
+      "aliases": [
+        "fixture-project"
+      ]
+    }
+  ]
+}

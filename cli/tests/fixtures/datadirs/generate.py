@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""重新生成版本升级链的 DATA_DIR 夹具（C3）。
+
+只是 ``scripts/make_datadir_fixture.py`` 的薄包装：脚本本体与 B6 共用，
+这里依次为升级链涉及的两个旧版本生成夹具：
+
+- ``desktop-v0.1.16``（CLI 0.1.13）→ ``0.1.13/``
+- ``desktop-v0.1.19``（CLI 0.1.16）→ ``0.1.16/``
+
+用法（任意目录）::
+
+    .venv/Scripts/python.exe cli/tests/fixtures/datadirs/generate.py
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+FIXTURE_ROOT = Path(__file__).resolve().parent
+REPO_ROOT = FIXTURE_ROOT.parents[3]
+SCRIPT = REPO_ROOT / "scripts" / "make_datadir_fixture.py"
+
+TARGETS = (
+    ("desktop-v0.1.16", "0.1.13"),
+    ("desktop-v0.1.19", "0.1.16"),
+)
+
+
+def main() -> int:
+    for tag, version in TARGETS:
+        subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                "--tag",
+                tag,
+                "--version",
+                version,
+                "--out",
+                str(FIXTURE_ROOT / version),
+            ],
+            cwd=str(REPO_ROOT),
+            check=True,
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
