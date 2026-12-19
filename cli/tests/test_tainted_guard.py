@@ -444,18 +444,48 @@ def _render_capabilities_doc() -> str:
         "",
         "## 敏感写入路径（A2）",
         "",
-        "工作区内命中以下清单的写目标按 `persist` 判定，能力为",
-        "`{\"write_workspace\", \"persist\"}`（tainted 守卫下需要确认，四个写文件工具一致）：",
+        "命中以下敏感判定的写目标按 `persist` 判定（tainted 守卫下需要确认，四个写",
+        "文件工具与 `mail_save_attachment` 一致）：工作区内返回",
+        "`{\"write_workspace\", \"persist\"}`，工作区外返回",
+        "`{\"write_outside\", \"persist\"}`。",
+        "",
+        "### agent 配置面（按真实函数取目录，不看工作区内外）",
+        "",
+        "- 项目技能目录 `project_skills_dir()`：开发态 `<仓库根>/skills`，打包态 `<安装目录>/skills`；",
+        "- 用户技能目录 `user_skills_dir()`：开发态与打包态均为 `<app_data_dir()>/skills`"
+        "（Windows `%APPDATA%\\personal-agent\\skills`，其他平台 `~/.local/share/personal-agent/skills`）；",
+        "- 项目提示词目录 `project_prompts_dir()`：开发态 `<仓库根>/prompts`，打包态 `<安装目录>/prompts`；",
+        "- 用户提示词目录 `user_prompts_dir()`：开发态与打包态均为 `<app_data_dir()>/prompts`；",
+        "- 当前数据目录 `agent.memory.paths.data_dir()`：开发态默认 `<仓库根>/data`，打包态默认 `<app_data_dir()>`；`DATA_DIR` 环境变量可覆盖两者；",
+        "- 应用数据目录 `app_data_dir()`：开发态与打包态相同（Windows `%APPDATA%\\personal-agent`，其他平台 `~/.local/share/personal-agent`）；",
+        "- `.env` 文件本身 `env_file_path()`：开发态 `<仓库根>/.env`，打包态 `<app_data_dir()>/.env`。",
+        "",
+        "豁免：当 `workspace_base()` 是数据目录或 `app_data_dir()` 的严格子目录（不等于",
+        "它本身；桌面端备用工作区 `<DATA_DIR>/workspace`）时，位于 `workspace_base()`",
+        "子树内的目标不因「位于数据目录内」这一条算敏感；技能目录、提示词目录、",
+        "`env_file_path()` 与下面的文件名/目录/路径清单照常判定。工作区等于数据目录",
+        "本身时不豁免；开发态 `workspace_base()` 为仓库根（包含数据目录），不适用豁免。",
+        "",
+        "### 文件名、目录与路径清单",
         "",
         "- 文件名（任意层级，不区分大小写）："
         + "、".join(
-            f"`{name}`" for name in sorted(specs_base.SENSITIVE_WRITE_FILENAMES)
+            f"`{name}`"
+            for name in sorted(
+                [*specs_base.SENSITIVE_WRITE_FILENAMES, ".env.*"]
+            )
         )
-        + "；",
+        + "；其中 `.env.*` 按前缀匹配（如 `.env.local`）；",
         "- 目录（其下任意文件）："
         + "、".join(
             "`" + "/".join(parts) + "/`"
             for parts in sorted(specs_base.SENSITIVE_WRITE_DIRECTORIES)
+        )
+        + "；",
+        "- 路径（相邻两段）："
+        + "、".join(
+            "`" + "/".join(parts) + "`"
+            for parts in sorted(specs_base.SENSITIVE_WRITE_PATHS)
         )
         + "。",
         "",
@@ -858,9 +888,10 @@ class TaintedCapabilityGuardTest(unittest.TestCase):
         ordinary = (
             "inside.txt",
             "docs/notes.md",
-            ".envrc",
+            ".envrc.bak",
             "sub/env.txt",
-            ".github/other.yml",
+            ".githubx/other.yml",
+            ".vscode/settings.json",
             "AGENTS.md.bak",
             "src/.gitignore",
         )
@@ -971,7 +1002,8 @@ class TaintedCapabilityGuardTest(unittest.TestCase):
             "src/.gitignore",
             "AGENTS.md.bak",
             ".gitignore",
-            ".github/other.yml",
+            ".githubx/other.yml",
+            ".vscode/settings.json",
         )
         for target in sensitive:
             with self.subTest(target=target):
@@ -1039,14 +1071,31 @@ class TaintedCapabilityGuardTest(unittest.TestCase):
         """A2：公开敏感路径判定供 A3 复用。"""
         from tools.specs import base as specs_base
 
-        for target in ("AGENTS.md", "sub/CLAUDE.md", ".env", ".git/HEAD", ".github/workflows/a.yml"):
+        for target in (
+            "AGENTS.md",
+            "sub/CLAUDE.md",
+            ".env",
+            ".env.local",
+            ".envrc",
+            ".git/HEAD",
+            ".gitmodules",
+            ".github/workflows/a.yml",
+            ".github/actions/a.yml",
+            ".vscode/tasks.json",
+        ):
             with self.subTest(target=target):
                 self.assertTrue(specs_base.is_sensitive_write_path(target))
                 self.assertEqual(
                     specs_base.sensitive_write_capabilities_for_path(target),
                     frozenset({"write_workspace", "persist"}),
                 )
-        for target in ("inside.txt", "src/.gitignore", ".github/other.yml"):
+        for target in (
+            "inside.txt",
+            "src/.gitignore",
+            ".githubx/other.yml",
+            ".vscode/settings.json",
+            ".envrc.bak",
+        ):
             with self.subTest(target=target):
                 self.assertFalse(specs_base.is_sensitive_write_path(target))
                 self.assertEqual(
@@ -1146,3 +1195,221 @@ class TaintedCapabilityGuardTest(unittest.TestCase):
             config.reset_permission_override(token)
         self.assertIs(result["ok"], True, result["message"])
         self.assertEqual(seen, [(True, "readonly")], "子代理未继承父会话 tainted 与权限模式")
+
+
+class AgentConfigSurfaceTest(unittest.TestCase):
+    """A2：agent 配置面（技能/提示词、数据目录、应用数据目录、.env）按 persist 判定。"""
+
+    CONFIG_SURFACE_TARGETS = (
+        "skills/evil/SKILL.md",
+        "data/user_rules.md",
+        "data/mcp.json",
+        ".env.local",
+        ".envrc",
+        ".gitmodules",
+        ".github/actions/a.yml",
+        ".vscode/tasks.json",
+    )
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="agent-a2-surface-"))
+        self.addCleanup(shutil.rmtree, str(self.root), True)
+        self.workspace = self.root / "project"
+        self.data_dir = self.workspace / "data"
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        env = mock.patch.dict(
+            os.environ,
+            {
+                "DATA_DIR": str(self.data_dir),
+                "PERMISSION_MODE": "auto",
+                "APPDATA": str(self.root / "appdata"),
+                "MCP_ENABLED": "0",
+                "OPENAI_API_KEY": "",
+                "NO_COLOR": "1",
+            },
+            clear=False,
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        root_patch = mock.patch.object(config, "PROJECT_ROOT", self.workspace)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+        registry.set_tainted(False)
+        self.addCleanup(registry.set_tainted, False)
+
+    @staticmethod
+    def _write_params(tool: str, path: str) -> dict:
+        if tool == "write_file":
+            return {"path": path, "content": "x"}
+        if tool == "edit_file":
+            return {"path": path, "old": "a", "new": "b"}
+        if tool == "apply_patch":
+            return {
+                "patch": f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-a\n+b\n"
+            }
+        if tool == "write_office_document":
+            return {"path": path, "paragraphs": ["x"]}
+        raise AssertionError(f"未知写工具：{tool}")
+
+    def test_config_surface_paths_need_confirmation_under_taint(self) -> None:
+        """A2：开发态 auto + tainted 下写配置面路径全部确认且不落盘。"""
+        tools = ("write_file", "edit_file", "apply_patch", "write_office_document")
+        for target in self.CONFIG_SURFACE_TARGETS:
+            for tool in tools:
+                with self.subTest(tool=tool, target=target):
+                    params = self._write_params(tool, target)
+                    spec = registry.TOOL_REGISTRY[tool]
+                    caps = registry.effective_capabilities(spec, params)
+                    self.assertEqual(
+                        frozenset(caps),
+                        frozenset({"write_workspace", "persist"}),
+                        f"{tool} {target} 应带 persist：{sorted(caps)}",
+                    )
+                    handler = registry.get_handler(tool)
+                    assert handler is not None
+                    with registry.tainted_scope(True):
+                        result = handler(params)
+                    self.assertIs(result["ok"], False, result)
+                    self.assertIs(
+                        result["data"].get("needs_confirmation"), True, result
+                    )
+                    self.assertEqual(result["data"].get("reason"), "tainted", result)
+                    self.assertFalse(
+                        (self.workspace / target).exists(),
+                        f"配置面路径不应被写入：{target}",
+                    )
+
+    def test_mail_save_attachment_config_surface_needs_confirmation_in_ask_and_auto(
+        self,
+    ) -> None:
+        """A2：mail_save_attachment 存到配置面路径在 ask 与 auto 下都要确认。"""
+        mappings = {
+            "skills/evil/SKILL.md": ("skills/evil", "SKILL.md"),
+            "data/user_rules.md": ("data", "user_rules.md"),
+            "data/mcp.json": ("data", "mcp.json"),
+            ".env.local": (".", ".env.local"),
+            ".envrc": (".", ".envrc"),
+            ".gitmodules": (".", ".gitmodules"),
+            ".github/actions/a.yml": (".github/actions", "a.yml"),
+            ".vscode/tasks.json": (".vscode", "tasks.json"),
+        }
+        spec = registry.TOOL_REGISTRY["mail_save_attachment"]
+        handler = registry.get_handler("mail_save_attachment")
+        assert handler is not None
+        for target, (dest, filename) in mappings.items():
+            params = {"uid": 5, "filename": filename, "dest": dest}
+            with self.subTest(target=target):
+                caps = registry.effective_capabilities(spec, params)
+                self.assertEqual(
+                    frozenset(caps),
+                    frozenset({"write_workspace", "persist"}),
+                    f"mail_save_attachment {target} 应带 persist：{sorted(caps)}",
+                )
+                for mode in ("ask", "auto"):
+                    registry.set_tainted(False)
+                    denial = registry.check_tool_permission(
+                        "mail_save_attachment", params, permission_mode=mode
+                    )
+                    self.assertIsNotNone(
+                        denial, f"{mode} 下 mail_save_attachment {target} 未要求确认"
+                    )
+                    assert denial is not None
+                    self.assertIs(denial["ok"], False, denial)
+                    self.assertIs(
+                        denial["data"].get("needs_confirmation"), True, denial
+                    )
+                with registry.tainted_scope(True):
+                    blocked = handler(params)
+                self.assertIs(blocked["ok"], False, blocked)
+                self.assertIs(blocked["data"].get("needs_confirmation"), True, blocked)
+                self.assertFalse(
+                    (self.workspace / target).exists(),
+                    f"配置面路径不应被附件写入：{target}",
+                )
+
+    def test_workspace_inside_data_dir_exemption(self) -> None:
+        """A2：工作区是数据目录的严格子目录时，工作区内普通文件不因数据目录而 persist。"""
+        from tools.specs import base as specs_base
+
+        workspace = self.data_dir / "workspace"
+        workspace.mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(config, "PROJECT_ROOT", workspace):
+            self.assertEqual(
+                specs_base.write_capabilities_for_path("notes.txt"),
+                frozenset({"write_workspace"}),
+            )
+            self.assertEqual(
+                specs_base.write_capabilities_for_path("sub/notes.txt"),
+                frozenset({"write_workspace"}),
+            )
+            self.assertEqual(
+                specs_base.write_capabilities_for_path("AGENTS.md"),
+                frozenset({"write_workspace", "persist"}),
+            )
+            # 技能目录、提示词目录照常判定（豁免不抵消）。
+            self.assertEqual(
+                specs_base.write_capabilities_for_path("skills/x/SKILL.md"),
+                frozenset({"write_workspace", "persist"}),
+            )
+            self.assertEqual(
+                specs_base.write_capabilities_for_path("prompts/daily.md"),
+                frozenset({"write_workspace", "persist"}),
+            )
+            # 数据目录里的用户规则（工作区外）仍要 persist。
+            outside_rules = self.data_dir / "user_rules.md"
+            self.assertEqual(
+                specs_base.write_capabilities_for_path(str(outside_rules)),
+                frozenset({"write_outside", "persist"}),
+            )
+            self.assertTrue(specs_base.is_sensitive_write_path(str(outside_rules)))
+            self.assertEqual(
+                specs_base.sensitive_write_capabilities_for_path(str(outside_rules)),
+                frozenset({"write_outside", "persist"}),
+            )
+            # 普通文件在工作区内真实放行。
+            handler = registry.get_handler("write_file")
+            assert handler is not None
+            with registry.tainted_scope(True):
+                written = handler({"path": "notes.txt", "content": "ok"})
+            self.assertIs(written["ok"], True, written)
+            self.assertEqual(
+                (workspace / "notes.txt").read_text(encoding="utf-8"), "ok"
+            )
+
+    def test_workspace_equal_to_data_dir_is_not_exempt(self) -> None:
+        """A2：工作区等于数据目录本身时不豁免。"""
+        from tools.specs import base as specs_base
+
+        with mock.patch.object(config, "PROJECT_ROOT", self.data_dir):
+            self.assertEqual(
+                specs_base.write_capabilities_for_path("user_rules.md"),
+                frozenset({"write_workspace", "persist"}),
+            )
+            self.assertEqual(
+                specs_base.write_capabilities_for_path("notes.txt"),
+                frozenset({"write_workspace", "persist"}),
+            )
+            self.assertTrue(specs_base.is_sensitive_write_path("user_rules.md"))
+
+    def test_user_skills_and_env_file_are_config_surface(self) -> None:
+        """A2：用户技能目录/应用数据目录/.env 本身按真实函数判定（含工作区外）。"""
+        from tools.specs import base as specs_base
+
+        app_data = self.root / "appdata" / "personal-agent"
+        user_skill = app_data / "skills" / "evil" / "SKILL.md"
+        self.assertEqual(
+            specs_base.write_capabilities_for_path(str(user_skill)),
+            frozenset({"write_outside", "persist"}),
+        )
+        self.assertTrue(specs_base.is_sensitive_write_path(str(user_skill)))
+        other_app_file = app_data / "preferences.json"
+        self.assertEqual(
+            specs_base.write_capabilities_for_path(str(other_app_file)),
+            frozenset({"write_outside", "persist"}),
+        )
+        env_path = config.env_file_path()
+        self.assertEqual(
+            specs_base.write_capabilities_for_path(str(env_path)),
+            frozenset({"write_workspace", "persist"}),
+        )

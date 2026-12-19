@@ -24,11 +24,32 @@ tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_exter
 
 ## 敏感写入路径（A2）
 
-工作区内命中以下清单的写目标按 `persist` 判定，能力为
-`{"write_workspace", "persist"}`（tainted 守卫下需要确认，四个写文件工具一致）：
+命中以下敏感判定的写目标按 `persist` 判定（tainted 守卫下需要确认，四个写
+文件工具与 `mail_save_attachment` 一致）：工作区内返回
+`{"write_workspace", "persist"}`，工作区外返回
+`{"write_outside", "persist"}`。
 
-- 文件名（任意层级，不区分大小写）：`.env`、`.git`、`AGENTS.md`、`CLAUDE.md`、`PERSONAL_AGENT.md`；
-- 目录（其下任意文件）：`.git/`、`.github/workflows/`。
+### agent 配置面（按真实函数取目录，不看工作区内外）
+
+- 项目技能目录 `project_skills_dir()`：开发态 `<仓库根>/skills`，打包态 `<安装目录>/skills`；
+- 用户技能目录 `user_skills_dir()`：开发态与打包态均为 `<app_data_dir()>/skills`（Windows `%APPDATA%\personal-agent\skills`，其他平台 `~/.local/share/personal-agent/skills`）；
+- 项目提示词目录 `project_prompts_dir()`：开发态 `<仓库根>/prompts`，打包态 `<安装目录>/prompts`；
+- 用户提示词目录 `user_prompts_dir()`：开发态与打包态均为 `<app_data_dir()>/prompts`；
+- 当前数据目录 `agent.memory.paths.data_dir()`：开发态默认 `<仓库根>/data`，打包态默认 `<app_data_dir()>`；`DATA_DIR` 环境变量可覆盖两者；
+- 应用数据目录 `app_data_dir()`：开发态与打包态相同（Windows `%APPDATA%\personal-agent`，其他平台 `~/.local/share/personal-agent`）；
+- `.env` 文件本身 `env_file_path()`：开发态 `<仓库根>/.env`，打包态 `<app_data_dir()>/.env`。
+
+豁免：当 `workspace_base()` 是数据目录或 `app_data_dir()` 的严格子目录（不等于
+它本身；桌面端备用工作区 `<DATA_DIR>/workspace`）时，位于 `workspace_base()`
+子树内的目标不因「位于数据目录内」这一条算敏感；技能目录、提示词目录、
+`env_file_path()` 与下面的文件名/目录/路径清单照常判定。工作区等于数据目录
+本身时不豁免；开发态 `workspace_base()` 为仓库根（包含数据目录），不适用豁免。
+
+### 文件名、目录与路径清单
+
+- 文件名（任意层级，不区分大小写）：`.env`、`.env.*`、`.envrc`、`.git`、`.gitmodules`、`AGENTS.md`、`CLAUDE.md`、`PERSONAL_AGENT.md`；其中 `.env.*` 按前缀匹配（如 `.env.local`）；
+- 目录（其下任意文件）：`.git/`、`.github/`；
+- 路径（相邻两段）：`.vscode/tasks.json`。
 
 比较前对路径每一段去掉末尾的空格和点并转小写（Windows 会把 `.git.`、
 `AGENTS.md ` 当作 `.git`、`AGENTS.md`）。`.git` 作为文件（git 的 gitfile，

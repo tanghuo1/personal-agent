@@ -608,8 +608,9 @@ def check_tool_permission(
             if isinstance(values.get("dest"), str):
                 data["dest"] = values["dest"]
             return _denied(
-                f"邮件附件保存到敏感路径（项目规则文件 / .env / .git / "
-                f".github/workflows）：{name} 在任何权限模式（含 auto）下每次"
+                f"邮件附件保存到敏感路径（项目规则文件 / .env / .git / .github / "
+                f".vscode/tasks.json / 技能与提示词目录 / 数据目录等 agent 配置面）："
+                f"{name} 在任何权限模式（含 auto）下每次"
                 "都需要用户确认。请把来源邮件、附件名与保存位置告知用户并等待决定，"
                 "不要自行补 confirm 或重试。",
                 data,

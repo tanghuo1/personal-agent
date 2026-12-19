@@ -125,24 +125,38 @@ def _normalize_sensitive_part(part: str) -> str:
 # A2：写入后会改变 agent 行为或凭据/自动化配置的敏感路径清单。
 # A1：路径最后一段是 .git 的文件（gitfile，内容 gitdir: <目录>）也要拦，
 # 切断「写 .git 指向任意目录，再写 core.fsmonitor」的绕过链。
-# 工作区内命中任一规则时 write_capabilities_for_path 返回
-# {"write_workspace", "persist"}（tainted 守卫下需要用户确认）：
+# A2（第四轮）：补 .gitmodules、.envrc（direnv 进入目录时执行）、.env.* 前缀，
+# 目录清单 .github/ 覆盖 workflows 之外的其他目录，并加 .vscode/tasks.json
+# （打开文件夹时可自动运行）这一路径规则。
+# 命中时：工作区内返回 {"write_workspace", "persist"}，工作区外返回
+# {"write_outside", "persist"}（tainted 守卫下需要用户确认）：
 # - 文件名（任意层级、不区分大小写）：项目规则文件（PROJECT_RULE_FILES，
-#   因为用户下次可能从子目录启动，子目录就成了工作区根）、.env 与 .git；
-# - 目录（其下任意文件）：.git/ 与 .github/workflows/。
+#   因为用户下次可能从子目录启动，子目录就成了工作区根）、.env / .env.*、
+#   .git、.gitmodules、.envrc；
+# - 目录（其下任意文件）：.git/ 与 .github/；
+# - 路径（相邻两段）：.vscode/tasks.json。
 SENSITIVE_WRITE_FILENAMES: frozenset[str] = frozenset(
-    {*PROJECT_RULE_FILES, ".env", ".git"}
+    {*PROJECT_RULE_FILES, ".env", ".git", ".gitmodules", ".envrc"}
 )
 SENSITIVE_WRITE_DIRECTORIES: tuple[tuple[str, ...], ...] = (
     (".git",),
-    (".github", "workflows"),
+    (".github",),
 )
+SENSITIVE_WRITE_PATHS: tuple[tuple[str, ...], ...] = (
+    (".vscode", "tasks.json"),
+)
+# `.env.*`（如 .env.local）按文件名前缀匹配。
+SENSITIVE_ENV_FILE_PREFIX = ".env."
 _SENSITIVE_FILENAME_KEYS: frozenset[str] = frozenset(
     _normalize_sensitive_part(name) for name in SENSITIVE_WRITE_FILENAMES
 )
 _SENSITIVE_DIRECTORY_KEYS: tuple[tuple[str, ...], ...] = tuple(
     tuple(_normalize_sensitive_part(part) for part in prefix)
     for prefix in SENSITIVE_WRITE_DIRECTORIES
+)
+_SENSITIVE_PATH_KEYS: tuple[tuple[str, ...], ...] = tuple(
+    tuple(_normalize_sensitive_part(part) for part in path)
+    for path in SENSITIVE_WRITE_PATHS
 )
 
 
@@ -170,12 +184,139 @@ def _resolve_write_target(raw_path: object) -> tuple[Path, Path] | None:
         return None
 
 
+def _safe_canonical(path: object) -> Path | None:
+    """规范化路径用于比较；无法解析时返回 None。"""
+    if path is None:
+        return None
+    try:
+        from ..path_safety import canonical
+
+        return canonical(Path(path))
+    except Exception:  # noqa: BLE001 - 解析异常按不可用处理
+        return None
+
+
+def _safe_workspace_base() -> Path | None:
+    """真实工作目录（canonical）；不可用时返回 None。"""
+    try:
+        from agent import config as _config
+
+        return _safe_canonical(_config.workspace_base())
+    except Exception:  # noqa: BLE001 - 配置不可用按无豁免处理
+        return None
+
+
+def _resolve_loose_target(raw_path: object) -> Path | None:
+    """不要求落在工作区内的规范化目标解析（供 agent 配置面判定用）。
+
+    与 :func:`tools.file_tools._resolve_in_root` 的路径词法一致（相对路径
+    拼在 :func:`agent.config.workspace_root` 上，拒绝 ``..`` 穿越），但不因
+    「工作区外」返回失败；拒绝符号链接/联接点的检查仍由写工具 handler 负责。
+    """
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return None
+    raw = raw_path.strip()
+    try:
+        from agent import config as _config
+        from ..path_safety import canonical
+
+        if ".." in Path(raw).parts:
+            return None
+        candidate = Path(raw)
+        if not candidate.is_absolute():
+            candidate = Path(_config.workspace_root()) / raw
+        return canonical(candidate)
+    except Exception:  # noqa: BLE001 - 解析异常按不可判定处理
+        return None
+
+
+def _is_in_exempt_workspace(
+    target: Path, data_dirs: tuple[Path | None, ...]
+) -> bool:
+    """备用工作区豁免：workspace_base() 是数据目录或 app_data_dir 的严格子目录。
+
+    桌面端备用工作区为 ``<DATA_DIR>/workspace``。当工作区本身是数据目录或
+    应用数据目录的**严格子目录**（不等于它本身）时，工作区子树内的目标不因
+    「位于数据目录内」这一条算敏感。
+    """
+    base = _safe_workspace_base()
+    if base is None:
+        return False
+    strict_subdir = any(
+        directory is not None
+        and base != directory
+        and base.is_relative_to(directory)
+        for directory in data_dirs
+    )
+    if not strict_subdir:
+        return False
+    return target.is_relative_to(base)
+
+
+def _is_agent_config_surface(target: Path) -> bool:
+    """规范化目标路径是否位于 agent 配置面（不看工作区内外）。
+
+    目录用真实函数获取：项目/用户技能目录（``agent.skills_scan``）、项目/
+    用户提示词目录、当前数据目录（``agent.memory.paths.data_dir()``，与
+    ``user_rules_path()`` 同一来源）、``app_data_dir()``；另加
+    ``env_file_path()`` 这个文件本身。当工作区是数据目录/应用数据目录的
+    严格子目录时，工作区子树内的目标只豁免「位于数据目录内」这一条；
+    技能目录、提示词目录与 ``env_file_path()`` 照常判定。
+    """
+    try:
+        from agent import config as _config
+        from agent import skills_scan as _skills
+        from agent.memory import paths as _memory_paths
+    except Exception:  # noqa: BLE001 - 导入失败按未命中处理
+        return False
+
+    try:
+        env_path = _safe_canonical(_config.env_file_path())
+        if env_path is not None and target == env_path:
+            return True
+    except Exception:  # noqa: BLE001 - 判定异常跳过该条
+        pass
+
+    for factory in (
+        _skills.project_skills_dir,
+        _skills.user_skills_dir,
+        _skills.project_prompts_dir,
+        _skills.user_prompts_dir,
+    ):
+        try:
+            directory = _safe_canonical(factory())
+        except Exception:  # noqa: BLE001 - 单个目录不可用不影响其他规则
+            directory = None
+        if directory is not None and target.is_relative_to(directory):
+            return True
+
+    data_dirs: list[Path | None] = []
+    try:
+        data_dirs.append(_safe_canonical(_memory_paths.data_dir()))
+    except Exception:  # noqa: BLE001 - 数据目录不可用跳过
+        data_dirs.append(None)
+    try:
+        data_dirs.append(_safe_canonical(_config.app_data_dir()))
+    except Exception:  # noqa: BLE001 - 应用数据目录不可用跳过
+        data_dirs.append(None)
+
+    if _is_in_exempt_workspace(target, tuple(data_dirs)):
+        return False
+    return any(
+        directory is not None and target.is_relative_to(directory)
+        for directory in data_dirs
+    )
+
+
 def _is_sensitive_parts(parts: tuple[str, ...]) -> bool:
-    """相对工作区的路径分段是否命中敏感清单（每段先归一化尾随空格/点并小写）。"""
+    """路径分段是否命中敏感清单（每段先归一化尾随空格/点并小写）。"""
     if not parts:
         return False
     normalized = tuple(_normalize_sensitive_part(part) for part in parts)
-    if normalized[-1] in _SENSITIVE_FILENAME_KEYS:
+    last = normalized[-1]
+    if last in _SENSITIVE_FILENAME_KEYS or last.startswith(
+        SENSITIVE_ENV_FILE_PREFIX.lower()
+    ):
         return True
     for prefix in _SENSITIVE_DIRECTORY_KEYS:
         size = len(prefix)
@@ -183,46 +324,88 @@ def _is_sensitive_parts(parts: tuple[str, ...]) -> bool:
         for index in range(0, len(normalized) - size):
             if normalized[index : index + size] == prefix:
                 return True
+    for pattern in _SENSITIVE_PATH_KEYS:
+        size = len(pattern)
+        if len(normalized) >= size and normalized[-size:] == pattern:
+            return True
     return False
 
 
+def _sensitivity_target(raw_path: object) -> tuple[Path, bool] | None:
+    """解析敏感判定目标，返回 ``(canonical 目标, 是否在工作区内)``。
+
+    工作区内目标复用 :func:`_resolve_write_target`；解析失败但可规范化时
+    按工作区外继续判定「agent 配置面」（数据目录、用户技能目录等可能在
+    工作区外）。无法解析返回 None。
+    """
+    resolved = _resolve_write_target(raw_path)
+    if resolved is not None:
+        target, _root = resolved
+        return target, True
+    loose = _resolve_loose_target(raw_path)
+    if loose is None:
+        return None
+    base = _safe_workspace_base()
+    inside = base is not None and loose.is_relative_to(base)
+    return loose, inside
+
+
+def _is_sensitive_target(target: Path, inside_workspace: bool) -> bool:
+    """规范化目标是否命中敏感写入判定（名单或 agent 配置面）。"""
+    if inside_workspace:
+        base = _safe_workspace_base()
+        if base is not None:
+            try:
+                rel = target.relative_to(base)
+            except ValueError:
+                rel = None
+            if rel is not None:
+                parts = tuple(part for part in rel.parts if part not in ("", "."))
+                if _is_sensitive_parts(parts):
+                    return True
+    return _is_agent_config_surface(target)
+
+
 def is_sensitive_write_path(raw_path: object) -> bool:
-    """目标路径是否命中敏感写入清单（须在工作区内）。
+    """目标路径是否命中敏感写入判定（含工作区外的 agent 配置面）。
 
     解析与工作区判定复用 :func:`write_capabilities_for_path`（真实
     :func:`agent.config.workspace_base`）；供 ``mail_save_attachment`` 等
     工具复用同一份敏感文件判定（A3）。
     """
-    resolved = _resolve_write_target(raw_path)
+    resolved = _sensitivity_target(raw_path)
     if resolved is None:
         return False
-    target, root = resolved
-    try:
-        rel = target.relative_to(root)
-    except ValueError:
-        return False
-    parts = tuple(part for part in rel.parts if part not in ("", "."))
-    return _is_sensitive_parts(parts)
+    target, inside = resolved
+    return _is_sensitive_target(target, inside)
 
 
 def sensitive_write_capabilities_for_path(raw_path: object) -> frozenset[str]:
-    """敏感写路径的能力标签：工作区内命中返回 ``{"write_workspace", "persist"}``，否则空集。
+    """敏感写路径的能力标签：命中返回写目标所在位置 + ``persist``，否则空集。
 
-    只判定敏感清单（目标须在真实工作区内）；工作区外由
-    :func:`write_capabilities_for_path` 判成 ``write_outside``。供 A3
-    ``mail_save_attachment`` 等 ``capabilities_for`` 直接复用。
+    工作区内命中返回 ``{"write_workspace", "persist"}``，工作区外命中返回
+    ``{"write_outside", "persist"}``。供 A3 ``mail_save_attachment`` 等
+    ``capabilities_for`` 直接复用。
     """
-    if is_sensitive_write_path(raw_path):
-        return frozenset({"write_workspace", "persist"})
-    return frozenset()
+    resolved = _sensitivity_target(raw_path)
+    if resolved is None:
+        return frozenset()
+    target, inside = resolved
+    if not _is_sensitive_target(target, inside):
+        return frozenset()
+    kind = "write_workspace" if inside else "write_outside"
+    return frozenset({kind, "persist"})
 
 
 def write_capabilities_for_path(raw_path: object) -> frozenset[str]:
     """按目标路径判定写文件能力。
 
     工作区内默认 ``write_workspace``；命中敏感写入清单（项目规则文件、
-    .env、.git/、.github/workflows/）时额外带 ``persist``，返回
-    ``{"write_workspace", "persist"}``；工作区外返回 ``{"write_outside"}``。
+    .env / .env.*、.envrc、.git、.gitmodules、.git/、.github/、
+    .vscode/tasks.json）或 agent 配置面（技能/提示词目录、数据目录、
+    应用数据目录、.env 文件本身）时额外带 ``persist``，返回
+    ``{"write_workspace", "persist"}``；工作区外返回 ``{"write_outside"}``，
+    命中 agent 配置面时返回 ``{"write_outside", "persist"}``。
 
     解析复用 :func:`tools.file_tools._resolve_in_root`（含 ``..`` 穿越与
     符号链接/联接点拒绝），再用 :func:`tools.path_safety.canonical` 比较
@@ -232,17 +415,20 @@ def write_capabilities_for_path(raw_path: object) -> frozenset[str]:
     无法解析或异常时保守返回 ``{"write_outside"}``。
     """
     resolved = _resolve_write_target(raw_path)
-    if resolved is None:
-        return frozenset({"write_outside"})
-    target, root = resolved
-    try:
-        rel = target.relative_to(root)
-    except ValueError:
-        return frozenset({"write_outside"})
-    parts = tuple(part for part in rel.parts if part not in ("", "."))
-    if _is_sensitive_parts(parts):
-        return frozenset({"write_workspace", "persist"})
-    return frozenset({"write_workspace"})
+    if resolved is not None:
+        target, root = resolved
+        try:
+            rel = target.relative_to(root)
+        except ValueError:
+            return frozenset({"write_outside"})
+        parts = tuple(part for part in rel.parts if part not in ("", "."))
+        if _is_sensitive_parts(parts) or _is_agent_config_surface(target):
+            return frozenset({"write_workspace", "persist"})
+        return frozenset({"write_workspace"})
+    loose = _resolve_loose_target(raw_path)
+    if loose is not None and _is_agent_config_surface(loose):
+        return frozenset({"write_outside", "persist"})
+    return frozenset({"write_outside"})
 
 
 def write_capabilities_for_param(params: object) -> frozenset[str]:
