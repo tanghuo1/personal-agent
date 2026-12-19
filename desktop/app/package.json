@@ -38,6 +38,7 @@
       "main.mjs",
       "updater.mjs",
       "notification-observer.mjs",
+      "daemon-client.mjs",
       "navigation-policy.mjs",
       "daemon-restart-policy.mjs",
       "workspace-path.mjs",
