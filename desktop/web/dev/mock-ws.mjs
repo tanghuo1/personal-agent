@@ -17,6 +17,7 @@ import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
+import { MODELS } from "./mock-models.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(here, "..", "..", "tests", "fixtures", "desktop");
@@ -26,58 +27,7 @@ const HOST = process.env.MOCK_HOST ?? "127.0.0.1";
 // 开发令牌；与 src/protocol.ts 的默认回退一致（可用 MOCK_TOKEN 覆盖）。
 const TOKEN = process.env.MOCK_TOKEN ?? "dev-token";
 
-/** GET /api/models 的固定目录（P1 契约的 camelCase 形状）。 */
-const MODELS = [
-  {
-    id: "workbuddy/deepseek-v4.1-flash",
-    displayName: "DeepSeek V4.1 Flash (Workbuddy)",
-    contextWindow: 131072,
-    maxOutputTokens: 8192,
-    reasoning: true,
-    toolCall: true,
-  },
-  {
-    id: "pdd/deepseek-v4.1-flash-1017",
-    displayName: "DeepSeek V4.1 Flash (PDD)",
-    contextWindow: 131072,
-    maxOutputTokens: 8192,
-    reasoning: true,
-    toolCall: true,
-  },
-  {
-    id: "maas-qianwenaiapi/deepseek-v4.1-flash-1017",
-    displayName: "DeepSeek V4.1 Flash (Qianwen API)",
-    contextWindow: 131072,
-    maxOutputTokens: 8192,
-    reasoning: true,
-    toolCall: true,
-  },
-  {
-    id: "minimax-code/MiniMax-M3",
-    displayName: "MiniMax M3 (Code)",
-    contextWindow: 200000,
-    maxOutputTokens: 8192,
-    reasoning: true,
-    toolCall: true,
-  },
-  {
-    id: "jet-hub-officeace/deepseek-v4.1-flash",
-    displayName: "DeepSeek V4.1 Flash (Jet Hub)",
-    contextWindow: 131072,
-    maxOutputTokens: 8192,
-    reasoning: true,
-    toolCall: true,
-  },
-  {
-    id: "group/never-stuck",
-    displayName: "Never Stuck (Group)",
-    contextWindow: 65536,
-    maxOutputTokens: 4096,
-    reasoning: false,
-    toolCall: true,
-  },
-];
-
+// /api/models 固定目录见 mock-models.mjs。
 function fixture(name) {
   return JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), "utf8"));
 }
