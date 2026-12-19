@@ -36,6 +36,7 @@
     },
     "files": [
       "main.mjs",
+      "updater.mjs",
       "navigation-policy.mjs",
       "daemon-restart-policy.mjs",
       "workspace-path.mjs",
