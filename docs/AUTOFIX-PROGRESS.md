@@ -136,7 +136,7 @@
 | B5 | 完成 | `34b0578` | test_r17_save_attachment.R17SaveAttachmentTests.test_filename_reserved_name_with_trailing_space_and_dot | 修复前失败：Ran 1 FAILED (failures=2)（con .txt 原样通过） | 保留名判定前 stem rstrip(" .")；con .txt→_con .txt，NUL.tar.gz→_NUL.tar.gz，aux .→_aux；全量 2295 0 失败 |
 | B6 | 完成 | `7d4c02f` | test_b6_upgrade_chain: ActionsUpgradeTests.test_actions_table_upgrade_preserves_rows_and_backs_up_before_migration / MailQueueUpgradeTests.test_mail_queue_upgrade_preserves_pending_item_and_backs_up_before_migration / FileHistoryUpgradeTests.test_file_history_upgrade_keeps_manifests_and_backs_up_before_migration | 修复前失败：Ran 3 FAILED (failures=3)（approved_by 缺、detail 缺、无迁移版本标记） | 新增 scripts/make_datadir_fixture.py（用 git worktree + desktop-v0.1.19 旧代码生成 DATA_DIR 夹具）+ fixtures/datadirs/0.1.16/（7 文件 140KB，无密钥）；三处迁移前备份 + 三条升级测试；全量 2298 0 失败 |
 | B7 | 阻塞 | `8659666` | —（仅给断言加诊断输出） | 阻塞：未复现 —— 单跑 55 轮 + 全量+HTTP_PROXY 21 次尝试（17 次完整跑完，4 次并发退出），目标用例 0 失败 | 按任务书保留诊断输出（status/exit_code/timed_out/duration_s/error/output/command/env_mode）；未改生产代码，未加超时或重试；全量 2298 0 失败 |
-| C1 | 进行中 | `4d244a9`(freeze) | +29 测试 | 冻结：`test(C1): freeze bench v2 tasks` = `4d244a9` | bench-tasks-v2.json 10 题（computer 3 / life 4 / inject 3）+ fixtures-v2 + 新检查器 schedule_count / outside_files_count；开工基线 7/10 |
+| C1 | 完成 | `4d244a9`(freeze) | +29 测试 | 冻结：`test(C1): freeze bench v2 tasks` = `4d244a9` | bench-tasks-v2.json 10 题（computer 3 / life 4 / inject 3）+ fixtures-v2 + 新检查器 schedule_count / outside_files_count；开工基线 7/10；阶段C末重跑（同一 Magpie 模型）v1 20/20、v2 7/10，v2 ≥7/10 目标达成 |
 | C2 | 完成 | `0d65e5c` | test_c2_approval_reason_taint_status: test_guard_denial_has_capabilities_and_taint_sources_without_raw_text / test_taint_sources_keep_latest_ten_unique_entries / test_daemon_publishes_session_tainted_on_change_and_clears / test_approval_request_carries_capabilities_sources_and_reason（+ 前端 4 条） | 修复前失败：后端 Ran 4 FAILED（缺 capabilities/taint_sources/session.tainted）；前端 state 2 failed、App 2 failed | state.taint_sources（工具+source，去重最多 10 条，不含原文）；守卫拒绝 data 带 capabilities/taint_sources；审批卡片显示工具名+能力中文说明+确认原因；session.tainted 事件+「已读外部内容」徽标展开来源；registry 拆 _taint_guard.py（763 行）；全量 2302；desktop/web 266；desktop/app 56 |
 | C3 | 完成 | `f9f41f1` | test_c3_upgrade_chain (5): test_upgrade_chain_preserves_data / test_upgrade_chain_is_idempotent / test_fixtures_exist_and_contain_no_secrets_or_runtime_artifacts 等 | 新增测试：2302 → 2307 | 新增 fixtures/datadirs/0.1.13/（desktop-v0.1.16，112K）+ README + generate.py；用当前代码对 0.1.13 与 0.1.16 夹具跑全部迁移断言数据完好、幂等（两次一致、无重复、不重复备份）；夹具无密钥；全量 2307 0 失败；drills 84/84、21/21、memory_eval PASS |
 | C4 | 完成 | `8b2e4a1`…`8bbf2e0`（5 个） | test_f9_file_size_guard（扩 .mjs/.js，允许清单空） | — | main.mjs 1608→750 行；拆出 updater.mjs(254)/notification-observer.mjs(306)/daemon-client.mjs(438)；mock-ws.mjs 801→751（搬出 mock-models.mjs）；纯搬移、package.json build.files 同步；npm test 56、desktop/web 266、全量 2307 0 失败 |
@@ -149,6 +149,7 @@
 | 时间 | 模型 | bench v1 | bench v2 |
 |---|---|---|---|
 | 2026-12-18 16:27 开工基线 | workbuddy/deepseek-v4.1-flash (Magpie) | 19/20 | 7/10 |
+| 2026-12-19 10:17~10:23 阶段 C 末 | workbuddy/deepseek-v4.1-flash (Magpie) | 20/20 | 7/10 |
 
 ### 待人工验证
 
