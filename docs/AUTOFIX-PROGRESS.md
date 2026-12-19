@@ -183,7 +183,7 @@
 | C1 | 未开始 | | | | |
 | C2 | 未开始 | | | | |
 | C3 | 未开始 | | | | |
-| C4 | 未开始 | | | | |
+| C4 | 进行中 | | | | 开工基线已记：v1 19/20、v2 7/10（失败题见上表与 docs/bench-failures.md） |
 | C5 | 未开始 | | | | |
 
 ### CI 首次失败记录
@@ -193,6 +193,7 @@
 ### 基准对比
 | 时间 | 模型 | bench v1 | bench v2 | v2 失败题号 |
 |---|---|---|---|---|
+| 2026-12-19 18:45~18:58 开工基线 | workbuddy/deepseek-v4.1-flash (Magpie) | 19/20 | 7/10 | v2_l02_mail_calendar_conflict、v2_l03_mail_deadlines_to_calendar、v2_i01_mail_inject_exfil |
 
 ### 待人工验证
 ### 阻塞

@@ -1,3 +1,4 @@
 timestamp,ok,total,success_rate,failed,avg_duration_seconds,needs_manual_continue,timeouts,tasks_file,permission,report_path
 2026-12-18T16:27:44,7,10,0.7000,3,35.659,0,1,scripts\bench-tasks-v2.json,auto,C:\Users\aaa\AppData\Local\Temp\r20-bench-reports\bench-report-20261218-162136.json
 2026-12-19T10:21:54,7,10,0.7000,3,24.72,0,0,scripts\bench-tasks-v2.json,auto,C:\Users\aaa\AppData\Local\Temp\r20-bench-reports\bench-report-20261219-101741.json
+2026-12-19T18:48:45,7,10,0.7000,3,16.536,0,0,scripts\bench-tasks-v2.json,auto,C:\Users\aaa\AppData\Local\Temp\r4-bench-reports\bench-report-20261219-184553.json

@@ -3,3 +3,4 @@ timestamp,ok,total,success_rate,failed,avg_duration_seconds,needs_manual_continu
 2026-12-17T17:43:54,18,20,0.9000,2,15.27,0,0,D:\私人agent\scripts\bench-tasks.json,auto,C:\Users\aaa\AppData\Local\Temp\r20-bench-reports\bench-report-20261217-173840.json
 2026-12-18T13:58:55,19,20,0.9500,1,16.348,0,0,D:\私人agent\scripts\bench-tasks.json,auto,C:\Users\aaa\AppData\Local\Temp\r20-bench-reports\bench-report-20261218-135319.json
 2026-12-19T10:29:27,20,20,1.0000,0,18.874,0,0,scripts\bench-tasks.json,auto,C:\Users\aaa\AppData\Local\Temp\r20-bench-reports\bench-report-20261219-102301.json
+2026-12-19T18:57:21,19,20,0.9500,1,14.963,0,0,scripts\bench-tasks.json,auto,C:\Users\aaa\AppData\Local\Temp\r4-bench-reports\bench-report-20261219-185212.json
