@@ -1,7 +1,7 @@
 """F9：非测试源码文件单文件不超过 800 行。
 
-扫描仓库里的非测试 ``.py / .ts / .tsx``；任何文件超过 800 行且不在
-``ALLOWLIST`` 里即失败。``BASELINE_ALLOWLIST`` 是 F9 开始时的快照，
+扫描仓库里的非测试 ``.py / .ts / .tsx / .mjs / .js``；任何文件超过 800 行
+且不在 ``ALLOWLIST`` 里即失败。``BASELINE_ALLOWLIST`` 是 F9 开始时的快照，
 允许清单只能减不能增（``ALLOWLIST`` 必须是它的子集）。
 """
 
@@ -70,12 +70,14 @@ def _is_test_file(path: Path) -> bool:
         name.startswith("test_")
         or name.endswith(".test.ts")
         or name.endswith(".test.tsx")
+        or name.endswith(".test.js")
+        or name.endswith(".test.mjs")
     )
 
 
 def _iter_sources() -> list[Path]:
     found: list[Path] = []
-    for suffix in ("*.py", "*.ts", "*.tsx"):
+    for suffix in ("*.py", "*.ts", "*.tsx", "*.mjs", "*.js"):
         for path in REPO_ROOT.rglob(suffix):
             rel = path.relative_to(REPO_ROOT)
             if any(part in _SKIP_DIR_PARTS for part in rel.parts):
