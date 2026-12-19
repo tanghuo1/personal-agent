@@ -27,8 +27,14 @@ tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_exter
 工作区内命中以下清单的写目标按 `persist` 判定，能力为
 `{"write_workspace", "persist"}`（tainted 守卫下需要确认，四个写文件工具一致）：
 
-- 文件名（任意层级，不区分大小写）：`.env`、`AGENTS.md`、`CLAUDE.md`、`PERSONAL_AGENT.md`；
+- 文件名（任意层级，不区分大小写）：`.env`、`.git`、`AGENTS.md`、`CLAUDE.md`、`PERSONAL_AGENT.md`；
 - 目录（其下任意文件）：`.git/`、`.github/workflows/`。
+
+比较前对路径每一段去掉末尾的空格和点并转小写（Windows 会把 `.git.`、
+`AGENTS.md ` 当作 `.git`、`AGENTS.md`）。`.git` 作为文件（git 的 gitfile，
+内容 `gitdir: <目录>`）同样按敏感路径处理，切断「写 `.git` 指向任意目录，
+再写 `core.fsmonitor` 等配置」的绕过链（A1）。`calendar_export_ics` 接入
+`write_capabilities_for_path`，与写文件工具一样按目标路径判定能力。
 
 ## 外部来源文件读取（A4）
 
@@ -79,7 +85,7 @@ tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_exter
 | `mail_search` | 否 | 否 | `read_external` | 否 |
 | `mail_triage` | 否 | 否 | `read_external` | 否 |
 | `calendar_import_ics` | 是 | 否 | `persist` | 否 |
-| `calendar_export_ics` | 是 | 是 | `write_outside`, `write_workspace` | 否 |
+| `calendar_export_ics` | 是 | 是 | `write_outside`, `write_workspace` | 是 |
 | `calendar_accept_invite` | 是 | 是 | `persist`, `read_external` | 否 |
 | `contact_lookup` | 否 | 否 | `read_local` | 否 |
 | `browser_open` | 是 | 否 | `read_external` | 否 |

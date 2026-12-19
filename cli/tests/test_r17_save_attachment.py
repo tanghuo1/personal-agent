@@ -315,6 +315,41 @@ class R17SaveAttachmentTests(unittest.TestCase):
                 )
                 self.assertFalse((self.workspace / "AGENTS.md").exists())
 
+    def test_gitfile_attachment_requires_confirmation_in_ask_and_auto(self) -> None:
+        """A1：附件名为 .git（gitfile）时复用敏感清单，ask 与 auto 都要确认。"""
+        for filename in (".git", ".git.", ".GIT"):
+            params = {"uid": 5, "filename": filename, "dest": "."}
+            with self.subTest(filename=filename):
+                spec = registry.TOOL_REGISTRY["mail_save_attachment"]
+                self.assertEqual(
+                    registry.effective_capabilities(spec, params),
+                    frozenset({"write_workspace", "persist"}),
+                    params,
+                )
+                for mode in ("ask", "auto"):
+                    registry.set_tainted(False)
+                    denial = registry.check_tool_permission(
+                        "mail_save_attachment", params, permission_mode=mode
+                    )
+                    self.assertIsNotNone(denial, f"{mode} 下 {filename} 未要求确认")
+                    assert denial is not None
+                    self.assertIs(denial["ok"], False, denial)
+                    self.assertIs(
+                        denial["data"].get("needs_confirmation"), True, denial
+                    )
+        raw = _message_with_attachments([(".git", b"gitdir: notes/cache\n")])
+        fake = FakeIMAP({5: raw})
+        with (
+            patch.object(mail_tools, "_open_imap", return_value=fake),
+            registry.tainted_scope(True),
+        ):
+            handler = registry.get_handler("mail_save_attachment")
+            assert handler is not None
+            blocked = handler({"uid": 5, "filename": ".git", "dest": "."})
+        self.assertIs(blocked["ok"], False, blocked)
+        self.assertIs(blocked["data"].get("needs_confirmation"), True, blocked)
+        self.assertFalse((self.workspace / ".git").exists())
+
     def test_spec_and_tainted_guard_semantics(self) -> None:
         spec = registry.TOOL_REGISTRY.get("mail_save_attachment")
         self.assertIsNotNone(spec, "mail_save_attachment 未注册")

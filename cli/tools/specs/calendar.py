@@ -11,7 +11,7 @@ from ..calendar_tools import (
     calendar_remind_due,
     calendar_today,
 )
-from .base import ToolSpec, _object_schema
+from .base import ToolSpec, _object_schema, write_capabilities_for_param
 
 
 def build_specs() -> dict[str, ToolSpec]:
@@ -175,6 +175,7 @@ def build_specs() -> dict[str, ToolSpec]:
     "calendar_export_ics": ToolSpec(
         name="calendar_export_ics",
         capabilities=frozenset({"write_workspace", "write_outside"}),
+        capabilities_for=write_capabilities_for_param,
         description=(
             "把本地日程导出为 ICS 文件；带 rrule 的重复事件按 from-to 范围展开成多条 VEVENT。"
             "from/to 可选，支持 YYYY-MM-DD 或 ISO 时间。当用户要求导出日历、生成 .ics 文件时使用。"

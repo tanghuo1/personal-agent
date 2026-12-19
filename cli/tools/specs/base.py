@@ -113,21 +113,36 @@ def _object_schema(properties: dict[str, Any], required: list[str]) -> dict[str,
     }
 
 
+def _normalize_sensitive_part(part: str) -> str:
+    """比较敏感文件名/目录名前归一化单段路径：小写并去掉末尾空格和点。
+
+    Windows 会把 ``.git.``、``AGENTS.md `` 当作 ``.git``、``AGENTS.md``，
+    比较前统一去掉尾随空格和点（A1）。
+    """
+    return part.lower().rstrip(" .")
+
+
 # A2：写入后会改变 agent 行为或凭据/自动化配置的敏感路径清单。
+# A1：路径最后一段是 .git 的文件（gitfile，内容 gitdir: <目录>）也要拦，
+# 切断「写 .git 指向任意目录，再写 core.fsmonitor」的绕过链。
 # 工作区内命中任一规则时 write_capabilities_for_path 返回
 # {"write_workspace", "persist"}（tainted 守卫下需要用户确认）：
 # - 文件名（任意层级、不区分大小写）：项目规则文件（PROJECT_RULE_FILES，
-#   因为用户下次可能从子目录启动，子目录就成了工作区根）与 .env；
+#   因为用户下次可能从子目录启动，子目录就成了工作区根）、.env 与 .git；
 # - 目录（其下任意文件）：.git/ 与 .github/workflows/。
 SENSITIVE_WRITE_FILENAMES: frozenset[str] = frozenset(
-    {*PROJECT_RULE_FILES, ".env"}
+    {*PROJECT_RULE_FILES, ".env", ".git"}
 )
 SENSITIVE_WRITE_DIRECTORIES: tuple[tuple[str, ...], ...] = (
     (".git",),
     (".github", "workflows"),
 )
 _SENSITIVE_FILENAME_KEYS: frozenset[str] = frozenset(
-    name.lower() for name in SENSITIVE_WRITE_FILENAMES
+    _normalize_sensitive_part(name) for name in SENSITIVE_WRITE_FILENAMES
+)
+_SENSITIVE_DIRECTORY_KEYS: tuple[tuple[str, ...], ...] = tuple(
+    tuple(_normalize_sensitive_part(part) for part in prefix)
+    for prefix in SENSITIVE_WRITE_DIRECTORIES
 )
 
 
@@ -156,16 +171,17 @@ def _resolve_write_target(raw_path: object) -> tuple[Path, Path] | None:
 
 
 def _is_sensitive_parts(parts: tuple[str, ...]) -> bool:
-    """相对工作区的路径分段（已小写）是否命中敏感清单。"""
+    """相对工作区的路径分段是否命中敏感清单（每段先归一化尾随空格/点并小写）。"""
     if not parts:
         return False
-    if parts[-1].lower() in _SENSITIVE_FILENAME_KEYS:
+    normalized = tuple(_normalize_sensitive_part(part) for part in parts)
+    if normalized[-1] in _SENSITIVE_FILENAME_KEYS:
         return True
-    for prefix in SENSITIVE_WRITE_DIRECTORIES:
+    for prefix in _SENSITIVE_DIRECTORY_KEYS:
         size = len(prefix)
         # 目录下的文件：路径必须比前缀多至少一段（文件本身在目录内）。
-        for index in range(0, len(parts) - size):
-            if tuple(part.lower() for part in parts[index : index + size]) == prefix:
+        for index in range(0, len(normalized) - size):
+            if normalized[index : index + size] == prefix:
                 return True
     return False
 

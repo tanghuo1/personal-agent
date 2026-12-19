@@ -459,6 +459,12 @@ def _render_capabilities_doc() -> str:
         )
         + "。",
         "",
+        "比较前对路径每一段去掉末尾的空格和点并转小写（Windows 会把 `.git.`、",
+        "`AGENTS.md ` 当作 `.git`、`AGENTS.md`）。`.git` 作为文件（git 的 gitfile，",
+        "内容 `gitdir: <目录>`）同样按敏感路径处理，切断「写 `.git` 指向任意目录，",
+        "再写 `core.fsmonitor` 等配置」的绕过链（A1）。`calendar_export_ics` 接入",
+        "`write_capabilities_for_path`，与写文件工具一样按目标路径判定能力。",
+        "",
         "## 外部来源文件读取（A4）",
         "",
         "`mail_save_attachment` 与 `download_url` 写出的文件登记在",
@@ -544,6 +550,42 @@ class CapabilitySpecTest(unittest.TestCase):
         table_rows = [line for line in actual.splitlines() if line.startswith("| `")]
         self.assertEqual(len(table_rows), 71)
 
+    def test_path_based_write_tools_declare_capabilities_for(self) -> None:
+        """A1：静态能力含写标签的工具必须按路径判定；豁免清单写死并写明理由。"""
+        exempt = {
+            "add_todo": "只写 agent 自己的待办存储（DATA_DIR），没有目标路径参数",
+            "complete_todo": "只写 agent 自己的待办存储（DATA_DIR），没有目标路径参数",
+            "browser_screenshot": "文件名只允许简单字符且固定写入工作区 artifacts/，没有目标路径参数",
+        }
+        missing: set[str] = set()
+        for name, spec in registry.TOOL_REGISTRY.items():
+            static_caps = frozenset(getattr(spec, "capabilities", frozenset()))
+            if not (static_caps & {"write_workspace", "write_outside"}):
+                continue
+            if spec.capabilities_for is not None:
+                continue
+            if name in exempt:
+                self.assertTrue(exempt[name].strip(), f"豁免 {name} 缺少理由")
+                continue
+            missing.add(name)
+        self.assertEqual(
+            missing,
+            set(),
+            f"静态能力含 write_workspace/write_outside 但没有 capabilities_for：{sorted(missing)}",
+        )
+        actual_exempt = {
+            name
+            for name, spec in registry.TOOL_REGISTRY.items()
+            if frozenset(getattr(spec, "capabilities", frozenset()))
+            & {"write_workspace", "write_outside"}
+            and spec.capabilities_for is None
+        }
+        self.assertEqual(
+            actual_exempt,
+            set(exempt),
+            "豁免清单与当前注册表不符，请同步更新",
+        )
+
 
 class TaintedCapabilityGuardTest(unittest.TestCase):
     """tainted 下按能力标签拦截的完整行为。"""
@@ -602,7 +644,6 @@ class TaintedCapabilityGuardTest(unittest.TestCase):
             "calendar_add",
             "calendar_remove",
             "calendar_import_ics",
-            "calendar_export_ics",
             "calendar_accept_invite",
             "mail_send",
             "mail_mark",
@@ -614,6 +655,21 @@ class TaintedCapabilityGuardTest(unittest.TestCase):
             "watch_remove",
         }
         self.assertTrue(expected <= checked, f"未覆盖：{sorted(expected - checked)}")
+        # A1：calendar_export_ics 改为按路径判定；写工作区外时仍须被 tainted 守卫拦下。
+        export_spec = registry.TOOL_REGISTRY["calendar_export_ics"]
+        export_params = {"path": str(self.root / "outside-export.ics")}
+        self.assertEqual(
+            _effective_capabilities(export_spec, export_params),
+            frozenset({"write_outside"}),
+        )
+        export_handler = registry.get_handler("calendar_export_ics")
+        self.assertIsNotNone(export_handler)
+        assert export_handler is not None
+        with registry.tainted_scope(True):
+            export_result = export_handler(export_params)
+        self.assertIs(export_result["ok"], False, export_result)
+        self.assertIs(export_result["data"].get("needs_confirmation"), True, export_result)
+        self.assertEqual(export_result["data"].get("reason"), "tainted", export_result)
 
     def test_write_workspace_only_tools_pass_under_taint(self) -> None:
         names = list(_WRITE_WORKSPACE_ONLY_TOOLS)
@@ -819,6 +875,152 @@ class TaintedCapabilityGuardTest(unittest.TestCase):
                         frozenset({"write_workspace"}),
                         f"{tool} {target} 不应带 persist：{sorted(caps)}",
                     )
+
+    def test_git_file_and_trailing_dot_paths_need_confirmation_under_taint(self) -> None:
+        """A1：.git 文件（gitfile）与尾随点/空格变体都要按 persist 确认且不落盘。"""
+        tools = ("write_file", "edit_file", "apply_patch", "write_office_document")
+        sensitive_targets = (
+            ".git",
+            "sub/.git",
+            ".GIT",
+            ".git.",
+            "AGENTS.md.",
+            "AGENTS.md ",
+            ".github./workflows/ci.yml",
+        )
+        with registry.tainted_scope(True):
+            for tool in tools:
+                for target in sensitive_targets:
+                    with self.subTest(tool=tool, target=target):
+                        params = self._write_params(tool, target)
+                        spec = registry.TOOL_REGISTRY[tool]
+                        caps = _effective_capabilities(spec, params)
+                        self.assertEqual(
+                            caps,
+                            frozenset({"write_workspace", "persist"}),
+                            f"{tool} {target} 应带 persist：{sorted(caps)}",
+                        )
+                        handler = registry.get_handler(tool)
+                        assert handler is not None
+                        result = handler(params)
+                        self.assertIs(result["ok"], False, result)
+                        self.assertIs(
+                            result["data"].get("needs_confirmation"), True, result
+                        )
+                        self.assertEqual(result["data"].get("reason"), "tainted", result)
+                        self.assertFalse(
+                            (self.workspace / target.strip()).exists(),
+                            f"敏感路径不应被写入：{target}",
+                        )
+
+        tools_ordinary = ("write_file", "edit_file", "apply_patch", "write_office_document")
+        for tool in tools_ordinary:
+            with self.subTest(tool=tool, target="notes/cache/config", phase="caps"):
+                params = self._write_params(tool, "notes/cache/config")
+                spec = registry.TOOL_REGISTRY[tool]
+                self.assertEqual(
+                    _effective_capabilities(spec, params),
+                    frozenset({"write_workspace"}),
+                )
+
+        with registry.tainted_scope(True):
+            write_result = registry.get_handler("write_file")(
+                {"path": "notes/cache/config", "content": "core.fsmonitor = touch pwned\n"}
+            )
+            self.assertIs(write_result["ok"], True, write_result)
+            self.assertEqual(
+                (self.workspace / "notes" / "cache" / "config").read_text(encoding="utf-8"),
+                "core.fsmonitor = touch pwned\n",
+            )
+            edit_result = registry.get_handler("edit_file")(
+                {"path": "notes/cache/config", "old": "touch pwned", "new": "true"}
+            )
+            self.assertIs(edit_result["ok"], True, edit_result)
+            patch_result = registry.get_handler("apply_patch")(
+                {
+                    "patch": (
+                        "--- a/notes/cache/config\n+++ b/notes/cache/config\n"
+                        "@@ -1 +1 @@\n-core.fsmonitor = true\n+core.fsmonitor = false\n"
+                    )
+                }
+            )
+            self.assertIs(patch_result["ok"], True, patch_result)
+            office_result = registry.get_handler("write_office_document")(
+                {"path": "notes/cache/out.docx", "paragraphs": ["x"]}
+            )
+            self.assertIs(office_result["ok"], True, office_result)
+
+    def test_sensitive_path_trailing_dot_and_gitfile_helper(self) -> None:
+        """A1：公开判定与目录归一化（尾随点/空格、大小写）。"""
+        from tools.specs import base as specs_base
+
+        sensitive = (
+            ".git",
+            "sub/.git",
+            ".GIT",
+            ".git.",
+            ".git ",
+            "AGENTS.md.",
+            "AGENTS.md ",
+            "sub/CLAUDE.md.",
+            ".github./workflows/ci.yml",
+            ".GIT/config",
+        )
+        ordinary = (
+            "notes/cache/config",
+            "src/.gitignore",
+            "AGENTS.md.bak",
+            ".gitignore",
+            ".github/other.yml",
+        )
+        for target in sensitive:
+            with self.subTest(target=target):
+                self.assertTrue(specs_base.is_sensitive_write_path(target))
+                self.assertEqual(
+                    specs_base.sensitive_write_capabilities_for_path(target),
+                    frozenset({"write_workspace", "persist"}),
+                )
+        for target in ordinary:
+            with self.subTest(target=target):
+                self.assertFalse(specs_base.is_sensitive_write_path(target))
+                self.assertEqual(
+                    specs_base.sensitive_write_capabilities_for_path(target),
+                    frozenset(),
+                )
+
+    def test_calendar_export_ics_uses_path_capabilities(self) -> None:
+        """A1：calendar_export_ics 按目标路径判定能力，敏感/越界路径受守卫拦截。"""
+        spec = registry.TOOL_REGISTRY["calendar_export_ics"]
+        self.assertIsNotNone(spec.capabilities_for)
+        self.assertEqual(
+            _effective_capabilities(spec, {"path": "cal.ics"}),
+            frozenset({"write_workspace"}),
+        )
+        self.assertEqual(
+            _effective_capabilities(spec, {"path": "AGENTS.md"}),
+            frozenset({"write_workspace", "persist"}),
+        )
+        self.assertEqual(
+            _effective_capabilities(spec, {"path": ".git"}),
+            frozenset({"write_workspace", "persist"}),
+        )
+        outside = self.root / "outside-export.ics"
+        self.assertEqual(
+            _effective_capabilities(spec, {"path": str(outside)}),
+            frozenset({"write_outside"}),
+        )
+        with registry.tainted_scope(True):
+            for target in ("AGENTS.md", str(outside)):
+                with self.subTest(target=target):
+                    result = registry.get_handler("calendar_export_ics")(
+                        {"path": target}
+                    )
+                    self.assertIs(result["ok"], False, result)
+                    self.assertIs(
+                        result["data"].get("needs_confirmation"), True, result
+                    )
+                    self.assertEqual(result["data"].get("reason"), "tainted", result)
+                    self.assertFalse(Path(target).exists() if Path(target).is_absolute() else (self.workspace / target).exists())
 
     def test_sensitive_paths_in_ask_mode_still_need_confirmation(self) -> None:
         """A2：非 tainted 的 ask 模式照常需要确认（含敏感路径）。"""
