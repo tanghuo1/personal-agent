@@ -162,7 +162,7 @@
 
 | 编号 | 状态 | 提交 | 新增测试 | 先红证据 | 备注 |
 |---|---|---|---|---|---|
-| A0 | 完成 | HASH | +1: test_b11_harness.test_wait_for_cdp_accepts_slow_response_without_resending | 逐项复现：b11 注入 1.1s 延迟 fake CDP（修复前 FAIL probes=3 → 修复后 PASS probes=1）；r12 注入 1s 延迟持 events.db（WinError 32 复现）；p1 注入 1.2s 延迟（entered.wait(1) 复现）；r18 跨分钟 tick（2 != 1 复现）；a5 已由 333d75a 修复；w4 为 Linux fork/exec 与环境变量竞态（CI 实测 1 次，本机 0 复现） | 改 _browser_session.py / daemon/state.py / shell_tool.py / 5 个测试；本机 6 用例各 30 次 0 失败；全量 5 次（含 2 次 HTTP_PROXY 不可达）OK 2308 skipped=5（2 个跳过是本机 dist 被改名后与构建产物相关的用例）；Linux 3 用例待人工验证（无 WSL/Docker） |
+| A0 | 完成 | `2b2bfc9` | +1: test_b11_harness.test_wait_for_cdp_accepts_slow_response_without_resending | 逐项复现：b11 注入 1.1s 延迟 fake CDP（修复前 FAIL probes=3 → 修复后 PASS probes=1）；r12 注入 1s 延迟持 events.db（WinError 32 复现）；p1 注入 1.2s 延迟（entered.wait(1) 复现）；r18 跨分钟 tick（2 != 1 复现）；a5 已由 333d75a 修复；w4 为 Linux fork/exec 与环境变量竞态（CI 实测 1 次，本机 0 复现） | 改 _browser_session.py / daemon/state.py / shell_tool.py / 5 个测试；本机 6 用例各 30 次 0 失败；全量 5 次（含 2 次 HTTP_PROXY 不可达）OK 2308 skipped=5（2 个跳过是本机 dist 被改名后与构建产物相关的用例）；Linux 3 用例待人工验证（无 WSL/Docker） |
 | A1 | 未开始 | | | | |
 | A2 | 未开始 | | | | |
 | A3 | 未开始 | | | | |
