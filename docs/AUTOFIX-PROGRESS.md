@@ -144,6 +144,7 @@
 ### 阶段发布记录
 - 阶段 A 结束（2026-12-18）：`desktop-v0.1.20` / CLI 0.1.17（`c338bf4`），tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 - 阶段 B 结束（2026-12-19）：`desktop-v0.1.21` / CLI 0.1.18（`997f328`），tag CI 全绿，Latest，资产齐全（B7 记阻塞：未复现）。
+- 阶段 C 结束（2026-12-19）：`desktop-v0.1.22` / CLI 0.1.19（`4b3f834`），tag CI 全绿，Latest，资产齐全。
 
 ### 基准对比（C1）
 | 时间 | 模型 | bench v1 | bench v2 |
