@@ -148,20 +148,22 @@ class DaemonTurnFailureTests(unittest.TestCase):
         }
         store.set_session_pending("s1", pending)
 
-        entered = threading.Event()
-
         def fake_agent(text: str, **kwargs) -> str:
-            entered.set()
+            callbacks = kwargs["callbacks"]
+            # 用协议事件证明任务已真正进入 run_agent，不再用固定 1 秒等待。
+            callbacks.fire_chunk("working")
             active = self.app.state.runtime._active["s1"]
             while not active.cancel.is_set():
-                kwargs["callbacks"].fire_first_content(0.0)
+                callbacks.fire_first_content(0.0)
                 threading.Event().wait(0.005)
             return ""
 
         with self.open_socket("s1") as socket:
             with mock.patch("daemon.runtime.run_agent", side_effect=fake_agent):
                 socket.send_json(protocol.prompt("r1", "s1", "长任务"))
-                self.assertTrue(entered.wait(1))
+                self.until(
+                    socket, protocol.SERVER_EVENT, protocol.EVENT_ASSISTANT_DELTA
+                )
                 socket.send_json(protocol.abort("r1", "s1"))
                 end = self.until(socket, protocol.SERVER_EVENT, protocol.EVENT_TURN_END)
 

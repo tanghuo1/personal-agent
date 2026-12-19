@@ -162,7 +162,7 @@
 
 | 编号 | 状态 | 提交 | 新增测试 | 先红证据 | 备注 |
 |---|---|---|---|---|---|
-| A0 | 未开始 | | | | |
+| A0 | 完成 | HASH | +1: test_b11_harness.test_wait_for_cdp_accepts_slow_response_without_resending | 逐项复现：b11 注入 1.1s 延迟 fake CDP（修复前 FAIL probes=3 → 修复后 PASS probes=1）；r12 注入 1s 延迟持 events.db（WinError 32 复现）；p1 注入 1.2s 延迟（entered.wait(1) 复现）；r18 跨分钟 tick（2 != 1 复现）；a5 已由 333d75a 修复；w4 为 Linux fork/exec 与环境变量竞态（CI 实测 1 次，本机 0 复现） | 改 _browser_session.py / daemon/state.py / shell_tool.py / 5 个测试；本机 6 用例各 30 次 0 失败；全量 5 次（含 2 次 HTTP_PROXY 不可达）OK 2308 skipped=5（2 个跳过是本机 dist 被改名后与构建产物相关的用例）；Linux 3 用例待人工验证（无 WSL/Docker） |
 | A1 | 未开始 | | | | |
 | A2 | 未开始 | | | | |
 | A3 | 未开始 | | | | |
@@ -189,6 +189,13 @@
 ### CI 首次失败记录
 | 提交 | job | 用例 | 原因判断 | 处理 |
 |---|---|---|---|---|
+| bdfdece | Python tests (Linux) 155613989627 | test_b11_harness.B11HarnessTest.test_three_consecutive_fresh_profile_pipe_runs | Chrome 未在 25 秒内通过管道响应 Browser.getVersion（_wait_for_cdp 每秒重发新 id 探测、迟到响应被丢） | A0 修复：只发一次探测等满预算 + 失败信息补 helper 退出码/stderr |
+| 15f6c0c | Python tests (Win) 155608310825 | test_r12_notifications_api.ScheduleNotificationTests.test_schedule_turn_end_adds_notification | 清理临时目录时 WinError 32（events.db 仍被通知线程占用；测试从未 daemon.close()） | A0 修复：Daemon.close() join schedule-notify 线程 + 测试 addCleanup(daemon.close) |
+| c09dcfe | Python tests (Win) 155206756111 | 同上 | 同上 | 同上 |
+| 08ea216 | Python tests (Win) 155212958495 | test_a5_taint_persistence.AutoContinueTaintTests.test_budget_auto_continue_preserves_taint | 没有找到 turn.end（finish_turn 先于 publish 的竞态） | 已由第三轮 333d75a（轮询等待）修复；A0 核实 30 次 0 失败 |
+| 08ea216 | 同上 | test_p1_turn_errors_pending.DaemonTurnFailureTests.test_abort_keeps_pending | entered.wait(1) 固定 1 秒超时 | A0 修复：改为等 EVENT_ASSISTANT_DELTA 后再 abort |
+| 973441c | Python tests (Linux) 155045759422 | test_w4_stagev.RunInBackgroundToolCase.test_auto_allows_without_confirm | 后台任务状态 error：测试 patch.dict(os.environ) 退出时机与子进程 spawn 竞态（Linux fork/exec 读共享 environ） | A0 修复：shell_tool 显式传 env 副本 + 测试把等待放进 patch 上下文（任务书表该行与 7373469 对调，已按 job 日志更正） |
+| 7373469 | Python tests (Linux) 155060712122 | test_r18_auto_schedule_origin.R18DaemonScheduleTests.test_agent_schedule_forces_ask_and_user_schedule_inherits_auto | _tick() 返回 2 != 1：tick 用 now=time.time()+3600，两次 tick 间跨整分钟使首个 * * * * * 任务再次到期（任务书表该行与 973441c 对调，已按 job 日志更正） | A0 修复：setUp 固定 self._tick_now 共用同一时刻 |
 
 ### 基准对比
 | 时间 | 模型 | bench v1 | bench v2 | v2 失败题号 |

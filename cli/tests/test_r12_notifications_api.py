@@ -155,6 +155,9 @@ class ScheduleNotificationTests(_R12Case):
         )
         self._agent_patcher.start()
         self.addCleanup(self._agent_patcher.stop)
+        # 本类不经过 TestClient lifespan：显式关闭 daemon，等在跑的回合线程
+        # 和通知线程都结束并释放 events.db，再让 temp.cleanup 删临时目录。
+        self.addCleanup(self.daemon.close)
 
     @staticmethod
     def _fake_agent(text, **kwargs):

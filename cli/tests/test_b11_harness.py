@@ -478,6 +478,41 @@ class B11HarnessTest(unittest.TestCase):
                             f"Chrome 进程未退出：pid={chrome_pid}",
                         )
 
+    def test_wait_for_cdp_accepts_slow_response_without_resending(self) -> None:
+        """启动探测只发一次并等满启动预算，不因单次响应慢于 1 秒反复丢弃重发。"""
+        from tools import _browser_session
+        from tools._browser_policy import _BrowserError
+
+        class _SlowCDP:
+            def __init__(self, delay: float) -> None:
+                self.delay = delay
+                self.calls = 0
+
+            def call(self, method, params=None, *, timeout=10.0, session_id=None):
+                del params, session_id
+                self.calls += 1
+                if timeout < self.delay:
+                    time.sleep(timeout)
+                    raise _BrowserError(
+                        f"CDP 调用超时（>{timeout:g} 秒）：{method}", "timeout"
+                    )
+                time.sleep(self.delay)
+                return {"product": "Chrome/test"}
+
+        class _StubSession(_browser_session._BrowserSession):
+            def __init__(self) -> None:
+                super().__init__()
+                self.cdp = _SlowCDP(1.1)
+
+            def _read_log_tail(self, limit: int = 1500) -> str:
+                del limit
+                return ""
+
+        session = _StubSession()
+        with patch.object(_browser_session, "CHROME_START_TIMEOUT", 3.0):
+            session._wait_for_cdp()
+        self.assertEqual(session.cdp.calls, 1)
+
     # -- 诊断：PATH 发现缺口 ----------------------------------------------
     def test_windows_chrome_discovery_path_fallback(self) -> None:
         """Windows ``_find_chrome`` 在标准安装目录缺失时必须回退 PATH。"""

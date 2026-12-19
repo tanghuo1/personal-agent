@@ -313,6 +313,9 @@ class R18DaemonScheduleTests(unittest.TestCase):
         self.addCleanup(self.client.__exit__, None, None, None)
         self.daemon = self.app.state.daemon
         self.headers = {"X-PA-Token": self.daemon.token}
+        # 每次 tick 用同一个固定时刻；若像以前那样每次重新取 time.time()+3600，
+        # 两次 tick 之间跨过整分钟会让 * * * * * 的旧任务再次到期（返回 2）。
+        self._tick_now = time.time() + 3600
         self.recorder = _AgentRecorder()
         agent_patch = mock.patch(
             "daemon.runtime.run_agent", side_effect=self.recorder
@@ -321,7 +324,7 @@ class R18DaemonScheduleTests(unittest.TestCase):
         self.addCleanup(agent_patch.stop)
 
     def _tick(self) -> int:
-        return asyncio.run(self.daemon.tick_schedules(now=time.time() + 3600))
+        return asyncio.run(self.daemon.tick_schedules(now=self._tick_now))
 
     def _wait_for(self, predicate, timeout: float = 5.0):
         deadline = time.time() + timeout

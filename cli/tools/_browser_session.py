@@ -7,7 +7,6 @@ from ._browser_policy import (
     PERSISTENT_PROFILE_ENV,
     Path,
     _BrowserError,
-    _POLL_INTERVAL,
     _chrome_missing_message,
     _find_chrome,
     _host_resolver_rules,
@@ -170,37 +169,50 @@ class _BrowserSession:
             raise
 
     def _wait_for_cdp(self) -> None:
-        """在启动超时内等待管道上的 Chrome 响应（Browser.getVersion）。"""
+        """在启动超时内等待管道上的 Chrome 响应（Browser.getVersion）。
+
+        只发送一次探测并等满整个启动预算。以前每 1 秒重发一个新 id 并丢弃
+        迟到响应：Chrome 启动慢时（冷盘/runner 负载高）每条响应都可能略慢于
+        1 秒，旧响应被丢弃、新探测又超时，形成永久失败直到 25 秒超时。
+        """
         assert self.cdp is not None
-        deadline = time.monotonic() + CHROME_START_TIMEOUT
-        while time.monotonic() < deadline:
-            transport = self.transport
-            if transport is not None and transport.process.poll() is not None:
-                tail = self._read_log_tail()
-                raise _BrowserError(
-                    "Chrome 启动后立即退出"
-                    f"（exit={transport.process.returncode}）"
-                    + (f"；stderr 尾部：{tail}" if tail else ""),
-                    "chrome_unavailable",
-                )
-            try:
-                self.cdp.call("Browser.getVersion", timeout=1.0, session_id=None)
-                return
-            except _BrowserError as exc:
-                if exc.code in ("cdp_disconnected", "browser_transport_unavailable"):
-                    tail = self._read_log_tail()
+        transport = self.transport
+        try:
+            self.cdp.call(
+                "Browser.getVersion",
+                timeout=CHROME_START_TIMEOUT,
+                session_id=None,
+            )
+            return
+        except _BrowserError as exc:
+            exit_code = (
+                transport.process.poll()
+                if transport is not None and transport.process is not None
+                else None
+            )
+            tail = self._read_log_tail()
+            detail = (
+                f"（helper exit={exit_code}）" if exit_code is not None else ""
+            )
+            if tail:
+                detail += f"；stderr 尾部：{tail}"
+            if exc.code in ("cdp_disconnected", "browser_transport_unavailable"):
+                if exit_code is not None:
                     raise _BrowserError(
-                        f"CDP 管道不可用：{exc.message}"
-                        + (f"；stderr 尾部：{tail}" if tail else ""),
-                        "browser_transport_unavailable",
+                        f"Chrome 启动后立即退出{detail}",
+                        "chrome_unavailable",
                     ) from None
-            time.sleep(_POLL_INTERVAL)
-        tail = self._read_log_tail()
-        raise _BrowserError(
-            f"Chrome 未在 {CHROME_START_TIMEOUT:g} 秒内通过管道响应 Browser.getVersion"
-            + (f"；stderr 尾部：{tail}" if tail else ""),
-            "browser_transport_unavailable",
-        )
+                raise _BrowserError(
+                    f"CDP 管道不可用：{exc.message}{detail}",
+                    "browser_transport_unavailable",
+                ) from None
+            if exc.code == "timeout":
+                raise _BrowserError(
+                    f"Chrome 未在 {CHROME_START_TIMEOUT:g} 秒内通过管道响应 "
+                    f"Browser.getVersion{detail}",
+                    "browser_transport_unavailable",
+                ) from None
+            raise
 
     def _write_launch_log(self, chrome: str, arguments: list[str]) -> None:
         if self._log_handle is None:

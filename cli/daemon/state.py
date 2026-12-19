@@ -129,6 +129,10 @@ class Daemon:
         self._models_lock = threading.Lock()
         self._models_cache: list[dict[str, Any]] | None = None
         self._models_expires = 0.0
+        # 定时任务通知线程：close() 时等它们写完再返回，避免关闭后仍持
+        # SQLite 连接（Windows 上临时目录清理会报 WinError 32）。
+        self._notify_lock = threading.Lock()
+        self._notify_threads: list[threading.Thread] = []
         self.runtime = Runtime(
             self.store,
             self.events,
@@ -323,13 +327,22 @@ class Daemon:
                         exc,
                     )
 
+            thread = threading.Thread(
+                target=_record,
+                name=f"schedule-notify-{turn_id[:8]}",
+                daemon=True,
+            )
+            with self._notify_lock:
+                self._notify_threads = [
+                    item for item in self._notify_threads if item.is_alive()
+                ]
+                self._notify_threads.append(thread)
             try:
-                threading.Thread(
-                    target=_record,
-                    name=f"schedule-notify-{turn_id[:8]}",
-                    daemon=True,
-                ).start()
+                thread.start()
             except Exception as exc:  # noqa: BLE001 - 线程启动失败只记日志
+                with self._notify_lock:
+                    if thread in self._notify_threads:
+                        self._notify_threads.remove(thread)
                 logger.warning("定时任务通知线程启动失败：%s", exc)
 
         def on_event(event: dict[str, Any]) -> None:
@@ -412,3 +425,19 @@ class Daemon:
 
     def close(self) -> None:
         self.runtime.close()
+        # 回合线程已停；再等已排队的通知线程写完并关闭 SQLite 连接。
+        current = threading.current_thread()
+        while True:
+            with self._notify_lock:
+                pending = [
+                    item
+                    for item in self._notify_threads
+                    if item.is_alive() and item is not current
+                ]
+                self._notify_threads = [
+                    item for item in self._notify_threads if item.is_alive()
+                ]
+            if not pending:
+                return
+            for item in pending:
+                item.join(timeout=10.0)

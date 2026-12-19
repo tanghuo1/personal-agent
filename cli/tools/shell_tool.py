@@ -400,12 +400,18 @@ def _run_shell_impl(params: dict) -> dict:
 
     max_chars = _config.get_shell_max_output_chars()
     root = _workspace_root()
+    # 在当前线程持 GIL 时取一致的环境快照并显式传给子进程。若传 env=None，
+    # POSIX 上 vfork 子进程会在 execv 时读与其它线程共享的 environ 数组；
+    # 另一线程同时修改 os.environ（如测试 patch.dict 退出、daemon 并发改
+    # 环境）会让子进程拿到损坏的环境或 exec 失败，最终表现为后台任务 error。
+    run_env = dict(os.environ)
     started = time.monotonic()
     try:
         completed = subprocess.run(  # noqa: S603 - argv 直启，不经 shell 解释
             _build_argv(argv),
             shell=False,
             cwd=str(root),
+            env=run_env,
             capture_output=True,
             text=True,
             encoding="utf-8",

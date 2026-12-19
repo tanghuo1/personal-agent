@@ -241,19 +241,19 @@ class RunInBackgroundToolCase(_TempDataMixin):
                 )
             self.assertTrue(allowed["ok"], allowed)
             task_id = allowed["data"]["task_id"]
-        finished = _wait_task(tasks_module.get_manager(), task_id)
+            finished = _wait_task(tasks_module.get_manager(), task_id)
         self.assertEqual(finished.status, tasks_module.STATUS_OK)
         self.assertIn("9", finished.output)
 
     def test_auto_allows_without_confirm(self) -> None:
         with patch.dict(os.environ, {"PERMISSION_MODE": "auto"}):
             result = tasks_module.run_in_background({"command": _py("print(7)")})
-        self.assertTrue(result["ok"], result)
-        self.assertEqual(result["data"]["max_tasks"], 3)
-        self.assertTrue(result["data"]["task_id"].startswith("bg_"))
-        finished = _wait_task(
-            tasks_module.get_manager(), result["data"]["task_id"]
-        )
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["data"]["max_tasks"], 3)
+            self.assertTrue(result["data"]["task_id"].startswith("bg_"))
+            finished = _wait_task(
+                tasks_module.get_manager(), result["data"]["task_id"]
+            )
         self.assertEqual(
             finished.status,
             tasks_module.STATUS_OK,
