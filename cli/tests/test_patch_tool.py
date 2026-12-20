@@ -278,6 +278,22 @@ class ProposePatchTests(PatchToolCase):
         self.assertIn("符号链接或目录联接点", result["message"])
         self.assertEqual(target.read_text(encoding="utf-8"), "original\n")
 
+    def test_rejects_colon_data_stream_paths_all_platforms(self) -> None:
+        for raw_path in ("AGENTS.md::$DATA", "sub/a:b", "C:/x/a:b"):
+            with self.subTest(raw_path=raw_path):
+                patch = make_patch(raw_path, "original\n", "hacked\n")
+                result = self.assert_result_shape(
+                    patch_tool.propose_patch({"patch": patch}), False
+                )
+                self.assertIn("冒号", result["message"])
+
+        # C:/x/a.txt 不应因冒号被拒（在 Linux 上可能因其他原因失败）。
+        allowed = patch_tool.propose_patch(
+            {"patch": make_patch("C:/x/a.txt", "original\n", "hacked\n")}
+        )
+        self.assertIsInstance(allowed, dict)
+        self.assertNotIn("冒号", str(allowed.get("message", "")))
+
     def test_rejects_new_delete_rename_missing_and_mode_changes(self) -> None:
         self.write("calc.py", "x = 1\n")
         self.write("other.py", "y = 1\n")

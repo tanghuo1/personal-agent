@@ -11,6 +11,8 @@ from typing import Any
 
 from agent import config as _config
 
+from .path_safety import colon_path_error
+
 
 # 补丁文本（UTF-8 字节）上限；超过即拒绝，避免把上下文撑爆。
 MAX_PATCH_BYTES = 256 * 1024
@@ -214,10 +216,10 @@ def _normalise_header_path(raw: str, root: Path) -> tuple[str, Path]:
     if any(part == ".." for part in parts):
         raise _PatchError("检测到路径穿越（..），拒绝操作")
     absolute = value.startswith("/") or _DRIVE_RE.match(value) is not None
-    if os.name == "nt":
-        # Windows 相对路径中的冒号会落到 NTFS 备用数据流；绝对路径只允许盘符冒号。
-        if (not absolute and ":" in value) or (absolute and value.count(":") > 1):
-            raise _PatchError("路径包含非法冒号（NTFS 数据流），拒绝操作")
+    # A5：不分平台拒绝冒号（Windows 上会落到 NTFS 数据流），唯一例外是开头盘符。
+    colon_error = colon_path_error(value)
+    if colon_error:
+        raise _PatchError(colon_error)
 
     if absolute:
         candidate = Path(value)

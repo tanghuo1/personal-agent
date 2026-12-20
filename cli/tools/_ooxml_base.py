@@ -17,7 +17,7 @@ from agent import config as _config
 from agent import file_history as _file_history
 
 from . import fail, ok, validate_params
-from .path_safety import is_link_like as _is_link_like
+from .path_safety import colon_path_error, is_link_like as _is_link_like
 
 # ---------------------------------------------------------------------------
 # 硬上限：先看大小再看内容，任何一步超限都直接失败。
@@ -137,6 +137,10 @@ def _resolve_in_root(raw_path: object) -> tuple[Path, str]:
     raw_path = raw_path.strip()
     if "\x00" in raw_path:
         raise _OfficeError("invalid_path", "路径包含 NUL 字符，拒绝操作")
+    # A5：不分平台拒绝路径里的冒号（唯一例外是开头盘符）。
+    colon_error = colon_path_error(raw_path)
+    if colon_error:
+        raise _OfficeError("invalid_path", colon_error)
 
     parts = Path(raw_path).parts
     if ".." in parts:

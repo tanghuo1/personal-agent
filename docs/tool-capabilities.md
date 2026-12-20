@@ -72,6 +72,16 @@ tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_exter
 已知限制：经 `run_shell` 复制或改名后再用新名字读取、或命令里用通配符、
 变量、间接引用（如 `cat downloads/*.txt`）读取，不追踪。
 
+## 路径里的冒号（A5）
+
+路径解析（写文件/编辑/列目录、补丁、Office 文档）在所有平台上一律拒绝含冒号的
+路径，唯一例外是开头的盘符（`^[A-Za-z]:[\\/]`，如 `C:/`、`C:\`）。Windows 上
+冒号会落到 NTFS 备用数据流（如 `AGENTS.md::$DATA` 写入 `AGENTS.md` 主数据流），
+按文件名判断会绕过敏感写入清单，因此不分平台拒绝。
+
+已知限制：Linux/macOS 上名称含冒号的普通文件（如 `10:30.log`）不能再用这些
+工具读写。
+
 ## 全部内置工具（71 个）
 
 | 工具 | mutating | confirm_required | capabilities | 按调用判定 |

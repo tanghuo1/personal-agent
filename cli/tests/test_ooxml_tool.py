@@ -529,6 +529,44 @@ class PathSecurityTests(OfficeToolCase):
         self.assertEqual(write_result["data"]["error_code"], "path_traversal")
         self.assertFalse((self.outside / "escape.docx").exists())
 
+    def test_rejects_colon_data_stream_paths_all_platforms(self) -> None:
+        from tools import _ooxml_base
+
+        for raw_path in (
+            "AGENTS.md::$DATA",
+            "sub/a:b",
+            "sub/a:b.docx",
+            "C:/x/a:b",
+        ):
+            with self.subTest(raw_path=raw_path):
+                with self.assertRaises(_ooxml_base._OfficeError) as ctx:
+                    _ooxml_base._resolve_in_root(raw_path)
+                self.assertEqual(ctx.exception.code, "invalid_path")
+                self.assertIn("冒号", ctx.exception.message)
+
+        for raw_path in ("sub/a:b.docx", "out/a:b.xlsx"):
+            with self.subTest(tool_path=raw_path):
+                params = (
+                    {"path": raw_path, "paragraphs": ["x"]}
+                    if raw_path.endswith(".docx")
+                    else {"path": raw_path, "sheets": [{"name": "s", "rows": []}]}
+                )
+                result = ooxml_tool.write_office_document(params)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["data"]["error_code"], "invalid_path")
+                self.assertIn("冒号", result["message"])
+
+        read_result = self.read_path("sub/a:b.docx")
+        self.assertFalse(read_result["ok"])
+        self.assertEqual(read_result["data"]["error_code"], "invalid_path")
+        self.assertIn("冒号", read_result["message"])
+
+        # C:/x/a.txt 不应因冒号被拒（在 Linux 上可能解析为工作区内相对路径）。
+        try:
+            _ooxml_base._resolve_in_root("C:/x/a.txt")
+        except _ooxml_base._OfficeError as exc:
+            self.assertNotIn("冒号", exc.message)
+
     @unittest.skipUnless(sys.platform == "win32", "Windows-only: 创建符号链接验证拒绝路径")
     def test_rejects_symlink_input(self) -> None:
         real = self.write_fixture("real.docx", docx_fixture())

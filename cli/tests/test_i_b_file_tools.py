@@ -268,6 +268,36 @@ class WriteFileTests(FileToolCase):
         self.assertFalse(outside.exists(), "越界写入真的落盘了")
 
 
+class ColonPathTests(FileToolCase):
+    """A5：路径里的冒号（NTFS 数据流）在所有平台上拒绝，仅放行开头盘符。"""
+
+    def test_colon_paths_rejected_uniformly(self) -> None:
+        for raw_path in ("AGENTS.md::$DATA", "sub/a:b", "C:/x/a:b"):
+            with self.subTest(raw_path=raw_path):
+                target, err = self.file_tools._resolve_in_root(raw_path)
+                self.assertIsNone(target)
+                self.assertIsNotNone(err)
+                assert err is not None
+                self.assertIn("冒号", err)
+
+        for raw_path in ("AGENTS.md::$DATA", "sub/a:b"):
+            with self.subTest(tool_path=raw_path):
+                result = self.assert_tool_result(
+                    self.file_tools.write_file({"path": raw_path, "content": "x"}),
+                    False,
+                )
+                self.assertIn("冒号", result["message"])
+        self.assertFalse((self.root / "AGENTS.md").exists())
+        self.assertFalse((self.root / "AGENTS.md::$DATA").exists())
+        self.assertFalse((self.root / "sub" / "a:b").exists())
+
+    def test_drive_letter_prefix_is_not_rejected_for_colon(self) -> None:
+        for raw_path in ("C:/x/a.txt", "C:\\x\\a.txt"):
+            with self.subTest(raw_path=raw_path):
+                _target, err = self.file_tools._resolve_in_root(raw_path)
+                self.assertFalse(err is not None and "冒号" in err, err)
+
+
 class EditFileTests(FileToolCase):
     """精确字符串替换：唯一命中才写入。"""
 

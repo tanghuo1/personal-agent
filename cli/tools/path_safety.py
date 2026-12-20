@@ -3,8 +3,27 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 from pathlib import Path
+
+# A5：开头盘符（如 C:/ 或 C:\）里的冒号是唯一允许的冒号。
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def colon_path_error(raw_path: str) -> str | None:
+    """路径含非法冒号（NTFS 数据流，如 ``AGENTS.md::$DATA``）时返回错误说明。
+
+    不分平台拒绝：唯一例外是开头盘符里的冒号（``^[A-Za-z]:[\\/]``，按字符串
+    正则判断，不用 ``Path.is_absolute()``，后者在 Linux 上不认 ``C:/``）。
+    """
+    remainder = raw_path
+    match = _DRIVE_PREFIX_RE.match(remainder)
+    if match is not None:
+        remainder = remainder[match.end() :]
+    if ":" in remainder:
+        return "路径包含非法冒号（NTFS 数据流），拒绝操作"
+    return None
 
 
 def is_link_like(path: Path) -> bool:

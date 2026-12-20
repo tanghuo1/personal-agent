@@ -32,7 +32,7 @@ from agent import config as _config
 from agent import file_history as _file_history
 
 from . import fail, ok, validate_params
-from .path_safety import canonical, is_link_like
+from .path_safety import canonical, colon_path_error, is_link_like
 
 # 目录树递归的最大深度（list_dir 的 depth 参数上限）。
 MAX_TREE_DEPTH = 3
@@ -170,6 +170,11 @@ def _resolve_in_root(raw_path: str) -> tuple[Path | None, str | None]:
     if not isinstance(raw_path, str) or not raw_path.strip():
         return None, "path 必须是非空字符串"
     raw_path = raw_path.strip()
+
+    # A5：不分平台拒绝路径里的冒号（唯一例外是开头盘符）。
+    colon_error = colon_path_error(raw_path)
+    if colon_error:
+        return None, colon_error
 
     # 显式拒绝 .. 路径穿越
     if ".." in Path(raw_path).parts:
