@@ -146,6 +146,12 @@
 - 阶段 B 结束（2026-12-19）：`desktop-v0.1.21` / CLI 0.1.18（`997f328`），tag CI 全绿，Latest，资产齐全（B7 记阻塞：未复现）。
 - 阶段 C 结束（2026-12-19）：`desktop-v0.1.22` / CLI 0.1.19（`4b3f834`），tag CI 全绿，Latest，资产齐全。
 
+### 阶段 A 发版前 run_attempt 核对（规则 21）
+- 命令：`for sha in $(git log --format="%H" 6e6e412..HEAD); do gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=$sha&per_page=50" --jq '.workflow_runs[] | "\(.name):attempt=\(.run_attempt):\(.conclusion)"'; done`
+- 结果（有单独 run 的提交，均为 attempt=1）：89e649f success、3eae077 success、5988c39 success、97bc4b5 success、722d571 success、**92fe2af failure**、a84d2e4 success、8040b23 success、346be55 success、82c4afa success、8e5e9fb success、81a56f0 success。
+- 其余提交（2b2bfc9、5796d78、297b738、962d72a、bc3dfd6、b894dca、a4dc2eb、7adbf77、70eed71、f442784、3294b1d、d1aa855、6e6542e）与上面某个 docs 提交一起 push，head_sha 只产生一个 run（挂在后一提交上），自身没有单独 run。
+- `run_attempt > 1` 的提交：**0 个**（本阶段没有重跑过）。唯一首次失败 92fe2af 已记在「CI 首次失败记录」并由 a4dc2eb 修根因。
+
 ### 基准对比（C1）
 | 时间 | 模型 | bench v1 | bench v2 |
 |---|---|---|---|
