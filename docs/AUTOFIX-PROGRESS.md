@@ -215,3 +215,9 @@
 
 ### 待人工验证
 ### 阻塞
+
+### 恢复线索（2026-12-20 22:07 关机前）
+- 第四轮已提交并推送：A0–A9（阶段 A 发 0.1.23）、B0–B5（`9beb8a1` 起）。工作区应干净，本地=origin/main。
+- 下一项：**B6**（拆出的 updater/notification-observer/daemon-client 补单测，≥9 条，加进 desktop/app/package.json 的 test 文件清单）→ **B7**（全盘模式相对路径用 workspace_base 的公共函数）→ 阶段 B 发 `desktop-v0.1.24` / CLI 0.1.21 → 阶段 C（C1–C5）→ 0.1.25。
+- B3 push（d6f29ee）的 CI 首次失败（b11 Windows 超时）已按根因修复（2aa7071）并在 CI 通过。
+- 若 CI 有任何首次失败：按规则 21 先记「CI 首次失败记录」再处理。
