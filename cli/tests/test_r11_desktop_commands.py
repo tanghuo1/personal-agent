@@ -138,6 +138,57 @@ class DesktopCommandSessionTests(unittest.TestCase):
         self.assertEqual(llm.get_session_usage(), before_usage)
         self.assertEqual(llm.get_last_usage(), before_last)
 
+    def test_clear_archives_previous_history_content(self) -> None:
+        self.create_session("sess-a")
+        history = self.history_path("sess-a")
+        entries = [
+            {"role": "user", "content": "before-clear"},
+            {"role": "assistant", "content": "reply"},
+        ]
+        history_module.write_history(entries, path=history)
+        original = history.read_bytes()
+
+        response = self.post_command("/clear", "sess-a")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("已清空", response.json()["output"])
+        self.assertEqual(history_module.read_history(history), [])
+
+        session_dir = self.data_dir / "sessions" / "sess-a"
+        archives = sorted(session_dir.glob("history.cleared-*.json"))
+        self.assertEqual(len(archives), 1)
+        self.assertRegex(
+            archives[0].name, r"^history\.cleared-\d{8}-\d{6}\.json$"
+        )
+        self.assertEqual(archives[0].read_bytes(), original)
+        self.assertEqual(history_module.read_history(archives[0]), entries)
+
+    def test_clear_same_second_archives_get_sequence_numbers(self) -> None:
+        self.create_session("sess-a")
+        history = self.history_path("sess-a")
+
+        history_module.write_history(
+            [{"role": "user", "content": "first"}], path=history
+        )
+        first_bytes = history.read_bytes()
+        with mock.patch(
+            "daemon.command_session._cleared_stamp", return_value="20261220-120000"
+        ):
+            self.assertEqual(self.post_command("/clear", "sess-a").status_code, 200)
+
+            history_module.write_history(
+                [{"role": "user", "content": "second"}], path=history
+            )
+            second_bytes = history.read_bytes()
+            self.assertEqual(self.post_command("/clear", "sess-a").status_code, 200)
+
+        session_dir = self.data_dir / "sessions" / "sess-a"
+        first_archive = session_dir / "history.cleared-20261220-120000.json"
+        second_archive = session_dir / "history.cleared-20261220-120000-1.json"
+        self.assertTrue(first_archive.is_file())
+        self.assertTrue(second_archive.is_file())
+        self.assertEqual(first_archive.read_bytes(), first_bytes)
+        self.assertEqual(second_archive.read_bytes(), second_bytes)
+
     def test_session_new_and_switch_return_target_session_id(self) -> None:
         self.create_session("sess-a")
         self.create_session("sess-b")

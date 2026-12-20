@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import os
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +32,38 @@ def _session_history_path(data_dir: str | Path, session_id: str) -> Path:
     if not target.is_relative_to(root):
         raise ValueError("sessionId escapes the sessions directory")
     return target
+
+
+def _cleared_stamp() -> str:
+    """归档文件时间戳（本地时间，精确到秒）。"""
+    return time.strftime("%Y%m%d-%H%M%S")
+
+
+def _archive_history(path: Path) -> Path | None:
+    """清空前把历史原内容另存为同目录 ``history.cleared-<时间戳>.json``。
+
+    同一秒内重名时依次加 ``-1``、``-2`` 序号；历史文件不存在或为空时
+    返回 ``None``。内容按原字节复制，保证归档与清空前完全一致。
+    """
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    if not content:
+        return None
+    stamp = _cleared_stamp()
+    candidate = path.with_name(f"history.cleared-{stamp}.json")
+    counter = 1
+    while True:
+        try:
+            with candidate.open("xb") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            return candidate
+        except FileExistsError:
+            candidate = path.with_name(f"history.cleared-{stamp}-{counter}.json")
+            counter += 1
 
 
 @dataclass
@@ -155,7 +189,14 @@ class DesktopCommandSession:
         return read_history(self.history_path)
 
     def clear(self) -> None:
-        """清空当前会话的历史文件（不删除会话本身）。"""
+        """清空当前会话的历史文件（不删除会话本身）。
+
+        清空前先把原内容另存为同目录的 ``history.cleared-<时间戳>.json``；
+        归档失败时异常上抛、不清空，避免丢失历史。
+        """
+        archived = _archive_history(self.history_path)
+        if archived is not None:
+            logger.info("会话历史已归档：%s", archived.name)
         write_history([], path=self.history_path)
         self.cleared = True
         self.messages = []
