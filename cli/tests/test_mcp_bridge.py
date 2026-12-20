@@ -270,9 +270,14 @@ class McpOfflineTests(McpCase):
         self.assertTrue(callable(handler))
         result = handler({"text": "你好"})
         # S2：MCP 远端结果统一标记不可信并包裹正文。
-        self.assertEqual(set(result), {"ok", "data", "message", "untrusted_content"})
+        # A8：结果顶层带不被包裹的来源字段，供 taint_sources / 审批卡片直接读取。
+        self.assertEqual(
+            set(result),
+            {"ok", "data", "message", "untrusted_content", "untrusted_source"},
+        )
         self.assertIs(result["ok"], True)
         self.assertIs(result["untrusted_content"], True)
+        self.assertEqual(result["untrusted_source"], "mcp:good")
         self.assertEqual(
             result["data"]["content"],
             [{"type": "text", "text": '<untrusted source="mcp:good">回显内容</untrusted>'}],

@@ -29,6 +29,9 @@ _SKIP_KEYS = frozenset(
         "max_chars",
         "chars",
         "uid",
+        # A8：包裹前算好的来源标识，供审批卡片 / taint_sources 直接读取，
+        # 不能被套上 <untrusted> 标签（否则再当来源会显示标签文本）。
+        "untrusted_source",
         "count",
         "type",
         "mimeType",
@@ -109,33 +112,60 @@ def _host_of(url: Any) -> str:
     return parsed.hostname or parsed.netloc or ""
 
 
+def _clean_data_value(value: Any) -> Any:
+    """A8 兜底：丢弃已被包裹的 data 值（含 ``<untrusted`` 标签文本）。"""
+    if isinstance(value, str) and _OPEN_TAG_RE.search(value):
+        return ""
+    return value
+
+
 def source_for_tool(
     name: str, params: dict | None = None, result: dict | None = None
 ) -> str:
-    """根据工具名、调用参数与结果推导 ``untrusted`` 的 source 标识。"""
+    """根据工具名、调用参数与结果推导 ``untrusted`` 的 source 标识。
+
+    A8：从 ``data`` 取到的值若含 ``<untrusted``（拿到了已包裹的结果），
+    不用标签文本当来源，账号退回 ``default``、uid 退回 ``?``。
+    """
     args = params if isinstance(params, dict) else {}
     raw_data = result.get("data") if isinstance(result, dict) else None
     data = raw_data if isinstance(raw_data, dict) else {}
 
     if name in ("mail_read", "mail_list"):
-        account = args.get("account") or data.get("account") or "default"
+        account = (
+            args.get("account")
+            or _clean_data_value(data.get("account"))
+            or "default"
+        )
         if name == "mail_read":
-            uid = args.get("uid", data.get("uid", "?"))
+            uid_arg = args.get("uid")
+            if uid_arg is not None and uid_arg != "":
+                uid = uid_arg
+            else:
+                uid = _clean_data_value(data.get("uid")) or "?"
             return f"mail:{account}/uid={uid}"
         return f"mail:{account}"
     if name in ("fetch_url", "download_url", "browser_open", "browser_read"):
-        url = args.get("url") or data.get("final_url") or data.get("url")
+        url = (
+            args.get("url")
+            or _clean_data_value(data.get("final_url"))
+            or _clean_data_value(data.get("url"))
+        )
         host = _host_of(url)
         return f"url:{host}" if host else f"url:{name}"
     if name == "web_search":
-        provider = data.get("provider")
+        provider = _clean_data_value(data.get("provider"))
         return f"web:{provider}" if provider else "web:search"
     if name.startswith("mcp__"):
         parts = name.split("__")
         server = parts[1] if len(parts) > 1 and parts[1] else "unknown"
         return f"mcp:{server}"
     if name.startswith("browser_"):
-        url = args.get("url") or data.get("final_url") or data.get("url")
+        url = (
+            args.get("url")
+            or _clean_data_value(data.get("final_url"))
+            or _clean_data_value(data.get("url"))
+        )
         host = _host_of(url)
         return f"url:{host}" if host else f"browser:{name}"
     return f"tool:{name}"

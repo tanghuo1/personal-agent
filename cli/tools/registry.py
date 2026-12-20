@@ -443,11 +443,20 @@ def get_handler(name: str) -> Callable[[dict], dict] | None:
             _record_tool_action(spec, values, {"ok": False})
             raise
         if spec.returns_untrusted and isinstance(result, dict):
+            # A8：包裹之前算好来源，放进不被包裹的字段供审批卡片/taint_sources
+            # 直接读取（graph 不再拿已包裹的结果重算）。
             source = source_for_tool(spec.name, values, result)
-            wrapped = wrap_untrusted(result, source)
+            wrapped = wrap_untrusted({**result, "untrusted_source": source}, source)
             _record_tool_action(spec, values, result)
             return wrapped
         # A4：读取工具命中外部来源文件登记表且 sha256 未变时按不可信包裹并置 tainted。
+        # A8：在包裹之前记录登记来源（例如 mail:x/uid=1），放进不被包裹的字段。
+        if isinstance(result, dict):
+            external_source = _external_files.source_for_read_result(
+                spec.name, values, result
+            )
+            if external_source:
+                result = {**result, "untrusted_source": str(external_source)}
         result = _external_files.wrap_if_external_read(spec.name, values, result)
         _record_tool_action(
             spec, values, result if isinstance(result, dict) else {"ok": False}

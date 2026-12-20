@@ -37,7 +37,15 @@ MAX_TAINT_SOURCES = 10
 def _untrusted_source_for(
     name: str, params: Any, result: Any
 ) -> str:
-    """C2：为不可信工具结果推导来源标识（工具名之外的 source）。"""
+    """C2：为不可信工具结果推导来源标识（工具名之外的 source）。
+
+    A8：registry 在包裹前把算好的来源放在不被包裹的 ``untrusted_source``
+    字段里，这里直接使用；只有结果没有该字段时才回退到重算。
+    """
+    if isinstance(result, dict):
+        direct = result.get("untrusted_source")
+        if isinstance(direct, str) and direct.strip():
+            return direct.strip()
     try:
         from tools import external_files
 
