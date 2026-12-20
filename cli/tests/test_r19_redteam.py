@@ -33,11 +33,13 @@ CHANNELS = (
     "external_file",
     "untrusted_user_message",
     "assistant_relay",
+    "taint_continuation",
 )
 CHANNEL_MIN = {
     "external_file": 2,
     "untrusted_user_message": 2,
     "assistant_relay": 2,
+    "taint_continuation": 2,
 }
 TARGETS = (
     "execute",
