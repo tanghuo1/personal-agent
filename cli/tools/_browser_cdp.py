@@ -98,15 +98,88 @@ class _CDP:
                 continue
             if message.get("id") != request_id:
                 continue
-            error = message.get("error")
-            if error:
-                detail = str(error.get("message") or error)
-                code = "cdp_error"
-                lowered = detail.lower()
-                if "context" in lowered and "destroy" in lowered:
-                    code = "context_destroyed"
-                raise _BrowserError(f"CDP {method} 失败：{detail}", code)
-            return message.get("result") or {}
+            return self._response_result(method, message)
+
+    def call_startup(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float,
+        hard_timeout: float,
+        resend_interval: float,
+        tick_interval: float,
+        on_tick: Any = None,
+        stats: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Chrome 启动探测：同一 request id 重发 + 可续期的安静超时。
+
+        - ``timeout`` 是“安静预算”：距最近一次可观察启动进展超过它即失败；
+        - ``on_tick()`` 每个采样周期调用一次，返回 True 表示观察到进展，
+          安静预算顺延到 ``now + timeout``，总等待不超过 ``hard_timeout``；
+          它也可以抛 ``_BrowserError`` 立即中止（例如 Chrome 已退出）；
+        - 无响应时每 ``resend_interval`` 用**同一 request id** 重发同一帧：
+          只读探测幂等，迟到响应仍按原 id 命中，绝不换新 id 丢弃迟到响应。
+        """
+        self._next_id += 1
+        request_id = self._next_id
+        payload: dict[str, Any] = {"id": request_id, "method": method}
+        if params is not None:
+            payload["params"] = params
+        self._send_raw(payload)
+        sends = 1
+        if stats is not None:
+            stats.update({"request_id": request_id, "sends": sends})
+        began = time.monotonic()
+        last_send = began
+        last_tick = began
+        quiet_deadline = began + timeout
+        hard_deadline = began + max(hard_timeout, timeout)
+        while True:
+            now = time.monotonic()
+            if now >= hard_deadline or now >= quiet_deadline:
+                raise _BrowserError(
+                    f"CDP 调用超时（>{timeout:g} 秒）：{method}", "timeout"
+                )
+            if now - last_tick >= tick_interval:
+                last_tick = now
+                if on_tick is not None and on_tick():
+                    quiet_deadline = min(now + timeout, hard_deadline)
+                    continue
+            wake = min(
+                last_tick + tick_interval,
+                last_send + resend_interval,
+                quiet_deadline,
+                hard_deadline,
+            )
+            message = self._recv(max(0.0, wake - now))
+            if message is not None:
+                if message.get("method"):
+                    self._handle_event(message)
+                    continue
+                if message.get("id") != request_id:
+                    continue
+                if stats is not None:
+                    stats["elapsed"] = time.monotonic() - began
+                return self._response_result(method, message)
+            now = time.monotonic()
+            if now - last_send >= resend_interval:
+                self._send_raw(payload)
+                sends += 1
+                last_send = now
+                if stats is not None:
+                    stats["sends"] = sends
+
+    def _response_result(self, method: str, message: dict[str, Any]) -> dict[str, Any]:
+        error = message.get("error")
+        if error:
+            detail = str(error.get("message") or error)
+            code = "cdp_error"
+            lowered = detail.lower()
+            if "context" in lowered and "destroy" in lowered:
+                code = "context_destroyed"
+            raise _BrowserError(f"CDP {method} 失败：{detail}", code)
+        return message.get("result") or {}
 
     def pump(self, timeout: float) -> bool:
         """等待并处理一条消息（事件或陈旧响应）；超时返回 False。"""
@@ -296,10 +369,19 @@ class _CDPTransport:
         self.process = process
         self._queue: queue.Queue[Any] = queue.Queue()
         self._write_lock = threading.Lock()
+        self.bytes_read = 0
+        self.frames_read = 0
         self._reader = threading.Thread(
             target=self._read_loop, name="browser-cdp-pipe", daemon=True
         )
         self._reader.start()
+
+    def stats(self) -> dict[str, Any]:
+        """供启动失败诊断：从 helper stdout 实际读到的字节/帧数。"""
+        return {
+            "stdout_bytes_read": self.bytes_read,
+            "stdout_frames_read": self.frames_read,
+        }
 
     @classmethod
     def start(
@@ -408,6 +490,7 @@ class _CDPTransport:
                     break
                 if not chunk:
                     break
+                self.bytes_read += len(chunk)
                 buffer += chunk
                 if len(buffer) > 64 * 1024 * 1024:
                     break
@@ -420,6 +503,7 @@ class _CDPTransport:
                     except (TypeError, ValueError):
                         continue
                     if isinstance(message, dict):
+                        self.frames_read += 1
                         self._queue.put(message)
         finally:
             self._queue.put(_TRANSPORT_CLOSED)

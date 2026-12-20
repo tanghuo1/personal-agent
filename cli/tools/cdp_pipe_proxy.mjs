@@ -16,6 +16,7 @@
 //   config = {"chrome": "<executable>", "args": [...], "env": {...}}
 
 import { spawn } from 'node:child_process';
+import { writeSync } from 'node:fs';
 
 const configRaw = process.argv[2];
 if (!configRaw) {
@@ -63,18 +64,56 @@ const eventStream = chrome.stdio[4];
 let shuttingDown = false;
 let chromeExited = false;
 
-function log(line) {
+// Structured lifecycle diagnostics for the Python side. Emitted as one-line
+// JSON on stderr at startup/relay milestones so a launch timeout can tell
+// "helper never relayed the probe" from "Chrome never wrote anything back".
+const state = {
+  event: 'state',
+  helperPid: process.pid,
+  chromePid: chrome.pid || null,
+  chromeExitCode: null,
+  chromeExitSignal: null,
+  ready: false,
+  parentFramesIn: 0,
+  parentBytesIn: 0,
+  chromeFramesIn: 0,
+  chromeBytesIn: 0,
+  chromeFlushConfirmed: false,
+  chromeFramesOut: 0,
+  chromeBytesOut: 0,
+  parentFramesOut: 0,
+  parentBytesOut: 0,
+};
+const emittedMilestones = new Set();
+
+function writeStderr(line) {
+  const text = `cdp_pipe_proxy: ${line}\n`;
   try {
-    process.stderr.write(`cdp_pipe_proxy: ${line}\n`);
+    writeSync(2, text);
   } catch (error) {
-    // stderr closed; nothing else to do.
+    try {
+      process.stderr.write(text);
+    } catch (ignored) {
+      // stderr closed; nothing else to do.
+    }
   }
+}
+
+function emitState(milestone) {
+  if (emittedMilestones.has(milestone)) return;
+  emittedMilestones.add(milestone);
+  writeStderr(JSON.stringify(state));
+}
+
+function log(line) {
+  writeStderr(line);
 }
 
 function finish(code, reason) {
   if (shuttingDown) return;
   shuttingDown = true;
   if (reason) log(reason);
+  emitState('finish');
   try {
     process.stdin.pause();
   } catch (error) {}
@@ -104,6 +143,9 @@ chrome.on('error', (error) => {
 
 chrome.on('exit', (code, signal) => {
   chromeExited = true;
+  state.chromeExitCode = code === null || code === undefined ? null : code;
+  state.chromeExitSignal = signal || null;
+  emitState('chrome_exit');
   log(`Chrome exited (code=${code} signal=${signal || 'none'})`);
   process.exit(code === null || code === undefined ? 0 : code);
 });
@@ -138,9 +180,30 @@ process.stdin.on('data', (chunk) => {
     const frame = inbound.subarray(0, index);
     inbound = inbound.subarray(index + 1);
     if (frame.length > 0) {
+      state.parentFramesIn += 1;
+      state.parentBytesIn += frame.length;
+      emitState('parent_in');
+      const firstRelay = state.chromeFramesIn === 0;
+      state.chromeFramesIn += 1;
+      state.chromeBytesIn += frame.length;
       try {
-        commandStream.write(frame);
+        if (firstRelay) {
+          commandStream.write(frame, (error) => {
+            if (error) {
+              finish(
+                7,
+                `failed writing to Chrome: ${error && error.message ? error.message : error}`
+              );
+              return;
+            }
+            state.chromeFlushConfirmed = true;
+            emitState('command_flushed');
+          });
+        } else {
+          commandStream.write(frame);
+        }
         commandStream.write(NUL);
+        emitState('command_queued');
       } catch (error) {
         finish(7, `failed writing to Chrome: ${error && error.message ? error.message : error}`);
         return;
@@ -162,6 +225,7 @@ process.stdin.on('error', () => {
 let outbound = Buffer.alloc(0);
 if (eventStream) {
   eventStream.on('data', (chunk) => {
+    emitState('chrome_out');
     outbound = Buffer.concat([outbound, toBuffer(chunk)]);
     if (outbound.length > MAX_BUFFER_BYTES) {
       finish(8, 'outbound frame buffer exceeded limit');
@@ -172,9 +236,14 @@ if (eventStream) {
       const frame = outbound.subarray(0, index);
       outbound = outbound.subarray(index + 1);
       if (frame.length > 0) {
+        state.chromeFramesOut += 1;
+        state.chromeBytesOut += frame.length;
         try {
           process.stdout.write(frame);
           process.stdout.write(NUL);
+          state.parentFramesOut += 1;
+          state.parentBytesOut += frame.length;
+          emitState('parent_out');
         } catch (error) {
           finish(9, `failed writing to parent: ${error && error.message ? error.message : error}`);
           return;
@@ -183,6 +252,11 @@ if (eventStream) {
       index = outbound.indexOf(0);
     }
   });
+}
+
+if (!shuttingDown) {
+  state.ready = true;
+  emitState('ready');
 }
 
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {

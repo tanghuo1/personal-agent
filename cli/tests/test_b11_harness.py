@@ -513,6 +513,346 @@ class B11HarnessTest(unittest.TestCase):
             session._wait_for_cdp()
         self.assertEqual(session.cdp.calls, 1)
 
+    def test_startup_probe_resends_same_id_and_recovers_dropped_probe(self) -> None:
+        """启动探针未送达时以同一请求 id 重发；迟到响应仍按同一 id 接受。"""
+        from tools._browser_cdp import _CDP
+
+        class _PipeTransport:
+            def __init__(self, *, drop_first: bool, answer_after: float) -> None:
+                self.sent: list[dict[str, Any]] = []
+                self.sent_at: list[float] = []
+                self.answer_after = answer_after
+                self.drop_first = drop_first
+
+            def send(self, payload: dict[str, Any]) -> None:
+                self.sent.append(dict(payload))
+                self.sent_at.append(time.monotonic())
+
+            def recv(self, timeout: float) -> dict[str, Any] | None:
+                deadline = time.monotonic() + timeout
+                while True:
+                    now = time.monotonic()
+                    threshold = 2 if self.drop_first else 1
+                    if len(self.sent) >= threshold:
+                        if now - self.sent_at[threshold - 1] >= self.answer_after:
+                            return {
+                                "id": self.sent[-1]["id"],
+                                "result": {"product": "Chrome/test"},
+                            }
+                    if now >= deadline:
+                        return None
+                    time.sleep(min(0.01, max(0.0, deadline - now)))
+
+            def stats(self) -> dict[str, Any]:
+                return {"stdout_bytes_read": 0, "stdout_frames_read": 1}
+
+        # 第一帧“丢失”：重发同一个 id 的探针后拿到响应。
+        dropped = _PipeTransport(drop_first=True, answer_after=0.05)
+        result = _CDP(dropped).call_startup(
+            "Browser.getVersion",
+            timeout=2.0,
+            hard_timeout=2.0,
+            resend_interval=0.1,
+            tick_interval=0.02,
+            on_tick=lambda: False,
+        )
+        self.assertEqual(result, {"product": "Chrome/test"})
+        self.assertGreaterEqual(len(dropped.sent), 2)
+        self.assertEqual({item["id"] for item in dropped.sent}, {dropped.sent[0]["id"]})
+
+        # 迟到的响应：期间发生同 id 重发，但响应仍按原 id 命中，绝不换新 id。
+        late = _PipeTransport(drop_first=False, answer_after=0.25)
+        result = _CDP(late).call_startup(
+            "Browser.getVersion",
+            timeout=2.0,
+            hard_timeout=2.0,
+            resend_interval=0.1,
+            tick_interval=0.02,
+            on_tick=lambda: False,
+        )
+        self.assertEqual(result, {"product": "Chrome/test"})
+        self.assertGreaterEqual(len(late.sent), 2)
+        self.assertEqual({item["id"] for item in late.sent}, {late.sent[0]["id"]})
+
+    def test_startup_wait_extends_quiet_deadline_only_while_progressing(self) -> None:
+        """安静超时到期前，只有观察到启动进展才延长；无进展立即失败。"""
+        from tools._browser_cdp import _CDP
+        from tools._browser_policy import _BrowserError
+
+        class _SlowPipeTransport:
+            def __init__(self, answer_after: float) -> None:
+                self.answer_after = answer_after
+                self.started: float | None = None
+                self.sent = 0
+
+            def send(self, payload: dict[str, Any]) -> None:
+                del payload
+                self.sent += 1
+                if self.started is None:
+                    self.started = time.monotonic()
+
+            def recv(self, timeout: float) -> dict[str, Any] | None:
+                deadline = time.monotonic() + timeout
+                while True:
+                    now = time.monotonic()
+                    if self.started is not None and now - self.started >= self.answer_after:
+                        return {"id": 1, "result": {"product": "Chrome/test"}}
+                    if now >= deadline:
+                        return None
+                    time.sleep(min(0.01, max(0.0, deadline - now)))
+
+        ticks = {"count": 0}
+
+        def progress_tick() -> bool:
+            ticks["count"] += 1
+            return ticks["count"] % 2 == 0
+
+        transport = _SlowPipeTransport(answer_after=0.7)
+        began = time.monotonic()
+        result = _CDP(transport).call_startup(
+            "Browser.getVersion",
+            timeout=0.25,
+            hard_timeout=2.0,
+            resend_interval=0.5,
+            tick_interval=0.05,
+            on_tick=progress_tick,
+        )
+        self.assertEqual(result, {"product": "Chrome/test"})
+        self.assertGreaterEqual(time.monotonic() - began, 0.65)
+
+        hung = _SlowPipeTransport(answer_after=5.0)
+        began = time.monotonic()
+        with self.assertRaises(_BrowserError) as caught:
+            _CDP(hung).call_startup(
+                "Browser.getVersion",
+                timeout=0.25,
+                hard_timeout=5.0,
+                resend_interval=0.5,
+                tick_interval=0.05,
+                on_tick=lambda: False,
+            )
+        self.assertEqual(caught.exception.code, "timeout")
+        self.assertLess(time.monotonic() - began, 1.5)
+
+    def _diag_session(
+        self,
+        log_text: str,
+        *,
+        state: dict[str, Any] | None = None,
+    ) -> tuple[Any, Any]:
+        from tools import _browser_cdp, _browser_session
+
+        class _Proc:
+            pid = 4321
+
+            def poll(self):
+                return None
+
+        class _Transport:
+            def __init__(self) -> None:
+                self.process = _Proc()
+                self.sent: list[dict[str, Any]] = []
+
+            def send(self, payload: dict[str, Any]) -> None:
+                self.sent.append(dict(payload))
+
+            def recv(self, timeout: float) -> None:
+                time.sleep(timeout)
+                return None
+
+            def stats(self) -> dict[str, Any]:
+                return {"stdout_bytes_read": 12, "stdout_frames_read": 0}
+
+        root = Path(tempfile.mkdtemp(prefix="b11-diag-"))
+        self.addCleanup(shutil.rmtree, str(root), True)
+        log_path = root / "chrome-stderr.log"
+        body = log_text
+        if state is not None:
+            body += "cdp_pipe_proxy: " + json.dumps(state) + "\n"
+        log_path.write_text(body, encoding="utf-8")
+        profile = root / "profile"
+        profile.mkdir(parents=True, exist_ok=True)
+        (profile / "Local State").write_text("{}", encoding="utf-8")
+
+        transport = _Transport()
+        session = _browser_session._BrowserSession()
+        session.transport = transport  # type: ignore[assignment]
+        session.process = transport.process  # type: ignore[assignment]
+        session.cdp = _browser_cdp._CDP(transport)  # type: ignore[arg-type]
+        session._log_path = str(log_path)
+        session.profile_dir = str(profile)
+        return session, transport
+
+    def test_wait_for_cdp_failure_reports_helper_chrome_stdout_and_log(self) -> None:
+        from tools import _browser_session
+        from tools._browser_policy import _BrowserError
+
+        session, transport = self._diag_session(
+            '{"event": "browser_tool_launch", "transport": "pipe"}\n'
+            "cdp_pipe_proxy: spawned Chrome pid=5976\n",
+            state={
+                "event": "state",
+                "helperPid": 4321,
+                "chromePid": 5976,
+                "chromeExitCode": None,
+                "chromeExitSignal": None,
+                "ready": True,
+                "parentFramesIn": 2,
+                "parentBytesIn": 90,
+                "chromeFramesIn": 2,
+                "chromeBytesIn": 90,
+                "chromeFlushConfirmed": True,
+                "chromeFramesOut": 0,
+                "chromeBytesOut": 0,
+                "parentFramesOut": 0,
+                "parentBytesOut": 0,
+            },
+        )
+        with patch.object(_browser_session, "CHROME_START_TIMEOUT", 0.3), patch.object(
+            _browser_session, "CHROME_START_MAX_TIMEOUT", 0.6
+        ), patch.object(
+            _browser_session, "_CDP_STARTUP_PROBE_INTERVAL", 0.05
+        ), patch.object(
+            _browser_session, "_CDP_STARTUP_TICK_INTERVAL", 0.02
+        ), patch.object(
+            _browser_session, "_process_activity", return_value=None
+        ):
+            with self.assertRaises(_BrowserError) as caught:
+                session._wait_for_cdp()
+        exc = caught.exception
+        self.assertEqual(exc.code, "browser_transport_unavailable")
+        message = exc.message
+        self.assertIn("Chrome 未在", message)
+        self.assertIn("helper pid=4321", message)
+        self.assertIn("Chrome pid=5976", message)
+        self.assertIn("stdout", message)
+        self.assertIn("12 字节", message)
+        self.assertIn("探针", message)
+        self.assertIn("stderr 尾部", message)
+        self.assertIn("spawned Chrome pid=5976", message)
+        self.assertGreaterEqual(len(transport.sent), 2)
+        self.assertEqual(
+            {item["id"] for item in transport.sent}, {transport.sent[0]["id"]}
+        )
+
+    def test_wait_for_cdp_fails_fast_when_chrome_exits(self) -> None:
+        from tools import _browser_session
+        from tools._browser_policy import _BrowserError
+
+        session, _ = self._diag_session(
+            "cdp_pipe_proxy: spawned Chrome pid=5976\n"
+            "cdp_pipe_proxy: Chrome exited (code=3 signal=none)\n",
+            state={
+                "event": "state",
+                "helperPid": 4321,
+                "chromePid": 5976,
+                "chromeExitCode": 3,
+                "chromeExitSignal": None,
+                "ready": True,
+                "parentFramesIn": 1,
+                "chromeFramesIn": 1,
+                "chromeFlushConfirmed": True,
+                "chromeFramesOut": 0,
+                "chromeBytesOut": 0,
+            },
+        )
+        began = time.monotonic()
+        with patch.object(_browser_session, "CHROME_START_TIMEOUT", 5.0), patch.object(
+            _browser_session, "CHROME_START_MAX_TIMEOUT", 10.0
+        ), patch.object(
+            _browser_session, "_CDP_STARTUP_PROBE_INTERVAL", 0.05
+        ), patch.object(
+            _browser_session, "_CDP_STARTUP_TICK_INTERVAL", 0.02
+        ), patch.object(
+            _browser_session, "_process_activity", return_value=None
+        ):
+            with self.assertRaises(_BrowserError) as caught:
+                session._wait_for_cdp()
+        self.assertLess(time.monotonic() - began, 1.5)
+        exc = caught.exception
+        self.assertEqual(exc.code, "chrome_unavailable")
+        self.assertIn("Chrome 启动后立即退出", exc.message)
+        self.assertIn("exit=3", exc.message)
+        self.assertIn("Chrome pid=5976", exc.message)
+        self.assertIn("stderr 尾部", exc.message)
+
+    def test_wait_for_cdp_fails_fast_on_chrome_startup_refusal(self) -> None:
+        """Chrome 明确报错拒绝管道时立即失败，不拖到启动超时/硬上限。"""
+        from tools import _browser_session
+        from tools._browser_policy import _BrowserError
+
+        refusal = (
+            "DevTools remote debugging requires a non-default data directory. "
+            "Specify this using --user-data-dir."
+        )
+        session, _ = self._diag_session(
+            "cdp_pipe_proxy: spawned Chrome pid=5976\n" + refusal + "\n",
+            state={
+                "event": "state",
+                "helperPid": 4321,
+                "chromePid": 5976,
+                "chromeExitCode": None,
+                "chromeExitSignal": None,
+                "ready": True,
+                "parentFramesIn": 1,
+                "chromeFramesIn": 1,
+                "chromeFlushConfirmed": True,
+                "chromeFramesOut": 0,
+                "chromeBytesOut": 0,
+            },
+        )
+        began = time.monotonic()
+        with patch.object(_browser_session, "CHROME_START_TIMEOUT", 5.0), patch.object(
+            _browser_session, "CHROME_START_MAX_TIMEOUT", 10.0
+        ), patch.object(
+            _browser_session, "_CDP_STARTUP_PROBE_INTERVAL", 0.05
+        ), patch.object(
+            _browser_session, "_CDP_STARTUP_TICK_INTERVAL", 0.02
+        ), patch.object(
+            _browser_session, "_process_activity", return_value=None
+        ):
+            with self.assertRaises(_BrowserError) as caught:
+                session._wait_for_cdp()
+        self.assertLess(time.monotonic() - began, 1.5)
+        exc = caught.exception
+        self.assertEqual(exc.code, "browser_transport_unavailable")
+        self.assertIn("Chrome 启动失败", exc.message)
+        self.assertIn(refusal, exc.message)
+        self.assertIn("Chrome pid=5976", exc.message)
+        self.assertIn("stderr 尾部", exc.message)
+
+    def test_helper_reports_structured_startup_diagnostics(self) -> None:
+        """真实 helper 把 helper/Chrome pid、中继帧数与就绪状态写进日志。"""
+        from tools import _browser_session
+
+        status = b11_status()
+        if not status["runnable"]:
+            self.skipTest(f"{status['reason']}: {status['detail']}")
+        session = _browser_session._BrowserSession()
+        try:
+            session.start()
+            log_path = Path(session._log_path or "")
+            log = log_path.read_text(encoding="utf-8", errors="replace")
+            states = [
+                json.loads(line.split("cdp_pipe_proxy: ", 1)[1])
+                for line in log.splitlines()
+                if line.startswith("cdp_pipe_proxy: {")
+            ]
+            self.assertTrue(states, log[-500:])
+            latest = states[-1]
+            self.assertEqual(latest.get("event"), "state")
+            self.assertIsInstance(latest.get("helperPid"), int)
+            self.assertIsInstance(latest.get("chromePid"), int)
+            self.assertIs(latest.get("ready"), True)
+            self.assertGreaterEqual(int(latest.get("parentFramesIn") or 0), 1)
+            self.assertGreaterEqual(int(latest.get("chromeFramesIn") or 0), 1)
+            self.assertGreaterEqual(int(latest.get("chromeFramesOut") or 0), 1)
+            stats = session.transport.stats()
+            self.assertGreater(stats["stdout_bytes_read"], 0)
+            self.assertGreaterEqual(stats["stdout_frames_read"], 1)
+        finally:
+            session.stop()
+
     # -- 诊断：PATH 发现缺口 ----------------------------------------------
     def test_windows_chrome_discovery_path_fallback(self) -> None:
         """Windows ``_find_chrome`` 在标准安装目录缺失时必须回退 PATH。"""

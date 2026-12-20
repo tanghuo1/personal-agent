@@ -32,6 +32,12 @@ _MAX_SELECTOR_CHARS = 2000
 # 超时（秒）。CDP 每次调用都受这些上限约束，Chrome 卡住不会挂死 CLI。
 CDP_CALL_TIMEOUT = 10.0
 CHROME_START_TIMEOUT = 25.0
+# 启动阶段若持续观察到 Chrome 正在推进（进程活动/文件创建/中继推进），
+# 安静超时按 CHROME_START_TIMEOUT 续期，但不超过这个硬上限。
+CHROME_START_MAX_TIMEOUT = 90.0
+# 启动探针：无响应时以同一请求 id 重发（只读、幂等），并周期性采样启动进展。
+_CDP_STARTUP_PROBE_INTERVAL = 2.0
+_CDP_STARTUP_TICK_INTERVAL = 0.2
 NAVIGATION_TIMEOUT = 15.0
 ACTION_SETTLE_TIMEOUT = 3.0
 _POLL_INTERVAL = 0.05
