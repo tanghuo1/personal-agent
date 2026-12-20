@@ -322,6 +322,21 @@ def _clean_env(data_dir: Path, worktree_cli: Path) -> dict[str, str]:
     return env
 
 
+def _local_opener() -> urllib.request.OpenerDirector:
+    """访问本机 daemon 的 opener：显式清空代理，避免 HTTP_PROXY 截走 127.0.0.1。"""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _fetch_health(port: int, token: str, timeout: float = 2.0) -> dict[str, object]:
+    """请求本机 daemon 的 /api/health，不经过环境里的 HTTP(S)_PROXY。"""
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/health",
+        headers={"x-pa-token": token},
+    )
+    with _local_opener().open(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
 def _start_old_daemon(
     python: str, worktree_cli: Path, data_dir: Path, temp_root: Path
 ) -> dict[str, object]:
@@ -362,12 +377,7 @@ def _start_old_daemon(
                 try:
                     port = int(port_file.read_text(encoding="utf-8").strip())
                     token = token_file.read_text(encoding="utf-8").strip()
-                    request = urllib.request.Request(
-                        f"http://127.0.0.1:{port}/api/health",
-                        headers={"x-pa-token": token},
-                    )
-                    with urllib.request.urlopen(request, timeout=2.0) as response:
-                        payload = json.loads(response.read().decode("utf-8"))
+                    payload = _fetch_health(port, token)
                     if payload.get("ok"):
                         health = payload
                         break
