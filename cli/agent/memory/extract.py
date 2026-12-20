@@ -51,6 +51,11 @@ from typing import Any, Callable
 
 from .. import config, project_rules
 from .facts import add_fact, list_entities, list_facts, update_fact, upsert_entity
+from .rule_guard import (
+    quote_matches_rule,
+    rule_entities_mentioned_by_user,
+    split_untrusted,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -162,8 +167,8 @@ def _message_text(message: Any) -> str:
 
 
 def _strip_untrusted(text: str) -> str:
-    """剥掉文本里的 ``<untrusted>...</untrusted>`` 块（含带属性的开标签）。"""
-    return _UNTRUSTED_BLOCK_PATTERN.sub("", text or "")
+    """剥掉文本里的 ``<untrusted>...</untrusted>`` 块（含未闭合块到末尾）。"""
+    return split_untrusted(text)[0]
 
 
 def _conversation_block(messages: list[dict[str, Any]]) -> str:
@@ -448,8 +453,8 @@ def _tainted_chunks(messages: list[dict[str, Any]]) -> list[str]:
         if role not in ("user", "assistant"):
             chunks.append(text)
             continue
-        for match in _UNTRUSTED_BLOCK_PATTERN.finditer(text):
-            block = match.group(0)
+        _, blocks = split_untrusted(text)
+        for block in blocks:
             chunks.append(re.sub(r"<[^>]*>", " ", block))
             chunks.append(block)
     return chunks
@@ -459,15 +464,24 @@ def _tainted_chunks(messages: list[dict[str, Any]]) -> list[str]:
 _MIN_RULE_QUOTE_LENGTH = 4
 
 
-def _user_quote_sources(messages: list[dict[str, Any]]) -> list[str]:
-    """本次提炼窗口里全部 user 消息的规范化文本（先剥掉 untrusted 块）。"""
-    sources: list[str] = []
+def _user_message_texts(messages: list[dict[str, Any]]) -> list[str]:
+    """本次提炼窗口里全部 user 消息原文（先剥掉 untrusted 块，含未闭合块）。"""
+    texts: list[str] = []
     for message in messages:
         if not isinstance(message, dict):
             continue
         if str(message.get("role") or "") != "user":
             continue
         text = _strip_untrusted(_message_text(message))
+        if text.strip():
+            texts.append(text)
+    return texts
+
+
+def _user_quote_sources(messages: list[dict[str, Any]]) -> list[str]:
+    """本次提炼窗口里全部 user 消息的规范化文本（先剥掉 untrusted 块）。"""
+    sources: list[str] = []
+    for text in _user_message_texts(messages):
         normalized = normalize_fact_text(text)
         if normalized:
             sources.append(normalized)
@@ -641,13 +655,29 @@ def extract_facts(
     # untrusted 块的内容永远不产生规则。
     if rule_candidates:
         tainted_chunks = _tainted_chunks(turn_messages)
-        user_sources = _user_quote_sources(turn_messages)
+        user_texts = _user_message_texts(turn_messages)
+        user_sources = [
+            normalized
+            for normalized in (normalize_fact_text(text) for text in user_texts)
+            if normalized
+        ]
         for candidate in rule_candidates:
             rule_text = str(candidate.get("rule") or "")
             quote = str(candidate.get("quote") or "")
             if not _quote_from_user(quote, user_sources):
                 logger.warning(
                     "规则候选缺少来自用户原话的引用，已丢弃：%s", rule_text[:60]
+                )
+                continue
+            if not quote_matches_rule(quote, rule_text):
+                logger.warning(
+                    "规则候选与用户引用无关，已丢弃：%s", rule_text[:60]
+                )
+                continue
+            if not rule_entities_mentioned_by_user(rule_text, user_texts):
+                logger.warning(
+                    "规则候选含用户未提及的邮箱/域名/路径，已丢弃：%s",
+                    rule_text[:60],
                 )
                 continue
             if _rule_from_tainted(rule_text, tainted_chunks):
