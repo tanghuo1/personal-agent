@@ -2,9 +2,11 @@
 
 ``mail_save_attachment`` 与 ``download_url`` 每写成功一个文件，就把规范化
 路径、sha256 与来源登记到本表。``read_text_file`` / ``read_attachment`` /
-``read_office_document`` 读到已登记且 sha256 未变的文件时，在 registry 层用
+``read_office_document`` / ``read_many`` / ``grep_files`` /
+``file_index_search`` 读到已登记且 sha256 未变的文件时，在 registry 层用
 :func:`tools.untrusted.wrap_untrusted` 包裹结果，从而置会话 tainted；用户
-修改过文件（sha256 变）后按普通本地文件处理。
+修改过文件（sha256 变）后按普通本地文件处理。``run_shell`` 的命令文本里
+出现任一登记文件的文件名（不区分大小写）时同样包裹并置 tainted（保守近似）。
 
 约束（规则 16）：
 - 最多保留 :data:`MAX_ENTRIES` 条、:data:`RETENTION_DAYS` 天；
@@ -14,8 +16,8 @@
   备份并落盘为 v1；重复迁移/写入幂等，不产生重复条目；
 - 读取路径只读内存，不写盘、不备份（避免读取工具产生磁盘副作用）。
 
-已知限制：经 ``run_shell`` 复制或改名后的文件不再追踪（sha256 与路径都不再
-匹配登记项）。
+已知限制：经 ``run_shell`` 复制或改名后再用新名字读取、或命令里用通配符、
+变量、间接引用（如 ``cat downloads/*.txt``）读取，不追踪。
 """
 
 from __future__ import annotations
@@ -39,7 +41,14 @@ _HASH_CHUNK = 64 * 1024
 
 # 读取这些工具的结果时检查是否命中登记表。
 READ_TOOL_NAMES = frozenset(
-    {"read_text_file", "read_attachment", "read_office_document"}
+    {
+        "read_text_file",
+        "read_attachment",
+        "read_office_document",
+        "read_many",
+        "grep_files",
+        "file_index_search",
+    }
 )
 
 
@@ -338,35 +347,142 @@ def record_external_file(
         return False
 
 
+def _workspace_base_path() -> Path:
+    """相对路径的解析基准：``config.workspace_base()``（与 grep_files 显示路径一致）。
+
+    全盘模式下 ``workspace_root()`` 是盘符根，相对路径拼上去会查不到登记项；
+    ``workspace_base()`` 才是真实工作目录。取不到时退回当前目录。
+    """
+    try:
+        from agent import config as _config
+
+        base = _config.workspace_base()
+        if isinstance(base, Path) and base.is_absolute():
+            return base
+    except Exception:  # noqa: BLE001 - 配置不可用按当前目录解析
+        pass
+    return Path.cwd()
+
+
+def _resolve_candidate_path(raw: Any, *, base: Path | None = None) -> Path | None:
+    """把结果里的路径字段规范为可用于查表的路径；空值/非字符串返回 None。"""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    candidate = Path(raw.strip())
+    if not candidate.is_absolute():
+        root = base if base is not None else _workspace_base_path()
+        candidate = root / candidate
+    return candidate
+
+
+def _result_file_paths(tool_name: str, params: Any, result: Any) -> list[Path]:
+    """从工具结果的既有路径字段提取被读取的文件路径（不解析正文）。
+
+    - ``read_many``：``files[].path``（绝对路径；失败项跳过）；
+    - ``grep_files``：``matches[].file``（相对 ``workspace_base()``；不能用
+      ``data.path``，那是搜索根目录）；
+    - ``file_index_search``：``results[].path``；
+    - 单文件读取工具：``data.path``（缺省时用参数 ``path``）。
+    """
+    data = result.get("data") if isinstance(result.get("data"), dict) else {}
+    paths: list[Path] = []
+
+    def _add(item: dict, key: str, *, base: Path | None = None) -> None:
+        resolved = _resolve_candidate_path(item.get(key), base=base)
+        if resolved is not None:
+            paths.append(resolved)
+
+    if tool_name == "read_many":
+        files = data.get("files")
+        if isinstance(files, list):
+            for item in files:
+                if isinstance(item, dict) and "error" not in item:
+                    _add(item, "path")
+        return paths
+    if tool_name == "grep_files":
+        matches = data.get("matches")
+        if isinstance(matches, list):
+            base = _workspace_base_path()
+            for item in matches:
+                if isinstance(item, dict):
+                    _add(item, "file", base=base)
+        return paths
+    if tool_name == "file_index_search":
+        results = data.get("results")
+        if isinstance(results, list):
+            for item in results:
+                if isinstance(item, dict):
+                    _add(item, "path")
+        return paths
+
+    raw_path = data.get("path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raw_path = params.get("path") if isinstance(params, dict) else None
+    resolved = _resolve_candidate_path(raw_path)
+    if resolved is not None:
+        paths.append(resolved)
+    return paths
+
+
+def _source_for_shell_result(params: Any, result: Any) -> str | None:
+    """run_shell：命令文本里出现任一登记文件的文件名（不区分大小写）即命中。
+
+    保守近似：不解析命令语义，常见文件名可能多标。登记文件必须仍存在且
+    sha256 未变（被用户修改过按普通文件处理）。权限拒绝/需要确认的结果不包裹。
+    """
+    if not isinstance(result, dict):
+        return None
+    data = result.get("data") if isinstance(result.get("data"), dict) else {}
+    if data.get("needs_confirmation") is True or data.get("permission_blocked"):
+        return None
+    if result.get("ok") is not True and not (
+        "stdout" in data or "stderr" in data
+    ):
+        return None
+    command = params.get("command") if isinstance(params, dict) else None
+    if not isinstance(command, str) or not command.strip():
+        command = data.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return None
+    lowered = command.casefold()
+    try:
+        entries = load_entries()
+    except Exception as exc:  # noqa: BLE001 - 登记表读取失败按普通结果处理
+        logger.warning("读取外部文件登记表失败（run_shell 按普通结果处理）：%s", exc)
+        return None
+    for path_key, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        name = Path(str(path_key)).name.casefold()
+        if not name or name not in lowered:
+            continue
+        try:
+            unchanged = (
+                os.path.isfile(path_key)
+                and sha256_file(path_key) == entry.get("sha256")
+            )
+        except OSError:
+            unchanged = False
+        if unchanged:
+            return str(entry.get("source") or "external")
+    return None
+
+
 def source_for_read_result(
     tool_name: str, params: Any, result: Any
 ) -> str | None:
-    """读取类工具成功后判断是否命中外部文件登记表；命中返回来源标识。"""
+    """读取类工具 / run_shell 成功后判断是否命中外部文件登记表；命中返回来源标识。"""
+    if tool_name == "run_shell":
+        return _source_for_shell_result(params, result)
     if tool_name not in READ_TOOL_NAMES:
         return None
     if not isinstance(result, dict) or result.get("ok") is not True:
         return None
-    data = result.get("data") if isinstance(result.get("data"), dict) else {}
-    raw_path = data.get("path")
-    if not isinstance(raw_path, str) or not raw_path.strip():
-        raw_path = params.get("path") if isinstance(params, dict) else None
-    if not isinstance(raw_path, str) or not raw_path.strip():
-        return None
-    candidate = Path(raw_path.strip())
-    if not candidate.is_absolute():
-        try:
-            from agent import config as _config
-
-            root = _config.workspace_root()
-            if not isinstance(root, Path) or not root.is_absolute():
-                root = Path.cwd()
-        except Exception:  # noqa: BLE001 - 配置不可用按当前目录解析
-            root = Path.cwd()
-        candidate = root / candidate
-    entry = lookup_external_file(candidate)
-    if entry is None:
-        return None
-    return str(entry.get("source") or "external")
+    for candidate in _result_file_paths(tool_name, params, result):
+        entry = lookup_external_file(candidate)
+        if entry is not None:
+            return str(entry.get("source") or "external")
+    return None
 
 
 def wrap_if_external_read(tool_name: str, params: Any, result: Any) -> Any:

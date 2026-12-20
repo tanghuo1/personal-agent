@@ -57,17 +57,20 @@ tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_exter
 再写 `core.fsmonitor` 等配置」的绕过链（A1）。`calendar_export_ics` 接入
 `write_capabilities_for_path`，与写文件工具一样按目标路径判定能力。
 
-## 外部来源文件读取（A4）
+## 外部来源文件读取（A4 / A3）
 
 `mail_save_attachment` 与 `download_url` 写出的文件登记在
 `DATA_DIR/external-files.json`（规范化路径、sha256、来源；最多 10000 条、
 保留 90 天；文件缺失或损坏时按空表处理，下次登记时先经 `daemon/backups.py`
 备份再重建，老格式迁移幂等）。`read_text_file`、`read_attachment`、
-`read_office_document` 读到已登记且 sha256 未变的文件时，结果用
-`wrap_untrusted` 包裹并置会话 tainted；文件被用户修改（sha256 变）后按普通
-文件处理。
+`read_office_document`、`read_many`、`grep_files`、`file_index_search`
+读到已登记且 sha256 未变的文件时（多文件结果里任一文件命中，整个结果包裹），
+结果用 `wrap_untrusted` 包裹并置会话 tainted；`run_shell` 的命令文本里出现
+任一登记文件的文件名（不区分大小写）时同样包裹并置 tainted（保守近似，常见
+文件名会多标）。文件被用户修改（sha256 变）后按普通文件处理。
 
-已知限制：经 `run_shell` 复制或改名后的文件不再追踪。
+已知限制：经 `run_shell` 复制或改名后再用新名字读取、或命令里用通配符、
+变量、间接引用（如 `cat downloads/*.txt`）读取，不追踪。
 
 ## 全部内置工具（71 个）
 
