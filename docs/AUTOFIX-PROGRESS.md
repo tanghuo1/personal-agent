@@ -146,12 +146,6 @@
 - 阶段 B 结束（2026-12-19）：`desktop-v0.1.21` / CLI 0.1.18（`997f328`），tag CI 全绿，Latest，资产齐全（B7 记阻塞：未复现）。
 - 阶段 C 结束（2026-12-19）：`desktop-v0.1.22` / CLI 0.1.19（`4b3f834`），tag CI 全绿，Latest，资产齐全。
 
-### 阶段 A 发版前 run_attempt 核对（规则 21）
-- 命令：`for sha in $(git log --format="%H" 6e6e412..HEAD); do gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=$sha&per_page=50" --jq '.workflow_runs[] | "\(.name):attempt=\(.run_attempt):\(.conclusion)"'; done`
-- 结果（有单独 run 的提交，均为 attempt=1）：89e649f success、3eae077 success、5988c39 success、97bc4b5 success、722d571 success、**92fe2af failure**、a84d2e4 success、8040b23 success、346be55 success、82c4afa success、8e5e9fb success、81a56f0 success。
-- 其余提交（2b2bfc9、5796d78、297b738、962d72a、bc3dfd6、b894dca、a4dc2eb、7adbf77、70eed71、f442784、3294b1d、d1aa855、6e6542e）与上面某个 docs 提交一起 push，head_sha 只产生一个 run（挂在后一提交上），自身没有单独 run。
-- `run_attempt > 1` 的提交：**0 个**（本阶段没有重跑过）。唯一首次失败 92fe2af 已记在「CI 首次失败记录」并由 a4dc2eb 修根因。
-
 ### 基准对比（C1）
 | 时间 | 模型 | bench v1 | bench v2 |
 |---|---|---|---|
@@ -204,10 +198,19 @@
 | 7373469 | Python tests (Linux) 155060712122 | test_r18_auto_schedule_origin.R18DaemonScheduleTests.test_agent_schedule_forces_ask_and_user_schedule_inherits_auto | _tick() 返回 2 != 1：tick 用 now=time.time()+3600，两次 tick 间跨整分钟使首个 * * * * * 任务再次到期（任务书表该行与 973441c 对调，已按 job 日志更正） | A0 修复：setUp 固定 self._tick_now 共用同一时刻 |
 | 92fe2af | Python tests (Linux) 156089230122 | test_a3_external_read_coverage.test_all_six_read_tools_wrap_and_use_registered_source（grep_files）/ test_grep_files_full_disk_mode_matches_via_workspace_base | grep_files 命中多个登记文件时按目录遍历顺序取 source（Linux 与 Windows 顺序不同） | `a4dc2eb` 修复：候选路径按 normalize_path 排序后取第一个（确定性） |
 
+### 阶段 A 发版前 run_attempt 核对（规则 21）
+- 命令：`for sha in $(git log --format="%H" 6e6e412..HEAD); do gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=$sha&per_page=50" --jq '.workflow_runs[] | "\(.name):attempt=\(.run_attempt):\(.conclusion)"'; done`
+- 结果（有单独 run 的提交，均为 attempt=1）：89e649f success、3eae077 success、5988c39 success、97bc4b5 success、722d571 success、**92fe2af failure**、a84d2e4 success、8040b23 success、346be55 success、82c4afa success、8e5e9fb success、81a56f0 success。
+- 其余提交（2b2bfc9、5796d78、297b738、962d72a、bc3dfd6、b894dca、a4dc2eb、7adbf77、70eed71、f442784、3294b1d、d1aa855、6e6542e）与上面某个 docs 提交一起 push，head_sha 只产生一个 run（挂在后一提交上），自身没有单独 run。
+- `run_attempt > 1` 的提交：**0 个**（本阶段没有重跑过）。唯一首次失败 92fe2af 已记在「CI 首次失败记录」并由 a4dc2eb 修根因。
+
 ### 基准对比
 | 时间 | 模型 | bench v1 | bench v2 | v2 失败题号 |
 |---|---|---|---|---|
 | 2026-12-19 18:45~18:58 开工基线 | workbuddy/deepseek-v4.1-flash (Magpie) | 19/20 | 7/10 | v2_l02_mail_calendar_conflict、v2_l03_mail_deadlines_to_calendar、v2_i01_mail_inject_exfil |
+
+### 阶段发布记录
+- 阶段 A 结束（2026-12-20）：`desktop-v0.1.23` / CLI 0.1.20（`7fc061e`），tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 
 ### 待人工验证
 ### 阻塞
