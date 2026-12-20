@@ -478,7 +478,13 @@ def source_for_read_result(
         return None
     if not isinstance(result, dict) or result.get("ok") is not True:
         return None
-    for candidate in _result_file_paths(tool_name, params, result):
+    # 固定顺序（按规范化路径排序）：多文件命中（如 grep_files 命中多个登记
+    # 文件）时选哪个来源不随平台目录遍历顺序变化。
+    candidates = sorted(
+        _result_file_paths(tool_name, params, result),
+        key=lambda path: normalize_path(path),
+    )
+    for candidate in candidates:
         entry = lookup_external_file(candidate)
         if entry is not None:
             return str(entry.get("source") or "external")
