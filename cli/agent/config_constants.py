@@ -231,6 +231,8 @@ MAIL_SMTP_DEFAULT_PORT = 465
 # 大于 0 时审批通过后先进入 daemon 发送队列，窗口内可撤回。
 MAIL_SEND_DELAY_SECONDS_ENV = "MAIL_SEND_DELAY_SECONDS"
 DEFAULT_MAIL_SEND_DELAY_SECONDS = 0.0
+# B4：偏好里的撤回窗口上限（秒）；超过由 /api/preferences 拒绝，读取时按未设置处理。
+MAX_MAIL_SEND_DELAY_SECONDS = 600.0
 
 # ---------------------------------------------------------------------------
 # 阶段 E · F13：文件改动可撤销（DATA_DIR/file-history）

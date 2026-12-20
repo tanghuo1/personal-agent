@@ -161,6 +161,11 @@ export function useSettingsTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTa
       setMailDelaySaved(false);
       return;
     }
+    if (parsed > 600) {
+      setMailDelayError("发信撤回窗口不能超过 600 秒");
+      setMailDelaySaved(false);
+      return;
+    }
     setMailDelaySaving(true);
     setMailDelaySaved(false);
     setMailDelayError(null);
@@ -176,6 +181,22 @@ export function useSettingsTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTa
       setMailDelayError(result.error);
     }
   }, [conn, mailDelayInput, mailDelaySaving]);
+
+  // B4：恢复默认——清除 mailSendDelaySeconds 偏好，回退到环境变量 MAIL_SEND_DELAY_SECONDS。
+  const handleResetMailDelay = useCallback(async () => {
+    if (mailDelaySaving) return;
+    setMailDelaySaving(true);
+    setMailDelaySaved(false);
+    setMailDelayError(null);
+    const result = await savePreferences(conn, { mailSendDelaySeconds: null });
+    setMailDelaySaving(false);
+    if (result.data) {
+      setMailDelayInput("");
+      setMailDelaySaved(true);
+    } else if (result.error) {
+      setMailDelayError(result.error);
+    }
+  }, [conn, mailDelaySaving]);
 
   const loadBriefingPreset = useCallback(async () => {
     briefingAbortRef.current?.abort();
@@ -278,5 +299,5 @@ export function useSettingsTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTa
     mailDelayAbortRef.current?.abort();
   }, []);
 
-  return { notifPrefs, setNotifPrefs, notifSaved, setNotifSaved, updateNotifPrefs, briefingPreset, setBriefingPreset, briefingError, setBriefingError, briefingSaved, setBriefingSaved, briefingAbortRef, usage, setUsage, usageError, setUsageError, usageLoading, setUsageLoading, usageAbortRef, browserProfile, setBrowserProfile, browserProfileError, setBrowserProfileError, browserProfileCleared, setBrowserProfileCleared, browserProfileAbortRef, mailDelayInput, setMailDelayInput, mailDelaySaving, mailDelaySaved, mailDelayError, mailDelayAbortRef, loadMailDelay, handleSaveMailDelay, loadBriefingPreset, loadUsage, loadBrowserProfile, handleClearBrowserProfile, updateBriefingPreset };
+  return { notifPrefs, setNotifPrefs, notifSaved, setNotifSaved, updateNotifPrefs, briefingPreset, setBriefingPreset, briefingError, setBriefingError, briefingSaved, setBriefingSaved, briefingAbortRef, usage, setUsage, usageError, setUsageError, usageLoading, setUsageLoading, usageAbortRef, browserProfile, setBrowserProfile, browserProfileError, setBrowserProfileError, browserProfileCleared, setBrowserProfileCleared, browserProfileAbortRef, mailDelayInput, setMailDelayInput, mailDelaySaving, mailDelaySaved, mailDelayError, mailDelayAbortRef, loadMailDelay, handleSaveMailDelay, handleResetMailDelay, loadBriefingPreset, loadUsage, loadBrowserProfile, handleClearBrowserProfile, updateBriefingPreset };
 }

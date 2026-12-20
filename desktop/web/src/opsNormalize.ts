@@ -250,7 +250,8 @@ export interface PreferencesPatch {
   persona?: string;
   reply_length?: string;
   structure?: string;
-  mailSendDelaySeconds?: number;
+  /** B4：null 表示清除偏好，回退到环境变量 MAIL_SEND_DELAY_SECONDS。 */
+  mailSendDelaySeconds?: number | null;
 }
 
 /** 项目规则文件：GET /api/project-rules（只读）。 */

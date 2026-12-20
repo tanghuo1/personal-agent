@@ -22,6 +22,7 @@ from starlette.requests import Request
 
 from agent import config as agent_config
 from agent import project_rules
+from agent.config_constants import MAX_MAIL_SEND_DELAY_SECONDS
 
 logger = logging.getLogger("daemon.server")
 
@@ -430,10 +431,15 @@ def _validate_preferences_patch(body: dict[str, Any]) -> str | None:
         return "structure 必须是 conclusion-first 或 step-by-step"
     if "mailSendDelaySeconds" in body:
         delay = body["mailSendDelaySeconds"]
-        if isinstance(delay, bool) or not isinstance(delay, (int, float)):
-            return "mailSendDelaySeconds 必须是数字"
-        if not math.isfinite(float(delay)) or float(delay) < 0:
-            return "mailSendDelaySeconds 必须是大于等于 0 的有限数字"
+        # B4：null 表示清除偏好、回退到环境变量 MAIL_SEND_DELAY_SECONDS。
+        if delay is not None:
+            if isinstance(delay, bool) or not isinstance(delay, (int, float)):
+                return "mailSendDelaySeconds 必须是数字"
+            if not math.isfinite(float(delay)) or float(delay) < 0:
+                return "mailSendDelaySeconds 必须是大于等于 0 的有限数字"
+            if float(delay) > MAX_MAIL_SEND_DELAY_SECONDS:
+                limit = int(MAX_MAIL_SEND_DELAY_SECONDS)
+                return f"mailSendDelaySeconds 不能超过 {limit} 秒"
     if "extra" in body:
         extra = body["extra"]
         if not isinstance(extra, dict):
@@ -460,7 +466,12 @@ def _apply_preferences_patch(updates: dict[str, Any]) -> dict[str, Any]:
 
     with _PREFERENCES_WRITE_LOCK:
         merged = dict(agent_memory.load_preferences())
-        merged.update(updates)
+        for field, value in updates.items():
+            if value is None:
+                # B4：null 表示清除该偏好（回退到默认值/环境变量）。
+                merged.pop(field, None)
+            else:
+                merged[field] = value
         agent_memory.save_preferences(merged)
         stored = agent_memory.load_preferences()
         if any(stored.get(field) != merged.get(field) for field in updates):

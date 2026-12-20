@@ -156,7 +156,7 @@ export function DiagnosticsPanel({o}: { o: ReturnType<typeof useDiagnosticsTab> 
 }
 
 export function SettingsPanel({o}: { o: ReturnType<typeof useSettingsTab> }) {
-  const { notifPrefs, notifSaved, updateNotifPrefs, briefingPreset, briefingError, briefingSaved, usage, usageError, usageLoading, browserProfile, browserProfileError, browserProfileCleared, handleClearBrowserProfile, updateBriefingPreset, mailDelayInput, setMailDelayInput, mailDelaySaving, mailDelaySaved, mailDelayError, handleSaveMailDelay } = o;
+  const { notifPrefs, notifSaved, updateNotifPrefs, briefingPreset, briefingError, briefingSaved, usage, usageError, usageLoading, browserProfile, browserProfileError, browserProfileCleared, handleClearBrowserProfile, updateBriefingPreset, mailDelayInput, setMailDelayInput, mailDelaySaving, mailDelaySaved, mailDelayError, handleSaveMailDelay, handleResetMailDelay } = o;
   return (
     <>
             <div className="ops-section">
@@ -255,7 +255,7 @@ export function SettingsPanel({o}: { o: ReturnType<typeof useSettingsTab> }) {
                   />
                 </label>
                 <div className="ops-meta dim">
-                  大于 0 时审批通过后进入发送队列，窗口内可撤回；0 表示立即发送。推荐 30 秒；优先级：此处设置 &gt; 环境变量 MAIL_SEND_DELAY_SECONDS &gt; 0。
+                  大于 0 时审批通过后进入发送队列，窗口内可撤回；0 表示立即发送。推荐 30 秒，上限 600 秒；优先级：此处设置 &gt; 环境变量 MAIL_SEND_DELAY_SECONDS &gt; 0。点「恢复默认」清除此处设置，改为跟随环境变量。
                 </div>
                 {mailDelayError && (
                   <div className="ops-error" role="alert">
@@ -271,9 +271,17 @@ export function SettingsPanel({o}: { o: ReturnType<typeof useSettingsTab> }) {
                   >
                     {mailDelaySaving ? "保存中…" : "保存发信撤回窗口"}
                   </button>
+                  <button
+                    type="button"
+                    className="ops-btn"
+                    onClick={() => void handleResetMailDelay()}
+                    disabled={mailDelaySaving}
+                  >
+                    恢复默认
+                  </button>
                   {mailDelaySaved && (
                     <span className="pref-status" role="status">
-                      发信撤回窗口已保存
+                      发信撤回窗口已保存（或已恢复默认）
                     </span>
                   )}
                 </div>
