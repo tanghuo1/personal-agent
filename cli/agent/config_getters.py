@@ -20,6 +20,7 @@ from .config_env import (
     _resolve_data_dir,
 )
 from .config_mail import quarantine_corrupt_mail_accounts  # noqa: F401
+from .config_mail import report_corrupt_mail_accounts
 
 logger = logging.getLogger("agent.config")
 
@@ -340,13 +341,15 @@ def _load_env_mail_accounts() -> list[dict[str, object]]:
 def _load_file_mail_accounts() -> list[dict[str, object]]:
     """读取 ``DATA_DIR/mail_accounts.json``（配置向导保存的账号）。
 
-    解析失败时把原文件改名为 ``.corrupt-<时间戳>`` 保留，避免后续保存覆盖。
+    读取使用 ``utf-8-sig``，带 BOM 的合法 JSON 照常解析。解析失败时只返回
+    空列表、不改名（改名只在保存接口里做，保证保存返回 409），并交给
+    :func:`report_corrupt_mail_accounts` 打 WARNING / 在 daemon 里通知一次。
     """
     path = mail_accounts_file()
     try:
         if not path.is_file():
             return []
-        raw = path.read_text(encoding="utf-8")
+        raw = path.read_text(encoding="utf-8-sig")
     except OSError:
         logger.warning("读取 %s 失败，已忽略文件配置", MAIL_ACCOUNTS_FILENAME)
         return []
@@ -357,12 +360,7 @@ def _load_file_mail_accounts() -> list[dict[str, object]]:
     except ValueError:
         payload = None
     if not isinstance(payload, (list, dict)):
-        backup = quarantine_corrupt_mail_accounts(path)
-        logger.warning(
-            "%s 不是合法 JSON 或格式非法，已忽略并备份为 %s（不输出配置内容）",
-            MAIL_ACCOUNTS_FILENAME,
-            backup.name if backup is not None else "（备份失败）",
-        )
+        report_corrupt_mail_accounts(path)
         return []
     return _normalize_mail_items(payload, MAIL_ACCOUNTS_FILENAME)
 

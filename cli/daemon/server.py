@@ -255,9 +255,13 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             automation_task = asyncio.create_task(
                 automation.run(), name="daemon-automation-loop"
             )
+        from .runtime_state import enter_daemon_runtime, exit_daemon_runtime
+
+        enter_daemon_runtime()
         try:
             yield
         finally:
+            exit_daemon_runtime()
             scheduler_task.cancel()
             mail_queue_task.cancel()
             if automation_task is not None:

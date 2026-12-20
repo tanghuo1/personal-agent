@@ -199,7 +199,7 @@ def build_routes(daemon: Any) -> list[Route]:
         existing: list[dict[str, Any]] = []
         if config_path.is_file():
             try:
-                raw_existing = config_path.read_text(encoding="utf-8")
+                raw_existing = config_path.read_text(encoding="utf-8-sig")
                 parsed = json.loads(raw_existing) if raw_existing.strip() else []
             except ValueError:
                 backup = agent_config.quarantine_corrupt_mail_accounts(config_path)

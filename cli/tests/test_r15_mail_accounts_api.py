@@ -197,17 +197,39 @@ class MailAccountsApiTests(unittest.TestCase):
             self.backend.store.get((secrets.SERVICE_NAME, "mail/163box"))
         )
 
-    def test_corrupt_accounts_file_is_quarantined_when_loaded(self) -> None:
+    def test_corrupt_accounts_file_is_left_in_place_when_loaded(self) -> None:
         corrupt = "[not valid json 已有账号"
         accounts_file = self.data_dir / "mail_accounts.json"
         accounts_file.write_text(corrupt, encoding="utf-8")
         with patch.dict(os.environ, {"MAIL_ACCOUNTS": ""}, clear=False):
             accounts = config.get_mail_accounts()
         self.assertEqual(accounts, [])
-        backups = sorted(self.data_dir.glob("mail_accounts.json.corrupt-*"))
-        self.assertEqual(len(backups), 1, backups)
-        self.assertEqual(backups[0].read_text(encoding="utf-8"), corrupt)
-        self.assertFalse(accounts_file.exists())
+        # B2：读取路径不再改名，坏文件留在原位，保存接口才能返回 409。
+        self.assertEqual(
+            sorted(self.data_dir.glob("mail_accounts.json.corrupt-*")), []
+        )
+        self.assertTrue(accounts_file.is_file())
+        self.assertEqual(accounts_file.read_text(encoding="utf-8"), corrupt)
+
+    def test_save_preserves_single_object_accounts_file_with_bom(self) -> None:
+        existing = {
+            "name": "oldbox",
+            "imap_host": "imap.old.example",
+            "smtp_host": "smtp.old.example",
+            "user": "old@example.com",
+            "pass": "secret://mail/oldbox",
+        }
+        accounts_file = self.data_dir / "mail_accounts.json"
+        payload = json.dumps(existing, ensure_ascii=False)
+        accounts_file.write_bytes(b"\xef\xbb\xbf" + payload.encode("utf-8"))
+        response = self.client.post(
+            "/api/mail/accounts", json=self._preset_body(), headers=self.headers
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        stored = json.loads(accounts_file.read_text(encoding="utf-8-sig"))
+        self.assertEqual(
+            sorted(item["name"] for item in stored), ["163box", "oldbox"]
+        )
 
     def test_save_preserves_single_object_accounts_file(self) -> None:
         existing = {
