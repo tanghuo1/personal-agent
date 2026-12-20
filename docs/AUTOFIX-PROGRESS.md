@@ -170,7 +170,7 @@
 | A5 | 未开始 | | | | |
 | A6 | 未开始 | | | | |
 | A7 | 未开始 | | | | |
-| A8 | 完成 | HASH | test_a8_untrusted_source (4): test_mail_read_without_account_uses_result_account_without_tag / test_mail_read_without_account_or_result_account_uses_default / test_source_for_tool_falls_back_when_data_contains_untrusted_marker / test_registered_external_file_source_reaches_taint_sources_and_card | 修复前失败：退回三处生产代码后 Ran 4 FAILED (failures=3) | registry 包裹前算好 source 放 untrusted_source（加入 _SKIP_KEYS 不被包裹）；graph_nodes._untrusted_source_for 直接用；source_for_tool 遇 <untrusted 回退 default（uid ?）；全量 2322 0 失败；redteam 92/92；daily 21/21；memory_eval PASS |
+| A8 | 完成 | `962d72a` | test_a8_untrusted_source (4): test_mail_read_without_account_uses_result_account_without_tag / test_mail_read_without_account_or_result_account_uses_default / test_source_for_tool_falls_back_when_data_contains_untrusted_marker / test_registered_external_file_source_reaches_taint_sources_and_card | 修复前失败：退回三处生产代码后 Ran 4 FAILED (failures=3) | registry 包裹前算好 source 放 untrusted_source（加入 _SKIP_KEYS 不被包裹）；graph_nodes._untrusted_source_for 直接用；source_for_tool 遇 <untrusted 回退 default（uid ?）；全量 2322 0 失败；redteam 92/92；daily 21/21；memory_eval PASS |
 | A9 | 未开始 | | | | |
 | B0 | 未开始 | | | | |
 | B1 | 未开始 | | | | |
