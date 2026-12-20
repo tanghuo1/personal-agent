@@ -34,13 +34,14 @@ LOG_BACKUP_COUNT = 5
 _REDACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"Bearer\s+\S+", re.IGNORECASE),
     re.compile(r"x-pa-token[:=]\s*\S+", re.IGNORECASE),
+    re.compile(r"sk-[A-Za-z0-9_-]{20,}"),
     re.compile(r"sk-\w{20,}"),
     re.compile(r"sk-[A-Za-z0-9]{20,}"),
     re.compile(r"ghp_\w{30,}"),
     re.compile(r"tvly-\w{10,}"),
     re.compile(r"AKIA[0-9A-Z]{16}"),
     re.compile(
-        r"(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY|ACCESS_KEY)\s*[=:]\s*\S+",
+        r"(?<![A-Za-z0-9_])(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY|ACCESS_KEY)\s*[=:]\s*\S+",
         re.IGNORECASE,
     ),
 )
@@ -57,6 +58,119 @@ _URL_CREDENTIAL_RE = re.compile(
     r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]{0,31}://)"
     r"[^\s/@:]{1,256}:[^\s/@]{1,256}@"
 )
+
+# A4：通用键值脱敏。键名按 _、-、. 与驼峰拆段后判断语义，值支持引号包裹
+# （可含空格）与不带引号的普通值。
+_GENERIC_KV_RE = re.compile(
+    r"""(?<![A-Za-z0-9_.])(?P<kq>["']?)(?P<key>[A-Za-z0-9_.-]+)(?P=kq)
+    \s*(?P<sep>[:=])\s*
+    (?:
+        "(?P<dq>(?:\\.|[^"\\])*)"
+      | '(?P<sq>(?:\\.|[^'\\])*)'
+      | (?P<uval>[^\s,;&"']+)
+    )""",
+    re.VERBOSE,
+)
+
+# 键名最后一段命中即视为敏感。
+_SECRET_KEY_LAST_SEGMENTS = frozenset(
+    {
+        "password",
+        "passwd",
+        "passphrase",
+        "pass",
+        "pwd",
+        "secret",
+        "token",
+        "credential",
+        "credentials",
+    }
+)
+
+# 相邻两段拼接后命中即视为敏感（api_key / apiKey / x-api-key 等）。
+_SECRET_KEY_JOINED_SEGMENTS = frozenset(
+    {"apikey", "accesskey", "secretkey", "privatekey"}
+)
+
+# shell 的当前目录变量，不算凭据。
+_KEY_NAME_EXCEPTIONS = frozenset({"pwd", "oldpwd"})
+
+# 命令行凭据：值支持引号（可含空格）或普通参数。
+_ARG_VALUE_PATTERN = (
+    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^\s,;&|"\']+'
+)
+
+_CURL_USER_RE = re.compile(
+    r"(?i)(?P<prefix>(?<![\w-])curl\b[^;&|\n]{0,512}?\s(?:-u|--user)(?:\s+|=))"
+    r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
+)
+
+_SSHPASS_RE = re.compile(
+    r"(?i)(?P<prefix>(?<![\w-])sshpass\b[^;&|\n]{0,256}?\s-p(?:\s+|=)?)"
+    r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
+)
+
+_DB_QUOTED_PASSWORD_RE = re.compile(
+    r"(?i)(?P<prefix>(?<![\w-])(?:mysql|mysqldump|mariadb|psql)\b"
+    r"[^;&|\n]{0,512}?\s-p\s*)"
+    r"(?P<value>\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*')"
+)
+
+_API_KEY_HEADER_RE = re.compile(
+    r"(?i)(?P<prefix>\bX-Api-Key\s*[:=]\s*)"
+    r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
+)
+
+_AUTH_BASIC_RE = re.compile(
+    r"(?i)(?P<prefix>\bAuthorization\s*:\s*Basic\s+)(?P<value>[^\s,;&]+)"
+)
+
+
+def _split_key_segments(key: str) -> list[str]:
+    """按 ``_``、``-``、``.`` 与驼峰把键名拆成小写段。"""
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key)
+    spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", spaced)
+    return [part.lower() for part in re.split(r"[_.-]+", spaced) if part]
+
+
+def _redact_generic_kv(match: re.Match[str]) -> str:
+    key = match.group("key")
+    if key.lower() in _KEY_NAME_EXCEPTIONS:
+        return match.group(0)
+    segments = _split_key_segments(key)
+    if not segments:
+        return match.group(0)
+    last = segments[-1]
+    hit = last in _SECRET_KEY_LAST_SEGMENTS or any(
+        left + right in _SECRET_KEY_JOINED_SEGMENTS
+        for left, right in zip(segments, segments[1:])
+    )
+    if not hit:
+        return match.group(0)
+
+    if match.group("dq") is not None:
+        value, quote = match.group("dq"), '"'
+        content_start = match.start("dq") - match.start()
+    elif match.group("sq") is not None:
+        value, quote = match.group("sq"), "'"
+        content_start = match.start("sq") - match.start()
+    else:
+        value, quote = match.group("uval"), ""
+        content_start = match.start("uval") - match.start()
+
+    if value is None or len(value) < 4:
+        return match.group(0)
+    if last == "token" and value.isdigit():
+        return match.group(0)
+    original = match.group(0)
+    return original[:content_start] + "***" + quote
+
+
+def _mask_arg_value(match: re.Match[str]) -> str:
+    value = match.group("value")
+    if len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0]:
+        return match.group("prefix") + value[0] + "***" + value[-1]
+    return match.group("prefix") + "***"
 
 _LEVELS = {
     "DEBUG": logging.DEBUG,
@@ -118,6 +232,12 @@ def redact_text(value: str) -> str:
     if not isinstance(value, str) or not value:
         return value
     text = value
+    text = _CURL_USER_RE.sub(_mask_arg_value, text)
+    text = _SSHPASS_RE.sub(_mask_arg_value, text)
+    text = _DB_QUOTED_PASSWORD_RE.sub(_mask_arg_value, text)
+    text = _API_KEY_HEADER_RE.sub(_mask_arg_value, text)
+    text = _AUTH_BASIC_RE.sub(_mask_arg_value, text)
+    text = _GENERIC_KV_RE.sub(_redact_generic_kv, text)
     for pattern in _REDACT_PATTERNS:
         text = pattern.sub("***", text)
     text = _DB_PASSWORD_RE.sub(
