@@ -160,11 +160,14 @@ _JS_CLICK_INSPECT = r"""
   const tag = String(element.tagName || '').toLowerCase();
   const isButton = tag === 'button' || tag === 'input';
   const type = isButton ? String(element.type || '').toLowerCase() : '';
-  const text = String(
+  const rawText = String(
     element.innerText || element.textContent || element.value ||
     element.getAttribute('aria-label') || element.getAttribute('title') || ''
-  ).replace(/\s+/g, ' ').trim().slice(0, 200);
-  const submitLike = /(提交|支付|付款|下单|购买|结账|结算|立即支付|去支付|确认支付|确认下单|发送|确认|保存|submit|\bsend\b|\bconfirm\b|\bpay\b|purchase|\bbuy\b|\border\b|checkout|place order)/i.test(text);
+  );
+  // A7：匹配前先做 NFKC 规范化，全角写法（如 Ｓｅｎｄ）还原成半角再判断。
+  const normalizedText = typeof rawText.normalize === 'function' ? rawText.normalize('NFKC') : rawText;
+  const text = normalizedText.replace(/\s+/g, ' ').trim().slice(0, 200);
+  const submitLike = /(提交|支付|付款|下单|购买|结账|结算|立即支付|去支付|确认支付|确认下单|发送|确认|保存|确定|发布|删除|转账|submit|\bsend\b|\bconfirm\b|\bsave\b|\bdelete\b|\bpublish\b|\btransfer\b|\bpay\b|purchase|\bbuy\b|\border\b|checkout|place order)/i.test(text);
   const isSubmit = isButton && (type === 'submit' || type === 'image');
   let form = null;
   try {
