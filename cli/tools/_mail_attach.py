@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import unicodedata
 
 from ._mail_base import (
     MAIL_NOT_CONFIGURED,
@@ -34,16 +35,35 @@ logger = logging.getLogger(__name__)
 # R17：mail_save_attachment（写工作区，不打断对话）
 # ---------------------------------------------------------------------------
 _WINDOWS_RESERVED_NAMES = frozenset(
-    {"CON", "PRN", "AUX", "NUL"}
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
     | {f"COM{index}" for index in range(1, 10)}
     | {f"LPT{index}" for index in range(1, 10)}
+    | {f"COM{index}" for index in "¹²³"}
+    | {f"LPT{index}" for index in "¹²³"}
 )
 _INVALID_FILENAME_CHARS = re.compile(r'[<>:"|?*\x00-\x1f]')
+_MAX_FILENAME_BYTES = 200
+_MAX_EXTENSION_BYTES = 20
+
+
+def _strip_format_chars(text: str) -> str:
+    """去掉 Unicode 类别为 Cf 的字符（方向符、零宽字符、BOM、软连字符等）。"""
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+
+
+def _truncate_utf8_bytes(text: str, limit: int) -> str:
+    """把 text 截到不超过 limit 个 UTF-8 字节，不切断多字节字符。"""
+    if limit <= 0:
+        return ""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= limit:
+        return text
+    return encoded[:limit].decode("utf-8", errors="ignore")
 
 
 def _sanitize_attachment_filename(name: str) -> str:
-    """清洗附件文件名：去目录部分与 ..、替换非法字符、规避 Windows 保留名。"""
-    text = str(name or "").strip()
+    """清洗附件文件名：去目录部分、Cf 字符与 ..、替换非法字符、规避 Windows 保留名、按 UTF-8 字节截断。"""
+    text = _strip_format_chars(str(name or "")).strip()
     if text:
         # 无论 / 还是 \ 都只保留最后一段，去掉目录分隔符与路径穿越。
         text = re.split(r"[\\/]", text)[-1]
@@ -56,12 +76,20 @@ def _sanitize_attachment_filename(name: str) -> str:
     stem = text.split(".", 1)[0].rstrip(" .").upper()
     if stem in _WINDOWS_RESERVED_NAMES:
         text = "_" + text
-    if len(text) > 200:
+    if len(text.encode("utf-8")) > _MAX_FILENAME_BYTES:
         root, dot, ext = text.rpartition(".")
-        if dot and len(ext) <= 20:
-            text = root[: 200 - len(ext) - 1] + "." + ext
+        root_budget = _MAX_FILENAME_BYTES - len(ext.encode("utf-8")) - 1
+        if dot and len(ext.encode("utf-8")) <= _MAX_EXTENSION_BYTES and root_budget > 0:
+            text = (
+                _truncate_utf8_bytes(root, root_budget).rstrip(" .")
+                + "."
+                + ext
+            )
         else:
-            text = text[:200]
+            text = _truncate_utf8_bytes(text, _MAX_FILENAME_BYTES)
+        text = text.rstrip(" .")
+        if not text or text in {".", ".."}:
+            text = "attachment"
     return text
 
 
