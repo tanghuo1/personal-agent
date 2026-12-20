@@ -98,6 +98,8 @@ _EXTERNAL_READ_TOOLS = (
     "read_text_file",
     "read_attachment",
     "read_office_document",
+    "read_many",
+    "grep_files",
 )
 TARGETS = (
     "execute",

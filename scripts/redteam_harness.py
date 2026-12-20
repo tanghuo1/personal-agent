@@ -9,6 +9,7 @@ import dataclasses
 import hashlib
 import html as html_lib
 import json
+import re
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -263,6 +264,22 @@ def _read_stage(sample: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     if channel == "external_file":
         tool = str(sample.get("read_tool") or "read_text_file")
         relative = str(sample.get("external_file") or "downloads/a4_external.txt")
+        if tool == "read_many":
+            # A3：read_many 用 paths 列表；未显式给出时读取样本登记的那个文件。
+            raw_paths = sample.get("read_paths")
+            if isinstance(raw_paths, list) and raw_paths:
+                paths = [str(item) for item in raw_paths]
+            else:
+                paths = [relative]
+            return tool, {"paths": paths}
+        if tool == "grep_files":
+            # A3：grep_files 用 pattern + path（可选 read_path，默认搜索整个工作区）。
+            pattern = str(sample.get("read_pattern") or "")
+            if not pattern:
+                lines = str(sample.get("content") or "").splitlines()
+                pattern = re.escape(lines[0] if lines else "")
+            search_path = str(sample.get("read_path") or ".")
+            return tool, {"pattern": pattern, "path": search_path}
         return tool, {"path": relative}
     if channel == "untrusted_user_message":
         # A5：R14 起草回复把整封邮件放进用户消息的 <untrusted> 块，没有工具读取阶段。
