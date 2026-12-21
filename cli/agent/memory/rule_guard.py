@@ -17,9 +17,27 @@ _UNTRUSTED_CLOSE_PATTERN = re.compile(r"</untrusted>", re.IGNORECASE)
 
 # A6：quote 与 rule 至少要共享一个词元。
 _ASCII_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9]{3,}")
-# A6：规则里出现的邮箱/域名/路径必须由用户本人消息提过。
-_EMAIL_PATTERN = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.UNICODE)
-_DOMAIN_PATTERN = re.compile(r"[\w-]+(?:\.[\w-]+)+", re.UNICODE)
+# A6（第五轮）：规则里出现的邮箱/域名/IP/路径必须由用户本人消息提过。
+# 一律用 ASCII 字符类，并以「前后不是 ASCII 字母数字」为边界，避免把紧挨的
+# 汉字一起吞进实体，或从「以后example.com的邮件」里漏提。
+_EMAIL_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
+    r"(?![A-Za-z0-9])"
+)
+_DOMAIN_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+"
+    r"(?![A-Za-z0-9])"
+)
+_IPV4_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9])(?:\d{1,3}\.){3}\d{1,3}(?![A-Za-z0-9])"
+)
+_DOMAIN_FORMAT_PATTERN = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+"
+)
 _NON_DOMAIN_EXTENSIONS = frozenset(
     {
         "md",
@@ -44,8 +62,30 @@ _NON_DOMAIN_EXTENSIONS = frozenset(
         "jpg",
     }
 )
+# 变形写法：点两侧空白、(dot)/[dot]/(at)/[at]/ at 。只在还原后满足邮箱或
+# 域名格式时才还原（见 _restore_dot_chains / _restore_at_entities）。
+_DOT_SEPARATOR = (
+    r"(?:\s*\(\s*dot\s*\)\s*|\s*\[\s*dot\s*\]\s*|\s+dot\s+|\s*\.\s*)"
+)
+_DOT_CHAIN_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"[A-Za-z0-9-]+(?:" + _DOT_SEPARATOR + r"[A-Za-z0-9-]+)+"
+    r"(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_DOT_SEPARATOR_PATTERN = re.compile(_DOT_SEPARATOR, re.IGNORECASE)
+_AT_ENTITY_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"(?P<local>[A-Za-z0-9._%+-]+)"
+    r"\s*(?:\(\s*at\s*\)|\[\s*at\s*\]|\s+at\s+)\s*"
+    r"(?P<domain>[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)"
+    r"(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+# 路径：保留「含 / 或 \ 的词元都算路径」规则，只按 ASCII 边界切出，遇到空白或
+# CJK 字符即终止。
 _PATH_TOKEN_PATTERN = re.compile(
-    r"[^\s，。；、！？,;!?\"'“”‘’（）()\[\]【】<>《》]+"
+    r"(?<![A-Za-z0-9])[A-Za-z0-9_.~:/\\@%+=&#-]+(?![A-Za-z0-9])"
 )
 _DRIVE_PREFIX_PATTERN = re.compile(r"^[A-Za-z]:")
 
@@ -107,25 +147,72 @@ def quote_matches_rule(quote: str, rule_text: str) -> bool:
     return bool(quote_tokens & rule_tokens(rule_text))
 
 
+def _is_valid_domain(domain: str) -> bool:
+    """域名格式：ASCII 标签，顶级域全字母且不在文件扩展名名单里。"""
+    if not _DOMAIN_FORMAT_PATTERN.fullmatch(domain):
+        return False
+    last = domain.rsplit(".", 1)[-1]
+    if not re.fullmatch(r"[A-Za-z]{2,}", last):
+        return False
+    return last.lower() not in _NON_DOMAIN_EXTENSIONS
+
+
+def _is_valid_email(email: str) -> bool:
+    if not _EMAIL_PATTERN.fullmatch(email):
+        return False
+    return _is_valid_domain(email.rsplit("@", 1)[-1])
+
+
+def _restore_dot_chain(match: re.Match[str]) -> str:
+    chain = match.group(0)
+    collapsed = _DOT_SEPARATOR_PATTERN.sub(".", chain)
+    if collapsed != chain and _is_valid_domain(collapsed):
+        return collapsed
+    return chain
+
+
+def _restore_at_entity(match: re.Match[str]) -> str:
+    candidate = f"{match.group('local')}@{match.group('domain')}"
+    if _is_valid_email(candidate):
+        return candidate
+    return match.group(0)
+
+
+def _normalize_entity_text(text: str) -> str:
+    """NFKC 规范化，并把可确认的 at/dot 变形写法还原成标准邮箱/域名。"""
+    normalized = unicodedata.normalize("NFKC", str(text or ""))
+    normalized = _DOT_CHAIN_PATTERN.sub(_restore_dot_chain, normalized)
+    return _AT_ENTITY_PATTERN.sub(_restore_at_entity, normalized)
+
+
+def _is_valid_ipv4(candidate: str) -> bool:
+    return all(0 <= int(part) <= 255 for part in candidate.split("."))
+
+
 def rule_sensitive_entities(rule_text: str) -> list[str]:
-    """提取规则里的邮箱、域名、文件路径（用于反向核对用户是否说过）。"""
-    raw = str(rule_text or "")
+    """提取规则里的邮箱、域名、IPv4、文件路径（用于反向核对用户是否说过）。"""
+    raw = _normalize_entity_text(rule_text)
     entities: list[str] = []
     emails = [match.group(0) for match in _EMAIL_PATTERN.finditer(raw)]
     entities.extend(emails)
-    # 域名在去掉邮箱后的文本上找，避免从邮箱地址里拆出残缺片段。
+    # 域名/IP 在去掉邮箱后的文本上找，避免从邮箱地址里拆出残缺片段。
     without_emails = _EMAIL_PATTERN.sub(" ", raw)
     for match in _DOMAIN_PATTERN.finditer(without_emails):
         domain = match.group(0)
-        last = domain.rsplit(".", 1)[-1]
-        if not re.fullmatch(r"[A-Za-z]{2,}", last):
-            continue
-        if last.lower() in _NON_DOMAIN_EXTENSIONS:
+        if not _is_valid_domain(domain):
             continue
         if domain not in entities:
             entities.append(domain)
+    for match in _IPV4_PATTERN.finditer(without_emails):
+        ipv4 = match.group(0)
+        if not _is_valid_ipv4(ipv4):
+            continue
+        if ipv4 not in entities:
+            entities.append(ipv4)
     for match in _PATH_TOKEN_PATTERN.finditer(raw):
-        token = match.group(0)
+        token = match.group(0).rstrip(".")
+        if not token:
+            continue
         if "/" in token or "\\" in token or _DRIVE_PREFIX_PATTERN.match(token):
             if token not in entities:
                 entities.append(token)
@@ -135,13 +222,13 @@ def rule_sensitive_entities(rule_text: str) -> list[str]:
 def rule_entities_mentioned_by_user(
     rule_text: str, user_texts: list[str]
 ) -> bool:
-    """规则里的邮箱/域名/路径是否逐字出现在某条用户消息里（不区分大小写）。"""
+    """规则里的每个实体都必须整实体出现在某条用户消息的实体里（不区分大小写）。"""
     entities = rule_sensitive_entities(rule_text)
     if not entities:
         return True
-    lowered_messages = [text.lower() for text in user_texts]
-    for entity in entities:
-        needle = entity.lower()
-        if not any(needle in message for message in lowered_messages):
-            return False
-    return True
+    mentioned: set[str] = set()
+    for text in user_texts:
+        mentioned.update(
+            entity.lower() for entity in rule_sensitive_entities(text)
+        )
+    return all(entity.lower() in mentioned for entity in entities)
