@@ -81,6 +81,7 @@ let socket: FakeWebSocket;
 let fetchMock: ReturnType<typeof vi.fn>;
 let notifications: Notif[];
 let intervalCallbacks: Array<{ handler: TimerHandler; timeout: number }>;
+let notificationJump: ((payload: { sessionId?: string | null; notificationId?: string | null }) => void) | null;
 
 const seedNotifications = (): Notif[] => [
   {
@@ -135,6 +136,17 @@ beforeEach(async () => {
   });
   window.localStorage.clear();
   window.__PA_CONNECTION__ = { port: 4321, token: "tk-test" };
+  notificationJump = null;
+  (window as unknown as { personalAgent?: unknown }).personalAgent = {
+    onNotificationJump: (
+      callback: (payload: { sessionId?: string | null; notificationId?: string | null }) => void,
+    ) => {
+      notificationJump = callback;
+      return () => {
+        notificationJump = null;
+      };
+    },
+  };
   vi.stubGlobal("WebSocket", FakeWebSocket);
   fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const href = String(input);
@@ -200,6 +212,7 @@ afterEach(async () => {
   window.localStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  delete (window as unknown as { personalAgent?: unknown }).personalAgent;
   delete window.__PA_CONNECTION__;
 });
 
@@ -349,5 +362,21 @@ describe("notifications bell", () => {
     await settle();
     expect(callsTo("/api/notifications").length).toBeGreaterThan(before);
     expect(badge()?.textContent).toBe("1");
+  });
+
+  it("点击系统通知后打开通知中心并定位到这条通知", async () => {
+    expect(notificationJump).toBeTypeOf("function");
+    await act(async () => {
+      notificationJump?.({ sessionId: null, notificationId: "n2" });
+    });
+    await settle();
+    const panel = container.querySelector<HTMLElement>(".notif-panel");
+    expect(panel).not.toBeNull();
+    const focused = container.querySelector<HTMLButtonElement>(
+      'button.notif-item[data-notification-id="n2"]',
+    );
+    expect(focused).not.toBeNull();
+    expect(focused!.dataset.focused).toBe("true");
+    expect(focused!.className).toContain("focused");
   });
 });

@@ -98,3 +98,57 @@ def tainted_guard_denial(spec: Any, values: dict[str, Any]) -> dict[str, Any] | 
             "不要自行补 confirm 或反复重试。"
         )
     return {"ok": False, "data": data, "message": message}
+
+
+def cli_auto_mail_denial(
+    spec: Any,
+    values: dict[str, Any],
+    *,
+    mode: str,
+    approved: bool,
+) -> dict[str, Any] | None:
+    """C2：纯 CLI（无发送队列处理者）在 auto 模式下发信必须确认。
+
+    daemon 启动发送队列循环后标志为真，按 auto 放行（handler 负责至少 30 秒
+    延迟）；已被真实用户/UI 批准的调用不受影响。只对内置 mail_send 实现生效，
+    替换 handler 的扩展/测试自行决定确认语义。
+    """
+    if mode != "auto" or spec.name != "mail_send" or approved:
+        return None
+    try:
+        from daemon import runtime_state
+
+        if runtime_state.is_mail_queue_runtime_active():
+            return None
+    except Exception:  # noqa: BLE001 - 读取失败按无队列处理（更保守）
+        pass
+    try:
+        from . import mail_tools as _mail_tools
+
+        if spec.handler is not _mail_tools.mail_send:
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    # 污染/未知收件人由 handler 包装层的守卫按原有 reason 拦截。
+    if tainted_guard_denial(spec, values) is not None:
+        return None
+    data: dict[str, Any] = {
+        "needs_confirmation": True,
+        "action": spec.name,
+        "tool": spec.name,
+        "permission_mode": "auto",
+        "reason": "cli_auto_mail",
+        **guard_details(spec, values),
+    }
+    recipients = parse_mail_recipients(values.get("to"))
+    if recipients:
+        data["recipients"] = recipients
+    return {
+        "ok": False,
+        "data": data,
+        "message": (
+            "CLI 不支持发信撤回窗口，auto 模式下 mail_send 需要用户确认后才能执行："
+            "请先告知用户收件人、主题与影响，等待用户在当前终端/界面确认；"
+            "不要自行补 confirm 或反复重试。"
+        ),
+    }

@@ -226,6 +226,9 @@ def _prepare_attachments(
     return prepared, None
 
 
+AUTO_MAIL_MIN_DELAY_SECONDS = 30.0
+
+
 def _format_delay_seconds(value: float) -> str:
     """延迟秒数的展示文本：整数不带 .0，小数保留有效位。"""
     number = float(value)
@@ -378,22 +381,53 @@ def mail_send(params: dict) -> dict:
             filename=filename,
         )
 
-    # F12：延迟发送窗口。>0 时审批通过后不立即发，进入 daemon 发送队列并通知。
-    delay_seconds = _config.get_mail_send_delay_seconds()
+    # F12/C2：延迟发送窗口。>0 时审批通过后不立即发，进入 daemon 发送队列并通知。
+    configured_delay = _config.get_mail_send_delay_seconds()
+    try:
+        from . import registry as registry_module
+
+        session_id, turn_id = registry_module.current_action_context()
+        approved = bool(registry_module.is_tool_call_approved("mail_send"))
+    except Exception:  # noqa: BLE001 - 上下文不可用时按无会话、未批准处理
+        session_id, turn_id, approved = None, None, False
+    approved_by = "user" if approved else ""
+
+    try:
+        from daemon import runtime_state as daemon_runtime_state
+
+        queue_processor_active = bool(
+            daemon_runtime_state.is_mail_queue_runtime_active()
+        )
+    except Exception:  # noqa: BLE001 - 状态不可用按无队列处理
+        queue_processor_active = False
+
+    try:
+        permission_mode = str(_config.get_permission_mode()).strip().lower()
+    except Exception:  # noqa: BLE001
+        permission_mode = ""
+
+    delay_seconds = configured_delay
+    cli_no_retract_notice = False
+    if not queue_processor_active:
+        if approved or permission_mode == "auto":
+            # 纯 CLI 没有进程处理发送队列：确认后（或 auto 裸调用）直接发送，
+            # 不入队。未批准的 ask 裸 handler 调用（不经过权限闸门的旧脚本/
+            # 测试）保持原入队行为；真实 CLI 的确认流程总会进入批准作用域。
+            delay_seconds = 0.0
+            cli_no_retract_notice = configured_delay > 0
+    elif (
+        permission_mode == "auto"
+        and not approved
+        and delay_seconds < AUTO_MAIL_MIN_DELAY_SECONDS
+    ):
+        # C2：auto 模式未经用户卡片批准时，至少留 30 秒撤回窗口。
+        delay_seconds = AUTO_MAIL_MIN_DELAY_SECONDS
+
     if delay_seconds > 0:
         from daemon import actions as actions_store
         from daemon import mail_queue as mail_queue_store
         from daemon import notifications as notifications_store
 
-        try:
-            from . import registry as registry_module
-
-            session_id, turn_id = registry_module.current_action_context()
-            approved_by = (
-                "user" if registry_module.is_tool_call_approved("mail_send") else ""
-            )
-        except Exception:  # noqa: BLE001 - 上下文不可用时按无会话入队
-            session_id, turn_id, approved_by = None, None, ""
         delay_text = _format_delay_seconds(delay_seconds)
         to_text = ", ".join(recipients)
         summary, target = actions_store.build_action_summary(
@@ -473,4 +507,7 @@ def mail_send(params: dict) -> dict:
         data["reply_to_uid"] = reply_uid
     if attachments:
         data["attachments"] = [filename for filename, _ in attachments]
-    return ok(data, f"邮件已发送到 {len(recipients)} 个收件人")
+    sent_message = f"邮件已发送到 {len(recipients)} 个收件人"
+    if cli_no_retract_notice:
+        sent_message += "（CLI 不支持撤回窗口，已直接发送）"
+    return ok(data, sent_message)

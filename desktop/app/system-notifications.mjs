@@ -83,6 +83,32 @@ const SOURCE_LABELS = {
   usage_limit: "用量提醒",
 };
 
+// C2：延迟发信通知（daemon 生成）的固定格式：
+// 「<N> 秒后发出给 <收件人>，可撤回」。只有严格匹配该格式才转成桌面系统
+// 通知文案「将在 N 秒后发送给 x」，其余邮件通知仍只用结构化摘要。
+const DELAYED_MAIL_BODY_RE = /^(\d+(?:\.\d+)?)\s*秒后发出给\s*(.+?)，可撤回$/;
+
+function delayedMailNotice(source) {
+  if (String(source.source ?? "").trim() !== "mail") return null;
+  if (
+    typeof source.delaySeconds === "number" &&
+    Number.isFinite(source.delaySeconds) &&
+    typeof source.recipients === "string" &&
+    source.recipients.trim()
+  ) {
+    return {
+      delay: String(source.delaySeconds),
+      recipients: sanitizeText(source.recipients),
+    };
+  }
+  const body = typeof source.body === "string" ? source.body.trim() : "";
+  const match = DELAYED_MAIL_BODY_RE.exec(body);
+  if (!match) return null;
+  const recipients = sanitizeText(match[2]);
+  if (!recipients) return null;
+  return { delay: match[1], recipients };
+}
+
 /**
  * 由事件构造通知标题与正文：
  * - 标题取通知标题（清洗控制字符/换行并限长）；
@@ -113,6 +139,15 @@ export function buildNotificationContent(event) {
   }
   let body;
   if (sourceName === "mail") {
+    const delayed = delayedMailNotice(source);
+    if (delayed) {
+      return {
+        title: truncateBody(title, TITLE_MAX_CHARS),
+        body: truncateBody(
+          `将在 ${delayed.delay} 秒后发送给 ${delayed.recipients}`,
+        ),
+      };
+    }
     const sender = sanitizeText(source.sender);
     body = sender ? `来自邮件：${sender}` : "来自邮件";
   } else if (sourceName === "schedule") {
@@ -138,14 +173,22 @@ export function buildNotificationContent(event) {
  */
 export function notificationEventFromRow(row) {
   const source = row && typeof row === "object" ? row : {};
+  const actionRef =
+    typeof source.actionRef === "string"
+      ? source.actionRef
+      : typeof source.action_ref === "string"
+        ? source.action_ref
+        : undefined;
   return {
     id: typeof source.id === "string" && source.id ? source.id : null,
     kind: "notification",
     title: source.title,
     source: source.source,
+    body: typeof source.body === "string" ? source.body : undefined,
     sender: typeof source.sender === "string" ? source.sender : undefined,
     sessionId: source.sessionId ?? source.session_id ?? null,
     silent: source.silent === true,
+    actionRef,
   };
 }
 

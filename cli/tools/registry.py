@@ -21,6 +21,7 @@ from typing import Any, Callable
 from . import external_files as _external_files
 from ._taint_guard import (
     HIGH_RISK_CAPABILITIES as _HIGH_RISK_CAPABILITIES,
+    cli_auto_mail_denial as _cli_auto_mail_denial,
     guard_details as _guard_details,
     parse_mail_recipients as _parse_mail_recipients,
     requires_tainted_confirmation as _requires_tainted_confirmation,
@@ -645,6 +646,11 @@ def check_tool_permission(
             if isinstance(values.get("command"), str):
                 data["command"] = values["command"]
             return _denied(f"{name} {_NEEDS_CONFIRM_MESSAGE}", data)
+
+    # C2：纯 CLI 进程没有发送队列处理者，auto 下 mail_send 一律需要确认。
+    mail_denial = _cli_auto_mail_denial(spec, values, mode=mode, approved=approved)
+    if mail_denial is not None:
+        return mail_denial
 
     # auto 模式不逐条确认，但危险 shell 命令必须强制降级为「需要确认」。
     # approved=True 来自真实用户/UI 审批，审批过必须放行，不能再拦。

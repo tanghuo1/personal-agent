@@ -255,9 +255,15 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
             automation_task = asyncio.create_task(
                 automation.run(), name="daemon-automation-loop"
             )
-        from .runtime_state import enter_daemon_runtime, exit_daemon_runtime
+        from .runtime_state import (
+            enter_daemon_runtime,
+            enter_mail_queue_runtime,
+            exit_daemon_runtime,
+            exit_mail_queue_runtime,
+        )
 
         enter_daemon_runtime()
+        enter_mail_queue_runtime()
         try:
             yield
         finally:
@@ -270,6 +276,7 @@ def create_app(config: DaemonConfig | str | Path | dict[str, Any] | None = None)
                 await scheduler_task
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await mail_queue_task
+            exit_mail_queue_runtime()
             if automation_task is not None:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await automation_task

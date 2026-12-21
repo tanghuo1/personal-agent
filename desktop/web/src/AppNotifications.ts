@@ -32,6 +32,10 @@ export function useNotificationCenter({
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  /** C2：系统通知点开后定位到的通知 id（通知中心高亮该条）。 */
+  const [focusedNotificationId, setFocusedNotificationId] = useState<string | null>(
+    null,
+  );
   const notificationsSeqRef = useRef(0);
 
     const refreshNotifications = useCallback(async () => {
@@ -50,6 +54,18 @@ export function useNotificationCenter({
       if (!ready) return;
       void refreshNotifications();
     }, [ready, notificationEventVersion, refreshNotifications]);
+
+    /** C2：点击系统通知跳转到通知中心里的这一条通知。 */
+    const focusNotification = useCallback(
+      (notificationId: string) => {
+        const target = notificationId.trim();
+        if (!target) return;
+        setFocusedNotificationId(target);
+        setNotificationsOpen(true);
+        void refreshNotifications();
+      },
+      [refreshNotifications],
+    );
 
     /** 点击通知：标已读，并跳转到对应会话。 */
     const openNotification = (item: NotificationItem) => {
@@ -116,6 +132,8 @@ export function useNotificationCenter({
     unreadCount,
     notificationsOpen,
     setNotificationsOpen,
+    focusedNotificationId,
+    focusNotification,
     refreshNotifications,
     openNotification,
     withdrawNotification,

@@ -161,6 +161,41 @@ test("点击通知聚焦窗口并发出跳转 IPC", () => {
   assert.equal(calls.ipc[0].payload.notificationId, "n1");
 });
 
+test("延迟发信通知系统通知文字为「将在 N 秒后发送给 x」且点开跳到这条通知", () => {
+  const event = systemNotifications.notificationEventFromRow({
+    id: "mail-queue-note-1",
+    title: "邮件已进入发送队列",
+    body: "30 秒后发出给 a@b.com，可撤回",
+    source: "mail",
+    sessionId: "session-1",
+    actionLabel: "撤回",
+    actionRef: "q1",
+  });
+  const { notifier, calls } = makeNotifier();
+  const result = notifier.notify(event);
+  assert.equal(result.shown, true);
+  const options = FakeNotification.instances[0].options;
+  assert.equal(options.title, "邮件已进入发送队列");
+  assert.equal(options.body, "将在 30 秒后发送给 a@b.com");
+  FakeNotification.instances[0].click();
+  assert.equal(calls.ipc.length, 1);
+  assert.equal(calls.ipc[0].channel, NOTIFICATION_JUMP_CHANNEL);
+  assert.equal(calls.ipc[0].payload.notificationId, "mail-queue-note-1");
+  assert.equal(calls.ipc[0].payload.sessionId, "session-1");
+});
+
+test("延迟发信通知文字使用实际延迟秒数与多个收件人", () => {
+  const content = buildNotificationContent({
+    id: "mail-queue-note-2",
+    kind: "notification",
+    title: "邮件已进入发送队列",
+    source: "mail",
+    body: "60 秒后发出给 a@b.com, c@d.com，可撤回",
+  });
+  assert.equal(content.title, "邮件已进入发送队列");
+  assert.equal(content.body, "将在 60 秒后发送给 a@b.com, c@d.com");
+});
+
 test("通知正文只用来源摘要，不包含 untrusted 原文", () => {
   const rawSecret = "<<UNTRUSTED RAW EMAIL BODY 机密原文>>";
   const mail = buildNotificationContent({

@@ -16,6 +16,7 @@ export function AppHeader({
   unreadCount,
   notificationsOpen,
   setNotificationsOpen,
+  focusedNotificationId,
   notifications,
   openNotification,
   withdrawNotification,
@@ -29,6 +30,7 @@ export function AppHeader({
   unreadCount: number;
   notificationsOpen: boolean;
   setNotificationsOpen: Dispatch<SetStateAction<boolean>>;
+  focusedNotificationId?: string | null;
   notifications: NotificationItem[];
   openNotification: (item: NotificationItem) => void;
   withdrawNotification: (item: NotificationItem) => void;
@@ -113,9 +115,21 @@ export function AppHeader({
                     <li key={item.id} style={{ display: "flex", alignItems: "stretch", gap: 4 }}>
                       <button
                         type="button"
-                        className={`notif-item${item.read ? " read" : " unread"}`}
+                        className={`notif-item${item.read ? " read" : " unread"}${
+                          item.id === focusedNotificationId ? " focused" : ""
+                        }`}
                         data-read={item.read ? "true" : "false"}
                         data-notification-id={item.id}
+                        data-focused={
+                          item.id === focusedNotificationId ? "true" : undefined
+                        }
+                        ref={(node) => {
+                          if (node && item.id === focusedNotificationId) {
+                            if (typeof node.scrollIntoView === "function") {
+                              node.scrollIntoView({ block: "nearest" });
+                            }
+                          }
+                        }}
                         onClick={() => openNotification(item)}
                       >
                         <span className="notif-item-title">{redactSecrets(item.title)}</span>

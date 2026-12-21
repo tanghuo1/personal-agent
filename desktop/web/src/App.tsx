@@ -93,6 +93,8 @@ export default function App() {
     unreadCount,
     notificationsOpen,
     setNotificationsOpen,
+    focusedNotificationId,
+    focusNotification,
     openNotification,
     withdrawNotification,
     markAllRead,
@@ -343,15 +345,24 @@ export default function App() {
     }
   };
 
-  // F1：点击 Windows 系统通知 → 主进程负责聚焦窗口，这里跳到对应会话。
+  // F1：点击 Windows 系统通知 → 主进程负责聚焦窗口，这里跳到对应会话；
+  // C2：带 notificationId 时同时打开通知中心并定位到这条通知（如延迟发信）。
   useEffect(() => {
     const bridge = window.personalAgent;
     if (typeof bridge?.onNotificationJump !== "function") return;
     const unsubscribe = bridge.onNotificationJump((payload) => {
+      const notificationId =
+        payload && typeof payload.notificationId === "string"
+          ? payload.notificationId.trim()
+          : "";
       const target =
         payload && typeof payload.sessionId === "string" ? payload.sessionId.trim() : "";
+      if (notificationId) {
+        focusNotification(notificationId);
+      } else {
+        setNotificationsOpen(false);
+      }
       if (!target) return;
-      setNotificationsOpen(false);
       setRetryNotice(null);
       if (sessionsRef.current.some((session) => session.info.id === target)) {
         dispatch({ type: "switch", sessionId: target });
@@ -362,7 +373,7 @@ export default function App() {
       }
     });
     return typeof unsubscribe === "function" ? unsubscribe : undefined;
-  }, [ws.reloadSessions]);
+  }, [ws.reloadSessions, focusNotification]);
 
 
   /** 执行斜杠命令：不发送 prompt 帧，改走 POST /api/command。 */
@@ -656,6 +667,7 @@ export default function App() {
         unreadCount={unreadCount}
         notificationsOpen={notificationsOpen}
         setNotificationsOpen={setNotificationsOpen}
+        focusedNotificationId={focusedNotificationId}
         notifications={notifications}
         openNotification={openNotification}
         withdrawNotification={withdrawNotification}
