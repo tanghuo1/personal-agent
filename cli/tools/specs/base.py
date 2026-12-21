@@ -227,25 +227,20 @@ def _resolve_loose_target(raw_path: object) -> Path | None:
         return None
 
 
-def _is_in_exempt_workspace(
-    target: Path, data_dirs: tuple[Path | None, ...]
-) -> bool:
-    """备用工作区豁免：workspace_base() 是数据目录或 app_data_dir 的严格子目录。
+def _is_in_exempt_workspace(target: Path, directory: Path | None) -> bool:
+    """对单个数据目录的备用工作区豁免。
 
-    桌面端备用工作区为 ``<DATA_DIR>/workspace``。当工作区本身是数据目录或
-    应用数据目录的**严格子目录**（不等于它本身）时，工作区子树内的目标不因
-    「位于数据目录内」这一条算敏感。
+    桌面端备用工作区为 ``<DATA_DIR>/workspace``。只有当工作区是 ``directory``
+    的**严格子目录**（不等于它本身）且目标在工作区子树内时，目标才不因
+    「位于该数据目录内」这一条算敏感。逐个数据目录判断（A3）：工作区是某个
+    数据目录的严格子目录，不会豁免另一个数据目录内的目标。
     """
+    if directory is None:
+        return False
     base = _safe_workspace_base()
     if base is None:
         return False
-    strict_subdir = any(
-        directory is not None
-        and base != directory
-        and base.is_relative_to(directory)
-        for directory in data_dirs
-    )
-    if not strict_subdir:
+    if base == directory or not base.is_relative_to(directory):
         return False
     return target.is_relative_to(base)
 
@@ -257,7 +252,8 @@ def _is_agent_config_surface(target: Path) -> bool:
     用户提示词目录、当前数据目录（``agent.memory.paths.data_dir()``，与
     ``user_rules_path()`` 同一来源）、``app_data_dir()``；另加
     ``env_file_path()`` 这个文件本身。当工作区是数据目录/应用数据目录的
-    严格子目录时，工作区子树内的目标只豁免「位于数据目录内」这一条；
+    严格子目录时，工作区子树内的目标只豁免「位于该数据目录内」这一条
+    （逐目录判断：目标位于另一个不满足豁免条件的数据目录内时照常算敏感）；
     技能目录、提示词目录与 ``env_file_path()`` 照常判定。
     """
     try:
@@ -297,12 +293,12 @@ def _is_agent_config_surface(target: Path) -> bool:
     except Exception:  # noqa: BLE001 - 应用数据目录不可用跳过
         data_dirs.append(None)
 
-    if _is_in_exempt_workspace(target, tuple(data_dirs)):
-        return False
-    return any(
-        directory is not None and target.is_relative_to(directory)
-        for directory in data_dirs
-    )
+    for directory in data_dirs:
+        if directory is None or not target.is_relative_to(directory):
+            continue
+        if not _is_in_exempt_workspace(target, directory):
+            return True
+    return False
 
 
 def _is_sensitive_parts(parts: tuple[str, ...]) -> bool:
