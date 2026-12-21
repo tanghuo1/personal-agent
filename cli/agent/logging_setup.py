@@ -40,6 +40,8 @@ _REDACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"ghp_\w{30,}"),
     re.compile(r"tvly-\w{10,}"),
     re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"xox[abpr]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"AIza[0-9A-Za-z_-]{35}"),
     re.compile(
         r"(?<![A-Za-z0-9_])(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY|ACCESS_KEY)\s*[=:]\s*\S+",
         re.IGNORECASE,
@@ -92,8 +94,8 @@ _SECRET_KEY_JOINED_SEGMENTS = frozenset(
     {"apikey", "accesskey", "secretkey", "privatekey"}
 )
 
-# shell 的当前目录变量，不算凭据。
-_KEY_NAME_EXCEPTIONS = frozenset({"pwd", "oldpwd"})
+# shell 的当前目录变量与 sudoers 的 NOPASSWD，不算凭据。
+_KEY_NAME_EXCEPTIONS = frozenset({"pwd", "oldpwd", "nopasswd"})
 
 # 命令行凭据：值支持引号（可含空格）或普通参数。
 _ARG_VALUE_PATTERN = (
@@ -101,8 +103,28 @@ _ARG_VALUE_PATTERN = (
 )
 
 _CURL_USER_RE = re.compile(
-    r"(?i)(?P<prefix>(?<![\w-])curl\b[^;&|\n]{0,512}?\s(?:-u|--user)(?:\s+|=))"
+    r"(?i)(?P<prefix>(?<![\w-])curl\b[^;&|\n]{0,512}?\s(?:--user(?:\s+|=)|-u(?:\s+|=)?))"
     r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
+)
+
+# A5：空格分隔的敏感选项（--password X 等）。选项名必须完整匹配，
+# 下一个参数以 -- 开头时视为另一个选项，不吞掉。
+_OPTION_VALUE_RE = re.compile(
+    r"(?i)(?P<prefix>(?<![\w-])--(?:password|passwd|token|secret|api-key)\s+)"
+    r"(?!--)(?P<value>" + _ARG_VALUE_PATTERN + r")"
+)
+
+# A5：中文键名后接 =、:、： 的值。
+_CN_KV_RE = re.compile(
+    r"(?P<prefix>(?:密码|口令|密钥|令牌)\s*[=:：]\s*)"
+    r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
+)
+
+# A5：敏感 XML 标签内的文本。
+_XML_SECRET_RE = re.compile(
+    r"(?is)(?P<prefix><(?P<tag>password|passwd|secret|token|api[_-]?key)\b[^>]*>)"
+    r"(?P<value>[^<]+?)"
+    r"(?P<close></(?P=tag)\s*>)"
 )
 
 _SSHPASS_RE = re.compile(
@@ -141,9 +163,13 @@ def _redact_generic_kv(match: re.Match[str]) -> str:
     if not segments:
         return match.group(0)
     last = segments[-1]
-    hit = last in _SECRET_KEY_LAST_SEGMENTS or any(
-        left + right in _SECRET_KEY_JOINED_SEGMENTS
-        for left, right in zip(segments, segments[1:])
+    hit = (
+        last in _SECRET_KEY_LAST_SEGMENTS
+        or last.endswith("password")
+        or any(
+            left + right in _SECRET_KEY_JOINED_SEGMENTS
+            for left, right in zip(segments, segments[1:])
+        )
     )
     if not hit:
         return match.group(0)
@@ -164,6 +190,10 @@ def _redact_generic_kv(match: re.Match[str]) -> str:
         return match.group(0)
     original = match.group(0)
     return original[:content_start] + "***" + quote
+
+
+def _mask_xml_secret(match: re.Match[str]) -> str:
+    return match.group("prefix") + "***" + match.group("close")
 
 
 def _mask_arg_value(match: re.Match[str]) -> str:
@@ -237,6 +267,9 @@ def redact_text(value: str) -> str:
     text = _DB_QUOTED_PASSWORD_RE.sub(_mask_arg_value, text)
     text = _API_KEY_HEADER_RE.sub(_mask_arg_value, text)
     text = _AUTH_BASIC_RE.sub(_mask_arg_value, text)
+    text = _OPTION_VALUE_RE.sub(_mask_arg_value, text)
+    text = _CN_KV_RE.sub(_mask_arg_value, text)
+    text = _XML_SECRET_RE.sub(_mask_xml_secret, text)
     text = _GENERIC_KV_RE.sub(_redact_generic_kv, text)
     for pattern in _REDACT_PATTERNS:
         text = pattern.sub("***", text)

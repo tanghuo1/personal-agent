@@ -1,0 +1,143 @@
+"""A5：脱敏残余形态。
+
+覆盖第五轮列出的漏网形态：空格分隔的 ``--password`` 一类选项、
+``curl -uuser:pass``、``PGPASSWORD=``、中文键、XML 标签、Slack 与
+Google API 密钥固定前缀；同时保护回归项、排除写法与第四轮不误报清单。
+"""
+
+from __future__ import annotations
+
+import unittest
+
+import agent.graph  # noqa: F401,E402 - 按生产入口先导入 graph
+from agent import logging_setup  # noqa: E402
+
+# 第四轮 A4 的不误报清单，原样保留。
+_UNCHANGED = (
+    "find . -print",
+    "tokens: 1186",
+    "max_tokens=1024",
+    "bypass_proxy=true",
+    "pass_rate: 0.95",
+    "token_count: 1186",
+    "max_token=4096",
+    "PWD=/home/u/proj",
+    "OLDPWD=/tmp",
+    "passenger=abcdefg",
+    "pass_count=12",
+    "bypass=true",
+)
+
+# 排除的写法：选项名更长、下一个参数以 -- 开头、sudoers 与 shell 变量。
+_EXCLUDED = (
+    "--password-file /tmp/a5-pw-file",
+    "--passwordless true",
+    "--no-password --verbose",
+    "--secret-ref /tmp/a5-secret-ref",
+    "--token --verbose",
+    "--secret --dry-run",
+    "--api-key --quiet",
+    "--password --verbose",
+    "NOPASSWD: /usr/bin/systemctl",
+    "PWD=/home/u/proj",
+    "OLDPWD=/tmp",
+)
+
+# AIza + 35 位 [0-9A-Za-z_-]，共 39 字符。
+_GOOGLE_KEY = "AIzaSyA5GoogleApiKey0123456789abcdefghi"
+
+
+class A5RedactionShapeTests(unittest.TestCase):
+    def _assert_redacted(self, text: str, raw: str) -> None:
+        redacted = logging_setup.redact_text(text)
+        self.assertNotIn(raw, redacted)
+        self.assertIn("***", redacted)
+
+    def test_space_separated_secret_options(self) -> None:
+        cases = (
+            ("--password A5OptPw42", "A5OptPw42"),
+            ("--passwd A5Passwd42", "A5Passwd42"),
+            ("--token A5TokenVal42", "A5TokenVal42"),
+            ("--secret A5SecretVal42", "A5SecretVal42"),
+            ("--api-key A5ApiKeyVal42", "A5ApiKeyVal42"),
+            ('cmd --password "A5 Opt Pass 42"', "A5 Opt Pass 42"),
+        )
+        for text, raw in cases:
+            with self.subTest(text=text):
+                self._assert_redacted(text, raw)
+
+    def test_curl_user_without_space(self) -> None:
+        self._assert_redacted(
+            "curl -uadmin:A5CurlNoSpace42 https://example.com",
+            "A5CurlNoSpace42",
+        )
+        self._assert_redacted(
+            "curl -uadmin:A5CurlNoSpace43 -s https://example.com",
+            "A5CurlNoSpace43",
+        )
+
+    def test_key_name_ending_with_password(self) -> None:
+        self._assert_redacted("PGPASSWORD=A5PgPass42 psql -h db", "A5PgPass42")
+        self._assert_redacted("export PGPASSWORD='A5 Pg Pass 42'", "A5 Pg Pass 42")
+
+    def test_chinese_key_value(self) -> None:
+        cases = (
+            ("密码=A5CnPass42", "A5CnPass42"),
+            ("口令：A5CnKou42", "A5CnKou42"),
+            ("密钥=A5CnKey42", "A5CnKey42"),
+            ("令牌：A5CnToken42", "A5CnToken42"),
+        )
+        for text, raw in cases:
+            with self.subTest(text=text):
+                self._assert_redacted(text, raw)
+
+    def test_xml_tag_content(self) -> None:
+        cases = (
+            ("<password>A5XmlPass42</password>", "A5XmlPass42"),
+            ("<secret>A5XmlSecret42</secret>", "A5XmlSecret42"),
+            ("<token>A5XmlToken42</token>", "A5XmlToken42"),
+            ("<apiKey>A5XmlApi42</apiKey>", "A5XmlApi42"),
+            ('<password type="raw">A5XmlRaw42</password>', "A5XmlRaw42"),
+        )
+        for text, raw in cases:
+            with self.subTest(text=text):
+                self._assert_redacted(text, raw)
+
+    def test_slack_token_prefix(self) -> None:
+        cases = (
+            ("slack token xoxb-A5SlackToken42", "A5SlackToken42"),
+            ("slack token xoxa-A5SlackToken43", "A5SlackToken43"),
+            ("slack token xoxp-A5SlackToken44", "A5SlackToken44"),
+            ("slack token xoxr-A5SlackToken45", "A5SlackToken45"),
+        )
+        for text, raw in cases:
+            with self.subTest(text=text):
+                self._assert_redacted(text, raw)
+
+    def test_google_api_key_prefix(self) -> None:
+        self.assertEqual(len(_GOOGLE_KEY), 39)
+        self._assert_redacted(f"key={_GOOGLE_KEY}", _GOOGLE_KEY)
+
+    def test_a4_regression_protections(self) -> None:
+        cases = (
+            ("MYSQL_PWD=A5MysqlPwd42", "A5MysqlPwd42"),
+            ('"api_key" : "A5JsonKey42"', "A5JsonKey42"),
+            ("--password=X1234", "X1234"),
+        )
+        for text, raw in cases:
+            with self.subTest(text=text):
+                self._assert_redacted(text, raw)
+
+    def test_excluded_shapes_are_unchanged(self) -> None:
+        for text in _EXCLUDED:
+            with self.subTest(text=text):
+                self.assertEqual(logging_setup.redact_text(text), text)
+
+    def test_a4_non_secret_shapes_are_unchanged(self) -> None:
+        for text in _UNCHANGED:
+            with self.subTest(text=text):
+                self.assertEqual(logging_setup.redact_text(text), text)
+
+
+if __name__ == "__main__":
+    unittest.main()
