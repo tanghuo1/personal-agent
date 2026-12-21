@@ -25,6 +25,9 @@ export function createNotificationObserver({
   focusWindow,
   getIcon,
   log,
+  // 可选注入点（测试用），默认保持真实 WS 连接与全局 fetch。
+  connectWsImpl = connectWs,
+  fetchImpl = fetch,
 }) {
   let observer = null;
   let observerTimer = null;
@@ -86,7 +89,7 @@ export function createNotificationObserver({
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4000);
       try {
-        const response = await fetch(`http://127.0.0.1:${conn.port}${urlPath}`, {
+        const response = await fetchImpl(`http://127.0.0.1:${conn.port}${urlPath}`, {
           headers: { "X-PA-Token": conn.token },
           signal: controller.signal,
         });
@@ -155,7 +158,7 @@ export function createNotificationObserver({
 
     const connectOnce = () => {
       observerTimer = null;
-      connectWs("127.0.0.1", conn.port, "/ws")
+      connectWsImpl("127.0.0.1", conn.port, "/ws")
         .then((ws) => {
           if (observerStopped) {
             ws.close();

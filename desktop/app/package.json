@@ -11,7 +11,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/navigation-policy.test.mjs test/ws-observer.test.mjs test/daemon-restart-policy.test.mjs test/workspace-path.test.mjs test/portable-cleanup.test.mjs test/system-notifications.test.mjs",
+    "test": "node --test test/navigation-policy.test.mjs test/ws-observer.test.mjs test/daemon-restart-policy.test.mjs test/workspace-path.test.mjs test/portable-cleanup.test.mjs test/system-notifications.test.mjs test/updater.test.mjs test/notification-observer.test.mjs test/daemon-client.test.mjs",
     "build": "electron-builder --win nsis portable -c electron-builder.config.cjs --publish never",
     "build:dir": "electron-builder --win --dir -c electron-builder.config.cjs --publish never"
   },

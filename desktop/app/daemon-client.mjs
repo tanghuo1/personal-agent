@@ -37,6 +37,9 @@ export function createDaemonClient({
   stopNotificationObserver,
   showFailure,
   handleDaemonCrash,
+  // 可选注入点（测试用），默认仍用真实子进程接口。
+  spawnImpl = spawn,
+  spawnSyncImpl = spawnSync,
 }) {
   // -------------------------------------------------------------------------
   // 数据目录、日志与 port/token 发现
@@ -283,7 +286,7 @@ export function createDaemonClient({
       this.exitCode = null;
       this.stopping = false;
       this.reported = false;
-      this.child = spawn(exe, args, {
+      this.child = spawnImpl(exe, args, {
         cwd,
         windowsHide: true,
         // 非 Windows：独立进程组，退出时能一次杀掉整棵树。
@@ -364,7 +367,7 @@ export function createDaemonClient({
       if (process.platform === "win32") {
         const args = ["/pid", String(pid), "/T"];
         if (force) args.push("/F");
-        const result = spawnSync("taskkill", args, { windowsHide: true, stdio: "ignore" });
+        const result = spawnSyncImpl("taskkill", args, { windowsHide: true, stdio: "ignore" });
         if (result.error) log(`taskkill 失败（pid=${pid}）：${result.error.message}`);
         return;
       }

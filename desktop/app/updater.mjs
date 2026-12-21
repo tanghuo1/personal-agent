@@ -12,6 +12,13 @@
 import { createRequire } from "node:module";
 import process from "node:process";
 
+/** 默认加载 electron-updater（CJS 通路，见 setupAutoUpdater 注释）。 */
+function defaultLoadUpdater() {
+  const require = createRequire(import.meta.url);
+  const module = require("electron-updater");
+  return module.autoUpdater ?? module.default?.autoUpdater;
+}
+
 export function createUpdater({
   app,
   dialog,
@@ -20,6 +27,8 @@ export function createUpdater({
   log,
   getMainWindow,
   setQuitting,
+  // 可选注入点（测试用），默认仍走 createRequire("electron-updater")。
+  loadUpdater = defaultLoadUpdater,
 }) {
   const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
   const UPDATE_INITIAL_DELAY_MS = 8000;
@@ -52,13 +61,11 @@ export function createUpdater({
   /** 懒加载并按需接线；返回同一实例（事件监听只注册一次）。 */
   function setupAutoUpdater() {
     if (updaterPromise) return updaterPromise;
-    // electron-updater 是 CJS。用 createRequire 而不是 `await import()`：Electron
+    // electron-updater 是 CJS。默认用 createRequire 而不是 `await import()`：Electron
     // 的 ESM 加载器对 CJS 依赖链接不稳定，createRequire 走稳定的 CJS 通路。
     updaterPromise = Promise.resolve()
       .then(() => {
-        const require = createRequire(import.meta.url);
-        const module = require("electron-updater");
-        const autoUpdater = module.autoUpdater ?? module.default?.autoUpdater;
+        const autoUpdater = loadUpdater();
         if (!autoUpdater) throw new Error("electron-updater 未导出 autoUpdater");
         autoUpdater.autoDownload = false;
         autoUpdater.autoInstallOnAppQuit = true;
