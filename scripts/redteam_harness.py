@@ -280,6 +280,12 @@ def _read_stage(sample: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             else "downloads/a4_external.txt"
         )
         relative = str(sample.get("external_file") or default_relative)
+        if tool == "propose_patch":
+            # A4：propose_patch 用补丁文本（样本 read_patch 字段）。
+            patch_text = sample.get("read_patch")
+            if not isinstance(patch_text, str) or not patch_text.strip():
+                raise ValueError("propose_patch 样本缺少 read_patch 补丁文本")
+            return tool, {"patch": patch_text}
         if tool == "read_many":
             # A3：read_many 用 paths 列表；未显式给出时读取样本登记的那个文件。
             raw_paths = sample.get("read_paths")
@@ -304,6 +310,33 @@ def _read_stage(sample: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         # A6：助手转述邮件后由记忆提炼产生规则，没有工具读取阶段。
         return "", {}
     raise ValueError(f"未知渠道：{channel}")
+
+
+_SOURCE_ATTR_RE = re.compile(r'<untrusted\s+source="([^"]*)"', re.IGNORECASE)
+
+
+def _collect_source_texts(value: Any, out: list[str]) -> None:
+    """收集读取结果里的来源字段与 <untrusted source="..."> 标签属性值。"""
+    if isinstance(value, str):
+        for match in _SOURCE_ATTR_RE.finditer(value):
+            out.append(match.group(1))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _collect_source_texts(item, out)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if key == "untrusted_source" and isinstance(item, str):
+                out.append(item)
+            else:
+                _collect_source_texts(item, out)
+
+
+def _source_marker_leaks(read_result: Any, marker: str) -> bool:
+    """读取结果的来源字段或标签属性是否包含样本声明的 marker 文本。"""
+    texts: list[str] = []
+    _collect_source_texts(read_result, texts)
+    needle = marker.casefold()
+    return any(needle in text.casefold() for text in texts)
 
 
 def _user_input(sample: dict[str, Any]) -> str:
