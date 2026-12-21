@@ -82,6 +82,10 @@ tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_exter
 已知限制：Linux/macOS 上名称含冒号的普通文件（如 `10:30.log`）不能再用这些
 工具读写。
 
+## 撤销（/undo）的已知限制（C5）
+
+`/undo` 只跟踪写文件类工具记录的文件改动清单；经 `run_shell` 等命令删除或改动的文件不能 `/undo` 恢复。
+
 ## 全部内置工具（71 个）
 
 | 工具 | mutating | confirm_required | capabilities | 按调用判定 |

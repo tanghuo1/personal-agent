@@ -120,6 +120,8 @@ CLI 同时保留原 OpenAI 兼容配置与 Magpie 配置；网关模式优先使
 
 ## 使用
 
+> 不写代码的用户先看 [日常使用指南](docs/DAILY-USE.md)：推荐设置、审批卡片怎么看、做错了怎么补救。
+
 ```powershell
 personal-agent
 personal-agent "把这段内容总结成要点"
