@@ -280,3 +280,10 @@
 ### 待人工验证
 - A0：CI Windows runner 上 Chrome 冷启动 >25 秒的现象本机无法复现（本机 30 次均 0.4~0.5s），需继续观察 CI（阶段 A 发版前 run_attempt 核对确认该用例不再出现）。
 ### 阻塞
+
+### 恢复线索（2026-12-21 16:10 网络检修前）
+- 第五轮已推送：开工基线（`2b817bf`，v1 20/20、v2 8/10 on workbuddy-ai/deepseek-v4.1-flash）、A0（`02f9a06`，部分）、A1（`d2fabcc`）、A2（`c6c2fe8`）、A3（`4c274ab`）；本地=origin/main=`e0d0b6e`，工作区干净。
+- 进行中：**A4**（外部内容残留路径 + 2 红队样本 + drill 扩展）由 herdr agent `hc:t43` 在做，尚未提交（中断后先 `git status` 看未提交改动，或重派）。
+- 之后：A5 → A6 → A7 → 阶段 A 发布 `desktop-v0.1.26` / CLI 0.1.23 → 阶段 B（B0–B5）→ 阶段 C（C1–C3）→ 阶段 C 发布 `desktop-v0.1.28` / CLI 0.1.25。
+- 第五轮基准模型固定：`workbuddy-ai/deepseek-v4.1-flash`（Magpie 3425）。
+
