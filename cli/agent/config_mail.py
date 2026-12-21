@@ -72,7 +72,7 @@ def report_corrupt_mail_accounts(source: Path) -> bool:
     """
     source = Path(source)
     logger.warning(
-        "%s 不是合法 JSON 或格式非法，已暂停使用（文件保留在原位，不输出配置内容）",
+        "%s 无法解析（编码错误、不是合法 JSON 或格式非法），已暂停使用（文件保留在原位，不输出配置内容）",
         source.name,
     )
     if not _daemon_runtime_active():

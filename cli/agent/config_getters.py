@@ -341,15 +341,20 @@ def _load_env_mail_accounts() -> list[dict[str, object]]:
 def _load_file_mail_accounts() -> list[dict[str, object]]:
     """读取 ``DATA_DIR/mail_accounts.json``（配置向导保存的账号）。
 
-    读取使用 ``utf-8-sig``，带 BOM 的合法 JSON 照常解析。解析失败时只返回
-    空列表、不改名（改名只在保存接口里做，保证保存返回 409），并交给
-    :func:`report_corrupt_mail_accounts` 打 WARNING / 在 daemon 里通知一次。
+    读取使用 ``utf-8-sig``，带 BOM 的合法 JSON 照常解析。解析失败或编码
+    错误（如 GBK）时只返回空列表、不改名（改名只在保存接口里做，保证保存
+    返回 409），并交给 :func:`report_corrupt_mail_accounts` 打 WARNING /
+    在 daemon 里通知一次。
     """
     path = mail_accounts_file()
     try:
         if not path.is_file():
             return []
         raw = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        # 非 UTF-8（如 GBK）按损坏配置处理：不改名，通知/告警走同一流程。
+        report_corrupt_mail_accounts(path)
+        return []
     except OSError:
         logger.warning("读取 %s 失败，已忽略文件配置", MAIL_ACCOUNTS_FILENAME)
         return []

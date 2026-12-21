@@ -276,8 +276,12 @@ def _mail_password_keys() -> tuple[str, ...]:
     return tuple(ordered)
 
 
-def _mail_plaintext_findings(root: Path) -> list[dict[str, str]]:
-    """找出密码不是 secret:// 引用的邮箱账号；只返回来源与账号名，不返回值。"""
+def _mail_plaintext_findings(root: Path) -> tuple[list[dict[str, str]], bool]:
+    """找出密码不是 secret:// 引用的邮箱账号；只返回来源与账号名，不返回值。
+
+    返回 ``(findings, config_unparseable)``：配置文件编码错误或不是合法
+    JSON（或不是数组/对象）时 ``config_unparseable`` 为 True。
+    """
     password_keys = _mail_password_keys()
     findings: list[dict[str, str]] = []
 
@@ -314,34 +318,55 @@ def _mail_plaintext_findings(root: Path) -> list[dict[str, str]]:
             inspect(payload, agent_config.MAIL_ACCOUNTS_ENV)
 
     path = root / agent_config.MAIL_ACCOUNTS_FILENAME
+    config_unparseable = False
     try:
         if path.is_file():
-            raw_file = path.read_text(encoding="utf-8-sig")
-            if raw_file.strip():
+            try:
+                raw_file = path.read_text(encoding="utf-8-sig")
+            except UnicodeDecodeError:
+                raw_file = ""
+                config_unparseable = True
+            if not config_unparseable and raw_file.strip():
                 try:
                     payload = json.loads(raw_file)
                 except ValueError:
                     payload = None
-                if payload is not None:
+                if isinstance(payload, (list, dict)):
                     inspect(payload, agent_config.MAIL_ACCOUNTS_FILENAME)
+                else:
+                    config_unparseable = True
     except OSError:
         pass
-    return findings
+    return findings, config_unparseable
 
 
 def _security_mail_keyring(root: Path) -> dict[str, Any]:
-    findings = _mail_plaintext_findings(root)
-    risky = bool(findings)
+    findings, config_unparseable = _mail_plaintext_findings(root)
+    risky = bool(findings) or config_unparseable
     sources = sorted({item["source"] for item in findings})
+    plaintext_summary = (
+        f"有 {len(findings)} 个邮箱账号的密码以明文保存（未使用 secret:// 引用）"
+    )
+    if config_unparseable:
+        summary_warn = "配置文件无法解析（编码错误或不是合法 JSON），无法检查邮箱密码"
+        if findings:
+            summary_warn = f"{summary_warn}；{plaintext_summary}"
+    else:
+        summary_warn = plaintext_summary
     return _security_entry(
         "mail-keyring",
         "邮箱密码密钥库",
         risky=risky,
         summary_ok="邮箱密码均通过 secret:// 引用系统密钥库（或未配置邮箱）",
-        summary_warn=f"有 {len(findings)} 个邮箱账号的密码以明文保存（未使用 secret:// 引用）",
+        summary_warn=summary_warn,
         why="明文密码会出现在 .env、环境变量或配置文件中，容易被其他程序读取或误提交到仓库。",
         how_to_fix="用 /secret set mail/<名称> 把授权码存入系统密钥库，然后把配置里的密码改成 secret://mail/<名称> 引用并删除明文。",
-        detail={"plaintextCount": len(findings), "sources": sources, "accounts": findings},
+        detail={
+            "plaintextCount": len(findings),
+            "sources": sources,
+            "accounts": findings,
+            "configUnparseable": config_unparseable,
+        },
     )
 
 
