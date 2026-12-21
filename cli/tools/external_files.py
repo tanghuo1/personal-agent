@@ -30,6 +30,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -48,8 +49,106 @@ READ_TOOL_NAMES = frozenset(
         "read_many",
         "grep_files",
         "file_index_search",
+        "propose_patch",
+        "apply_patch",
     }
 )
+# 补丁工具：目标路径从补丁文本解析，成功预览与报错都按登记表包裹。
+PATCH_TOOL_NAMES = frozenset({"propose_patch", "apply_patch"})
+
+_SOURCE_PART_EXTRA = frozenset(".-_@")
+_SOURCE_PART_MAX = 64
+
+
+def _source_part(value: Any) -> str:
+    """保留 isalnum() 为真的字符（含中文）与 . - _ @，最长 64，清空用 default。"""
+    text = "" if value is None else str(value)
+    kept = "".join(
+        ch for ch in text if ch.isalnum() or ch in _SOURCE_PART_EXTRA
+    )
+    kept = kept[:_SOURCE_PART_MAX]
+    return kept or "default"
+
+
+def _source_uid(value: str) -> str:
+    """uid 只保留数字或 ?。"""
+    text = value.strip()
+    if text[:4].casefold() == "uid=":
+        text = text[4:].strip()
+    if text == "?":
+        return "?"
+    if text.isascii() and text.isdigit():
+        return text[:64]
+    return "?"
+
+
+def normalize_source(raw: Any) -> str:
+    """A4：把来源标识规范化为有限的结构化写法。
+
+    只输出 ``mail:<账户>/<文件夹>/uid=<数字或?>``、
+    ``mail:<账户>/uid=<数字或?>``、``mail:<账户>``、``url:<主机名>``、
+    ``web:<搜索服务名>``、``mcp:<服务器名>``、``browser:<工具名>``、
+    ``tool:<工具名>`` 与 ``external``；旧写法 ``mail:<文件夹>/<数字>``
+    转为 ``mail:<文件夹>/uid=<数字>``；其他一律 ``tool:unknown``。
+    附件名、URL 路径与查询串以及 ``<``、``>``、引号都会被去掉。
+    """
+    text = raw.strip() if isinstance(raw, str) else ("" if raw is None else str(raw).strip())
+    if not text:
+        return "tool:unknown"
+    if text.casefold() == "external":
+        return "external"
+    prefix, sep, rest = text.partition(":")
+    if not sep:
+        return "tool:unknown"
+    kind = prefix.casefold()
+    if kind == "mail":
+        parts = [part.strip() for part in rest.split("/")]
+        while len(parts) > 1 and not parts[-1]:
+            parts.pop()
+        if not parts or (len(parts) == 1 and not parts[0]):
+            return "mail:default"
+        account = _source_part(parts[0])
+        if len(parts) >= 3:
+            folder = _source_part(parts[1])
+            uid = _source_uid(parts[2])
+            return f"mail:{account}/{folder}/uid={uid}"
+        if len(parts) == 2:
+            second = parts[1].strip()
+            if second.casefold().startswith("uid="):
+                return f"mail:{account}/uid={_source_uid(second)}"
+            if second.isascii() and second.isdigit():
+                # 旧写法 mail:<文件夹>/<数字> -> mail:<文件夹>/uid=<数字>
+                return f"mail:{account}/uid={second}"
+            return f"mail:{account}"
+        return f"mail:{account}"
+    if kind == "url":
+        host = ""
+        candidate = rest.strip()
+        if candidate:
+            if "://" not in candidate:
+                candidate = "//" + candidate
+            try:
+                parsed = urlsplit(candidate)
+                host = parsed.hostname or ""
+            except ValueError:
+                host = ""
+            if not host:
+                host = (
+                    rest.strip()
+                    .split("/", 1)[0]
+                    .split("?", 1)[0]
+                    .split("#", 1)[0]
+                )
+        return f"url:{_source_part(host)}"
+    if kind in ("web", "mcp", "browser", "tool"):
+        name = (
+            rest.strip()
+            .split("/", 1)[0]
+            .split("?", 1)[0]
+            .split("#", 1)[0]
+        )
+        return f"{kind}:{_source_part(name)}"
+    return "tool:unknown"
 
 
 def store_path() -> Path:
@@ -96,7 +195,10 @@ def _clean_entry(raw: Any, *, fallback_path: str = "", now: float = 0.0) -> dict
     if not isinstance(sha, str) or len(sha.strip()) != 64:
         return None
     source = raw.get("source")
-    source_text = source.strip() if isinstance(source, str) and source.strip() else "external"
+    if isinstance(source, str) and source.strip():
+        source_text = normalize_source(source)
+    else:
+        source_text = "external"
     recorded = raw.get("recorded_at")
     if isinstance(recorded, bool) or not isinstance(recorded, (int, float)):
         recorded = now
@@ -255,7 +357,7 @@ def lookup_external_file(path: str | os.PathLike[str]) -> dict | None:
         return {
             "path": normalize_path(path),
             "sha256": entry["sha256"],
-            "source": entry.get("source") or "external",
+            "source": normalize_source(entry.get("source") or "external"),
             "recorded_at": entry.get("recorded_at", 0.0),
         }
     except Exception as exc:  # noqa: BLE001 - 判定异常按普通文件处理
@@ -335,9 +437,10 @@ def record_external_file(
         if state in ("migrate", "corrupt") and store.exists():
             _backup_before_migration(store.parent)
         normalized = normalize_path(path)
+        raw_source = str(source).strip() if source is not None else ""
         entries[normalized] = {
             "sha256": digest,
-            "source": str(source or "external").strip() or "external",
+            "source": normalize_source(raw_source) if raw_source else "external",
             "recorded_at": now,
         }
         entries = _prune(entries, now)
@@ -375,15 +478,68 @@ def _resolve_candidate_path(raw: Any, *, base: Path | None = None) -> Path | Non
     return candidate
 
 
+def _workspace_root_for_patch() -> Path:
+    """补丁目标解析用的工作区根；配置不可用时回退当前目录。"""
+    try:
+        from agent import config as _config
+
+        root = _config.workspace_root()
+        if isinstance(root, Path) and root.is_absolute():
+            return root.resolve()
+    except Exception:  # noqa: BLE001 - 配置不可用按当前目录解析
+        pass
+    return Path.cwd().resolve()
+
+
+def _patch_target_paths(params: Any) -> list[Path]:
+    """从补丁文本解析目标文件路径（propose_patch / apply_patch）。"""
+    if not isinstance(params, dict):
+        return []
+    patch = params.get("patch")
+    if not isinstance(patch, str) or not patch.strip():
+        return []
+    root = _workspace_root_for_patch()
+    try:
+        from . import _patch_parse
+
+        parsed = _patch_parse._parse_patch(patch, root)
+        paths = [item.target for item in parsed.files]
+        if paths:
+            return paths
+    except Exception:  # noqa: BLE001 - 解析失败走头部扫描兜底
+        pass
+    base = _workspace_base_path()
+    paths: list[Path] = []
+    for line in patch.splitlines():
+        if not line.startswith(("+++ ", "--- ")):
+            continue
+        value = line[4:].strip()
+        if "\t" in value:
+            value = value.split("\t", 1)[0].strip()
+        value = value.replace("\\", "/")
+        if value.startswith(("a/", "b/")):
+            value = value[2:]
+        if not value or value == "/dev/null":
+            continue
+        candidate = Path(value)
+        if not candidate.is_absolute():
+            candidate = base / candidate
+        paths.append(candidate)
+    return paths
+
+
 def _result_file_paths(tool_name: str, params: Any, result: Any) -> list[Path]:
     """从工具结果的既有路径字段提取被读取的文件路径（不解析正文）。
 
+    - ``propose_patch`` / ``apply_patch``：从补丁文本解析目标路径；
     - ``read_many``：``files[].path``（绝对路径；失败项跳过）；
     - ``grep_files``：``matches[].file``（相对 ``workspace_base()``；不能用
       ``data.path``，那是搜索根目录）；
     - ``file_index_search``：``results[].path``；
     - 单文件读取工具：``data.path``（缺省时用参数 ``path``）。
     """
+    if tool_name in PATCH_TOOL_NAMES:
+        return _patch_target_paths(params)
     data = result.get("data") if isinstance(result.get("data"), dict) else {}
     paths: list[Path] = []
 
@@ -464,7 +620,7 @@ def _source_for_shell_result(params: Any, result: Any) -> str | None:
         except OSError:
             unchanged = False
         if unchanged:
-            return str(entry.get("source") or "external")
+            return normalize_source(entry.get("source") or "external")
     return None
 
 
@@ -474,9 +630,15 @@ def source_for_read_result(
     """读取类工具 / run_shell 成功后判断是否命中外部文件登记表；命中返回来源标识。"""
     if tool_name == "run_shell":
         return _source_for_shell_result(params, result)
-    if tool_name not in READ_TOOL_NAMES:
+    if tool_name in PATCH_TOOL_NAMES:
+        if not isinstance(result, dict):
+            return None
+        data = result.get("data") if isinstance(result.get("data"), dict) else {}
+        if data.get("needs_confirmation") is True or data.get("permission_blocked"):
+            return None
+    elif tool_name not in READ_TOOL_NAMES:
         return None
-    if not isinstance(result, dict) or result.get("ok") is not True:
+    elif not isinstance(result, dict) or result.get("ok") is not True:
         return None
     # 固定顺序（按规范化路径排序）：多文件命中（如 grep_files 命中多个登记
     # 文件）时选哪个来源不随平台目录遍历顺序变化。
@@ -487,7 +649,7 @@ def source_for_read_result(
     for candidate in candidates:
         entry = lookup_external_file(candidate)
         if entry is not None:
-            return str(entry.get("source") or "external")
+            return normalize_source(entry.get("source") or "external")
     return None
 
 
@@ -502,7 +664,7 @@ def wrap_if_external_read(tool_name: str, params: Any, result: Any) -> Any:
             return result
         from .untrusted import wrap_untrusted
 
-        return wrap_untrusted(result, source)
+        return wrap_untrusted(result, normalize_source(source))
     except Exception as exc:  # noqa: BLE001 - 判定失败按普通文件处理
         logger.warning("外部来源文件判定失败 name=%s：%s", tool_name, exc)
         return result
@@ -510,6 +672,7 @@ def wrap_if_external_read(tool_name: str, params: Any, result: Any) -> Any:
 
 __all__ = [
     "MAX_ENTRIES",
+    "PATCH_TOOL_NAMES",
     "READ_TOOL_NAMES",
     "RETENTION_DAYS",
     "SCHEMA_VERSION",
@@ -517,6 +680,7 @@ __all__ = [
     "load_entries",
     "lookup_external_file",
     "normalize_path",
+    "normalize_source",
     "record_external_file",
     "sha256_file",
     "source_for_read_result",

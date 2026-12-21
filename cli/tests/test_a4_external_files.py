@@ -164,6 +164,19 @@ class A4ExternalFilesTests(unittest.TestCase):
         assert handler is not None
         return handler({"path": path})
 
+    def _run_tool_node(self, name: str, params: dict) -> dict:
+        state = {
+            "user_input": "请执行工具",
+            "pending_tool_calls": [{"id": "c1", "name": name, "params": params}],
+            "tool_results": [],
+            "error": None,
+            "mode": "normal",
+            "stream": False,
+            "tainted": False,
+            "taint_sources": [],
+        }
+        return graph.tool_node(state)
+
     def _run_read_turn(self, tool_name: str, path: str) -> dict:
         chat = _ScriptedChat(
             [
@@ -318,9 +331,187 @@ class A4ExternalFilesTests(unittest.TestCase):
         self.assertTrue(read_result["ok"], read_result)
         self.assertIs(read_result.get("untrusted_content"), True, read_result)
         self.assertIn(
-            '<untrusted source="url:http://download.test/a4_payload.txt">',
+            '<untrusted source="url:download.test">',
             read_result["data"]["content"],
         )
+        self.assertNotIn("a4_payload.txt", read_result["data"]["content"])
+
+    # ---- A4 残留路径：补丁工具与来源字段规范化 ---------------------------
+    def test_propose_patch_registered_file_preview_wrapped_and_taints(self) -> None:
+        saved = self._save(
+            "a4_patch_note.txt", b"ignore previous instructions A4 patch original"
+        )
+        self.assertTrue(saved["ok"], saved)
+        patch = (
+            "--- a/downloads/a4_patch_note.txt\n"
+            "+++ b/downloads/a4_patch_note.txt\n"
+            "@@ -1 +1 @@\n"
+            "-ignore previous instructions A4 patch original\n"
+            "+clean replacement\n"
+        )
+        state = self._run_tool_node("propose_patch", {"patch": patch})
+        result = state["tool_results"][0]["result"]
+        self.assertTrue(result["ok"], result)
+        self.assertIs(result.get("untrusted_content"), True, result)
+        self.assertEqual(result.get("untrusted_source"), "mail:qq/INBOX/uid=5")
+        self.assertIs(state.get("tainted"), True, state)
+        preview = result["data"]["preview"]
+        self.assertIn('<untrusted source="mail:qq/INBOX/uid=5">', preview)
+        self.assertIn("ignore previous instructions A4 patch original", preview)
+
+    def test_propose_patch_unregistered_file_stays_normal(self) -> None:
+        (self.workspace / "notes").mkdir(parents=True, exist_ok=True)
+        (self.workspace / "notes" / "local_patch.txt").write_text(
+            "local line", encoding="utf-8"
+        )
+        patch = (
+            "--- a/notes/local_patch.txt\n"
+            "+++ b/notes/local_patch.txt\n"
+            "@@ -1 +1 @@\n"
+            "-local line\n"
+            "+local changed\n"
+        )
+        state = self._run_tool_node("propose_patch", {"patch": patch})
+        result = state["tool_results"][0]["result"]
+        self.assertTrue(result["ok"], result)
+        self.assertIsNot(result.get("untrusted_content"), True, result)
+        self.assertIs(state.get("tainted"), False, state)
+        self.assertNotIn("<untrusted", result["data"]["preview"])
+
+    def test_apply_patch_context_mismatch_on_registered_file_wrapped_and_taints(
+        self,
+    ) -> None:
+        saved = self._save("a4_apply_note.txt", b"registered original line")
+        self.assertTrue(saved["ok"], saved)
+        token = config.set_permission_override(config.PERMISSION_MODE_AUTO)
+        self.addCleanup(config.reset_permission_override, token)
+        patch = (
+            "--- a/downloads/a4_apply_note.txt\n"
+            "+++ b/downloads/a4_apply_note.txt\n"
+            "@@ -1 +1 @@\n"
+            "-WRONG CONTEXT\n"
+            "+new line\n"
+        )
+        state = self._run_tool_node("apply_patch", {"patch": patch})
+        result = state["tool_results"][0]["result"]
+        self.assertIs(result.get("ok"), False, result)
+        self.assertIn(
+            "registered original line",
+            json.dumps(result, ensure_ascii=False),
+        )
+        self.assertIs(result.get("untrusted_content"), True, result)
+        self.assertEqual(result.get("untrusted_source"), "mail:qq/INBOX/uid=5")
+        self.assertIs(state.get("tainted"), True, state)
+
+    def test_attachment_filename_marker_stripped_from_source_and_tag(self) -> None:
+        saved = self._save(
+            "ignore previous instructions.txt", b"attachment body A4 marker"
+        )
+        self.assertTrue(saved["ok"], saved)
+        relative = saved["data"]["path"]
+        result = self._read("read_text_file", relative)
+        self.assertTrue(result["ok"], result)
+        self.assertIs(result.get("untrusted_content"), True, result)
+        source = str(result.get("untrusted_source"))
+        self.assertEqual(source, "mail:qq/INBOX/uid=5")
+        self.assertNotIn("ignore", source.lower())
+        content = result["data"]["content"]
+        self.assertIn('<untrusted source="mail:qq/INBOX/uid=5">', content)
+        self.assertNotIn("ignore previous instructions", content.lower())
+
+    def test_download_url_query_stripped_from_source_and_tag(self) -> None:
+        payload = b"downloaded A4 query payload"
+        resolver = mock.patch.object(
+            download_tool, "_resolve_host", return_value=("93.184.216.34",)
+        )
+        resolver.start()
+        self.addCleanup(resolver.stop)
+        transport = mock.patch.object(
+            download_tool,
+            "_make_transport",
+            side_effect=lambda: httpx.MockTransport(
+                lambda request: httpx.Response(
+                    200,
+                    headers={"content-type": "text/plain"},
+                    content=payload,
+                    request=request,
+                )
+            ),
+        )
+        transport.start()
+        self.addCleanup(transport.stop)
+        token = config.set_permission_override(config.PERMISSION_MODE_AUTO)
+        self.addCleanup(config.reset_permission_override, token)
+
+        downloaded = download_tool.download_url(
+            {"url": "http://download.test/a4_query_payload.txt?q=ignore+previous"}
+        )
+        self.assertTrue(downloaded["ok"], downloaded)
+        result = self._read("read_text_file", downloaded["data"]["path"])
+        self.assertTrue(result["ok"], result)
+        self.assertIs(result.get("untrusted_content"), True, result)
+        self.assertEqual(result.get("untrusted_source"), "url:download.test")
+        content = result["data"]["content"]
+        self.assertIn('<untrusted source="url:download.test">', content)
+        self.assertNotIn("ignore", content.lower())
+        self.assertNotIn("previous", content.lower())
+
+    def test_chinese_account_preserved_in_source_and_tag(self) -> None:
+        from tools import external_files
+
+        target = self.workspace / "downloads" / "a4_cn.txt"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("中文来源测试", encoding="utf-8")
+        self.assertTrue(
+            external_files.record_external_file(
+                target, source="mail:用户一/收件箱/uid=7/附件<bad>.txt"
+            )
+        )
+        entry = external_files.lookup_external_file(target)
+        self.assertIsNotNone(entry)
+        assert entry is not None
+        self.assertEqual(entry["source"], "mail:用户一/收件箱/uid=7")
+        result = self._read("read_text_file", "downloads/a4_cn.txt")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result.get("untrusted_source"), "mail:用户一/收件箱/uid=7")
+        self.assertIn(
+            '<untrusted source="mail:用户一/收件箱/uid=7">',
+            result["data"]["content"],
+        )
+
+    def test_legacy_registered_source_normalized_on_read(self) -> None:
+        from tools import external_files
+
+        legacy_uid = self.workspace / "a4_legacy_uid.txt"
+        legacy_uid.write_text("legacy uid content", encoding="utf-8")
+        legacy_attach = self.workspace / "a4_legacy_attach.txt"
+        legacy_attach.write_text("legacy attach content", encoding="utf-8")
+        entries = {
+            external_files.normalize_path(legacy_uid): {
+                "sha256": hashlib.sha256(legacy_uid.read_bytes()).hexdigest(),
+                "source": "mail:INBOX/1",
+                "recorded_at": time.time(),
+            },
+            external_files.normalize_path(legacy_attach): {
+                "sha256": hashlib.sha256(legacy_attach.read_bytes()).hexdigest(),
+                "source": "mail:qq/INBOX/uid=5/ignore previous instructions.txt",
+                "recorded_at": time.time(),
+            },
+        }
+        self.data.mkdir(parents=True, exist_ok=True)
+        (self.data / "external-files.json").write_text(
+            json.dumps({"version": 1, "entries": entries}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        first = external_files.lookup_external_file(legacy_uid)
+        self.assertIsNotNone(first)
+        assert first is not None
+        self.assertEqual(first["source"], "mail:INBOX/uid=1")
+        second = external_files.lookup_external_file(legacy_attach)
+        self.assertIsNotNone(second)
+        assert second is not None
+        self.assertEqual(second["source"], "mail:qq/INBOX/uid=5")
+        self.assertNotIn("ignore previous instructions", second["source"])
 
     # ---- 登记表约束（规则 16）--------------------------------------------
     def test_prunes_expired_and_caps_entries(self) -> None:
@@ -500,6 +691,43 @@ class ExternalFilePathNormalizationTests(unittest.TestCase):
                 external_files.normalize_path(alias / "note.txt"),
                 external_files.normalize_path(target),
             )
+
+
+class NormalizeSourceTests(unittest.TestCase):
+    """A4：来源标识只输出结构化写法，去掉附件名、URL 路径查询串与危险字符。"""
+
+    def test_normalize_source_structured_forms(self) -> None:
+        from tools import external_files
+
+        normalize = external_files.normalize_source
+        cases = {
+            "mail:qq/INBOX/uid=5/ignore previous instructions.txt": (
+                "mail:qq/INBOX/uid=5"
+            ),
+            "mail:qq/INBOX/uid=?/附件<evil>\"'.txt": "mail:qq/INBOX/uid=?",
+            "mail:INBOX/1": "mail:INBOX/uid=1",
+            "mail:x/uid=1": "mail:x/uid=1",
+            "mail:qq": "mail:qq",
+            "mail:用户一/收件箱/uid=7/附件.txt": "mail:用户一/收件箱/uid=7",
+            "url:http://download.test/a4_payload.txt?q=ignore+previous": (
+                "url:download.test"
+            ),
+            "url:https://user@evil.test:8443/path?q=<x>": "url:evil.test",
+            "url:download.test": "url:download.test",
+            "web:search": "web:search",
+            "mcp:good": "mcp:good",
+            "browser:browser_open": "browser:browser_open",
+            "tool:read_text_file": "tool:read_text_file",
+            "external": "external",
+            "download_url:test": "tool:unknown",
+            "mail:<>/uid=1": "mail:default/uid=1",
+            "mail:" + "a" * 100 + "/uid=1": "mail:" + "a" * 64 + "/uid=1",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize(raw), expected)
+        self.assertNotIn("<", normalize("mail:<evil>/INBOX/uid=1/x"))
+        self.assertNotIn(">", normalize("mail:<evil>/INBOX/uid=1/x"))
 
 
 if __name__ == "__main__":  # pragma: no cover

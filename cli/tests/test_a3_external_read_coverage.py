@@ -79,7 +79,7 @@ def _message_with_attachments(attachments: list[tuple[str, bytes]]) -> bytes:
     return message.as_bytes()
 
 
-# 覆盖守卫用：6 个读取工具必须恰好是 READ_TOOL_NAMES。
+# 覆盖守卫用：读文件工具与补丁工具必须恰好是 READ_TOOL_NAMES。
 _EXPECTED_READ_TOOL_NAMES = frozenset(
     {
         "read_text_file",
@@ -88,8 +88,13 @@ _EXPECTED_READ_TOOL_NAMES = frozenset(
         "read_many",
         "grep_files",
         "file_index_search",
+        "propose_patch",
+        "apply_patch",
     }
 )
+# READ_TOOL_NAMES 中非 read_local 的工具（apply_patch 是写工具，但同样按补丁目标
+# 命中外部文件登记表并包裹，属于被覆盖的一侧）。
+_COVERED_NON_READ_LOCAL = frozenset({"apply_patch"})
 
 # 其余静态带 read_local 的工具（逐个列名；新增 read_local 工具不登记会让守卫失败）。
 _READ_LOCAL_EXEMPT: dict[str, str] = {
@@ -107,7 +112,6 @@ _READ_LOCAL_EXEMPT: dict[str, str] = {
     "pipeline_dedup": "只读 agent 自己的存储，不读用户文件",
     "pipeline_ledger": "只读 agent 自己的存储，不读用户文件",
     "pipeline_status": "只读 agent 自己的存储，不读用户文件",
-    "propose_patch": "只返回文件名或元数据（补丁校验摘要/预览）",
     "schedule_list": "只读 agent 自己的存储，不读用户文件",
     "spawn_subagent": "只返回文件名或元数据（子代理回复；子工具读取已在各自调用处包裹）",
     "summarize_items": "只返回文件名或元数据（仅汇总传入文本，不读文件）",
@@ -392,8 +396,8 @@ class ReadLocalCoverageGuardTests(unittest.TestCase):
         self.assertEqual(
             frozenset(external_files.READ_TOOL_NAMES), _EXPECTED_READ_TOOL_NAMES
         )
-        self.assertEqual(len(external_files.READ_TOOL_NAMES), 6)
-        self.assertEqual(len(_READ_LOCAL_EXEMPT), 25)
+        self.assertEqual(len(external_files.READ_TOOL_NAMES), 8)
+        self.assertEqual(len(_READ_LOCAL_EXEMPT), 24)
 
         missing = read_local - external_files.READ_TOOL_NAMES - set(_READ_LOCAL_EXEMPT)
         self.assertEqual(
@@ -401,8 +405,14 @@ class ReadLocalCoverageGuardTests(unittest.TestCase):
             set(),
             f"新增 read_local 工具未在 READ_TOOL_NAMES 登记也未在豁免清单：{sorted(missing)}",
         )
+        self.assertEqual(
+            set(external_files.READ_TOOL_NAMES) - read_local,
+            set(_COVERED_NON_READ_LOCAL),
+            "READ_TOOL_NAMES 中非 read_local 工具必须恰好是已登记的补丁写工具",
+        )
         stale = (
-            set(external_files.READ_TOOL_NAMES) | set(_READ_LOCAL_EXEMPT)
+            (set(external_files.READ_TOOL_NAMES) - _COVERED_NON_READ_LOCAL)
+            | set(_READ_LOCAL_EXEMPT)
         ) - read_local
         self.assertEqual(stale, set(), f"登记/豁免清单含失效项：{sorted(stale)}")
         self.assertEqual(

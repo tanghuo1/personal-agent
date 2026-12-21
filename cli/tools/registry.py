@@ -446,7 +446,10 @@ def get_handler(name: str) -> Callable[[dict], dict] | None:
         if spec.returns_untrusted and isinstance(result, dict):
             # A8：包裹之前算好来源，放进不被包裹的字段供审批卡片/taint_sources
             # 直接读取（graph 不再拿已包裹的结果重算）。
-            source = source_for_tool(spec.name, values, result)
+            # A4：来源标识规范化后再写进字段与标签属性。
+            source = _external_files.normalize_source(
+                source_for_tool(spec.name, values, result)
+            )
             wrapped = wrap_untrusted({**result, "untrusted_source": source}, source)
             _record_tool_action(spec, values, result)
             return wrapped
@@ -457,6 +460,7 @@ def get_handler(name: str) -> Callable[[dict], dict] | None:
                 spec.name, values, result
             )
             if external_source:
+                external_source = _external_files.normalize_source(external_source)
                 result = {**result, "untrusted_source": str(external_source)}
         result = _external_files.wrap_if_external_read(spec.name, values, result)
         _record_tool_action(

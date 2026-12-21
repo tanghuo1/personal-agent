@@ -279,14 +279,16 @@ def mail_save_attachment(params: dict) -> dict:
         target = dest_dir / saved_name
         index += 1
 
-    # A4：登记附件为外部来源文件，读取时标不可信。
+    # A4：登记附件为外部来源文件，读取时标不可信（来源先规范化，去掉附件名）。
     try:
-        from .external_files import record_external_file
+        from .external_files import normalize_source, record_external_file
 
         record_external_file(
             target,
             sha256=hashlib.sha256(data).hexdigest(),
-            source=f"mail:{account['name']}/{folder}/uid={uid}/{saved_name}",
+            source=normalize_source(
+                f"mail:{account['name']}/{folder}/uid={uid}/{saved_name}"
+            ),
         )
     except Exception as exc:  # noqa: BLE001 - 登记失败不影响保存结果
         logger.warning("登记邮件附件为外部来源失败（已忽略）：%s", exc)

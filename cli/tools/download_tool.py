@@ -554,14 +554,14 @@ def _download(
         )
 
     assert target_path is not None
-    # A4：登记下载文件为外部来源文件，读取时标不可信。
+    # A4：登记下载文件为外部来源文件，读取时标不可信（来源只保留主机名）。
     try:
-        from .external_files import record_external_file
+        from .external_files import normalize_source, record_external_file
 
         record_external_file(
             target_path,
             sha256=digest.hexdigest(),
-            source=f"url:{final_url}",
+            source=normalize_source(f"url:{final_url}"),
         )
     except Exception as exc:  # noqa: BLE001 - 登记失败不影响下载结果
         logger.warning("登记下载文件为外部来源失败（已忽略）：%s", exc)

@@ -70,7 +70,7 @@ tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_exter
 文件名会多标）。文件被用户修改（sha256 变）后按普通文件处理。
 
 已知限制：经 `run_shell` 复制或改名后再用新名字读取、或命令里用通配符、
-变量、间接引用（如 `cat downloads/*.txt`）读取，不追踪。
+变量、间接引用（如 `cat downloads/*.txt`）读取，不追踪。命令里只给目录（如 `grep -r`、`find … -exec cat`）读取时不追踪。
 
 ## 路径里的冒号（A5）
 
