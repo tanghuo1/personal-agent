@@ -31,6 +31,7 @@ from agent import config as _config
 from agent import file_history as _file_history
 
 from . import fail, ok, validate_params
+from .path_safety import workspace_base_path
 
 from . import _patch_approval, _patch_parse
 from ._reexport import split_facade
@@ -249,10 +250,14 @@ def _permission_gate(action: str, paths: str) -> dict | None:
     return None
 
 
-def _assert_target_unchanged(item: _PreparedFile, root: Path) -> None:
+def _assert_target_unchanged(
+    item: _PreparedFile, root: Path, base: Path | None = None
+) -> None:
     """写盘前重新校验路径不是链接且内容仍是本补丁计算时的版本。"""
-    # 按补丁里的相对路径重新走一遍组件：防止解析后被替换成链接/联接点。
-    current = root
+    # item.path 是相对真实工作目录（workspace_base）的路径；全盘模式下
+    # root（workspace_root）是盘符根，不能用来重建相对路径。
+    join_base = base if base is not None else workspace_base_path(root)
+    current = join_base
     for part in PurePosixPath(item.path).parts:
         current = current / part
         if _is_link(current):
@@ -261,7 +266,7 @@ def _assert_target_unchanged(item: _PreparedFile, root: Path) -> None:
                 code="unsafe_path",
             )
     try:
-        resolved = (root / item.path).resolve()
+        resolved = (join_base / item.path).resolve()
     except (OSError, RuntimeError) as exc:
         raise _PatchError(f"目标路径在应用前无法解析：{item.path}", code="changed") from exc
     if resolved != item.target:
@@ -319,14 +324,17 @@ def _write_bytes_atomic(target: Path, data: bytes) -> None:
             pass
 
 
-def _write_prepared(prepared: tuple[_PreparedFile, ...], root: Path) -> None:
+def _write_prepared(
+    prepared: tuple[_PreparedFile, ...], root: Path, base: Path | None = None
+) -> None:
     """先写全部临时文件，再逐个原子替换；失败回滚已替换文件。"""
+    join_base = base if base is not None else workspace_base_path(root)
     temps: dict[Path, Path] = {}
     replaced: list[_PreparedFile] = []
     failure: _PatchError | None = None
     try:
         for item in prepared:
-            _assert_target_unchanged(item, root)
+            _assert_target_unchanged(item, root, join_base)
             temp = _temp_path(item.target)
             with open(temp, "wb") as handle:
                 handle.write(item.after)
@@ -339,7 +347,7 @@ def _write_prepared(prepared: tuple[_PreparedFile, ...], root: Path) -> None:
             temps[item.target] = temp
 
         for item in prepared:
-            _assert_target_unchanged(item, root)
+            _assert_target_unchanged(item, root, join_base)
             temp = temps[item.target]
             _atomic_replace(temp, item.target)
             replaced.append(item)
@@ -487,6 +495,7 @@ def apply_patch(params: dict) -> dict:
         return _failure("patch 必须是字符串", code="invalid_params")
 
     root = _workspace_root()
+    join_base = workspace_base_path(root)
     mode = _permission_mode()
     approval_token = (
         _approval_token(ACTION_APPLY_PATCH)
@@ -495,7 +504,7 @@ def apply_patch(params: dict) -> dict:
     )
     parsed: _ParsedPatch | None = None
     try:
-        parsed = _parse_patch(patch, root)
+        parsed = _parse_patch(patch, root, join_base)
         prepared = _prepare_from_parsed(parsed)
     except _PatchError as exc:
         if parsed is not None and mode == _config.PERMISSION_MODE_ASK:
@@ -536,7 +545,7 @@ def apply_patch(params: dict) -> dict:
             )
 
     try:
-        _write_prepared(prepared, root)
+        _write_prepared(prepared, root, join_base)
     except _PatchError as exc:
         if exc.residual_paths:
             residual = "、".join(exc.residual_paths)

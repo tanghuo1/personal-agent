@@ -32,7 +32,13 @@ from agent import config as _config
 from agent import file_history as _file_history
 
 from . import fail, ok, validate_params
-from .path_safety import canonical, colon_path_error, is_link_like
+from .path_safety import (
+    canonical,
+    colon_path_error,
+    is_link_like,
+    join_workspace_base,
+    workspace_base_path,
+)
 
 # 目录树递归的最大深度（list_dir 的 depth 参数上限）。
 MAX_TREE_DEPTH = 3
@@ -187,11 +193,17 @@ def _resolve_in_root(raw_path: str) -> tuple[Path | None, str | None]:
         scan_from = Path(candidate.anchor) if unrestricted and candidate.anchor else root
         target_lexical = candidate
     else:
-        scan_from = root
+        # B7：相对路径拼在真实工作目录（workspace_base）上；全盘模式下
+        # root 是盘符根，只用于边界检查。
         try:
-            target_lexical = root / raw_path
+            target_lexical = join_workspace_base(raw_path, root)
         except (OSError, RuntimeError) as exc:
             return None, f"路径解析失败：{exc}"
+        scan_from = (
+            Path(target_lexical.anchor)
+            if unrestricted and target_lexical.anchor
+            else root
+        )
     if unrestricted:
         # 全盘模式：resolve() 会跟随 junction 到任意位置，因此必须先按词法
         # 逐级检查已存在的组件，拒绝穿过符号链接/联接点的写入。
@@ -288,8 +300,8 @@ def _verify_write_parent(target: Path) -> str | None:
 
 
 def _relative(path: Path) -> str:
-    """返回相对安全根的 posix 风格路径（解析失败时退回绝对路径字符串）。"""
-    root = _workspace_root()
+    """返回相对真实工作目录（workspace_base）的 posix 风格路径。"""
+    root = workspace_base_path(_workspace_root())
     try:
         return path.relative_to(root).as_posix()
     except ValueError:

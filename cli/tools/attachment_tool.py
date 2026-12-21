@@ -31,6 +31,7 @@ from pathlib import Path
 from agent import config as _config
 
 from . import fail, ok, validate_params
+from .path_safety import join_workspace_base, workspace_base_path
 
 # 单个附件大小上限（5 MiB）。
 MAX_FILE_BYTES = 5 * 1024 * 1024
@@ -110,9 +111,9 @@ def _workspace_root() -> Path:
 
 
 def _relative(path: Path) -> str:
-    """返回相对安全根的 posix 风格路径（解析失败时退回原字符串）。"""
+    """返回相对真实工作目录（workspace_base）的 posix 风格路径。"""
     try:
-        return path.relative_to(_workspace_root()).as_posix()
+        return path.relative_to(workspace_base_path(_workspace_root())).as_posix()
     except (OSError, RuntimeError, ValueError):
         return str(path)
 
@@ -179,7 +180,8 @@ def _resolve_attachment_path(raw_path: str) -> tuple[Path | None, str | None, st
     root = _workspace_root()
     candidate = Path(raw_path)
     if not candidate.is_absolute():
-        candidate = root / candidate
+        # B7：相对路径拼在真实工作目录（workspace_base）上。
+        candidate = join_workspace_base(raw_path, root)
     else:
         candidate = Path(os.path.normpath(str(candidate)))
 

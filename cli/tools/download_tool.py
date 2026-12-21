@@ -32,6 +32,7 @@ from urllib.parse import unquote, urlsplit
 import httpx  # pyright: ignore[reportMissingImports]
 
 from . import fail, ok, outbound_policy, validate_params
+from .path_safety import workspace_base_path
 
 # 下载大小上限：默认 50 MiB，模型最多可要求 200 MiB。
 DEFAULT_MAX_BYTES = 50 * 1024 * 1024
@@ -77,8 +78,12 @@ def _workspace_root() -> Path:
 
 
 def _artifacts_dir() -> Path:
-    """返回 artifacts 目录（尚不保证存在）。"""
-    return _workspace_root() / "artifacts"
+    """返回 artifacts 目录（尚不保证存在）。
+
+    B7：默认落盘目录拼在真实工作目录（workspace_base）上；全盘模式下
+    workspace_root() 是盘符根，不能让下载落到盘符根 artifacts。
+    """
+    return workspace_base_path(_workspace_root()) / "artifacts"
 
 
 def _resolve_host(host: str, port: int) -> tuple[str, ...]:
@@ -291,9 +296,9 @@ def _target_for(filename: str, *, overwrite: bool) -> tuple[Path, bool]:
 
 
 def _relative(path: Path) -> str:
-    """返回相对 workspace 根的 posix 风格路径。"""
+    """返回相对真实工作目录（workspace_base）的 posix 风格路径。"""
     try:
-        return path.relative_to(_workspace_root()).as_posix()
+        return path.relative_to(workspace_base_path(_workspace_root())).as_posix()
     except ValueError:
         return str(path)
 

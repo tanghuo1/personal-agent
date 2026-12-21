@@ -54,6 +54,51 @@ def canonical(path: Path) -> Path:
         return Path(os.path.abspath(path))
 
 
+def workspace_base_path(fallback_root: Path | None = None) -> Path:
+    """返回相对路径与默认落盘目录的基准：真实工作目录。
+
+    全盘模式（``AGENT_WORKSPACE=*``）下 ``config.workspace_root()`` 会放大到
+    盘符根，只用于边界检查；相对路径、默认落盘目录与展示路径必须拼在
+    ``config.workspace_base()`` 上，否则会落到盘符根。受限模式下两者相同。
+
+    参数：fallback_root 为调用方解析出的安全根（通常是模块自己的
+    ``_workspace_root()``），在受限模式或配置不可用时兜底。
+    返回：解析后的绝对路径；任何异常都退回可用目录，不抛错。
+    """
+    base: Path | None = None
+    try:
+        from agent import config as _config
+
+        if _config.workspace_unrestricted():
+            candidate = _config.workspace_base()
+            if isinstance(candidate, Path) and candidate.is_absolute():
+                base = candidate
+    except (AttributeError, OSError, RuntimeError):
+        base = None
+    if base is None:
+        base = Path(fallback_root) if fallback_root is not None else Path.cwd()
+    try:
+        if base.is_absolute():
+            return base.resolve()
+    except (OSError, RuntimeError):
+        pass
+    return base
+
+
+def join_workspace_base(
+    raw_path: str | os.PathLike[str], fallback_root: Path | None = None
+) -> Path:
+    """把用户路径拼到真实工作目录上：相对路径以 ``workspace_base_path()`` 为基准。
+
+    绝对路径原样返回。本函数只管「相对路径落到哪」，不做边界/链接检查——
+    边界检查仍由调用方用 ``workspace_root()`` 完成。
+    """
+    path = Path(raw_path)
+    if path.is_absolute():
+        return path
+    return workspace_base_path(fallback_root) / path
+
+
 def display_relative(path: Path, base: Path) -> str:
     """相对 base 的 posix 路径；不在 base 下则返回 canonical 绝对路径字符串。
 

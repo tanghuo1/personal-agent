@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from . import _browser_state
+from .path_safety import workspace_base_path
 from ._browser_policy import (
     ACTION_SETTLE_TIMEOUT,
     ACT_ORIGINS_ENV,
@@ -485,8 +486,13 @@ def _workspace_root() -> Path:
     return Path.cwd().resolve()
 
 
+def _workspace_base() -> Path:
+    """真实工作目录：截图默认落盘与相对路径展示的基准（全盘模式不是盘符根）。"""
+    return workspace_base_path(_workspace_root())
+
+
 def _screenshot_path(filename: Any) -> Path:
-    root = _workspace_root()
+    root = _workspace_base()
     artifacts = root / "artifacts"
     if filename is None or (isinstance(filename, str) and not filename.strip()):
         name = f"browser-{time.strftime('%Y%m%d-%H%M%S')}.png"

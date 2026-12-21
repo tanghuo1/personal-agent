@@ -11,7 +11,7 @@ from typing import Any
 
 from agent import config as _config
 
-from .path_safety import colon_path_error
+from .path_safety import colon_path_error, workspace_base_path
 
 
 # 补丁文本（UTF-8 字节）上限；超过即拒绝，避免把上下文撑爆。
@@ -178,7 +178,9 @@ def _link_error(path: Path, root: Path) -> str | None:
     return None
 
 
-def _normalise_header_path(raw: str, root: Path) -> tuple[str, Path]:
+def _normalise_header_path(
+    raw: str, root: Path, base: Path | None = None
+) -> tuple[str, Path]:
     """把 ``---``/``+++`` 头里的路径解析为工作区内的相对路径与绝对目标。
 
     支持 git 的 ``a/`` / ``b/`` 前缀与制表符后的时间戳；拒绝 ``/dev/null``、
@@ -259,16 +261,19 @@ def _normalise_header_path(raw: str, root: Path) -> tuple[str, Path]:
             raise _PatchError(f"目标路径超出工作区根目录，拒绝操作：{value}")
         link_error = _link_error(target, root)
     else:
+        join_base = base if base is not None else root
         # 未解析前逐层检查链接，避免 resolve() 把根内链接折叠成根内真实路径。
-        current = root
+        current = join_base
         for part in parts:
             current = current / part
             if _is_link(current):
                 raise _PatchError(
                     f"目标路径包含符号链接或目录联接点，拒绝操作：{current}"
                 )
+        # B7：相对路径拼在真实工作目录（workspace_base）上；全盘模式下
+        # root 是盘符根，只用于边界检查。
         try:
-            target = (root / value).resolve()
+            target = (join_base / value).resolve()
         except (OSError, RuntimeError) as exc:
             raise _PatchError(f"路径解析失败：{exc}") from exc
         try:
@@ -287,12 +292,18 @@ def _normalise_header_path(raw: str, root: Path) -> tuple[str, Path]:
         )
     if not target.is_file():
         raise _PatchError(f"目标不是普通文件：{value}", code="not_a_file")
+    display_base = base if base is not None else root
     try:
-        relative = target.relative_to(root)
-    except ValueError as exc:
-        if not _config.workspace_unrestricted():
-            raise _PatchError(f"目标路径超出工作区根目录，拒绝操作：{value}") from exc
-        return str(target), target
+        relative = target.relative_to(display_base)
+    except ValueError:
+        try:
+            relative = target.relative_to(root)
+        except ValueError as exc:
+            if not _config.workspace_unrestricted():
+                raise _PatchError(
+                    f"目标路径超出工作区根目录，拒绝操作：{value}"
+                ) from exc
+            return str(target), target
     return relative.as_posix(), target
 
 
@@ -375,8 +386,14 @@ def _parse_hunk(lines: list[str], index: int) -> tuple[_Hunk, int]:
     )
 
 
-def _parse_patch(patch: str, root: Path) -> _ParsedPatch:
-    """解析并静态校验整份 unified diff；失败抛 :class:`_PatchError`。"""
+def _parse_patch(patch: str, root: Path, base: Path | None = None) -> _ParsedPatch:
+    """解析并静态校验整份 unified diff；失败抛 :class:`_PatchError`。
+
+    root 是安全边界（全盘模式为盘符根）；base 是相对路径基准（默认
+    workspace_base_path(root)，受限模式下与 root 相同）。
+    """
+    if base is None:
+        base = workspace_base_path(root)
     if not isinstance(patch, str):
         raise _PatchError("patch 必须是字符串", code="invalid_params")
     if not patch.strip():
@@ -426,8 +443,8 @@ def _parse_patch(patch: str, root: Path) -> _ParsedPatch:
         if line.startswith("--- "):
             if index + 1 >= len(lines) or not lines[index + 1].startswith("+++ "):
                 raise _PatchError("diff 文件头不完整：--- 之后缺少 +++ 行")
-            old_path, old_target = _normalise_header_path(line[4:], root)
-            new_path, new_target = _normalise_header_path(lines[index + 1][4:], root)
+            old_path, old_target = _normalise_header_path(line[4:], root, base)
+            new_path, new_target = _normalise_header_path(lines[index + 1][4:], root, base)
             if old_path != new_path or old_target != new_target:
                 raise _PatchError(
                     f"不支持重命名/路径不一致的补丁：{old_path!r} → {new_path!r}",
@@ -627,9 +644,11 @@ def _prepare_from_parsed(parsed: _ParsedPatch) -> tuple[_PreparedFile, ...]:
     return tuple(prepared)
 
 
-def _prepare(patch: str, root: Path) -> tuple[_ParsedPatch, tuple[_PreparedFile, ...]]:
+def _prepare(
+    patch: str, root: Path, base: Path | None = None
+) -> tuple[_ParsedPatch, tuple[_PreparedFile, ...]]:
     """解析补丁并在内存中计算每个文件的新内容；不写盘。"""
-    parsed = _parse_patch(patch, root)
+    parsed = _parse_patch(patch, root, base)
     return parsed, _prepare_from_parsed(parsed)
 
 

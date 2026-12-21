@@ -47,6 +47,7 @@ from ._browser_support import (
     _require_page,
     _screenshot_path,
     _wait_navigation,
+    _workspace_base,
     _workspace_root,
 )
 
@@ -502,7 +503,7 @@ def browser_screenshot(params: dict) -> dict:
                 target.write_bytes(data)
             except OSError as exc:
                 raise _BrowserError(f"写入截图失败：{exc}", "io_error") from None
-            root = _workspace_root()
+            root = _workspace_base()
             try:
                 relative = target.relative_to(root).as_posix()
             except ValueError:

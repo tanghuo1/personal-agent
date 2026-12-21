@@ -4,7 +4,11 @@ from pathlib import Path
 from agent import config as _config
 
 from . import fail, ok, validate_params
-from .path_safety import is_link_like as _is_link_like
+from .path_safety import (
+    is_link_like as _is_link_like,
+    join_workspace_base,
+    workspace_base_path,
+)
 
 # 单次返回的最大字符数，超出部分截断并标注
 MAX_CHARS = 8000
@@ -49,7 +53,9 @@ def read_text_file(params: dict) -> dict:
 
     root = _workspace_root()
     unrestricted = _config.workspace_unrestricted()
-    lexical = Path(raw_path) if Path(raw_path).is_absolute() else (root / raw_path)
+    # B7：相对路径拼在真实工作目录（workspace_base）上；全盘模式下 root
+    # 是盘符根，只用于边界检查。
+    lexical = join_workspace_base(raw_path, root)
     if unrestricted:
         # resolve() 会跟随 junction；先按词法逐级拒绝链接。
         scan_from = Path(lexical.anchor) if lexical.anchor else root
@@ -88,7 +94,7 @@ def read_text_file(params: dict) -> dict:
 
     # P0-1：回绝对路径；相对路径另存一份兼容字段。
     try:
-        relative_path = target.relative_to(root).as_posix()
+        relative_path = target.relative_to(workspace_base_path(root)).as_posix()
     except ValueError:
         relative_path = str(target)
     data = {
