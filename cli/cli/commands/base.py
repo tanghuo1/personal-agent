@@ -122,6 +122,8 @@ class CommandContext:
     on_session_switch: Any = None
     # R11：命令来源界面（cli / desktop）。桌面端命令作用于请求携带的会话。
     surface: str = "cli"
+    # C3：桌面端命令可传入 daemon 的数据目录（/doctor 等只读命令使用）。
+    data_dir: str | None = None
 
 
 def parse_command(text: str) -> tuple[str, str] | None:

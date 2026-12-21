@@ -109,7 +109,8 @@ class DiagnosticsEndpointTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.json()
 
-        self.assertEqual(set(payload), {"ok", "checks", "generatedAt"})
+        self.assertEqual(set(payload), {"ok", "checks", "security", "generatedAt"})
+        self.assertIsInstance(payload["security"], list)
         self.assertIsInstance(payload["ok"], bool)
         self.assertIsInstance(payload["generatedAt"], str)
         self.assertEqual([item["id"] for item in payload["checks"]], CHECK_IDS)

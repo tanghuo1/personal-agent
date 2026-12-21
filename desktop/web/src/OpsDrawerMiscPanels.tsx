@@ -1,7 +1,7 @@
 // 运维抽屉日志 / 诊断 / 设置页签组件（从 OpsDrawer.tsx 拆出）。
 
 import { useDiagnosticsTab, useLogsTab, useSettingsTab } from "./OpsDrawerMiscHooks";
-import { DIAGNOSTIC_STATUS_LABELS, LOG_LEVELS } from "./OpsDrawerParts";
+import { DIAGNOSTIC_STATUS_LABELS, LOG_LEVELS, SECURITY_STATUS_LABELS } from "./OpsDrawerParts";
 import { redactSecrets } from "./markdown";
 import { LOG_LABELS, LOG_LINES, LOG_NAMES } from "./ops";
 
@@ -155,11 +155,48 @@ export function DiagnosticsPanel({o}: { o: ReturnType<typeof useDiagnosticsTab> 
   );
 }
 
-export function SettingsPanel({o}: { o: ReturnType<typeof useSettingsTab> }) {
+export function SettingsPanel({o, security}: { o: ReturnType<typeof useSettingsTab>; security?: ReturnType<typeof useDiagnosticsTab> }) {
   const { notifPrefs, notifSaved, updateNotifPrefs, briefingPreset, briefingError, briefingSaved, usage, usageError, usageLoading, browserProfile, browserProfileError, browserProfileCleared, handleClearBrowserProfile, updateBriefingPreset, mailDelayInput, setMailDelayInput, mailDelaySaving, mailDelaySaved, mailDelayError, handleSaveMailDelay, handleResetMailDelay } = o;
+  const securityItems = security?.diagnostics?.security;
   return (
     <>
             <div className="ops-section">
+              <section className="ops-group security-settings">
+                <h3 className="ops-group-title">安全体检</h3>
+                <div className="ops-meta dim">
+                  只读检查，不会自动修改设置；完整说明可在对话里运行 /doctor。
+                </div>
+                {security?.diagnosticsError && (
+                  <div className="ops-error" role="alert">
+                    {redactSecrets(security.diagnosticsError)}
+                  </div>
+                )}
+                {security?.diagnosticsLoading && !securityItems && (
+                  <div className="ops-meta">加载中…</div>
+                )}
+                {securityItems && securityItems.length === 0 && (
+                  <div className="ops-empty">暂无安全体检项。</div>
+                )}
+                {securityItems && securityItems.length > 0 && (
+                  <ul className="security-list">
+                    {securityItems.map((item) => (
+                      <li key={item.id} className="security-item" data-status={item.status}>
+                        <div className="diag-head">
+                          <span className="diag-id" title={redactSecrets(item.id)}>
+                            {redactSecrets(item.title || item.id)}
+                          </span>
+                          <span className="diag-status" data-status={item.status}>
+                            {SECURITY_STATUS_LABELS[item.status]}
+                          </span>
+                        </div>
+                        <div className="diag-summary">{redactSecrets(item.summary)}</div>
+                        <div className="security-why">为什么：{redactSecrets(item.why)}</div>
+                        <div className="security-fix">怎么改：{redactSecrets(item.howToFix)}</div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
               <section className="ops-group notification-settings">
                 <h3 className="ops-group-title">系统通知</h3>
                 <label className="notif-toggle">

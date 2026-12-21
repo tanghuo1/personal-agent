@@ -83,7 +83,7 @@ def build_routes(daemon: Any) -> list[Route]:
                 {"error": f"commands unavailable: {exc}"}, status_code=500
             )
         # R11：桌面端命令一律标记为 desktop surface；带 sessionId 时绑定该会话。
-        ctx = CommandContext(surface="desktop")
+        ctx = CommandContext(surface="desktop", data_dir=str(daemon.config.data_dir))
         if session_id is not None:
             from ..command_session import DesktopCommandSession
 
@@ -92,6 +92,7 @@ def build_routes(daemon: Any) -> list[Route]:
                 session=desktop_session,
                 session_manager=desktop_session.session_manager,
                 surface="desktop",
+                data_dir=str(daemon.config.data_dir),
             )
         parsed = parse_command(text)
         if parsed is None:

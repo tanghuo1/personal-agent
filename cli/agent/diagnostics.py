@@ -12,14 +12,19 @@
   布尔值，不报代理 URL / 凭据）；
 - 工具：可见工具数量与名称（不含 handler / 参数）；
 - 技能：系统提示注入钩子（``skills-injected``）是否已安装；
-- 守护进程：版本、pid、协议版本。
+- 守护进程：版本、pid、协议版本；
+- 安全体检（C3）：固定 8 项只读检查，不做网络探活，不返回任何密钥原文。
 
 报告形如::
 
-    {"ok": false, "checks": [{"id", "status", "summary", "detail"}], "generatedAt"}
+    {"ok": false,
+     "checks": [{"id", "status", "summary", "detail"}],
+     "security": [{"id", "title", "status", "summary", "why", "howToFix", "detail"}],
+     "generatedAt"}
 
 ``status`` 为 ``ok`` / ``warn`` / ``error``，只有出现 ``error`` 时 ``ok`` 为
-``False``。重网络检查（网关探活）使用 3 秒超时，本机地址绕过系统代理。
+``False``；``security`` 条目的 ``warn``（界面显示「注意」）不影响 ``ok``。
+重网络检查（网关探活）使用 3 秒超时，本机地址绕过系统代理。
 """
 
 from __future__ import annotations
@@ -38,6 +43,7 @@ import httpx
 
 from . import config as agent_config
 from . import provider
+from .security_checks import collect_security_checks
 from tools import outbound_policy
 
 #: 网关探活超时：自检必须在桌面端可接受的时间内返回。
@@ -90,9 +96,11 @@ def collect_diagnostics(
         _run_check("skills-injected", _skills_injected_check),
         _run_check("daemon", lambda: _daemon_check(protocol_version)),
     ]
+    security = collect_security_checks(data_dir=root, settings=settings)
     return {
         "ok": not any(check["status"] == "error" for check in checks),
         "checks": checks,
+        "security": security,
         "generatedAt": datetime.now().isoformat(timespec="seconds"),
     }
 
@@ -634,3 +642,5 @@ def _redact(text: str, secret: str) -> str:
 
 def _elapsed_ms(started: float) -> int:
     return max(0, int((time.monotonic() - started) * 1000))
+
+

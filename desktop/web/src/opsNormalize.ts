@@ -1,6 +1,9 @@
 // 运维面板 API 的类型与响应归一化（从 ops.ts 拆出）。
 
 import { asNumber, asString, asStringArray, pickNumber } from "./opsShared";
+import { normalizeSecurityChecks, type SecurityCheck } from "./securityNormalize";
+
+export type { SecurityCheck } from "./securityNormalize";
 
 export const TASKS_POLL_MS = 2_000;
 export const LOG_LINES = 200;
@@ -279,6 +282,7 @@ export interface DiagnosticCheck {
 export interface DiagnosticsPayload {
   ok: boolean;
   checks: DiagnosticCheck[];
+  security?: SecurityCheck[];
   generatedAt: string;
 }
 
@@ -742,11 +746,14 @@ export function normalizeDiagnostics(raw: unknown): DiagnosticsPayload {
     if (detail.trim()) check.detail = detail;
     checks.push(check);
   }
-  return {
+  const payload: DiagnosticsPayload = {
     ok: typeof body.ok === "boolean" ? body.ok : checks.every((check) => check.status === "ok"),
     checks,
     generatedAt: asTimestamp(body.generatedAt ?? body.generated_at),
   };
+  const security = normalizeSecurityChecks(body.security);
+  if (security) payload.security = security;
+  return payload;
 }
 
 /** 整体状态：error 优先于 warn；ok=false 且无异常明细时按 error 显示。 */

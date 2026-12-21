@@ -121,7 +121,7 @@ export default function OpsDrawer({
           {tab === "context" && <ContextPanel context={context} />}
           {tab === "logs" && <LogsPanel o={logs} />}
           {tab === "diagnostics" && <DiagnosticsPanel o={diagnostics} />}
-          {tab === "settings" && <SettingsPanel o={settings} />}
+          {tab === "settings" && <SettingsPanel o={settings} security={diagnostics} />}
         </div>
       </section>
     </div>

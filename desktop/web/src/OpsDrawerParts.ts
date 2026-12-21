@@ -55,6 +55,11 @@ export const DIAGNOSTIC_STATUS_LABELS: Record<DiagnosticStatus, string> = {
   error: "错误",
 };
 
+export const SECURITY_STATUS_LABELS: Record<"ok" | "warn", string> = {
+  ok: "正常",
+  warn: "注意",
+};
+
 export const TASK_STATUS_LABELS: Record<string, string> = {
   queued: "排队",
   running: "运行中",

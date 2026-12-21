@@ -50,6 +50,7 @@ from .base import (
 from .basic import (
     cmd_apply,
     cmd_config,
+    cmd_doctor,
     cmd_help,
     cmd_model,
     cmd_models,
@@ -173,6 +174,7 @@ __all__ = [
     "cmd_resume",
     "cmd_model",
     "cmd_config",
+    "cmd_doctor",
     "cmd_usage",
     "cmd_models",
     "cmd_todos",

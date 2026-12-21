@@ -470,6 +470,28 @@ def cmd_secret(ctx: CommandContext, args: str = "") -> CommandOutcome:
     return CommandOutcome(output=_SECRET_USAGE)
 
 
+def cmd_doctor(ctx: CommandContext, args: str = "") -> CommandOutcome:
+    """/doctor：只读安全体检，打印 security 一节（状态、为什么、怎么改）。"""
+    from agent import diagnostics as agent_diagnostics
+
+    settings = config.get_settings()
+    data_dir = getattr(ctx, "data_dir", None) or settings.data_dir
+    items = agent_diagnostics.collect_security_checks(
+        data_dir=data_dir,
+        settings=settings,
+    )
+    warn_count = sum(1 for item in items if item.get("status") == "warn")
+    lines = ["安全体检（只读，不会修改任何设置）："]
+    for item in items:
+        label = "注意" if item.get("status") == "warn" else "正常"
+        title = item.get("title") or item.get("id") or ""
+        lines.append(f"[{label}] {title}：{item.get('summary', '')}")
+        lines.append(f"  为什么：{item.get('why', '')}")
+        lines.append(f"  怎么改：{item.get('howToFix', '')}")
+    lines.append(f"共 {len(items)} 项，其中 {warn_count} 项注意。")
+    return CommandOutcome(output="\n".join(lines))
+
+
 def cmd_usage(ctx: CommandContext, args: str = "") -> CommandOutcome:
     """`/usage [period]` 或 `/usage requests [n]`：读取本 Agent 的用量。"""
     if provider is None:

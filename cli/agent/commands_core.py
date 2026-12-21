@@ -79,6 +79,12 @@ COMMANDS: list[CommandDef] = [
         "cmd_config",
     ),
     CommandDef(
+        "doctor",
+        "安全体检：只读列出会放大风险的设置，并给出状态、原因与修改建议",
+        "/doctor",
+        "cmd_doctor",
+    ),
+    CommandDef(
         "skills",
         "列出可用技能；/skill:<名称> 载入该技能指令（一次性）",
         "/skills",

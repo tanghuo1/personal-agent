@@ -84,9 +84,9 @@ export function useDiagnosticsTab({ conn, tab }: { conn: ConnectionInfo, tab: Op
     }
   }, [conn]);
 
-  // 诊断页签：切入时拉取一次，只在用户点「刷新」时重取；离开时中止。
+  // 诊断页签与设置页签（安全体检）共用：切入时拉取一次，只在用户点「刷新」时重取；离开时中止。
   useEffect(() => {
-    if (tab === "diagnostics") void loadDiagnostics();
+    if (tab === "diagnostics" || tab === "settings") void loadDiagnostics();
     else diagnosticsAbortRef.current?.abort();
   }, [tab, loadDiagnostics]);
 
