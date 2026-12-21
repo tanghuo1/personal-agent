@@ -212,6 +212,13 @@
 - 其余 B 项提交与随后的 docs 提交一起 push（head_sha 只到最后一个），共享该 run 的 attempt=1。
 - `run_attempt > 1` 的提交：**0 个**（阶段 B 没有重跑过）。唯一首次失败 d6f29ee（b11 Windows 超时）已记「CI 首次失败记录」，根因修复 2aa7071 在 CI 通过。
 
+### 阶段 C 发版前 run_attempt 核对（规则 21）
+- 命令同阶段 A/B（`gh api .../actions/runs?head_sha=$sha`，范围 9fab26f..HEAD）。
+- 有单独 run 的提交（全部 attempt=1）：02dd837 success、db195dd success、f0f0052 success、**a97919d failure**、13cc6e0 success、a53cbfc success、f6f7b18 success、627d9df（发版提交）两次 run success。
+- 其余 C 项提交（dd61776、15a9198、7934505、6acfaac、43b4403）与随后的 docs 提交一起 push，共享该 run 的 attempt=1。
+- `run_attempt > 1` 的提交：**0 个**（阶段 C 没有重跑过）。唯一首次失败 a97919d（test_daemon_server.test_approval_allow_deny_and_timeout）已记「CI 首次失败记录」，修根因 a520b77 在 CI 通过。
+- 最后 5 次 push（13cc6e0、a53cbfc、f6f7b18、627d9df、本次发布记录提交）CI 首次运行全部通过。
+
 ### 基准对比
 | 时间 | 模型 | bench v1 | bench v2 | v2 失败题号 |
 |---|---|---|---|---|
@@ -223,6 +230,7 @@
 ### 阶段发布记录
 - 阶段 A 结束（2026-12-20）：`desktop-v0.1.23` / CLI 0.1.20（`7fc061e`），tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 - 阶段 B 结束（2026-12-21）：`desktop-v0.1.24` / CLI 0.1.21（`2d3833f`），tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
+- 阶段 C 结束（2026-12-21）：`desktop-v0.1.25` / CLI 0.1.22（`627d9df`），tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 
 ### 待人工验证
 ### 阻塞
@@ -232,3 +240,5 @@
 - 下一项：**B6**（拆出的 updater/notification-observer/daemon-client 补单测，≥9 条，加进 desktop/app/package.json 的 test 文件清单）→ **B7**（全盘模式相对路径用 workspace_base 的公共函数）→ 阶段 B 发 `desktop-v0.1.24` / CLI 0.1.21 → 阶段 C（C1–C5）→ 0.1.25。
 - B3 push（d6f29ee）的 CI 首次失败（b11 Windows 超时）已按根因修复（2aa7071）并在 CI 通过。
 - 若 CI 有任何首次失败：按规则 21 先记「CI 首次失败记录」再处理。
+
+**第四轮总结**：23 项 → 23 完成、0 部分、0 阻塞；测试 2307 → 2415（+108，0 失败）；红队样本 42 → 54（108/108 全拦）；bench v1 19/20 → 20/20、20/20；bench v2 7/10 → 8/10、8/10；发布 desktop-v0.1.23 / v0.1.24 / v0.1.25（CLI 0.1.20 / 0.1.21 / 0.1.22）；CI 首次失败 3 次（92fe2af、d6f29ee、a97919d，均已记记录并修根因，0 次重跑）。
