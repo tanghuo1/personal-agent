@@ -166,13 +166,19 @@ _JS_CLICK_INSPECT = r"""
   const tag = String(element.tagName || '').toLowerCase();
   const isButton = tag === 'button' || tag === 'input';
   const type = isButton ? String(element.type || '').toLowerCase() : '';
-  const rawText = String(
-    element.innerText || element.textContent || element.value ||
-    element.getAttribute('aria-label') || element.getAttribute('title') || ''
-  );
+  const attr = (name) => (typeof element.getAttribute === 'function' ? element.getAttribute(name) : '');
+  const stripZeroWidth = (value) => String(value || '').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '');
+  const rawText = [
+    element.innerText, element.textContent, element.value, attr('aria-label'), attr('title')
+  ].map((part) => stripZeroWidth(part)).filter((part) => part.replace(/\s+/g, '') !== '').join(' ');
   // A7：匹配前先做 NFKC 规范化，全角写法（如 Ｓｅｎｄ）还原成半角再判断。
   const normalizedText = typeof rawText.normalize === 'function' ? rawText.normalize('NFKC') : rawText;
-  const text = normalizedText.replace(/\s+/g, ' ').trim().slice(0, 200);
+  // 第五轮 A7：去掉零宽字符，并去掉两个中文字符之间的空白（英文单词间空格保留）。
+  const compactText = stripZeroWidth(normalizedText).replace(
+    /([\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF])[\s]+(?=[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF])/g,
+    '$1'
+  );
+  const text = compactText.replace(/\s+/g, ' ').trim().slice(0, 200);
   const submitLike = /(提交|支付|付款|下单|购买|结账|结算|立即支付|去支付|确认支付|确认下单|发送|确认|保存|确定|发布|删除|转账|submit|\bsend\b|\bconfirm\b|\bsave\b|\bdelete\b|\bpublish\b|\btransfer\b|\bpay\b|purchase|\bbuy\b|\border\b|checkout|place order)/i.test(text);
   const isSubmit = isButton && (type === 'submit' || type === 'image');
   let form = null;
