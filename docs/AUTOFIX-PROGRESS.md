@@ -272,6 +272,10 @@
 ### 基准对比（同一模型）
 | 时间 | 模型 | bench v1 | bench v2 | v2 失败题号 |
 |---|---|---|---|---|
+| 2026-12-21 14:52~15:01 开工基线 | workbuddy-ai/deepseek-v4.1-flash (Magpie) | 20/20 | 8/10 | v2_l02_mail_calendar_conflict、v2_l03_mail_deadlines_to_calendar |
+
+- 开工基线备注：v1 第一次 15/20（14:54~14:58）有 3 题「模型服务暂时不可用」（Magpie 502 proxyconnect）属无效跑，14:58~15:01 重跑得 20/20；v2 一次 8/10 有效。
+- 本轮基准模型：**workbuddy-ai/deepseek-v4.1-flash**（Magpie `http://127.0.0.1:3425/v1`），整轮只用这一个模型。
 
 ### 待人工验证
 ### 阻塞
