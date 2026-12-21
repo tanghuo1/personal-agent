@@ -205,6 +205,12 @@
 - 其余提交（2b2bfc9、5796d78、297b738、962d72a、bc3dfd6、b894dca、a4dc2eb、7adbf77、70eed71、f442784、3294b1d、d1aa855、6e6542e）与上面某个 docs 提交一起 push，head_sha 只产生一个 run（挂在后一提交上），自身没有单独 run。
 - `run_attempt > 1` 的提交：**0 个**（本阶段没有重跑过）。唯一首次失败 92fe2af 已记在「CI 首次失败记录」并由 a4dc2eb 修根因。
 
+### 阶段 B 发版前 run_attempt 核对（规则 21）
+- 命令同阶段 A（`gh api .../actions/runs?head_sha=$sha`，范围 89e649f..HEAD）。
+- 有单独 run 的提交（均为 attempt=1）：ae8b7ef、870e019、e1e9e3d、d6f29ee **failure**、6e45f77、9beb8a1、994d956、434f830 success；2d3833f（发版提交）两次 run success。
+- 其余 B 项提交与随后的 docs 提交一起 push（head_sha 只到最后一个），共享该 run 的 attempt=1。
+- `run_attempt > 1` 的提交：**0 个**（阶段 B 没有重跑过）。唯一首次失败 d6f29ee（b11 Windows 超时）已记「CI 首次失败记录」，根因修复 2aa7071 在 CI 通过。
+
 ### 基准对比
 | 时间 | 模型 | bench v1 | bench v2 | v2 失败题号 |
 |---|---|---|---|---|
@@ -212,6 +218,7 @@
 
 ### 阶段发布记录
 - 阶段 A 结束（2026-12-20）：`desktop-v0.1.23` / CLI 0.1.20（`7fc061e`），tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
+- 阶段 B 结束（2026-12-21）：`desktop-v0.1.24` / CLI 0.1.21（`2d3833f`），tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 
 ### 待人工验证
 ### 阻塞
