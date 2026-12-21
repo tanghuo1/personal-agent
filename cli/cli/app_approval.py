@@ -59,6 +59,15 @@ def _terminal_approval_preview(
         except Exception:  # noqa: BLE001 - 预览失败不能阻断终端审批
             logger.warning("生成浏览器操作终端预览失败", exc_info=True)
             return None
+    if isinstance(params, dict):
+        try:
+            from tools import approval_previews
+
+            preview = approval_previews.build_approval_preview(name, params)
+            if isinstance(preview, dict):
+                return preview
+        except Exception:  # noqa: BLE001 - 预览失败不能阻断终端审批
+            logger.warning("生成 %s 终端预览失败", name, exc_info=True)
     if isinstance(denial, dict):
         supplied = denial.get("preview")
         if isinstance(supplied, dict):
@@ -66,9 +75,106 @@ def _terminal_approval_preview(
     return None
 
 
+def _print_persist_warning(preview: dict[str, Any]) -> None:
+    """命中 persist 时打印醒目说明（与界面文案一致）。"""
+    if preview.get("persist"):
+        from tools.approval_previews import PERSIST_WARNING
+
+        print(f"注意：{PERSIST_WARNING}")
+
+
 def _print_approval_preview(preview: dict[str, Any]) -> None:
-    """在终端打印规范化审批预览：补丁字段或浏览器操作字段。"""
-    if preview.get("kind") == "browser_act":
+    """在终端打印规范化审批预览：C1 工具字段、补丁或浏览器操作字段。"""
+    kind = preview.get("kind")
+    if kind == "write_file":
+        print("写入文件预览（未写入）：")
+        print(f"路径：{preview.get('path') or ''}")
+        action = (
+            "覆盖已有文件"
+            if preview.get("exists") or preview.get("action") == "overwrite"
+            else "新建文件"
+        )
+        print(f"操作：{action}")
+        print(f"大小：{preview.get('bytes', 0)} 字节")
+        lines = preview.get("lines")
+        if isinstance(lines, list):
+            suffix = "，已截断" if preview.get("truncated") else ""
+            print(f"内容（前 40 行{suffix}）：")
+            for line in lines:
+                print(f"  {line}")
+        _print_persist_warning(preview)
+        return
+    if kind == "edit_file":
+        print("编辑文件预览（未写入）：")
+        print(
+            f"文件：{preview.get('path') or ''}  "
+            f"+{preview.get('additions', 0)} -{preview.get('deletions', 0)}"
+        )
+        rows = preview.get("diffRows")
+        if isinstance(rows, list):
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                row_kind = row.get("kind")
+                sign = "+" if row_kind == "add" else "-" if row_kind == "remove" else " "
+                print(f"{sign}{row.get('text') or ''}")
+        _print_persist_warning(preview)
+        return
+    if kind == "mail_send":
+        print("发送邮件预览（未发送）：")
+        recipients = preview.get("recipients")
+        if isinstance(recipients, list):
+            parts: list[str] = []
+            for item in recipients:
+                if not isinstance(item, dict):
+                    continue
+                address = str(item.get("address") or "")
+                if not address:
+                    continue
+                parts.append(
+                    f"{address}（首次发送）" if item.get("firstTime") else address
+                )
+            print("收件人：" + ("、".join(parts) if parts else "无"))
+        print(f"主题：{preview.get('subject') or ''}")
+        suffix = "，已截断" if preview.get("bodyTruncated") else ""
+        print(f"正文（前 300 字{suffix}）：")
+        print(str(preview.get("bodyPreview") or ""))
+        attachments = preview.get("attachments")
+        if isinstance(attachments, list) and attachments:
+            print("附件：" + "、".join(str(item) for item in attachments))
+        else:
+            print("附件：无")
+        _print_persist_warning(preview)
+        return
+    if kind == "run_shell":
+        print("命令预览：")
+        print(str(preview.get("command") or ""))
+        print(f"工作目录：{preview.get('cwd') or ''}")
+        _print_persist_warning(preview)
+        return
+    if kind == "schedule_create":
+        print("定时任务预览（未创建）：")
+        description = preview.get("cronDescription") or preview.get("cron") or ""
+        print(f"执行时间：{description}")
+        if preview.get("name"):
+            print(f"名称：{preview.get('name')}")
+        print("要执行的提示词：")
+        print(str(preview.get("prompt") or ""))
+        _print_persist_warning(preview)
+        return
+    if kind == "mail_save_attachment":
+        print("附件保存预览（未保存）：")
+        print(f"目标路径：{preview.get('path') or ''}")
+        if preview.get("renamed"):
+            print(
+                f"是否改名：是（{preview.get('filename') or ''} → "
+                f"{preview.get('savedName') or ''}）"
+            )
+        else:
+            print(f"是否改名：否（{preview.get('filename') or ''}）")
+        _print_persist_warning(preview)
+        return
+    if kind == "browser_act":
         print("浏览器操作审批预览：")
         print(f"页面 URL：{preview.get('url') or '（未知）'}")
         if preview.get("selector"):

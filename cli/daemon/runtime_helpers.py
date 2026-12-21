@@ -81,6 +81,14 @@ def _approval_preview(name: str, params: dict[str, Any]) -> dict[str, Any] | Non
         except Exception:  # noqa: BLE001 - preview must never block an approval
             logger.warning("生成 %s 审批预览失败", name, exc_info=True)
             return None
+    try:
+        from tools import approval_previews
+
+        preview = approval_previews.build_approval_preview(name, params)
+        if preview is not None:
+            return preview
+    except Exception:  # noqa: BLE001 - preview must never block an approval
+        logger.warning("生成 %s 审批预览失败", name, exc_info=True)
     return None
 
 

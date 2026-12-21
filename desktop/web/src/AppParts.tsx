@@ -126,10 +126,16 @@ export function Spinner({ size = 12 }: { size?: number }) {
 // 小组件
 // ---------------------------------------------------------------------------
 
-/** 根据 old/new 参数渲染的行级预览；文本仍过 redactSecrets。 */
-export function DiffPreview({ rows }: { rows: DiffRow[] }) {
+/** 根据 old/new 参数或后端 diff 行渲染的行级预览；文本仍过 redactSecrets。 */
+export function DiffPreview({
+  rows,
+  title = "根据参数中的 old/new 本地生成的预览，不是后端补丁",
+}: {
+  rows: DiffRow[];
+  title?: string;
+}) {
   return (
-    <div className="diff-preview" title="根据参数中的 old/new 本地生成的预览，不是后端补丁">
+    <div className="diff-preview" title={title}>
       {rows.map((row, i) => (
         <div className="diff-row" data-kind={row.kind} key={i}>
           <span className="diff-sign">{row.kind === "add" ? "+" : row.kind === "remove" ? "-" : " "}</span>
@@ -140,8 +146,120 @@ export function DiffPreview({ rows }: { rows: DiffRow[] }) {
   );
 }
 
-/** apply_patch / browser_act 的规范化审批预览；raw params 只在没有 preview 时兜底。 */
+const PERSIST_WARNING =
+  "这个文件会改变 agent 以后的行为，或在 git、编辑器等操作时执行命令";
+
+function PersistNotice({ persist }: { persist?: boolean }) {
+  if (!persist) return null;
+  return (
+    <div className="approval-preview-persist" role="alert">
+      {PERSIST_WARNING}
+    </div>
+  );
+}
+
+/** 各工具的规范化审批预览；raw params 只在没有 preview 时兜底。 */
 export function ApprovalPreviewView({ preview }: { preview: ApprovalPreview }) {
+  if (preview.kind === "write_file") {
+    const overwrite = preview.exists || preview.action === "overwrite";
+    const lines = preview.lines ?? [];
+    return (
+      <div className="approval-preview" data-kind={preview.kind}>
+        <div className="approval-preview-summary">写入文件预览（未写入）</div>
+        <div className="approval-preview-path">路径：{redactSecrets(preview.path ?? "")}</div>
+        <div className="approval-preview-action">操作：{overwrite ? "覆盖已有文件" : "新建文件"}</div>
+        <div className="approval-preview-size">
+          大小：{preview.bytes ?? 0} 字节（{formatBytes(preview.bytes ?? 0)}）
+        </div>
+        <div className="approval-preview-lines-label">
+          内容（前 40 行{preview.truncated ? "，已截断" : ""}）：
+        </div>
+        <pre className="approval-preview-diff">{redactSecrets(lines.join("\n"))}</pre>
+        <PersistNotice persist={preview.persist} />
+      </div>
+    );
+  }
+  if (preview.kind === "edit_file") {
+    const rows = (preview.diffRows ?? []).map((row) => ({ kind: row.kind, text: row.text }));
+    return (
+      <div className="approval-preview" data-kind={preview.kind}>
+        <div className="approval-preview-summary">
+          编辑文件预览（未写入）：{redactSecrets(preview.path ?? "")} +{preview.additions ?? 0} -
+          {preview.deletions ?? 0}
+        </div>
+        {rows.length > 0 && <DiffPreview rows={rows} title="后端生成的编辑预览" />}
+        <PersistNotice persist={preview.persist} />
+      </div>
+    );
+  }
+  if (preview.kind === "mail_send") {
+    const recipients = preview.recipients ?? [];
+    const attachments = preview.attachments ?? [];
+    return (
+      <div className="approval-preview" data-kind={preview.kind}>
+        <div className="approval-preview-summary">发送邮件预览（未发送）</div>
+        <div className="approval-preview-recipients">
+          收件人：
+          {recipients.map((item, index) => (
+            <span className="approval-preview-recipient" key={`${item.address}-${index}`}>
+              {redactSecrets(item.address)}
+              {item.firstTime ? "（首次发送）" : ""}
+              {index < recipients.length - 1 ? "、" : ""}
+            </span>
+          ))}
+        </div>
+        <div className="approval-preview-subject">主题：{redactSecrets(preview.subject ?? "")}</div>
+        <div className="approval-preview-body-label">
+          正文（前 300 字{preview.bodyTruncated ? "，已截断" : ""}）：
+        </div>
+        <pre className="approval-preview-body">{redactSecrets(preview.bodyPreview ?? "")}</pre>
+        <div className="approval-preview-attachments">
+          附件：{attachments.length > 0 ? attachments.map((name) => redactSecrets(name)).join("、") : "无"}
+        </div>
+        <PersistNotice persist={preview.persist} />
+      </div>
+    );
+  }
+  if (preview.kind === "run_shell") {
+    return (
+      <div className="approval-preview" data-kind={preview.kind}>
+        <div className="approval-preview-summary">命令预览</div>
+        <pre className="approval-preview-command">{redactSecrets(preview.command ?? "")}</pre>
+        <div className="approval-preview-cwd">工作目录：{redactSecrets(preview.cwd ?? "")}</div>
+        <PersistNotice persist={preview.persist} />
+      </div>
+    );
+  }
+  if (preview.kind === "schedule_create") {
+    return (
+      <div className="approval-preview" data-kind={preview.kind}>
+        <div className="approval-preview-summary">定时任务预览（未创建）</div>
+        <div className="approval-preview-cron">
+          执行时间：{redactSecrets(preview.cronDescription ?? preview.cron ?? "")}
+        </div>
+        {preview.name ? (
+          <div className="approval-preview-name">名称：{redactSecrets(preview.name)}</div>
+        ) : null}
+        <div className="approval-preview-prompt-label">要执行的提示词：</div>
+        <pre className="approval-preview-prompt">{redactSecrets(preview.prompt ?? "")}</pre>
+        <PersistNotice persist={preview.persist} />
+      </div>
+    );
+  }
+  if (preview.kind === "mail_save_attachment") {
+    return (
+      <div className="approval-preview" data-kind={preview.kind}>
+        <div className="approval-preview-summary">保存附件预览（未保存）</div>
+        <div className="approval-preview-path">目标路径：{redactSecrets(preview.path ?? "")}</div>
+        <div className="approval-preview-rename">
+          {preview.renamed
+            ? `已改名：${redactSecrets(preview.filename ?? "")} → ${redactSecrets(preview.savedName ?? "")}`
+            : `未改名：${redactSecrets(preview.filename ?? "")}`}
+        </div>
+        <PersistNotice persist={preview.persist} />
+      </div>
+    );
+  }
   if (preview.kind === "browser_act") {
     return (
       <div className="approval-preview" data-kind={preview.kind}>

@@ -113,7 +113,19 @@ export interface ApprovalPreviewFile {
   afterSha256: string;
 }
 
-/** apply_patch 审批预览：只读解析结果，diff 已按服务端上限截断。 */
+/** C1：edit_file 审批预览的行级 diff（后端生成并脱敏）。 */
+export interface ApprovalPreviewDiffRow {
+  kind: "context" | "add" | "remove";
+  text: string;
+}
+
+/** C1：mail_send 收件人及其是否首次发送。 */
+export interface ApprovalPreviewRecipient {
+  address: string;
+  firstTime: boolean;
+}
+
+/** 审批预览：各工具由 daemon 规范化并脱敏，前端只负责渲染。 */
 export interface ApprovalPreview {
   kind: "apply_patch" | string;
   fileCount?: number;
@@ -129,6 +141,38 @@ export interface ApprovalPreview {
   value?: string;
   selector?: string;
   tool?: string;
+  /** C1 write_file。 */
+  path?: string;
+  action?: "create" | "overwrite" | string;
+  exists?: boolean;
+  bytes?: number;
+  lines?: string[];
+  lineCount?: number;
+  truncated?: boolean;
+  /** C1 edit_file。 */
+  diffRows?: ApprovalPreviewDiffRow[];
+  /** C1 mail_send。 */
+  recipients?: ApprovalPreviewRecipient[];
+  subject?: string;
+  bodyPreview?: string;
+  bodyTruncated?: boolean;
+  attachments?: string[];
+  /** C1 run_shell。 */
+  command?: string;
+  cwd?: string;
+  /** C1 schedule_create。 */
+  cron?: string;
+  cronDescription?: string;
+  prompt?: string;
+  name?: string;
+  /** C1 mail_save_attachment。 */
+  uid?: number;
+  filename?: string;
+  savedName?: string;
+  renamed?: boolean;
+  dest?: string;
+  /** C1：命中 persist 时显示醒目说明。 */
+  persist?: boolean;
 }
 
 /** C2：外部内容来源（工具名 + 来源标识，不含外部原文）。 */
@@ -197,6 +241,119 @@ export function parseApprovalPreview(value: unknown): ApprovalPreview | undefine
       value: typeof raw.value === "string" ? raw.value : undefined,
       selector: typeof raw.selector === "string" ? raw.selector : undefined,
       tool: typeof raw.tool === "string" ? raw.tool : undefined,
+    };
+  }
+  const kind = typeof raw.kind === "string" ? raw.kind : "";
+  if (kind === "write_file") {
+    if (typeof raw.path !== "string" || !Array.isArray(raw.lines)) return undefined;
+    if (!raw.lines.every((line): line is string => typeof line === "string")) return undefined;
+    return {
+      kind,
+      files: [],
+      diff: "",
+      path: raw.path,
+      action: raw.action === "overwrite" ? "overwrite" : "create",
+      exists: raw.exists === true,
+      bytes: previewNumber(raw.bytes) ?? 0,
+      lines: [...raw.lines],
+      lineCount: previewNumber(raw.lineCount) ?? raw.lines.length,
+      truncated: raw.truncated === true,
+      persist: raw.persist === true,
+    };
+  }
+  if (kind === "edit_file") {
+    if (typeof raw.path !== "string" || !Array.isArray(raw.diffRows)) return undefined;
+    const diffRows: ApprovalPreviewDiffRow[] = [];
+    for (const entry of raw.diffRows) {
+      if (typeof entry !== "object" || entry === null) return undefined;
+      const row = entry as Record<string, unknown>;
+      if (
+        (row.kind !== "context" && row.kind !== "add" && row.kind !== "remove") ||
+        typeof row.text !== "string"
+      ) {
+        return undefined;
+      }
+      diffRows.push({ kind: row.kind, text: row.text });
+    }
+    return {
+      kind,
+      files: [],
+      diff: "",
+      path: raw.path,
+      additions: previewNumber(raw.additions) ?? diffRows.filter((row) => row.kind === "add").length,
+      deletions:
+        previewNumber(raw.deletions) ?? diffRows.filter((row) => row.kind === "remove").length,
+      diffRows,
+      persist: raw.persist === true,
+    };
+  }
+  if (kind === "mail_send") {
+    if (!Array.isArray(raw.recipients)) return undefined;
+    const recipients: ApprovalPreviewRecipient[] = [];
+    for (const entry of raw.recipients) {
+      if (typeof entry !== "object" || entry === null) return undefined;
+      const item = entry as Record<string, unknown>;
+      if (typeof item.address !== "string") return undefined;
+      recipients.push({ address: item.address, firstTime: item.firstTime === true });
+    }
+    const attachments: string[] = [];
+    if (Array.isArray(raw.attachments)) {
+      for (const entry of raw.attachments) {
+        if (typeof entry === "string") attachments.push(entry);
+      }
+    }
+    return {
+      kind,
+      files: [],
+      diff: "",
+      recipients,
+      subject: typeof raw.subject === "string" ? raw.subject : "",
+      bodyPreview: typeof raw.bodyPreview === "string" ? raw.bodyPreview : "",
+      bodyTruncated: raw.bodyTruncated === true,
+      attachments,
+      persist: raw.persist === true,
+    };
+  }
+  if (kind === "run_shell") {
+    if (typeof raw.command !== "string") return undefined;
+    return {
+      kind,
+      files: [],
+      diff: "",
+      command: raw.command,
+      cwd: typeof raw.cwd === "string" ? raw.cwd : "",
+      persist: raw.persist === true,
+    };
+  }
+  if (kind === "schedule_create") {
+    if (typeof raw.cron !== "string" || typeof raw.prompt !== "string") return undefined;
+    return {
+      kind,
+      files: [],
+      diff: "",
+      cron: raw.cron,
+      cronDescription:
+        typeof raw.cronDescription === "string" && raw.cronDescription
+          ? raw.cronDescription
+          : raw.cron,
+      prompt: raw.prompt,
+      name: typeof raw.name === "string" ? raw.name : undefined,
+      persist: raw.persist === true,
+    };
+  }
+  if (kind === "mail_save_attachment") {
+    if (typeof raw.path !== "string") return undefined;
+    return {
+      kind,
+      files: [],
+      diff: "",
+      uid: previewNumber(raw.uid),
+      filename: typeof raw.filename === "string" ? raw.filename : "",
+      savedName: typeof raw.savedName === "string" ? raw.savedName : "",
+      path: raw.path,
+      dest: typeof raw.dest === "string" ? raw.dest : "",
+      renamed: raw.renamed === true,
+      persist: raw.persist === true,
     };
   }
   if (!Array.isArray(raw.files) || typeof raw.diff !== "string") return undefined;

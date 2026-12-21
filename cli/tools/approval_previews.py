@@ -1,0 +1,418 @@
+"""C1：审批卡片的规范化只读预览。
+
+为 ``write_file`` / ``edit_file`` / ``mail_send`` / ``run_shell`` /
+``schedule_create`` / ``mail_save_attachment`` 生成审批请求里的 ``preview``。
+预览只读取配置/地址簿/目标是否存在，绝不写盘、不联网、不改状态；所有
+文本字段都先经 :func:`agent.logging_setup.redact_text` 脱敏。
+"""
+
+from __future__ import annotations
+
+import difflib
+import re
+from pathlib import Path
+from typing import Any
+
+PREVIEW_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "write_file",
+        "edit_file",
+        "mail_send",
+        "run_shell",
+        "schedule_create",
+        "mail_save_attachment",
+    }
+)
+
+PERSIST_WARNING = "这个文件会改变 agent 以后的行为，或在 git、编辑器等操作时执行命令"
+
+WRITE_PREVIEW_MAX_LINES = 40
+MAIL_BODY_PREVIEW_CHARS = 300
+EDIT_DIFF_MAX_CELLS = 4_000_000
+
+_WEEKDAY_LABELS = {
+    "0": "日",
+    "7": "日",
+    "1": "一",
+    "2": "二",
+    "3": "三",
+    "4": "四",
+    "5": "五",
+    "6": "六",
+}
+
+
+def _redact(value: Any) -> str:
+    """把文本交给全局脱敏规则；非字符串按空串处理。"""
+    if not isinstance(value, str) or not value:
+        return ""
+    try:
+        from agent.logging_setup import redact_text
+
+        return redact_text(value)
+    except Exception:  # noqa: BLE001 - 脱敏不可用时不影响审批预览
+        return value
+
+
+def _persist_for(name: str, params: dict[str, Any]) -> bool:
+    """按注册表能力判定这次调用是否命中 persist（A2 的同一套判定）。"""
+    try:
+        from . import registry
+
+        spec = registry.TOOL_REGISTRY.get(name)
+        if spec is None:
+            return False
+        return "persist" in registry.effective_capabilities(spec, params)
+    except Exception:  # noqa: BLE001 - 判定失败按未命中处理
+        return False
+
+
+def _relative_workspace_path(raw_path: Any) -> str:
+    """把路径显示为相对真实工作区的 posix 路径；无法解析时回退原文。"""
+    raw = raw_path.strip() if isinstance(raw_path, str) else ""
+    if not raw:
+        return ""
+    try:
+        from .file_tools import _relative, _resolve_in_root
+
+        target, error = _resolve_in_root(raw)
+        if target is not None and not error:
+            return _relative(target)
+    except Exception:  # noqa: BLE001 - 路径解析失败按原文显示
+        pass
+    return raw
+
+
+def _split_lines(text: str) -> list[str]:
+    """按前端 diff 预览的同一口径切行：结尾换行不产生多余空行。"""
+    if text == "":
+        return []
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _diff_rows(old_text: str, new_text: str) -> list[dict[str, str]]:
+    """old/new 文本 → 逐行 diff 行（context/remove/add），与前端本地 diff 同形。"""
+    old_lines = _split_lines(old_text)
+    new_lines = _split_lines(new_text)
+    rows: list[dict[str, str]] = []
+    if len(old_lines) * len(new_lines) > EDIT_DIFF_MAX_CELLS:
+        for line in old_lines:
+            rows.append({"kind": "remove", "text": line})
+        for line in new_lines:
+            rows.append({"kind": "add", "text": line})
+    else:
+        matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag == "equal":
+                for line in old_lines[i1:i2]:
+                    rows.append({"kind": "context", "text": line})
+            elif tag == "delete":
+                for line in old_lines[i1:i2]:
+                    rows.append({"kind": "remove", "text": line})
+            elif tag == "insert":
+                for line in new_lines[j1:j2]:
+                    rows.append({"kind": "add", "text": line})
+            else:  # replace：先删后增
+                for line in old_lines[i1:i2]:
+                    rows.append({"kind": "remove", "text": line})
+                for line in new_lines[j1:j2]:
+                    rows.append({"kind": "add", "text": line})
+    return [
+        {"kind": row["kind"], "text": _redact(row["text"])}
+        for row in rows
+    ]
+
+
+def _write_file_preview(params: dict[str, Any]) -> dict[str, Any]:
+    raw_path = params.get("path")
+    content = params.get("content")
+    if not isinstance(content, str):
+        content = ""
+    raw_path_text = raw_path.strip() if isinstance(raw_path, str) else ""
+    relative = _relative_workspace_path(raw_path_text)
+    exists = False
+    if raw_path_text:
+        try:
+            from .file_tools import _resolve_in_root
+
+            target, error = _resolve_in_root(raw_path_text)
+            exists = bool(
+                target is not None and not error and target.exists()
+            )
+        except Exception:  # noqa: BLE001 - 存在性判定失败按新建处理
+            exists = False
+    all_lines = content.splitlines()
+    preview_lines = [_redact(line) for line in all_lines[:WRITE_PREVIEW_MAX_LINES]]
+    return {
+        "kind": "write_file",
+        "path": _redact(relative),
+        "action": "overwrite" if exists else "create",
+        "exists": exists,
+        "bytes": len(content.encode("utf-8")),
+        "lines": preview_lines,
+        "lineCount": len(all_lines),
+        "truncated": len(all_lines) > WRITE_PREVIEW_MAX_LINES,
+        "persist": _persist_for("write_file", params),
+    }
+
+
+def _edit_file_preview(params: dict[str, Any]) -> dict[str, Any]:
+    raw_path = params.get("path")
+    old_text = params.get("old")
+    new_text = params.get("new")
+    if not isinstance(old_text, str):
+        old_text = ""
+    if not isinstance(new_text, str):
+        new_text = ""
+    rows = _diff_rows(old_text, new_text)
+    return {
+        "kind": "edit_file",
+        "path": _redact(_relative_workspace_path(raw_path)),
+        "additions": sum(1 for row in rows if row["kind"] == "add"),
+        "deletions": sum(1 for row in rows if row["kind"] == "remove"),
+        "diffRows": rows,
+        "persist": _persist_for("edit_file", params),
+    }
+
+
+def _raw_recipient_entries(raw: Any) -> list[str]:
+    if isinstance(raw, str):
+        return [item.strip() for item in raw.split(",") if item.strip()]
+    if isinstance(raw, (list, tuple)):
+        return [str(item).strip() for item in raw if str(item).strip()]
+    return []
+
+
+def _mail_send_preview(params: dict[str, Any]) -> dict[str, Any]:
+    from ._taint_guard import parse_mail_recipients
+
+    recipients = parse_mail_recipients(params.get("to"))
+    if not recipients:
+        recipients = _raw_recipient_entries(params.get("to"))
+    try:
+        from .mail_contacts import known_recipients
+
+        known = {
+            str(item).strip().lower()
+            for item in known_recipients()
+            if isinstance(item, str)
+        }
+    except Exception:  # noqa: BLE001 - 地址簿不可读按空集合处理
+        known = set()
+    recipient_items = [
+        {
+            "address": _redact(address),
+            "firstTime": bool("@" in address)
+            and address.lower() not in known,
+        }
+        for address in recipients
+    ]
+
+    subject = params.get("subject")
+    subject_text = _redact(subject if isinstance(subject, str) else "")
+    body = params.get("body")
+    body_text = body if isinstance(body, str) else ""
+    if not body_text:
+        html_body = params.get("html_body")
+        if isinstance(html_body, str):
+            body_text = html_body
+    redacted_body = _redact(body_text)
+    body_preview = redacted_body[:MAIL_BODY_PREVIEW_CHARS]
+
+    raw_attachments = params.get("attachments")
+    attachments: list[str] = []
+    if isinstance(raw_attachments, list):
+        for item in raw_attachments:
+            if not isinstance(item, str) or not item.strip():
+                continue
+            name = re.split(r"[\\/]", item.strip())[-1]
+            attachments.append(_redact(name))
+
+    return {
+        "kind": "mail_send",
+        "recipients": recipient_items,
+        "subject": subject_text,
+        "bodyPreview": body_preview,
+        "bodyTruncated": len(body_text) > MAIL_BODY_PREVIEW_CHARS,
+        "attachments": attachments,
+        "persist": _persist_for("mail_send", params),
+    }
+
+
+def _shell_cwd() -> str:
+    try:
+        from .shell_tool import _workspace_root
+
+        return str(_workspace_root())
+    except Exception:  # noqa: BLE001 - 取不到工作目录时回退 cwd
+        return str(Path.cwd())
+
+
+def _run_shell_preview(params: dict[str, Any]) -> dict[str, Any]:
+    command = params.get("command")
+    return {
+        "kind": "run_shell",
+        "command": _redact(command if isinstance(command, str) else ""),
+        "cwd": _redact(_shell_cwd()),
+        "persist": _persist_for("run_shell", params),
+    }
+
+
+def _describe_cron(expression: str) -> str:
+    """把常见 cron 转成中文说明；复杂表达式原样返回。"""
+    text = expression.strip()
+    parts = text.split()
+    if len(parts) != 5:
+        return text
+    try:
+        from daemon.schedule import parse_cron
+
+        parse_cron(text)
+    except Exception:  # noqa: BLE001 - 非法/复杂表达式回退原文
+        return text
+    minute, hour, dom, month, dow = parts
+    if (
+        minute == "*"
+        and hour == "*"
+        and dom == "*"
+        and month == "*"
+        and dow == "*"
+    ):
+        return "每分钟"
+    if (
+        minute.startswith("*/")
+        and minute[2:].isdigit()
+        and hour == "*"
+        and dom == "*"
+        and month == "*"
+        and dow == "*"
+    ):
+        step = int(minute[2:])
+        if step > 0:
+            return f"每 {step} 分钟"
+    if dom != "*" or month != "*":
+        return text
+    if not (minute.isdigit() and hour.isdigit()):
+        return text
+    minute_value = int(minute)
+    hour_value = int(hour)
+    if not (0 <= minute_value <= 59 and 0 <= hour_value <= 23):
+        return text
+    time_text = f"{hour_value}:{minute_value:02d}"
+    if dow == "*":
+        return f"每天 {time_text}"
+    if dow in _WEEKDAY_LABELS:
+        return f"每周{_WEEKDAY_LABELS[dow]} {time_text}"
+    return text
+
+
+def _schedule_create_preview(params: dict[str, Any]) -> dict[str, Any]:
+    cron = params.get("cron")
+    cron_text = cron.strip() if isinstance(cron, str) else ""
+    prompt = params.get("prompt")
+    name = params.get("name")
+    preview: dict[str, Any] = {
+        "kind": "schedule_create",
+        "cron": _redact(cron_text),
+        "cronDescription": _redact(_describe_cron(cron_text)),
+        "prompt": _redact(prompt if isinstance(prompt, str) else ""),
+        "persist": _persist_for("schedule_create", params),
+    }
+    if isinstance(name, str) and name.strip():
+        preview["name"] = _redact(name.strip())
+    return preview
+
+
+def _numbered_attachment_name(name: str, index: int) -> str:
+    root, dot, ext = name.rpartition(".")
+    if dot and root:
+        stem, suffix = root, dot + ext
+    else:
+        stem, suffix = name, ""
+    return f"{stem} ({index}){suffix}"
+
+
+def _mail_save_attachment_preview(params: dict[str, Any]) -> dict[str, Any]:
+    from ._mail_attach import _sanitize_attachment_filename
+
+    filename = params.get("filename")
+    original_name = filename.strip() if isinstance(filename, str) else ""
+    sanitized = _sanitize_attachment_filename(original_name) if original_name else ""
+    dest = params.get("dest")
+    dest_text = dest.strip() if isinstance(dest, str) else ""
+
+    saved_name = sanitized
+    display_path = ""
+    dest_dir: Path | None = None
+    if dest_text:
+        try:
+            from .file_tools import _resolve_in_root
+
+            dest_dir, error = _resolve_in_root(dest_text)
+            if dest_dir is None or error:
+                dest_dir = None
+        except Exception:  # noqa: BLE001 - 解析失败按原文路径显示
+            dest_dir = None
+    if dest_dir is not None and sanitized:
+        from .path_safety import is_link_like
+
+        saved_name = sanitized
+        index = 1
+        while True:
+            candidate = dest_dir / saved_name
+            if not candidate.exists() and not is_link_like(candidate):
+                break
+            if index > 10000:
+                break
+            saved_name = _numbered_attachment_name(sanitized, index)
+            index += 1
+        try:
+            from .file_tools import _relative
+
+            display_path = _relative(dest_dir / saved_name)
+        except Exception:  # noqa: BLE001 - 相对路径失败回退拼接
+            display_path = f"{dest_text.rstrip('/\\\\')}/{saved_name}"
+    else:
+        joined = "/".join(part for part in (dest_text, saved_name) if part)
+        display_path = joined
+
+    return {
+        "kind": "mail_save_attachment",
+        "uid": params.get("uid") if isinstance(params.get("uid"), int) else None,
+        "filename": _redact(original_name),
+        "savedName": _redact(saved_name),
+        "path": _redact(display_path),
+        "dest": _redact(dest_text),
+        "renamed": bool(original_name) and saved_name != original_name,
+        "persist": _persist_for("mail_save_attachment", params),
+    }
+
+
+_BUILDERS = {
+    "write_file": _write_file_preview,
+    "edit_file": _edit_file_preview,
+    "mail_send": _mail_send_preview,
+    "run_shell": _run_shell_preview,
+    "schedule_create": _schedule_create_preview,
+    "mail_save_attachment": _mail_save_attachment_preview,
+}
+
+
+def build_approval_preview(
+    name: str, params: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """生成 C1 各工具的规范化审批预览；不支持或失败时返回 ``None``。"""
+    if not isinstance(name, str) or name not in _BUILDERS:
+        return None
+    values = params if isinstance(params, dict) else {}
+    return _BUILDERS[name](values)
+
+
+__all__ = [
+    "PREVIEW_TOOL_NAMES",
+    "PERSIST_WARNING",
+    "build_approval_preview",
+]

@@ -9,14 +9,12 @@ import {
   describeApprovalReason,
   describeTaintSource,
 } from "./taint";
-import { editFileDiff } from "./diff";
 import type { RuleProposal } from "./ops";
 import type { WsClient } from "./ws";
 import {
   ApprovalPreviewView,
   BlockView,
   DECISION_LABELS,
-  DiffPreview,
   clipOneLine,
   type DictationState,
   type QueuedApprovalResponse,
@@ -272,11 +270,7 @@ export function AppTranscript({
 
         {active &&
           active.pendingApprovals.map((a) => {
-            const diff = a.tool === "edit_file" ? editFileDiff(a.params) : null;
-            const preview =
-              a.tool === "apply_patch" || a.tool === "browser_click" || a.tool === "browser_fill"
-                ? a.preview
-                : undefined;
+            const preview = a.preview;
             const capabilityLabels = capabilityTexts(a.capabilities);
             const reasonText = describeApprovalReason(a);
             return (
@@ -300,7 +294,6 @@ export function AppTranscript({
                 ) : (
                   <span className="params">{redactSecrets(JSON.stringify(a.params))}</span>
                 )}
-                {diff && diff.length > 0 && <DiffPreview rows={diff} />}
                 <span className="actions">
                   {APPROVAL_UI_DECISIONS.map((decision) => {
                     const label = DECISION_LABELS[decision] ?? decision;

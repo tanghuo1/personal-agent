@@ -2148,3 +2148,35 @@ button {
   padding: 3px 6px;
   border-bottom: 1px solid var(--border-muted, #333);
 }
+
+/* C1：审批卡片的规范化预览 */
+.approval-bar .approval-preview {
+  flex: 1 1 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.approval-preview pre {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border-muted);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.approval-preview-persist {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--warning);
+  border-radius: 6px;
+  color: var(--warning);
+  font-weight: 600;
+}

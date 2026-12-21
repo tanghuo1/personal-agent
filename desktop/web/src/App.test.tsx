@@ -1390,3 +1390,199 @@ describe("C2 approval reason and taint badge", () => {
     expect(document.body.textContent).not.toContain("已读外部内容");
   });
 });
+
+describe("C1 approval preview cards", () => {
+  const PERSIST_NOTICE =
+    "这个文件会改变 agent 以后的行为，或在 git、编辑器等操作时执行命令";
+
+  it("renders write_file path, action, size and first lines", async () => {
+    await receive({
+      type: "approval.request",
+      id: "c1-write",
+      sessionId: "s1",
+      tool: "write_file",
+      params: { path: "notes/x.txt", content: "RAW-CONTENT" },
+      risk: "medium",
+      preview: {
+        kind: "write_file",
+        path: "notes/x.txt",
+        action: "create",
+        exists: false,
+        bytes: 12,
+        lines: ["第一行", "第二行"],
+        lineCount: 2,
+        truncated: false,
+        persist: false,
+      },
+    });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("写入文件预览");
+    expect(text).toContain("notes/x.txt");
+    expect(text).toContain("新建");
+    expect(text).toContain("12 字节");
+    expect(text).toContain("第一行");
+    expect(text).not.toContain("RAW-CONTENT");
+    expect(text).not.toContain(PERSIST_NOTICE);
+  });
+
+  it("renders edit_file diff from backend preview instead of local params diff", async () => {
+    await receive({
+      type: "approval.request",
+      id: "c1-edit",
+      sessionId: "s1",
+      tool: "edit_file",
+      params: { path: "a.ts", old: "LOCAL-OLD", new: "LOCAL-NEW" },
+      risk: "medium",
+      preview: {
+        kind: "edit_file",
+        path: "a.ts",
+        additions: 1,
+        deletions: 1,
+        diffRows: [
+          { kind: "context", text: "keep-line" },
+          { kind: "remove", text: "old-line" },
+          { kind: "add", text: "new-line" },
+        ],
+        persist: false,
+      },
+    });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("编辑文件预览");
+    expect(text).toContain("a.ts");
+    expect(text).toContain("+1 -1");
+    expect(text).toContain("keep-line");
+    expect(text).toContain("old-line");
+    expect(text).toContain("new-line");
+    expect(text).not.toContain("LOCAL-OLD");
+  });
+
+  it("renders mail_send recipients, first-send mark, subject, body and attachments", async () => {
+    await receive({
+      type: "approval.request",
+      id: "c1-mail",
+      sessionId: "s1",
+      tool: "mail_send",
+      params: { to: "known@example.com, new@example.com" },
+      risk: "high",
+      preview: {
+        kind: "mail_send",
+        recipients: [
+          { address: "known@example.com", firstTime: false },
+          { address: "new@example.com", firstTime: true },
+        ],
+        subject: "周报",
+        bodyPreview: "正文摘要内容",
+        bodyTruncated: true,
+        attachments: ["q1.pdf"],
+        persist: false,
+      },
+    });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("发送邮件预览");
+    expect(text).toContain("收件人");
+    expect(text).toContain("known@example.com");
+    expect(text).toContain("new@example.com（首次发送）");
+    expect(text).not.toContain("known@example.com（首次发送）");
+    expect(text).toContain("周报");
+    expect(text).toContain("正文摘要内容");
+    expect(text).toContain("q1.pdf");
+  });
+
+  it("renders run_shell full command and working directory", async () => {
+    await receive({
+      type: "approval.request",
+      id: "c1-shell",
+      sessionId: "s1",
+      tool: "run_shell",
+      params: { command: "echo hi" },
+      risk: "high",
+      preview: {
+        kind: "run_shell",
+        command: "python build.py --release --verbose",
+        cwd: "D:/project",
+        persist: false,
+      },
+    });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("命令预览");
+    expect(text).toContain("python build.py --release --verbose");
+    expect(text).toContain("工作目录");
+    expect(text).toContain("D:/project");
+  });
+
+  it("renders schedule_create cron description and prompt", async () => {
+    await receive({
+      type: "approval.request",
+      id: "c1-schedule",
+      sessionId: "s1",
+      tool: "schedule_create",
+      params: { cron: "0 8 * * *", prompt: "汇总今天的邮件" },
+      risk: "confirmation",
+      preview: {
+        kind: "schedule_create",
+        cron: "0 8 * * *",
+        cronDescription: "每天 8:00",
+        prompt: "汇总今天的邮件",
+        name: "晨报",
+        persist: true,
+      },
+    });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("定时任务预览");
+    expect(text).toContain("每天 8:00");
+    expect(text).toContain("汇总今天的邮件");
+    expect(text).toContain("晨报");
+  });
+
+  it("renders mail_save_attachment target path and rename state", async () => {
+    await receive({
+      type: "approval.request",
+      id: "c1-attach",
+      sessionId: "s1",
+      tool: "mail_save_attachment",
+      params: { uid: 5, filename: "report.pdf", dest: "downloads" },
+      risk: "confirmation",
+      preview: {
+        kind: "mail_save_attachment",
+        uid: 5,
+        filename: "report.pdf",
+        savedName: "report (1).pdf",
+        path: "downloads/report (1).pdf",
+        dest: "downloads",
+        renamed: true,
+        persist: false,
+      },
+    });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("保存附件预览");
+    expect(text).toContain("downloads/report (1).pdf");
+    expect(text).toContain("已改名");
+    expect(text).toContain("report.pdf");
+    expect(text).toContain("report (1).pdf");
+  });
+
+  it("renders the persist warning for behavior-changing previews", async () => {
+    await receive({
+      type: "approval.request",
+      id: "c1-persist",
+      sessionId: "s1",
+      tool: "write_file",
+      params: { path: "AGENTS.md", content: "规则" },
+      risk: "medium",
+      preview: {
+        kind: "write_file",
+        path: "AGENTS.md",
+        action: "overwrite",
+        exists: true,
+        bytes: 6,
+        lines: ["规则"],
+        lineCount: 1,
+        truncated: false,
+        persist: true,
+      },
+    });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("覆盖");
+    expect(text).toContain(PERSIST_NOTICE);
+  });
+});
