@@ -195,14 +195,31 @@ class DaemonServerTest(unittest.TestCase):
                         self.app.state.store.get_approval(request["id"])["decision"],
                         effective,
                     )
-        with mock.patch("daemon.runtime.run_agent", side_effect=fake_agent):
+        approvals = self.app.state.runtime.approvals
+        original_wait = approvals.wait
+        wait_calls: list[tuple[float, float]] = []
+
+        def recording_wait(approval_id: str, timeout: float = 60.0) -> str:
+            began = time.monotonic()
+            decision = original_wait(approval_id, timeout)
+            wait_calls.append((timeout, time.monotonic() - began))
+            return decision
+
+        with mock.patch("daemon.runtime.run_agent", side_effect=fake_agent), mock.patch.object(
+            approvals, "wait", new=recording_wait
+        ):
             with self.open_socket("timeout") as socket:
                 socket.send_json(protocol.prompt("r1", "timeout", "echo"))
                 request = self.until(socket, protocol.SERVER_APPROVAL_REQUEST)
-                started = time.monotonic()
                 resolved = self.until(socket, protocol.SERVER_EVENT, protocol.EVENT_APPROVAL_RESOLVED)
                 self.assertEqual(resolved["data"]["decision"], protocol.APPROVAL_DENY)
-                self.assertLess(time.monotonic() - started, 0.5)
+                # 计时只算 ApprovalRegistry.wait 本身：0.3s 超时之外，resolve_approval /
+                # events.publish 的 sqlite 提交和 websocket 投递延迟都不该算进超时预算
+                # （CI 慢盘/资源紧张时曾把 0.5s 预算吃光）。
+                self.assertEqual(len(wait_calls), 1)
+                timeout_used, wait_elapsed = wait_calls[0]
+                self.assertEqual(timeout_used, 0.3)
+                self.assertLess(wait_elapsed, 0.5)
                 self.assertEqual(
                     self.app.state.store.get_approval(request["id"])["decision"],
                     protocol.APPROVAL_DENY,
