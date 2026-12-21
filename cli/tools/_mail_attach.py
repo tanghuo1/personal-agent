@@ -242,7 +242,7 @@ def mail_save_attachment(params: dict) -> dict:
         )
 
     from .file_tools import _relative, _verify_write_parent, _workspace_root
-    from .path_safety import canonical, is_link_like
+    from .path_safety import canonical, is_link_like, workspace_base_path
 
     base_name = _sanitize_attachment_filename(filename)
     base_target = dest_dir / base_name
@@ -311,7 +311,7 @@ def mail_save_attachment(params: dict) -> dict:
             before=None,
             after=data,
             existed_before=False,
-            workspace_root=_workspace_root(),
+            workspace_root=workspace_base_path(_workspace_root()),
         )
         if isinstance(record, dict):
             _file_history.attach_history_notices(response, [record])

@@ -113,7 +113,9 @@ def _workspace_root_for(override: str | Path | None = None) -> Path:
         except (OSError, RuntimeError):
             pass
     try:
-        root = _config.workspace_root()
+        # A1：不传值时默认用真实工作目录（workspace_base），全盘模式下
+        # 不再放大到盘符根。
+        root = _config.workspace_base()
         if isinstance(root, Path) and root.is_absolute():
             return root.resolve()
     except (AttributeError, OSError, RuntimeError):

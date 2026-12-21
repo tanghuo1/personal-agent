@@ -526,7 +526,7 @@ def write_file(params: dict) -> dict:
             existed_before=existed,
             size_before=snapshot["size_before"],
             oversize=snapshot["oversize"],
-            workspace_root=_workspace_root(),
+            workspace_root=workspace_base_path(_workspace_root()),
         )
     except Exception:  # noqa: BLE001 - 历史记录失败不影响写入结果
         record = None
@@ -626,7 +626,7 @@ def edit_file(params: dict) -> dict:
             existed_before=True,
             size_before=snapshot["size_before"],
             oversize=snapshot["oversize"],
-            workspace_root=_workspace_root(),
+            workspace_root=workspace_base_path(_workspace_root()),
         )
     except Exception:  # noqa: BLE001 - 历史记录失败不影响编辑结果
         record = None

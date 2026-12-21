@@ -40,6 +40,7 @@ from agent import file_history as _file_history
 from . import fail, ok, validate_params
 from . import _ooxml_archive, _ooxml_base, _ooxml_read, _ooxml_write
 from ._reexport import split_facade
+from .path_safety import workspace_base_path
 
 
 # ---------------------------------------------------------------------------
@@ -201,7 +202,7 @@ def write_office_document(params: dict) -> dict:
             before=None,
             after=payload,
             existed_before=False,
-            workspace_root=_workspace_root(),
+            workspace_root=workspace_base_path(_workspace_root()),
         )
         if isinstance(record, dict):
             _file_history.attach_history_notices(response, [record])

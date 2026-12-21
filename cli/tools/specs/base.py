@@ -217,14 +217,11 @@ def _resolve_loose_target(raw_path: object) -> Path | None:
         return None
     raw = raw_path.strip()
     try:
-        from agent import config as _config
-        from ..path_safety import canonical
+        from ..path_safety import canonical, join_workspace_base
 
         if ".." in Path(raw).parts:
             return None
-        candidate = Path(raw)
-        if not candidate.is_absolute():
-            candidate = Path(_config.workspace_root()) / raw
+        candidate = join_workspace_base(raw)
         return canonical(candidate)
     except Exception:  # noqa: BLE001 - 解析异常按不可判定处理
         return None

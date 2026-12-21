@@ -216,12 +216,24 @@ def apply_undo(
 
 
 def _prune_empty_parents(parent: Path, root: Path | None) -> None:
-    """删除新建文件后，向上清理因此变空的父目录（不越过工作区根）。"""
+    """删除新建文件后，向上清理因此变空的父目录。
+
+    规则固定：只清理位于当前 ``workspace_base()`` 之内的父目录，永不删除
+    ``workspace_base()`` 本身及其祖先；目标在 base 外时不清理父目录。
+    旧版本清单的根可能是盘符根，清理时同样不越过当前 ``workspace_base()``。
+    """
     if root is None:
         return
     try:
-        stop = root.resolve()
+        stop_root = root.resolve()
     except (OSError, RuntimeError):
+        return
+    try:
+        base = _config.workspace_base()
+        if not isinstance(base, Path) or not base.is_absolute():
+            return
+        stop_base = base.resolve()
+    except (AttributeError, OSError, RuntimeError):
         return
     current = parent
     while True:
@@ -229,10 +241,11 @@ def _prune_empty_parents(parent: Path, root: Path | None) -> None:
             resolved = current.resolve()
         except (OSError, RuntimeError):
             return
-        if resolved == stop:
+        if resolved == stop_base or resolved == stop_root:
             return
         try:
-            resolved.relative_to(stop)
+            resolved.relative_to(stop_base)
+            resolved.relative_to(stop_root)
         except ValueError:
             return
         try:

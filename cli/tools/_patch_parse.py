@@ -98,13 +98,18 @@ class _Hunk:
 
 @dataclass(frozen=True)
 class _FilePatch:
-    """一个文件段的解析结果。"""
+    """一个文件段的解析结果。
+
+    ``path_base`` 是重建 ``path`` 用的基准：位于工作目录内时为该基准
+    （workspace_base）；位于 base 外时为 None，此时 ``path`` 本身是绝对路径。
+    """
 
     path: str
     target: Path
     hunks: tuple[_Hunk, ...]
     additions: int
     deletions: int
+    path_base: Path | None
 
 
 @dataclass(frozen=True)
@@ -118,7 +123,11 @@ class _ParsedPatch:
 
 @dataclass(frozen=True)
 class _PreparedFile:
-    """全部 hunk 已在内存中计算成功的文件，尚未写盘。"""
+    """全部 hunk 已在内存中计算成功的文件，尚未写盘。
+
+    ``path_base`` 记录重建 ``path`` 用的基准（base 内为 workspace_base，
+    base 外为 None 表示 ``path`` 本身就是绝对路径），写盘前校验用同一个基准。
+    """
 
     path: str
     target: Path
@@ -129,6 +138,7 @@ class _PreparedFile:
     additions: int
     deletions: int
     hunks: int
+    path_base: Path | None
 
 
 def _workspace_root() -> Path:
@@ -180,15 +190,16 @@ def _link_error(path: Path, root: Path) -> str | None:
 
 def _normalise_header_path(
     raw: str, root: Path, base: Path | None = None
-) -> tuple[str, Path]:
-    """把 ``---``/``+++`` 头里的路径解析为工作区内的相对路径与绝对目标。
+) -> tuple[str, Path, Path | None]:
+    """把 ``---``/``+++`` 头里的路径解析为展示路径、绝对目标与重建基准。
 
     支持 git 的 ``a/`` / ``b/`` 前缀与制表符后的时间戳；拒绝 ``/dev/null``、
     引号路径、控制字符、``..`` 穿越、根外绝对路径、符号链接/联接点以及
     不存在的非普通文件。
 
     参数：raw 为头行 ``---``/``+++`` 后的原始文本；root 为已解析的工作区根。
-    返回：(posix 相对路径, 已解析的绝对文件路径)。
+    返回：(posix 相对路径或 base 外绝对路径字符串, 已解析的绝对文件路径,
+    重建路径用的基准——base 内为 ``base``，base 外为 None)。
     异常：:class:`_PatchError`，消息为可读中文原因。
     """
     value = raw.strip()
@@ -295,16 +306,14 @@ def _normalise_header_path(
     display_base = base if base is not None else root
     try:
         relative = target.relative_to(display_base)
-    except ValueError:
-        try:
-            relative = target.relative_to(root)
-        except ValueError as exc:
-            if not _config.workspace_unrestricted():
-                raise _PatchError(
-                    f"目标路径超出工作区根目录，拒绝操作：{value}"
-                ) from exc
-            return str(target), target
-    return relative.as_posix(), target
+    except ValueError as exc:
+        if not _config.workspace_unrestricted():
+            raise _PatchError(
+                f"目标路径超出工作区根目录，拒绝操作：{value}"
+            ) from exc
+        # A1：base 外保留绝对路径，不再算成相对盘符根。
+        return str(target), target, None
+    return relative.as_posix(), target, display_base
 
 
 def _parse_hunk(lines: list[str], index: int) -> tuple[_Hunk, int]:
@@ -443,8 +452,12 @@ def _parse_patch(patch: str, root: Path, base: Path | None = None) -> _ParsedPat
         if line.startswith("--- "):
             if index + 1 >= len(lines) or not lines[index + 1].startswith("+++ "):
                 raise _PatchError("diff 文件头不完整：--- 之后缺少 +++ 行")
-            old_path, old_target = _normalise_header_path(line[4:], root, base)
-            new_path, new_target = _normalise_header_path(lines[index + 1][4:], root, base)
+            old_path, old_target, _old_base = _normalise_header_path(
+                line[4:], root, base
+            )
+            new_path, new_target, new_base = _normalise_header_path(
+                lines[index + 1][4:], root, base
+            )
             if old_path != new_path or old_target != new_target:
                 raise _PatchError(
                     f"不支持重命名/路径不一致的补丁：{old_path!r} → {new_path!r}",
@@ -483,6 +496,7 @@ def _parse_patch(patch: str, root: Path, base: Path | None = None) -> _ParsedPat
                     hunks=tuple(hunks),
                     additions=additions,
                     deletions=deletions,
+                    path_base=new_base,
                 )
             )
             total_hunks += len(hunks)
@@ -639,6 +653,7 @@ def _prepare_from_parsed(parsed: _ParsedPatch) -> tuple[_PreparedFile, ...]:
                 additions=file_patch.additions,
                 deletions=file_patch.deletions,
                 hunks=len(file_patch.hunks),
+                path_base=file_patch.path_base,
             )
         )
     return tuple(prepared)

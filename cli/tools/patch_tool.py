@@ -250,23 +250,39 @@ def _permission_gate(action: str, paths: str) -> dict | None:
     return None
 
 
-def _assert_target_unchanged(
-    item: _PreparedFile, root: Path, base: Path | None = None
-) -> None:
+def _assert_target_unchanged(item: _PreparedFile, root: Path) -> None:
     """写盘前重新校验路径不是链接且内容仍是本补丁计算时的版本。"""
-    # item.path 是相对真实工作目录（workspace_base）的路径；全盘模式下
-    # root（workspace_root）是盘符根，不能用来重建相对路径。
-    join_base = base if base is not None else workspace_base_path(root)
-    current = join_base
-    for part in PurePosixPath(item.path).parts:
-        current = current / part
-        if _is_link(current):
+    # 用解析时记录的同一个基准重建路径：base 内是 workspace_base，
+    # base 外 path_base 为 None，item.path 本身就是绝对路径。
+    if item.path_base is None:
+        rebuild = Path(item.path)
+        if rebuild.anchor:
+            current = Path(rebuild.anchor)
+            for part in rebuild.parts[1:]:
+                current = current / part
+                if _is_link(current):
+                    raise _PatchError(
+                        f"目标路径在应用前变成符号链接或目录联接点：{current}",
+                        code="unsafe_path",
+                    )
+        elif _is_link(rebuild):
             raise _PatchError(
-                f"目标路径在应用前变成符号链接或目录联接点：{current}",
+                f"目标路径在应用前变成符号链接或目录联接点：{rebuild}",
                 code="unsafe_path",
             )
+    else:
+        join_base = item.path_base
+        current = join_base
+        for part in PurePosixPath(item.path).parts:
+            current = current / part
+            if _is_link(current):
+                raise _PatchError(
+                    f"目标路径在应用前变成符号链接或目录联接点：{current}",
+                    code="unsafe_path",
+                )
+        rebuild = join_base / item.path
     try:
-        resolved = (join_base / item.path).resolve()
+        resolved = rebuild.resolve()
     except (OSError, RuntimeError) as exc:
         raise _PatchError(f"目标路径在应用前无法解析：{item.path}", code="changed") from exc
     if resolved != item.target:
@@ -325,16 +341,15 @@ def _write_bytes_atomic(target: Path, data: bytes) -> None:
 
 
 def _write_prepared(
-    prepared: tuple[_PreparedFile, ...], root: Path, base: Path | None = None
+    prepared: tuple[_PreparedFile, ...], root: Path
 ) -> None:
     """先写全部临时文件，再逐个原子替换；失败回滚已替换文件。"""
-    join_base = base if base is not None else workspace_base_path(root)
     temps: dict[Path, Path] = {}
     replaced: list[_PreparedFile] = []
     failure: _PatchError | None = None
     try:
         for item in prepared:
-            _assert_target_unchanged(item, root, join_base)
+            _assert_target_unchanged(item, root)
             temp = _temp_path(item.target)
             with open(temp, "wb") as handle:
                 handle.write(item.after)
@@ -347,7 +362,7 @@ def _write_prepared(
             temps[item.target] = temp
 
         for item in prepared:
-            _assert_target_unchanged(item, root, join_base)
+            _assert_target_unchanged(item, root)
             temp = temps[item.target]
             _atomic_replace(temp, item.target)
             replaced.append(item)
@@ -545,7 +560,7 @@ def apply_patch(params: dict) -> dict:
             )
 
     try:
-        _write_prepared(prepared, root, join_base)
+        _write_prepared(prepared, root)
     except _PatchError as exc:
         if exc.residual_paths:
             residual = "、".join(exc.residual_paths)
@@ -607,7 +622,7 @@ def apply_patch(params: dict) -> dict:
                     before=item.before,
                     after=item.after,
                     existed_before=True,
-                    workspace_root=root,
+                    workspace_root=workspace_base_path(root),
                 )
             )
         if any(isinstance(record, dict) for record in records):
