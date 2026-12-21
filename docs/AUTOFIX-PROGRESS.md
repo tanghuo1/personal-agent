@@ -268,6 +268,7 @@
 ### CI 首次失败记录
 | 提交 | job | 用例 | 原因判断 | 处理 |
 |---|---|---|---|---|
+| 558b31e | Python tests（Windows）156628351210 | test_daemon_p3.P3SessionApiTest.test_delete_after_the_turn_finished_succeeds | 固定 3 秒轮询 is_streaming 超时（该次 Windows runner 很慢：全量 2428 条跑 559s，平时 314~330s）→ assertFalse(True is not false) | 首次出现：按 A0 标准修根因 —— 改为在 start_turn 前订阅 events 等 EVENT_TURN_END（事件发出前 _settle 已把会话从 _active 摘掉），不再靠固定 3 秒轮询；`1ddb459` 修复，test_daemon_p3 30 条 OK |
 
 ### 基准对比（同一模型）
 | 时间 | 模型 | bench v1 | bench v2 | v2 失败题号 |
