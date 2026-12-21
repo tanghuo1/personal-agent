@@ -390,13 +390,23 @@ class P3SessionApiTest(unittest.TestCase):
         def fake_agent(text, **kwargs):
             return "done"
 
-        with mock.patch("daemon.runtime.run_agent", side_effect=fake_agent):
-            runtime.start_turn("s1", "r1", "hello")
-            deadline = time.monotonic() + 3
-            while runtime.is_streaming("s1") and time.monotonic() < deadline:
-                time.sleep(0.01)
-            self.assertFalse(runtime.is_streaming("s1"))
-            response = self.client.delete("/api/sessions/s1", headers=self.headers)
+        finished = threading.Event()
+
+        def on_event(event: dict) -> None:
+            if event.get("name") == protocol.EVENT_TURN_END:
+                finished.set()
+
+        unsubscribe = runtime.events.subscribe("s1", on_event)
+        try:
+            with mock.patch("daemon.runtime.run_agent", side_effect=fake_agent):
+                runtime.start_turn("s1", "r1", "hello")
+                # 等确定事件：turn.end 发出前 _settle 已把会话从 _active 摘掉，
+                # 不再用固定 3 秒轮询 is_streaming（慢 runner 上会超时）。
+                self.assertTrue(finished.wait(10), "等待 turn.end 事件超时")
+                self.assertFalse(runtime.is_streaming("s1"))
+                response = self.client.delete("/api/sessions/s1", headers=self.headers)
+        finally:
+            unsubscribe()
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(self.store.get_session("s1"))
 
