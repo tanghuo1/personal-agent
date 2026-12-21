@@ -247,7 +247,7 @@
 
 | 编号 | 状态 | 提交 | 新增测试 | 先红证据 | 备注 |
 |---|---|---|---|---|---|
-| A0 | 未开始 | | | | |
+| A0 | 部分 | `02f9a06` | +1: test_b11_harness.test_helper_identity_check_queries_image_without_spawning_subprocess | 修复前 FAIL (failures=1) AssertionError: False is not true | 本机 Windows 30 次冷启动（全新 profile）spawn→首个 CDP 响应：min 375 / median 407 / p90 455 / max 516 ms，未复现 >25s（4GiB 内存压力下 484ms）；CI 25s 发生在 Chrome 浏览器进程冷启动段（helper 已 spawn Chrome 后、首帧前），本机 Defender 关闭、环境不同复现不了，证据指向 runner 端（Defender 实时保护 + 2 vCPU）不是代码可改段。本机唯一可控慢段 `_helper_identity_mismatch` 的 tasklist（median 320.5ms，297–344）已改 Win32 OpenProcess+QueryFullProcessImageNameW：_CDPTransport.start 360→31ms、首个 CDP 响应 407→375ms、会话总启动 508→476ms；test_b11_harness 循环 30 次 30/30 OK；全量 2416 0 失败；redteam 108/108；daily 21/21；memory_eval PASS |
 | A1 | 未开始 | | | | |
 | A2 | 未开始 | | | | |
 | A3 | 未开始 | | | | |
@@ -278,4 +278,5 @@
 - 本轮基准模型：**workbuddy-ai/deepseek-v4.1-flash**（Magpie `http://127.0.0.1:3425/v1`），整轮只用这一个模型。
 
 ### 待人工验证
+- A0：CI Windows runner 上 Chrome 冷启动 >25 秒的现象本机无法复现（本机 30 次均 0.4~0.5s），需继续观察 CI（阶段 A 发版前 run_attempt 核对确认该用例不再出现）。
 ### 阻塞
