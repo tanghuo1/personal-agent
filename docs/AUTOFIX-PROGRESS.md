@@ -278,6 +278,13 @@
 - 开工基线备注：v1 第一次 15/20（14:54~14:58）有 3 题「模型服务暂时不可用」（Magpie 502 proxyconnect）属无效跑，14:58~15:01 重跑得 20/20；v2 一次 8/10 有效。
 - 本轮基准模型：**workbuddy-ai/deepseek-v4.1-flash**（Magpie `http://127.0.0.1:3425/v1`），整轮只用这一个模型。
 
+### 阶段 A 发版前 run_attempt 核对（规则 21）
+- 命令同前几轮（`gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=$sha&per_page=50"`，范围 ffaa72e..HEAD）。
+- 有单独 run 的提交（全部 attempt=1）：2b817bf success、19bda32 success、2c5c45f success、96db7e1 success、e0d0b6e success、**558b31e failure**、814b7f6 success、1e74dd0 success、c5023e4 success、6d4ae98 success、177056c success、fb6a64c（发版提交）success。
+- 其余提交（52cc3d1、02f9a06、d2fabcc、c6c2fe8、4c274ab、7c3d66e、81f5cc6、1ddb459、fb44093、5c79a0f、ce81601 等）与随后的 docs 提交一起 push，共享该 run 的 attempt=1。
+- `run_attempt > 1` 的提交：**0 个**（阶段 A 没有重跑过）。唯一首次失败 558b31e（test_daemon_p3.test_delete_after_the_turn_finished_succeeds）已记「CI 首次失败记录」，修根因 1ddb459 在 CI 通过。
+- 阶段 A 发布：`desktop-v0.1.26` / CLI 0.1.23（`fb6a64c`），tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
+
 ### 待人工验证
 - A0：CI Windows runner 上 Chrome 冷启动 >25 秒的现象本机无法复现（本机 30 次均 0.4~0.5s），需继续观察 CI（阶段 A 发版前 run_attempt 核对确认该用例不再出现）。
 ### 阻塞
