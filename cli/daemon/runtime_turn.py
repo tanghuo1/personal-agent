@@ -457,6 +457,10 @@ class RuntimeTurnMixin:
                         guard.remember_checkpoint(
                             payload.get("callId"), checkpoint
                         )
+            if "params" in data:
+                from .redaction import redact_params
+
+                data["params"] = redact_params(data["params"])
             self._emit(active, protocol.EVENT_TOOL_START, data)
         elif event == "tool_end":
             data = dict(payload)
@@ -561,10 +565,12 @@ class RuntimeTurnMixin:
         if active.agent_schedule:
             self._notify_agent_schedule_approval(active, name)
         risk = self._risk(name, params, denial)
+        from .redaction import redact_params
+
         request_data: dict[str, Any] = {
             "id": approval_id,
             "tool": name,
-            "params": params,
+            "params": redact_params(params),
             "risk": risk,
         }
         request_data.update(self._approval_denial_fields(denial))

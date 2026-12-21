@@ -32,6 +32,7 @@ from starlette.routing import Route
 
 from . import protocol
 from .mobile_auth import AuthTracker
+from .redaction import redact_params
 
 logger = logging.getLogger(__name__)
 
@@ -342,7 +343,9 @@ def create_mobile_app(daemon: Any, token: str) -> Starlette:
         items: list[dict[str, Any]] = []
         for item in daemon.approvals.pending(None):
             denial = item.get("denial") if isinstance(item.get("denial"), dict) else {}
-            params_text, truncated = _truncate_params(item.get("params") or {})
+            params_text, truncated = _truncate_params(
+                redact_params(item.get("params") or {})
+            )
             entry: dict[str, Any] = {
                 "id": str(item.get("id") or ""),
                 "tool": str(item.get("tool") or ""),

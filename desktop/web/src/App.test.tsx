@@ -236,6 +236,53 @@ describe("apply_patch approval card", () => {
   });
 });
 
+describe("A2 approval and tool params", () => {
+  const RAW = "curl -u admin:BackendRawPass https://x; export DB_PASS=DbSecretPass4321";
+
+  it("renders approval params exactly as provided by the backend", async () => {
+    await receive({
+      type: "approval.request",
+      id: "a2-approval",
+      sessionId: "s1",
+      tool: "run_shell",
+      params: { command: RAW },
+      risk: "high",
+    });
+
+    const text = document.body.textContent ?? "";
+    expect(text).toContain(RAW);
+  });
+
+  it("renders tool.start params exactly as provided by the backend", async () => {
+    await receive({
+      type: "event",
+      seq: 1,
+      turnId: "t-a2",
+      sessionId: "s1",
+      name: "turn.start",
+      ts: 0,
+      data: { text: "执行命令", requestId: "r-a2", mode: "normal" },
+    });
+    await receive({
+      type: "event",
+      seq: 2,
+      turnId: "t-a2",
+      sessionId: "s1",
+      name: "tool.start",
+      ts: 0,
+      data: { name: "run_shell", callId: "c-a2", params: { command: RAW } },
+    });
+    const head = container.querySelector<HTMLElement>(".tool-card .head");
+    expect(head).not.toBeNull();
+    await act(async () => {
+      head!.click();
+    });
+
+    const text = document.body.textContent ?? "";
+    expect(text).toContain(`command: ${RAW}`);
+  });
+});
+
 const sentFrames = (ws: FakeWebSocket) =>
   ws.sent.map((raw) => JSON.parse(raw) as Record<string, unknown>);
 

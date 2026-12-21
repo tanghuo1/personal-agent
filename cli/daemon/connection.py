@@ -13,6 +13,7 @@ from typing import Any
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from . import protocol
+from .redaction import redact_params
 from .runtime import BusyError, RequestConflictError, validate_session_id
 
 logger = logging.getLogger("daemon.server")
@@ -201,15 +202,18 @@ class Connection:
     def _emit_event(self, event: dict[str, Any]) -> None:
         if event["name"] == protocol.EVENT_APPROVAL_REQUEST:
             data = event["data"]
+            params = redact_params(data.get("params"))
             request = protocol.approval_request(
                 data["id"],
                 data["tool"],
-                data.get("params"),
+                params,
                 risk=data.get("risk"),
                 session_id=event.get("sessionId"),
                 preview=data.get("preview"),
             )
             self.send_threadsafe(request)
+            if "params" in data:
+                event = {**event, "data": {**data, "params": params}}
         self.send_threadsafe(event)
 
     def _emit_critical_fallback(self, event: dict[str, Any]) -> None:
@@ -238,7 +242,7 @@ class Connection:
             tool = data.get("tool")
             if not isinstance(approval_id, str) or not approval_id or not isinstance(tool, str):
                 raise ValueError("approval.request data cannot be rebuilt")
-            params = data.get("params")
+            params = redact_params(data.get("params"))
             message = protocol.approval_request(
                 approval_id,
                 tool,

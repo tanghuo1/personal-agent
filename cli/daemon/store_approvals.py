@@ -11,6 +11,8 @@ from typing import Any
 
 from agent.memory.history import read_history
 
+from .redaction import redact_params
+
 from .store_base import (
     HistoryRestoreError,
     _approval_dict,
@@ -51,8 +53,8 @@ class StoreApprovalsMixin:
                     session_id,
                     turn_id,
                     tool,
-                    json.dumps(params or {}, ensure_ascii=False),
-                    json.dumps(denial or {}, ensure_ascii=False),
+                    json.dumps(redact_params(params or {}), ensure_ascii=False),
+                    json.dumps(redact_params(denial or {}), ensure_ascii=False),
                     self._now(),
                 ),
             )

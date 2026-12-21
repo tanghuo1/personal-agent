@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import protocol
+from .redaction import redact_params
 
 
 @dataclass
@@ -28,8 +29,8 @@ class PendingApproval:
             "sessionId": self.session_id,
             "turnId": self.turn_id,
             "tool": self.tool,
-            "params": dict(self.params),
-            "denial": dict(self.denial),
+            "params": redact_params(self.params),
+            "denial": redact_params(self.denial),
             "decision": self.decision,
         }
         if self.preview is not None:

@@ -7,7 +7,7 @@ import sys
 import threading
 from typing import Any
 
-from agent.logging_setup import get_logger
+from agent.logging_setup import get_logger, redact_text
 
 logger = get_logger("cli")
 
@@ -265,10 +265,10 @@ def _terminal_approval_handler(
         return "deny"
     print("")
     print(f"需要确认：{name}")
-    if target:
-        print(f"目标：{target}")
     if preview is not None:
         _print_approval_preview(preview)
+    elif target:
+        print(f"目标：{redact_text(target)}")
     print("允许本次操作？[y/N] ", end="", flush=True)
 
     timeout = _approval_timeout()
