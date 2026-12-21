@@ -821,6 +821,33 @@ class B11HarnessTest(unittest.TestCase):
         self.assertIn("Chrome pid=5976", exc.message)
         self.assertIn("stderr 尾部", exc.message)
 
+    def test_helper_identity_check_queries_image_without_spawning_subprocess(self) -> None:
+        """身份校验直接查询进程映像，不启动 tasklist（启动路径少一次子进程）。"""
+        from tools import _browser_cdp
+
+        class _Proc:
+            pid = os.getpid()
+
+            def poll(self):
+                return None
+
+        calls: list[Any] = []
+
+        def _forbid(*args: Any, **kwargs: Any) -> Any:
+            calls.append(args)
+            raise AssertionError("身份校验不应启动外部命令")
+
+        with patch.object(_browser_cdp.subprocess, "run", side_effect=_forbid):
+            self.assertFalse(
+                _browser_cdp._helper_identity_mismatch(_Proc(), sys.executable)
+            )
+            self.assertTrue(
+                _browser_cdp._helper_identity_mismatch(
+                    _Proc(), "definitely-not-current-image.exe"
+                )
+            )
+        self.assertEqual(calls, [])
+
     def test_helper_reports_structured_startup_diagnostics(self) -> None:
         """真实 helper 把 helper/Chrome pid、中继帧数与就绪状态写进日志。"""
         from tools import _browser_session

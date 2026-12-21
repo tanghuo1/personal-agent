@@ -298,6 +298,42 @@ def _kill_process_tree(process: subprocess.Popen[bytes]) -> None:
             pass
 
 
+def _windows_process_image_path(pid: int) -> str | None:
+    """用 Win32 API 查询进程映像全路径；不启动 tasklist 等外部子进程。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        process_query_limited_information = 0x1000
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+        if not handle:
+            return None
+        try:
+            size = wintypes.DWORD(32768)
+            buffer = ctypes.create_unicode_buffer(size.value)
+            if not kernel32.QueryFullProcessImageNameW(
+                handle, 0, buffer, ctypes.byref(size)
+            ):
+                return None
+            return buffer.value or None
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001 - 查询失败按查不到处理
+        return None
+
+
 def _helper_identity_mismatch(process: subprocess.Popen[bytes], node_path: str) -> bool:
     """确认 helper PID 仍是计划启动的 Node 进程；查不到时按尽力而为放行。"""
     if process.poll() is not None:
@@ -307,25 +343,11 @@ def _helper_identity_mismatch(process: subprocess.Popen[bytes], node_path: str) 
         expected += ".exe"
     try:
         if sys.platform.startswith("win"):
-            completed = subprocess.run(
-                [
-                    "tasklist",
-                    "/FI",
-                    f"PID eq {process.pid}",
-                    "/FO",
-                    "CSV",
-                    "/NH",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                creationflags=_no_window_flags(),
-            )
-            lines = [line for line in completed.stdout.splitlines() if line.strip()]
-            if not lines:
-                # 查询结果缺失（权限/竞态）时按尽力而为放行；Popen 句柄仍有效。
-                return False
-            image = lines[0].split(",", 1)[0].strip().strip('"').lower()
+            image_path = _windows_process_image_path(process.pid)
+            if not image_path:
+                # 查询不到时：进程已退出算不匹配，否则按尽力而为放行。
+                return process.poll() is not None
+            image = Path(image_path).name.lower()
             return bool(image) and image != expected
         return os.path.realpath(f"/proc/{process.pid}/exe") != os.path.realpath(node_path)
     except Exception:  # noqa: BLE001 - 查询失败不阻断已由 Popen 持有的子进程
