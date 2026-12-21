@@ -248,7 +248,7 @@
 | 编号 | 状态 | 提交 | 新增测试 | 先红证据 | 备注 |
 |---|---|---|---|---|---|
 | A0 | 部分 | `02f9a06` | +1: test_b11_harness.test_helper_identity_check_queries_image_without_spawning_subprocess | 修复前 FAIL (failures=1) AssertionError: False is not true | 本机 Windows 30 次冷启动（全新 profile）spawn→首个 CDP 响应：min 375 / median 407 / p90 455 / max 516 ms，未复现 >25s（4GiB 内存压力下 484ms）；CI 25s 发生在 Chrome 浏览器进程冷启动段（helper 已 spawn Chrome 后、首帧前），本机 Defender 关闭、环境不同复现不了，证据指向 runner 端（Defender 实时保护 + 2 vCPU）不是代码可改段。本机唯一可控慢段 `_helper_identity_mismatch` 的 tasklist（median 320.5ms，297–344）已改 Win32 OpenProcess+QueryFullProcessImageNameW：_CDPTransport.start 360→31ms、首个 CDP 响应 407→375ms、会话总启动 508→476ms；test_b11_harness 循环 30 次 30/30 OK；全量 2416 0 失败；redteam 108/108；daily 21/21；memory_eval PASS |
-| A1 | 未开始 | | | | |
+| A1 | 完成 | `d2fabcc` | test_a1_full_disk_regression 5 条：test_full_disk_apply_patch_modifies_absolute_file_outside_base / test_full_disk_apply_patch_modifies_file_inside_base / test_full_disk_undo_deletes_created_file_prunes_base_subdirs_and_keeps_base / test_full_disk_old_manifest_rooted_at_drive_root_undo_keeps_workspace_base / test_full_disk_outside_file_recorded_absolute_and_undo_keeps_parents | 改前：apply_patch base 外 FAIL（目标路径在应用前发生变化…）；undo 用例 FAIL（WindowsPath(C:/) != workspace）；base 外绝对路径用例也 FAIL | _PreparedFile.path_base 记基准（base 内 workspace_base，base 外 None=绝对路径），_assert_target_unchanged 用同一基准；五个文件历史调用点改传 workspace_base_path(root)；_workspace_root_for 默认 workspace_base()；_prune_empty_parents 只清理 workspace_base() 之内且不删 base 本身及其祖先（旧清单同规则）；specs/base.py 用 join_workspace_base；全量 2421(+5)；redteam 108/108；daily 21/21；memory_eval PASS |
 | A2 | 未开始 | | | | |
 | A3 | 未开始 | | | | |
 | A4 | 未开始 | | | | |
