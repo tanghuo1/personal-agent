@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ HISTORY_FIELDS = (
     "tasks_file",
     "permission",
     "report_path",
+    "model",
 )
 HISTORY_REGRESSION_THRESHOLD = 0.10
 
@@ -78,6 +80,10 @@ def append_history_row(
         "tasks_file": report.get("tasks_file", ""),
         "permission": report.get("permission", ""),
         "report_path": str(report_path) if report_path is not None else "",
+        "model": report.get("model")
+        or os.environ.get("AGENT_MODEL")
+        or os.environ.get("DEFAULT_MODEL")
+        or "",
     }
     path = Path(history_path)
     path.parent.mkdir(parents=True, exist_ok=True)

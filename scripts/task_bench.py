@@ -567,6 +567,9 @@ def build_report(
         "daemon": {"url": f"ws://127.0.0.1:{port}/ws"},
         "permission": permission,
         "timeout_seconds": timeout,
+        "model": os.environ.get("AGENT_MODEL")
+        or os.environ.get("DEFAULT_MODEL")
+        or "",
         "summary": summarize(results),
         "tasks": results,
     }
