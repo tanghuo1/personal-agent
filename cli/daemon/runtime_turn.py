@@ -482,6 +482,15 @@ class RuntimeTurnMixin:
                 if checkpoint is not None and isinstance(result, dict):
                     self._attach_checkpoint_hint(result, checkpoint)
                     data["checkpoint"] = checkpoint
+            # A2：发给客户端并落库的 tool.end 结果/错误也要打码（run_shell 的结果
+            # 回显命令原文，失败信息也含命令）。用 redact_params 生成新对象，
+            # 不改 payload["result"]——那是模型看到的那份。
+            from .redaction import redact_params
+
+            if "result" in data:
+                data["result"] = redact_params(data["result"])
+            if "error" in data:
+                data["error"] = redact_params(data["error"])
             self._emit(active, protocol.EVENT_TOOL_END, data)
 
     def _create_auto_checkpoint(
