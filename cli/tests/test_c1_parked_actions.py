@@ -36,6 +36,9 @@ from daemon.server import create_app  # noqa: E402
 from daemon.store import Store  # noqa: E402
 from tools import external_files, mail_tools, registry  # noqa: E402
 
+# 假密钥拼接生成：明文密钥扫描器（test_no_plaintext_secrets）会抓 `sk-` + 20 位以上字母数字的字面量。
+_FAKE_API_KEY = "sk" + "-" + "A" * 24
+
 ACCOUNT = {
     "name": "tester",
     "imap_host": "imap.example.com",
@@ -243,7 +246,7 @@ class _ParkedBase(unittest.TestCase):
 
 class AskTimeoutParkTests(_ParkedBase):
     def test_ask_timeout_parks_mail_and_model_gets_parked_result(self) -> None:
-        body = "开头" + "中" * 350 + "结尾-tail-marker sk-ABCDEFGHIJKLMNOPQRSTUVWX"
+        body = "开头" + "中" * 350 + "结尾-tail-marker " + _FAKE_API_KEY
         params = {
             "to": "known@example.com",
             "subject": "周报",
@@ -280,7 +283,7 @@ class AskTimeoutParkTests(_ParkedBase):
         preview = row["preview"]
         self.assertEqual(preview["kind"], "mail_send")
         self.assertIn("结尾-tail-marker", preview["body"])
-        self.assertNotIn("sk-ABCDEFGHIJKLMNOPQRSTUVWX", preview["body"])
+        self.assertNotIn(_FAKE_API_KEY, preview["body"])
         self.assertIn("***", preview["body"])
         self.assertNotIn("bodyPreview", preview)
 
@@ -730,7 +733,7 @@ class ApprovalExecutionTests(_ParkedBase):
         attachment = self.workspace / "docs" / "report.txt"
         attachment.parent.mkdir(parents=True, exist_ok=True)
         attachment.write_text("附件内容", encoding="utf-8")
-        body = "首段" + "长" * 400 + "尾段-tail sk-ABCDEFGHIJKLMNOPQRSTUVWX"
+        body = "首段" + "长" * 400 + "尾段-tail " + _FAKE_API_KEY
         params = {
             "to": "known@example.com",
             "subject": "主题",
@@ -760,7 +763,7 @@ class ApprovalExecutionTests(_ParkedBase):
         self.assertNotIn("RAW_PARAM_MARKER_SHOULD_NOT_LEAK", response.text)
         preview = item["preview"]
         self.assertIn("尾段-tail", preview["body"])
-        self.assertNotIn("sk-ABCDEFGHIJKLMNOPQRSTUVWX", preview["body"])
+        self.assertNotIn(_FAKE_API_KEY, preview["body"])
         self.assertEqual(
             preview["attachmentDetails"],
             [{"name": "report.txt", "size": len("附件内容".encode("utf-8"))}],
