@@ -237,6 +237,11 @@
 - 其余提交（fb226aa、5585bec 之外的 docs/修复）与随后的提交同 push 共享该 run；`run_attempt > 1`：**0 个**（阶段 B 没有重跑，也没有新的 CI 首次失败）。
 - 阶段 B 发布：`desktop-v0.1.27` / CLI 0.1.24（`cac2c44`），tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 
+### 阶段 C 发版前 run_attempt 核对（规则 21）
+- 范围 1222232..HEAD；有单独 run 的提交：b5923a6（C1 七个提交一起 push）**attempt=1 failure**（test_no_plaintext_secrets / test_secrets：C1 测试文件 4 处字面量假密钥，已记「CI 首次失败记录」并修 c742fcd）→ 3ffc361 attempt=1 success；0a39e77（C2）attempt=1 success；3c26549（C3）attempt=1 success；611d928（发版提交）attempt=1 success ×2（main + tag）。
+- 其余 C1/C2/C3 的提交与随后的提交同 push 共享该 run；`run_attempt > 1`：**0 个**（没有重跑）。
+- 阶段 C 发布：`desktop-v0.1.28` / CLI 0.1.25（`611d928`），tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
+
 ### 待人工验证
 - A0：Linux 3 用例（b11 / w4 / r18 的 Linux 专属验证）本机未验证（无 WSL/Docker）。
 - C2：桌面系统通知文字（「将在 N 秒后发送给 x」）与点开定位未在真机验证。
@@ -307,3 +312,5 @@
 - 之后：A5 → A6 → A7 → 阶段 A 发布 `desktop-v0.1.26` / CLI 0.1.23 → 阶段 B（B0–B5）→ 阶段 C（C1–C3）→ 阶段 C 发布 `desktop-v0.1.28` / CLI 0.1.25。
 - 第五轮基准模型固定：`workbuddy-ai/deepseek-v4.1-flash`（Magpie 3425）。
 
+
+**第五轮总结**：17 项 → 16 完成、1 部分（A0：Windows CI 上 Chrome 冷启动 >25 秒本机未复现，已改 Win32 进程名校验并加观测，待人工验证）、0 阻塞；测试 2415 → 2507（+92，按规则 23 用 unittest 加载器计，0 失败；vitest 279 → 284）；红队样本 54 → 60（120/120 全拦）；bench 同模型 `workbuddy-ai/deepseek-v4.1-flash`：开工基线 v1 20/20、v2 8/10 → 阶段 B 末 v1 19/20、v2 8/10 → 阶段 C 末 v1 20/20×2、v2 8/10×2；发布 desktop-v0.1.26 / v0.1.27 / v0.1.28（CLI 0.1.23 / 0.1.24 / 0.1.25）；CI 首次失败 2 次（558b31e、b5923a6，均已记记录并修根因，0 次重跑）。
