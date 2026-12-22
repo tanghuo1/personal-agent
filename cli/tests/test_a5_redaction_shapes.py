@@ -7,7 +7,10 @@ Google API 密钥固定前缀；同时保护回归项、排除写法与第四轮
 
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
+from unittest import mock
 
 import agent.graph  # noqa: F401,E402 - 按生产入口先导入 graph
 from agent import logging_setup  # noqa: E402
@@ -137,6 +140,113 @@ class A5RedactionShapeTests(unittest.TestCase):
         for text in _UNCHANGED:
             with self.subTest(text=text):
                 self.assertEqual(logging_setup.redact_text(text), text)
+
+    def test_curl_combined_short_options_with_u(self) -> None:
+        self._assert_redacted(
+            "curl -sSu user:A5CurlCombo42 https://example.com",
+            "A5CurlCombo42",
+        )
+        self._assert_redacted(
+            "curl -sSuuser:A5CurlCombo43 https://example.com",
+            "A5CurlCombo43",
+        )
+        self._assert_redacted(
+            "curl -ksS -u user:A5CurlCombo44 https://example.com",
+            "A5CurlCombo44",
+        )
+
+    def test_xml_namespace_extra_tags_and_cdata(self) -> None:
+        cases = (
+            ("<access_token>A5XmlAccess42</access_token>", "A5XmlAccess42"),
+            ("<refresh_token>A5XmlRefresh42</refresh_token>", "A5XmlRefresh42"),
+            ("<client_secret>A5XmlClient42</client_secret>", "A5XmlClient42"),
+            ("<api_key>A5XmlApiKey42</api_key>", "A5XmlApiKey42"),
+            ("<apikey>A5XmlApikey42</apikey>", "A5XmlApikey42"),
+            (
+                "<ns:password>A5XmlNs42</ns:password>",
+                "A5XmlNs42",
+            ),
+            ("<ns:token>A5XmlNsToken42</ns:token>", "A5XmlNsToken42"),
+            (
+                "<token><![CDATA[A5XmlCdata42]]></token>",
+                "A5XmlCdata42",
+            ),
+            (
+                '<password><![CDATA[A5XmlCdataPass42]]></password>',
+                "A5XmlCdataPass42",
+            ),
+        )
+        for text, raw in cases:
+            with self.subTest(text=text):
+                self._assert_redacted(text, raw)
+
+    def test_xapp_token_prefix(self) -> None:
+        self._assert_redacted(
+            "slack app token xapp-1-A5XappToken42-abcdef123456",
+            "A5XappToken42",
+        )
+
+    def test_chinese_key_shi_wei_forms(self) -> None:
+        cases = (
+            ("密码是A5CnShi42", "A5CnShi42"),
+            ("口令是A5CnKouShi42", "A5CnKouShi42"),
+            ("密码为A5CnWei42", "A5CnWei42"),
+            ("口令为A5CnKouWei42", "A5CnKouWei42"),
+            ("密码是：A5CnShiColon42", "A5CnShiColon42"),
+            ("密码为：A5CnWeiColon42", "A5CnWeiColon42"),
+        )
+        for text, raw in cases:
+            with self.subTest(text=text):
+                self._assert_redacted(text, raw)
+
+    def test_chinese_key_false_positives_unchanged(self) -> None:
+        cases = (
+            "忘记密码：请点击链接重置",
+            "密码：已重置",
+            "忘记口令：请点击链接重置",
+            "密码是：请点击链接重置",
+            "密码为：已重置",
+            "密码：“请点击链接重置”",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                self.assertEqual(logging_setup.redact_text(text), text)
+
+    def test_chinese_key_quoted_and_numeric_values_redacted(self) -> None:
+        cases = (
+            ("密码：张三1990", "张三1990"),
+            ("密码：“A5CnQuoted42”", "A5CnQuoted42"),
+            ("密码：「A5CnBracket42」", "A5CnBracket42"),
+            ("密码：（A5CnParen42）", "A5CnParen42"),
+            ("密码：“abcd1234”", "abcd1234"),
+            ("密码：「abcd1234」", "abcd1234"),
+            ("密码为abcd1234", "abcd1234"),
+            ("密码是：abcd1234", "abcd1234"),
+        )
+        for text, raw in cases:
+            with self.subTest(text=text):
+                self._assert_redacted(text, raw)
+
+    def test_parked_mail_preview_keeps_normal_body_sentence(self) -> None:
+        from tools import approval_previews
+
+        with tempfile.TemporaryDirectory(prefix="a5-redact-preview-") as temp:
+            with mock.patch.dict(os.environ, {"DATA_DIR": temp}, clear=False):
+                preview = approval_previews.build_parked_preview(
+                    "mail_send",
+                    {
+                        "to": "a@example.com",
+                        "subject": "账号通知",
+                        "body": "忘记密码：请点击链接重置",
+                    },
+                    context={
+                        "account": "alpha",
+                        "recipients": ["a@example.com"],
+                        "resolved_from": [""],
+                    },
+                )
+        assert isinstance(preview, dict)
+        self.assertEqual(preview.get("body"), "忘记密码：请点击链接重置")
 
 
 if __name__ == "__main__":

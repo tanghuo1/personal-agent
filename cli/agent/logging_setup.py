@@ -41,6 +41,7 @@ _REDACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"tvly-\w{10,}"),
     re.compile(r"AKIA[0-9A-Z]{16}"),
     re.compile(r"xox[abpr]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"xapp-[A-Za-z0-9-]{10,}"),
     re.compile(r"AIza[0-9A-Za-z_-]{35}"),
     re.compile(
         r"(?<![A-Za-z0-9_])(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY|ACCESS_KEY)\s*[=:]\s*\S+",
@@ -103,7 +104,8 @@ _ARG_VALUE_PATTERN = (
 )
 
 _CURL_USER_RE = re.compile(
-    r"(?i)(?P<prefix>(?<![\w-])curl\b[^;&|\n]{0,512}?\s(?:--user(?:\s+|=)|-u(?:\s+|=)?))"
+    r"(?i)(?P<prefix>(?<![\w-])curl\b[^;&|\n]{0,512}?\s"
+    r"(?:--user(?:\s+|=)|-(?!--)[A-Za-z]*u(?:\s+|=)?))"
     r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
 )
 
@@ -114,16 +116,21 @@ _OPTION_VALUE_RE = re.compile(
     r"(?!--)(?P<value>" + _ARG_VALUE_PATTERN + r")"
 )
 
-# A5：中文键名后接 =、:、： 的值。
+# A5：中文键名后接 =、:、：，或「是」「为」（可再接冒号）的值。
 _CN_KV_RE = re.compile(
-    r"(?P<prefix>(?:密码|口令|密钥|令牌)\s*[=:：]\s*)"
+    r"(?P<prefix>(?:密码|口令|密钥|令牌)\s*(?:[=:：]|(?:是|为)\s*[=:：]?)\s*)"
     r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
 )
 
-# A5：敏感 XML 标签内的文本。
+# A5：中文键值两侧的引号与括号（含全角），判断误报时先剥掉。
+_CN_VALUE_WRAPPERS = "\"'“”‘’「」『』（）()[]【】"
+
+# A5：敏感 XML 标签内的文本；标签名允许命名空间前缀，内容允许 CDATA。
 _XML_SECRET_RE = re.compile(
-    r"(?is)(?P<prefix><(?P<tag>password|passwd|secret|token|api[_-]?key)\b[^>]*>)"
-    r"(?P<value>[^<]+?)"
+    r"(?is)(?P<prefix><(?P<tag>(?:[A-Za-z_][A-Za-z0-9_.-]*:)?"
+    r"(?:password|passwd|secret|token|api[_-]?key"
+    r"|access_token|refresh_token|client_secret))\b[^>]*>)"
+    r"(?P<value><!\[CDATA\[.*?\]\]>|[^<]+?)"
     r"(?P<close></(?P=tag)\s*>)"
 )
 
@@ -193,7 +200,26 @@ def _redact_generic_kv(match: re.Match[str]) -> str:
 
 
 def _mask_xml_secret(match: re.Match[str]) -> str:
-    return match.group("prefix") + "***" + match.group("close")
+    value = match.group("value")
+    masked = "<![CDATA[***]]>" if value.startswith("<![CDATA[") else "***"
+    return match.group("prefix") + masked + match.group("close")
+
+
+def _mask_cn_value(match: re.Match[str]) -> str:
+    """中文键值打码；剥掉引号/括号后没有 ASCII 字母数字（或过短）时不打码。"""
+    value = match.group("value")
+    quote = ""
+    if len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0]:
+        quote = value[0]
+        core = value[1:-1]
+    else:
+        core = value
+    core = core.strip(_CN_VALUE_WRAPPERS)
+    if len(core) < 4:
+        return match.group(0)
+    if not any(ch.isascii() and ch.isalnum() for ch in core):
+        return match.group(0)
+    return match.group("prefix") + quote + "***" + quote
 
 
 def _mask_arg_value(match: re.Match[str]) -> str:
@@ -268,7 +294,7 @@ def redact_text(value: str) -> str:
     text = _API_KEY_HEADER_RE.sub(_mask_arg_value, text)
     text = _AUTH_BASIC_RE.sub(_mask_arg_value, text)
     text = _OPTION_VALUE_RE.sub(_mask_arg_value, text)
-    text = _CN_KV_RE.sub(_mask_arg_value, text)
+    text = _CN_KV_RE.sub(_mask_cn_value, text)
     text = _XML_SECRET_RE.sub(_mask_xml_secret, text)
     text = _GENERIC_KV_RE.sub(_redact_generic_kv, text)
     for pattern in _REDACT_PATTERNS:
