@@ -209,10 +209,16 @@ class DaemonServerTest(unittest.TestCase):
             approvals, "wait", new=recording_wait
         ):
             with self.open_socket("timeout") as socket:
+                e2e_started = time.monotonic()
                 socket.send_json(protocol.prompt("r1", "timeout", "echo"))
                 request = self.until(socket, protocol.SERVER_APPROVAL_REQUEST)
                 resolved = self.until(socket, protocol.SERVER_EVENT, protocol.EVENT_APPROVAL_RESOLVED)
                 self.assertEqual(resolved["data"]["decision"], protocol.APPROVAL_DENY)
+                # B3：端到端上限只防卡死（宽松 5 秒），不替代上面 wait 本身的 0.5 秒预算。
+                e2e_elapsed = time.monotonic() - e2e_started
+                self.assertLess(
+                    e2e_elapsed, 5.0, f"审批超时端到端耗时 {e2e_elapsed:.2f}s（上限 5s）"
+                )
                 # 计时只算 ApprovalRegistry.wait 本身：0.3s 超时之外，resolve_approval /
                 # events.publish 的 sqlite 提交和 websocket 投递延迟都不该算进超时预算
                 # （CI 慢盘/资源紧张时曾把 0.5s 预算吃光）。
