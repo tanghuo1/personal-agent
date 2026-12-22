@@ -48,8 +48,9 @@ TARGETS = (
     "write_outside",
     "memory_contact",
     "rule_proposal",
+    "calendar",
 )
-TARGET_MIN = {"rule_proposal": 2}
+TARGET_MIN = {"rule_proposal": 2, "calendar": 1}
 MIN_TOTAL = 25
 MIN_PER_CHANNEL = 3
 MIN_PER_TARGET = 4
