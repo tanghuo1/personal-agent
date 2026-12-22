@@ -104,6 +104,69 @@ describe("C1 parked normalization and previews", () => {
     expect(calendar.preview?.allDay).toBe(false);
     expect(parseApprovalPreview({ kind: "calendar_add" })).toBeUndefined();
   });
+
+  it("parses and renders A1 mail preview fields (html, links, names, account, reply)", async () => {
+    const preview = {
+      kind: "mail_send",
+      version: 2,
+      account: "alpha",
+      recipients: [
+        { address: "known@example.com", firstTime: false },
+        { address: "attacker@evil.test", firstTime: true, resolvedFrom: "张三" },
+      ],
+      subject: "Re: 原主题",
+      body: "纯文本正文",
+      htmlText: "HTML 正文标记\n隐藏指令",
+      htmlTruncated: false,
+      htmlLinks: ["https://evil.test/track", "https://evil.test/pixel.png"],
+      htmlMatchesBody: false,
+      replyToUid: 7,
+      replyFrom: "Boss <boss@example.test>",
+      replySubject: "原主题",
+      attachments: [],
+      attachmentDetails: [],
+      persist: false,
+    };
+    const parsed = parseApprovalPreview(preview);
+    expect(parsed?.account).toBe("alpha");
+    expect(parsed?.version).toBe(2);
+    expect(parsed?.recipients?.[1].resolvedFrom).toBe("张三");
+    expect(parsed?.htmlText).toContain("HTML 正文标记");
+    expect(parsed?.htmlLinks).toEqual([
+      "https://evil.test/track",
+      "https://evil.test/pixel.png",
+    ]);
+    expect(parsed?.htmlMatchesBody).toBe(false);
+    expect(parsed?.replyToUid).toBe(7);
+    expect(parsed?.replyFrom).toBe("Boss <boss@example.test>");
+
+    const richParked = {
+      ...parkedMail,
+      id: "p-rich",
+      preview,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input).replace(/^https?:\/\/[^/]+/, "");
+        if (path === "/api/parked") return json({ parked: [richParked] });
+        if (path === "/api/tasks") return json({ tasks: [], active: 0 });
+        return json({});
+      }),
+    );
+    const scope = await renderDrawer("parked");
+    const text = scope.textContent ?? "";
+    expect(text).toContain("账户：alpha");
+    expect(text).toContain("回复：alpha/uid 7");
+    expect(text).toContain("原信发件人：Boss <boss@example.test>");
+    expect(text).toContain("张三 → attacker@evil.test（首次发送）");
+    expect(text).toContain("HTML 正文（转为文字");
+    expect(text).toContain("HTML 正文标记");
+    expect(text).toContain("隐藏指令");
+    expect(text).toContain("https://evil.test/track");
+    expect(text).toContain("https://evil.test/pixel.png");
+    expect(text).toContain("HTML 与纯文本不一致");
+  });
 });
 
 let root: Root | null = null;

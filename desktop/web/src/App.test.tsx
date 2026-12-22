@@ -1535,6 +1535,43 @@ describe("C1 approval preview cards", () => {
     expect(text).toContain("q1.pdf");
   });
 
+  it("renders A1 mail preview html, links, resolved name, account and reply", async () => {
+    await receive({
+      type: "approval.request",
+      id: "a1-mail",
+      sessionId: "s1",
+      tool: "mail_send",
+      params: { to: "known@example.com, 张三" },
+      risk: "high",
+      preview: {
+        kind: "mail_send",
+        version: 2,
+        account: "alpha",
+        recipients: [
+          { address: "known@example.com", firstTime: false },
+          { address: "attacker@evil.test", firstTime: true, resolvedFrom: "张三" },
+        ],
+        subject: "Re: 原主题",
+        bodyPreview: "纯文本正文",
+        bodyTruncated: false,
+        htmlText: "HTML 卡片标记",
+        htmlTruncated: false,
+        htmlLinks: ["https://evil.test/card"],
+        htmlMatchesBody: false,
+        replyToUid: 9,
+        attachments: [],
+        persist: false,
+      },
+    });
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("账户：alpha");
+    expect(text).toContain("回复：alpha/uid 9");
+    expect(text).toContain("张三 → attacker@evil.test（首次发送）");
+    expect(text).toContain("HTML 卡片标记");
+    expect(text).toContain("https://evil.test/card");
+    expect(text).toContain("HTML 与纯文本不一致");
+  });
+
   it("renders run_shell full command and working directory", async () => {
     await receive({
       type: "approval.request",

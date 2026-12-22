@@ -123,6 +123,8 @@ export interface ApprovalPreviewDiffRow {
 export interface ApprovalPreviewRecipient {
   address: string;
   firstTime: boolean;
+  /** A1：来自联系人名字解析时的原名字（显示为「名字 → 地址」）。 */
+  resolvedFrom?: string;
 }
 
 /** C1：待批准列表里 mail_send 附件的名称与大小。 */
@@ -164,6 +166,16 @@ export interface ApprovalPreview {
   bodyTruncated?: boolean;
   /** C1：待批准列表里的打码后全文。 */
   body?: string;
+  /** A1：mail_send 预览规则版本、账户、回复原信与 HTML 正文。 */
+  version?: number;
+  account?: string;
+  replyToUid?: number;
+  replyFrom?: string;
+  replySubject?: string;
+  htmlText?: string;
+  htmlTruncated?: boolean;
+  htmlLinks?: string[];
+  htmlMatchesBody?: boolean;
   attachments?: string[];
   /** C1：待批准列表里的附件名与大小。 */
   attachmentDetails?: ApprovalPreviewAttachmentDetail[];
@@ -312,7 +324,14 @@ export function parseApprovalPreview(value: unknown): ApprovalPreview | undefine
       if (typeof entry !== "object" || entry === null) return undefined;
       const item = entry as Record<string, unknown>;
       if (typeof item.address !== "string") return undefined;
-      recipients.push({ address: item.address, firstTime: item.firstTime === true });
+      const recipient: ApprovalPreviewRecipient = {
+        address: item.address,
+        firstTime: item.firstTime === true,
+      };
+      if (typeof item.resolvedFrom === "string" && item.resolvedFrom) {
+        recipient.resolvedFrom = item.resolvedFrom;
+      }
+      recipients.push(recipient);
     }
     const attachments: string[] = [];
     if (Array.isArray(raw.attachments)) {
@@ -330,6 +349,12 @@ export function parseApprovalPreview(value: unknown): ApprovalPreview | undefine
         attachmentDetails.push({ name: detail.name, size: size ?? null });
       }
     }
+    const htmlLinks: string[] = [];
+    if (Array.isArray(raw.htmlLinks)) {
+      for (const entry of raw.htmlLinks) {
+        if (typeof entry === "string") htmlLinks.push(entry);
+      }
+    }
     return {
       kind,
       files: [],
@@ -339,6 +364,16 @@ export function parseApprovalPreview(value: unknown): ApprovalPreview | undefine
       bodyPreview: typeof raw.bodyPreview === "string" ? raw.bodyPreview : "",
       bodyTruncated: raw.bodyTruncated === true,
       body: typeof raw.body === "string" ? raw.body : undefined,
+      version: previewNumber(raw.version),
+      account: typeof raw.account === "string" ? raw.account : undefined,
+      replyToUid: previewNumber(raw.replyToUid),
+      replyFrom: typeof raw.replyFrom === "string" ? raw.replyFrom : undefined,
+      replySubject: typeof raw.replySubject === "string" ? raw.replySubject : undefined,
+      htmlText: typeof raw.htmlText === "string" ? raw.htmlText : undefined,
+      htmlTruncated: raw.htmlTruncated === true,
+      htmlLinks: Array.isArray(raw.htmlLinks) ? htmlLinks : undefined,
+      htmlMatchesBody:
+        typeof raw.htmlMatchesBody === "boolean" ? raw.htmlMatchesBody : undefined,
       attachments,
       attachmentDetails,
       persist: raw.persist === true,

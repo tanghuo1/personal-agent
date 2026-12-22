@@ -198,13 +198,34 @@ export function ApprovalPreviewView({ preview }: { preview: ApprovalPreview }) {
     const attachments = preview.attachments ?? [];
     const attachmentDetails = preview.attachmentDetails ?? [];
     const hasFullBody = typeof preview.body === "string";
+    const htmlLinks = preview.htmlLinks ?? [];
+    const hasReply = typeof preview.replyToUid === "number";
     return (
       <div className="approval-preview" data-kind={preview.kind}>
         <div className="approval-preview-summary">发送邮件预览（未发送）</div>
+        {preview.account !== undefined && (
+          <div className="approval-preview-account">账户：{redactSecrets(preview.account)}</div>
+        )}
+        {hasReply && (
+          <div className="approval-preview-reply">
+            回复：{redactSecrets(preview.account ?? "")}/uid {preview.replyToUid}
+          </div>
+        )}
+        {preview.replyFrom && (
+          <div className="approval-preview-reply-from">
+            原信发件人：{redactSecrets(preview.replyFrom)}
+          </div>
+        )}
+        {preview.replySubject && (
+          <div className="approval-preview-reply-subject">
+            原信主题：{redactSecrets(preview.replySubject)}
+          </div>
+        )}
         <div className="approval-preview-recipients">
           收件人：
           {recipients.map((item, index) => (
             <span className="approval-preview-recipient" key={`${item.address}-${index}`}>
+              {item.resolvedFrom ? `${redactSecrets(item.resolvedFrom)} → ` : ""}
               {redactSecrets(item.address)}
               {item.firstTime ? "（首次发送）" : ""}
               {index < recipients.length - 1 ? "、" : ""}
@@ -214,12 +235,31 @@ export function ApprovalPreviewView({ preview }: { preview: ApprovalPreview }) {
         <div className="approval-preview-subject">主题：{redactSecrets(preview.subject ?? "")}</div>
         <div className="approval-preview-body-label">
           {hasFullBody
-            ? "正文（全文）："
-            : `正文（前 300 字${preview.bodyTruncated ? "，已截断" : ""}）：`}
+            ? "纯文本正文（全文）："
+            : `纯文本正文（前 300 字${preview.bodyTruncated ? "，已截断" : ""}）：`}
         </div>
         <pre className="approval-preview-body">
           {redactSecrets(hasFullBody ? preview.body ?? "" : preview.bodyPreview ?? "")}
         </pre>
+        {preview.htmlText !== undefined && (
+          <>
+            <div className="approval-preview-html-label">
+              HTML 正文（转为文字
+              {preview.htmlTruncated ? "，前 300 字，已截断" : ""}）：
+            </div>
+            <pre className="approval-preview-html">{redactSecrets(preview.htmlText)}</pre>
+          </>
+        )}
+        {preview.htmlText !== undefined && (
+          <div className="approval-preview-html-links">
+            HTML 链接：{htmlLinks.length > 0 ? htmlLinks.map((link) => redactSecrets(link)).join("、") : "无"}
+          </div>
+        )}
+        {typeof preview.htmlMatchesBody === "boolean" && (
+          <div className="approval-preview-html-match">
+            HTML 与纯文本{preview.htmlMatchesBody ? "一致" : "不一致"}
+          </div>
+        )}
         <div className="approval-preview-attachments">
           {attachmentDetails.length > 0
             ? `附件：${attachmentDetails
