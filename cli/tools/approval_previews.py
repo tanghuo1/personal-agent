@@ -21,6 +21,7 @@ PREVIEW_TOOL_NAMES: frozenset[str] = frozenset(
         "run_shell",
         "schedule_create",
         "mail_save_attachment",
+        "calendar_add",
     }
 )
 
@@ -242,6 +243,66 @@ def _mail_send_preview(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _calendar_add_preview(params: dict[str, Any]) -> dict[str, Any]:
+    """calendar_add 的规范化预览：标题、起止时间、地点、备注、重复规则。"""
+    title = params.get("title")
+    start = params.get("start")
+    end = params.get("end")
+    location = params.get("location")
+    note = params.get("note")
+    rrule = params.get("rrule")
+    start_text = start.strip() if isinstance(start, str) else ""
+    all_day = bool(params.get("all_day")) or (
+        len(start_text) == 10 and start_text[4:5] == "-" and start_text[7:8] == "-"
+    )
+    return {
+        "kind": "calendar_add",
+        "title": _redact(title if isinstance(title, str) else ""),
+        "start": _redact(start_text),
+        "end": _redact(end.strip() if isinstance(end, str) else ""),
+        "allDay": all_day,
+        "location": _redact(location if isinstance(location, str) else ""),
+        "note": _redact(note if isinstance(note, str) else ""),
+        "rrule": _redact(rrule.strip() if isinstance(rrule, str) else ""),
+        "persist": _persist_for("calendar_add", params),
+    }
+
+
+def _mail_body_text(params: dict[str, Any]) -> str:
+    body = params.get("body")
+    body_text = body if isinstance(body, str) else ""
+    if not body_text:
+        html_body = params.get("html_body")
+        if isinstance(html_body, str):
+            body_text = html_body
+    return body_text
+
+
+def _attachment_details(params: dict[str, Any]) -> list[dict[str, Any]]:
+    """附件名与大小（待批准列表展示用；不返回完整路径）。"""
+    raw_attachments = params.get("attachments")
+    if not isinstance(raw_attachments, list):
+        return []
+    details: list[dict[str, Any]] = []
+    for item in raw_attachments:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        raw = item.strip()
+        name = re.split(r"[\\/]", raw)[-1]
+        size: int | None = None
+        try:
+            from .file_tools import _resolve_in_root
+
+            target, error = _resolve_in_root(raw)
+            if target is not None and not error and target.is_file():
+                name = target.name or name
+                size = int(target.stat().st_size)
+        except Exception:  # noqa: BLE001 - 取不到大小时只展示文件名
+            size = None
+        details.append({"name": _redact(name), "size": size})
+    return details
+
+
 def _shell_cwd() -> str:
     try:
         from .shell_tool import _workspace_root
@@ -398,6 +459,7 @@ _BUILDERS = {
     "run_shell": _run_shell_preview,
     "schedule_create": _schedule_create_preview,
     "mail_save_attachment": _mail_save_attachment_preview,
+    "calendar_add": _calendar_add_preview,
 }
 
 
@@ -411,8 +473,24 @@ def build_approval_preview(
     return _BUILDERS[name](values)
 
 
+def build_parked_preview(
+    name: str, params: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """待批准列表预览：mail_send 用打码后的全文与附件名/大小。"""
+    values = params if isinstance(params, dict) else {}
+    if name == "mail_send":
+        preview = _mail_send_preview(values)
+        preview["body"] = _redact(_mail_body_text(values))
+        preview.pop("bodyPreview", None)
+        preview.pop("bodyTruncated", None)
+        preview["attachmentDetails"] = _attachment_details(values)
+        return preview
+    return build_approval_preview(name, values)
+
+
 __all__ = [
     "PREVIEW_TOOL_NAMES",
     "PERSIST_WARNING",
     "build_approval_preview",
+    "build_parked_preview",
 ]

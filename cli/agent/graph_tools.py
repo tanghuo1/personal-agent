@@ -460,6 +460,23 @@ def _execute_tool(
             _notify_tool_state(callbacks, name, "error")
             _notify_tool_state(callbacks, name, "end")
             return denial
+        if isinstance(approval, dict) and approval.get("parked"):
+            # C1：审批超时后已转存待批准操作，模型收到统一的 parked 结果；
+            # handler 未执行（side_effect_state=none），不重复重试。
+            parked_result = approval.get("result")
+            if not isinstance(parked_result, dict):
+                parked_result = {
+                    "ok": False,
+                    "data": {"error_code": "parked", "side_effect_state": "none"},
+                    "message": (
+                        "已存为待批准操作，用户批准后执行；不要重试，也不要换别的工具绕过"
+                    ),
+                }
+            logger.info("工具已转为待批准 name=%s", name)
+            _notify_tool("tool_end", name, {"result": parked_result}, observer=observer, call_id=call_id)
+            _notify_tool_state(callbacks, name, "error")
+            _notify_tool_state(callbacks, name, "end")
+            return parked_result
         params, approval_token = approval
         approval_granted = True
 
@@ -567,7 +584,7 @@ def _approve_tool_call(
     mode: str | None,
     allowed_tools: list[str] | None,
     permission_mode: str | None,
-) -> tuple[dict[str, Any], str | None] | None:
+) -> tuple[dict[str, Any], str | None] | dict[str, Any] | None:
     """在 ``needs_confirmation`` 拒绝上挂起等待用户决定。
 
     返回 ``(带 confirm=True 的参数字典, 一次性审批令牌或 None)`` 表示放行；
@@ -603,6 +620,17 @@ def _approve_tool_call(
         token_value = raw_decision.get("approvalToken")
         if isinstance(token_value, str) and token_value.strip():
             approval_token = token_value
+    if decision == "parked":
+        parked_result = (
+            raw_decision.get("parkedResult")
+            if isinstance(raw_decision, dict)
+            else None
+        )
+        if isinstance(parked_result, dict):
+            logger.info("工具审批结果：已转为待批准 name=%s", name)
+            return {"parked": True, "result": parked_result}
+        logger.warning("工具审批返回 parked 但缺少 parkedResult name=%s", name)
+        return None
     if decision == "allow_always":
         # 核心不再支持持久授权：旧审批方返回 allow_always 时也只放行这一次，
         # 绝不落成可复用的 grant（daemon 早已降级；CLI 走同一规则）。

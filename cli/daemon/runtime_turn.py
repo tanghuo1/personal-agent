@@ -149,20 +149,26 @@ class RuntimeTurnMixin:
                 agent_extra: dict[str, Any] = {}
                 if resume_force_tools:
                     agent_extra["force_approval_tools"] = list(resume_force_tools)
-                reply = _runtime_module().run_agent(
-                    round_text,
-                    context=context,
-                    callbacks=callbacks,
-                    tool_observer=observer,
-                    approval_handler=approval_handler,
-                    mode=mode,
-                    budget_observer=budget_observer,
-                    tainted=next_tainted,
-                    taint_observer=taint_observer,
-                    taint_sources=next_taint_sources,
-                    taint_sources_observer=taint_sources_observer,
-                    **agent_extra,
+                from tools import registry as registry_module
+
+                park_callback = lambda tool, params, denial, reason: self._park_guard(  # noqa: E731
+                    active, tool, params, denial, reason
                 )
+                with registry_module.park_unconfirmed_scope(park_callback):
+                    reply = _runtime_module().run_agent(
+                        round_text,
+                        context=context,
+                        callbacks=callbacks,
+                        tool_observer=observer,
+                        approval_handler=approval_handler,
+                        mode=mode,
+                        budget_observer=budget_observer,
+                        tainted=next_tainted,
+                        taint_observer=taint_observer,
+                        taint_sources=next_taint_sources,
+                        taint_sources_observer=taint_sources_observer,
+                        **agent_extra,
+                    )
                 self._check_cancel(active)
                 round_tainted = bool(taint_state.get("tainted", next_tainted))
                 round_sources = list(taint_state.get("sources") or [])
@@ -562,7 +568,9 @@ class RuntimeTurnMixin:
             turn_id=active.id,
             approval_id=approval_id,
         )
-        if active.agent_schedule:
+        from tools import registry as registry_module
+
+        if active.agent_schedule and name not in registry_module.PARKABLE_TOOLS:
             self._notify_agent_schedule_approval(active, name)
         risk = self._risk(name, params, denial)
         from .redaction import redact_params
@@ -582,25 +590,64 @@ class RuntimeTurnMixin:
                 protocol.EVENT_APPROVAL_REQUEST,
                 request_data,
             )
-            decision = protocol.effective_approval_decision(
-                self.approvals.wait(approval_id, self.approval_timeout)
+            raw_decision, timed_out = self.approvals.wait_detailed(
+                approval_id, self.approval_timeout
             )
+            decision = protocol.effective_approval_decision(raw_decision)
+            # C1：白名单工具在 ask 审批超时且设置开启时转存待批准操作。
+            parked_row: dict[str, Any] | None = None
+            if (
+                timed_out
+                and decision == protocol.APPROVAL_DENY
+                and not active.cancel.is_set()
+                and name in registry_module.PARKABLE_TOOLS
+                and registry_module.park_unconfirmed_enabled()
+            ):
+                try:
+                    from . import parked as parked_store
+
+                    parked_row = parked_store.park_action(
+                        name,
+                        params,
+                        session_id=active.session_id,
+                        turn_id=active.id,
+                        schedule_id=active.schedule_id,
+                        trigger=parked_store.TRIGGER_TIMEOUT,
+                        denial=denial,
+                        db_path=self.store.db_path,
+                        agent_schedule=bool(active.agent_schedule),
+                    )
+                except Exception as exc:  # noqa: BLE001 - 停放失败按原拒绝处理
+                    logger.warning("审批超时转存待批准失败 name=%s：%s", name, exc)
+                    parked_row = None
             # The effective grant is a single call; the row is persisted as
             # ``allow_once`` and can never be reused by a later call.
             self.store.resolve_approval(approval_id, decision)
+            resolved_data: dict[str, Any] = {
+                "id": approval_id,
+                "decision": decision,
+                # No approval is remembered: the next call asks again.
+                "remembered": False,
+            }
+            if parked_row is not None:
+                resolved_data["parked"] = True
+                resolved_data["parkedId"] = parked_row["id"]
             self.events.publish(
                 active.session_id,
                 active.id,
                 protocol.EVENT_APPROVAL_RESOLVED,
-                {
-                    "id": approval_id,
-                    "decision": decision,
-                    # No approval is remembered: the next call asks again.
-                    "remembered": False,
-                },
+                resolved_data,
             )
             if active.cancel.is_set():
                 raise TurnCancelled()
+            if parked_row is not None:
+                from . import parked as parked_store
+
+                return {
+                    "decision": "parked",
+                    "parkedId": parked_row["id"],
+                    "parkedResult": parked_store.parked_result(parked_row),
+                }
             if decision == protocol.APPROVAL_ALLOW_ONCE and approval_token:
                 # Hand the token back only to the kernel's trusted approval
                 # context; it never travels to the client or tool params.
@@ -610,6 +657,46 @@ class RuntimeTurnMixin:
             self.approvals.resolve(approval_id, protocol.APPROVAL_DENY)
             self.store.resolve_approval(approval_id, protocol.APPROVAL_DENY)
             raise
+
+    def _park_guard(
+        self,
+        active: ActiveTurn,
+        name: str,
+        params: dict[str, Any],
+        denial: dict[str, Any],
+        reason: str,
+    ) -> dict[str, Any] | None:
+        """C1：auto 守卫 needs_confirmation（tainted/unknown_recipient）时停放。"""
+        self._check_cancel(active)
+        from tools import registry as registry_module
+
+        if name not in registry_module.PARKABLE_TOOLS:
+            return None
+        if not registry_module.park_unconfirmed_enabled():
+            return None
+        try:
+            from . import parked as parked_store
+
+            row = parked_store.park_action(
+                name,
+                params,
+                session_id=active.session_id,
+                turn_id=active.id,
+                schedule_id=active.schedule_id,
+                trigger=parked_store.TRIGGER_GUARD,
+                denial=denial,
+                db_path=self.store.db_path,
+                agent_schedule=bool(active.agent_schedule),
+            )
+        except Exception as exc:  # noqa: BLE001 - 停放失败回退原守卫拒绝
+            logger.warning(
+                "守卫拦截转存待批准失败 name=%s reason=%s：%s",
+                name,
+                reason,
+                exc,
+            )
+            return None
+        return parked_store.parked_result(row)
 
     @staticmethod
     def _approval_denial_fields(denial: dict[str, Any]) -> dict[str, Any]:

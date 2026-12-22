@@ -241,6 +241,44 @@ class CliApprovalPromptTests(ApprovalPreviewTestCase):
         self.assertIn("规则二", rendered)
         self.assertIn(PERSIST_TEXT, rendered)
 
+    def test_cli_approval_prompt_prints_calendar_add_preview(self) -> None:
+        from cli import app as cli_app
+
+        outputs: list[str] = []
+        stdin = SimpleNamespace(isatty=lambda: True)
+        with (
+            mock.patch.object(cli_app.sys, "stdin", stdin),
+            mock.patch("builtins.input", return_value="n"),
+            mock.patch(
+                "builtins.print",
+                side_effect=lambda *args, **kwargs: outputs.append(
+                    " ".join(str(arg) for arg in args)
+                ),
+            ),
+        ):
+            decision = cli_app._terminal_approval_handler(
+                "calendar_add",
+                {
+                    "title": "项目评审",
+                    "start": "2026-12-24T10:00",
+                    "end": "2026-12-24T11:00",
+                    "location": "会议室 A",
+                    "note": "带材料",
+                    "rrule": "FREQ=WEEKLY",
+                },
+                {"data": {"needs_confirmation": True}},
+            )
+
+        self.assertEqual(decision, "deny")
+        rendered = "\n".join(outputs)
+        self.assertIn("添加日程预览", rendered)
+        self.assertIn("项目评审", rendered)
+        self.assertIn("2026-12-24T10:00", rendered)
+        self.assertIn("2026-12-24T11:00", rendered)
+        self.assertIn("会议室 A", rendered)
+        self.assertIn("带材料", rendered)
+        self.assertIn("FREQ=WEEKLY", rendered)
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main(verbosity=2)

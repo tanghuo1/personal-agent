@@ -30,6 +30,11 @@ from ._taint_guard import (
 from .mail_contacts import known_recipients
 from .shell_tool import dangerous_command_reason
 from .specs import CAPABILITIES, ToolSpec, build_tool_specs
+from .parked_scope import (
+    PARKABLE_TOOLS, is_parked_execution, maybe_park_guard_denial,
+    park_unconfirmed_enabled, park_unconfirmed_scope, parked_execution_scope,
+    parked_summary_kwargs,
+)
 from .untrusted import source_for_tool, wrap_untrusted
 
 logger = logging.getLogger(__name__)
@@ -70,7 +75,6 @@ _TAINT_SOURCES: contextvars.ContextVar[tuple[dict[str, str], ...]] = (
 _ACTION_CONTEXT: contextvars.ContextVar[tuple[str | None, str | None]] = (
     contextvars.ContextVar("tool_action_context", default=(None, None))
 )
-
 
 @contextlib.contextmanager
 def action_context(
@@ -403,6 +407,7 @@ def _record_tool_action(
             turn_id=turn_id,
             approved_by="user" if is_tool_call_approved(spec.name) else "",
             result_status=result_status,
+            **parked_summary_kwargs(spec.name, values, result, capabilities),
         )
         if queue_id and isinstance(record, dict) and record.get("id"):
             try:
@@ -435,6 +440,9 @@ def get_handler(name: str) -> Callable[[dict], dict] | None:
         values = params if isinstance(params, dict) else {}
         denial = _tainted_guard_denial(spec, values)
         if denial is not None:
+            parked = maybe_park_guard_denial(spec.name, values, denial)
+            if parked is not None:
+                return parked
             # 守卫在 handler 之前拦截（side_effect_state=none）：工具并未执行，
             # 不写操作记录，避免「被拦截的攻击」在磁盘上留下副作用。
             return denial
@@ -759,8 +767,9 @@ __all__ = [
     "ToolSpec",
     "TOOL_REGISTRY",
     "CAPABILITIES",
-    "action_context",
-    "current_action_context",
+    "PARKABLE_TOOLS", "action_context", "current_action_context",
+    "is_parked_execution", "park_unconfirmed_enabled",
+    "park_unconfirmed_scope", "parked_execution_scope",
     "approved_tool_call",
     "approval_token_for",
     "release_approval_token",

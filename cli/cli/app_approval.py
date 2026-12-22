@@ -174,6 +174,22 @@ def _print_approval_preview(preview: dict[str, Any]) -> None:
             print(f"是否改名：否（{preview.get('filename') or ''}）")
         _print_persist_warning(preview)
         return
+    if kind == "calendar_add":
+        print("添加日程预览（未创建）：")
+        print(f"标题：{preview.get('title') or ''}")
+        if preview.get("allDay"):
+            print(f"开始：{preview.get('start') or ''}（全天）")
+        else:
+            print(f"开始：{preview.get('start') or ''}")
+        print(f"结束：{preview.get('end') or ''}")
+        if preview.get("location"):
+            print(f"地点：{preview.get('location')}")
+        if preview.get("note"):
+            print(f"备注：{preview.get('note')}")
+        if preview.get("rrule"):
+            print(f"重复规则：{preview.get('rrule')}")
+        _print_persist_warning(preview)
+        return
     if kind == "browser_act":
         print("浏览器操作审批预览：")
         print(f"页面 URL：{preview.get('url') or '（未知）'}")

@@ -99,6 +99,20 @@ class ApprovalRegistry:
             self._pending.pop(approval_id, None)
         return decision
 
+    def wait_detailed(
+        self, approval_id: str, timeout: float = 60.0
+    ) -> tuple[str, bool]:
+        """与 :meth:`wait` 相同，但额外返回是否超时（``timed_out``）。
+
+        内部仍委托 :meth:`wait`，保持现有对 ``wait`` 的包装/计时兼容。
+        """
+        with self._lock:
+            item = self._pending.get(approval_id)
+        decision = self.wait(approval_id, timeout)
+        if item is None:
+            return decision, True
+        return decision, item.decision is None
+
     def resolve(self, approval_id: str, decision: str) -> bool:
         if decision not in protocol.APPROVAL_DECISIONS:
             raise ValueError(f"Unknown approval decision: {decision}")
