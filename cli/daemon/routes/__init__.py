@@ -13,6 +13,7 @@ from . import (
     memory,
     notifications,
     overview,
+    parked,
     schedules,
     sessions,
     tools,
@@ -24,6 +25,7 @@ def build_routes(daemon: Any) -> list[Route]:
     routes: list[Route] = []
     routes.extend(core.build_routes(daemon))
     routes.extend(notifications.build_routes(daemon))
+    routes.extend(parked.build_routes(daemon))
     routes.extend(integrations.build_routes(daemon))
     routes.extend(sessions.build_routes(daemon))
     routes.extend(overview.build_routes(daemon))

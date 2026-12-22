@@ -1,0 +1,85 @@
+"""C1 待批准操作路由：列表、批准执行、拒绝（仅桌面端令牌可访问）。"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from .. import parked as parked_store
+
+logger = logging.getLogger("daemon.server")
+
+
+def _error_response(result: dict[str, Any]) -> JSONResponse:
+    code = str(result.get("code") or "")
+    message = str(result.get("error") or "操作失败")
+    if code == "not_found":
+        return JSONResponse({"error": message}, status_code=404)
+    if code in {"conflict", "expired"}:
+        return JSONResponse({"error": message}, status_code=409)
+    return JSONResponse({"error": message}, status_code=502)
+
+
+def build_routes(daemon: Any) -> list[Route]:
+    async def list_parked_endpoint(request: Request) -> JSONResponse:
+        """GET /api/parked：待批准操作列表（不含原始 params）。"""
+        del request
+        try:
+            items = await asyncio.to_thread(
+                parked_store.list_parked, db_path=daemon.store.db_path
+            )
+        except Exception as exc:  # noqa: BLE001 - 读取失败不拖垮 daemon
+            logger.exception("读取待批准列表失败")
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        return JSONResponse({"parked": items})
+
+    async def approve_parked_endpoint(request: Request) -> JSONResponse:
+        """POST /api/parked/{id}/approve：原子批准并在工作线程里执行。"""
+        parked_id = str(request.path_params["parked_id"])
+        try:
+            result = await asyncio.to_thread(
+                parked_store.approve_parked,
+                parked_id,
+                db_path=daemon.store.db_path,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("批准待批准操作失败 id=%s", parked_id)
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        if "code" in result and not result.get("parked"):
+            return _error_response(result)
+        return JSONResponse(result)
+
+    async def reject_parked_endpoint(request: Request) -> JSONResponse:
+        """POST /api/parked/{id}/reject：原子拒绝，不执行。"""
+        parked_id = str(request.path_params["parked_id"])
+        try:
+            result = await asyncio.to_thread(
+                parked_store.reject_parked,
+                parked_id,
+                db_path=daemon.store.db_path,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("拒绝待批准操作失败 id=%s", parked_id)
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        if not result.get("ok"):
+            return _error_response(result)
+        return JSONResponse(result)
+
+    return [
+        Route("/api/parked", list_parked_endpoint, methods=["GET"]),
+        Route(
+            "/api/parked/{parked_id}/approve",
+            approve_parked_endpoint,
+            methods=["POST"],
+        ),
+        Route(
+            "/api/parked/{parked_id}/reject",
+            reject_parked_endpoint,
+            methods=["POST"],
+        ),
+    ]
