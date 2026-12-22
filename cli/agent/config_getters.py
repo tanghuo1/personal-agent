@@ -21,6 +21,7 @@ from .config_env import (
 )
 from .config_mail import quarantine_corrupt_mail_accounts  # noqa: F401
 from .config_mail import report_corrupt_mail_accounts
+from .config_prefs import clamp_mail_send_delay_preference
 
 logger = logging.getLogger("agent.config")
 
@@ -445,7 +446,7 @@ def _preference_mail_send_delay_seconds() -> float | None:
     if not math.isfinite(number) or number < 0:
         return None
     if number > MAX_MAIL_SEND_DELAY_SECONDS:
-        return None
+        return clamp_mail_send_delay_preference(number)
     return number
 
 

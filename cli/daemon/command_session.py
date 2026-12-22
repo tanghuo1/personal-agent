@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -24,6 +25,12 @@ logger = get_logger("daemon.command_session")
 
 _MODES = ("normal", "plan")
 
+# B2：每个会话目录最多保留的 /clear 归档数（超出删最旧的）。
+MAX_CLEARED_ARCHIVES = 20
+_CLEARED_ARCHIVE_RE = re.compile(
+    r"^history\.cleared-(\d{8}-\d{6})(?:-(\d+))?\.json$"
+)
+
 
 def _session_history_path(data_dir: str | Path, session_id: str) -> Path:
     """``<data_dir>/sessions/<id>/history.json``；越界时抛 ``ValueError``。"""
@@ -37,6 +44,28 @@ def _session_history_path(data_dir: str | Path, session_id: str) -> Path:
 def _cleared_stamp() -> str:
     """归档文件时间戳（本地时间，精确到秒）。"""
     return time.strftime("%Y%m%d-%H%M%S")
+
+
+def _archive_sort_key(path: Path) -> tuple[int, str, int, str]:
+    """按（时间戳，同秒序号）排序；无法解析的文件名视为最旧。"""
+    match = _CLEARED_ARCHIVE_RE.match(path.name)
+    if not match:
+        return (0, "", 0, path.name)
+    stamp, counter = match.groups()
+    return (1, stamp, int(counter) if counter else 0, path.name)
+
+
+def _prune_cleared_archives(directory: Path, keep: int = MAX_CLEARED_ARCHIVES) -> None:
+    """只保留同目录最近 ``keep`` 个 ``history.cleared-*.json``，删最旧的。"""
+    archives = list(directory.glob("history.cleared-*.json"))
+    if len(archives) <= keep:
+        return
+    archives.sort(key=_archive_sort_key)
+    for stale in archives[: len(archives) - keep]:
+        try:
+            stale.unlink()
+        except OSError as exc:
+            logger.debug("删除旧归档失败：%s (%s)", stale.name, exc)
 
 
 def _archive_history(path: Path) -> Path | None:
@@ -60,6 +89,7 @@ def _archive_history(path: Path) -> Path | None:
                 handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())
+            _prune_cleared_archives(candidate.parent)
             return candidate
         except FileExistsError:
             candidate = path.with_name(f"history.cleared-{stamp}-{counter}.json")
