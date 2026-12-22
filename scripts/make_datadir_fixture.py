@@ -247,7 +247,33 @@ if (Path.cwd() / "agent" / "file_history.py").is_file():
         data_dir=DATA_DIR,
     )
 
-# 9) 会话历史文件（DATA_DIR/sessions/<id>/history.json）
+# 9) 待批准操作（C1 起存在：0.1.25 夹具用它测预览规则升级）
+parked_store = None
+if (Path.cwd() / "daemon" / "parked.py").is_file():
+    from daemon import parked as parked_store
+if parked_store is not None:
+    parked_row = parked_store.park_action(
+        "mail_send",
+        {
+            "to": "fixture@example.test",
+            "subject": "夹具待批准邮件",
+            "body": "这是夹具待批准邮件正文",
+        },
+        session_id=SESSION_ID,
+        turn_id=TURN_ID,
+        trigger="timeout",
+        db_path=DB_PATH,
+        now=FIXTURE_TS,
+        notify=False,
+    )
+    # 固定 id 与时间：created_at 用夹具固定时间，expires_at 设成 2100 年，
+    # 避免固定时间 + 7 天早已过期、升级时先被标 expired 而测不到。
+    _update(
+        "UPDATE parked_actions SET id = ?, created_at = ?, expires_at = ? WHERE id = ?",
+        ("parked-fixture-001", FIXTURE_TS, FUTURE_TS, parked_row["id"]),
+    )
+
+# 10) 会话历史文件（DATA_DIR/sessions/<id>/history.json）
 history_path = DATA_DIR / "sessions" / SESSION_ID / "history.json"
 history_path.parent.mkdir(parents=True, exist_ok=True)
 entries = [

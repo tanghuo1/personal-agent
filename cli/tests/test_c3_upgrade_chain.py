@@ -42,7 +42,7 @@ from daemon.store import Store  # noqa: E402
 from tools import contact_tools  # noqa: E402
 
 FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "datadirs"
-FIXTURE_VERSIONS = ("0.1.13", "0.1.16", "0.1.22")
+FIXTURE_VERSIONS = ("0.1.13", "0.1.16", "0.1.22", "0.1.25")
 FIXTURE_TS = 1797292800.0
 SESSION_ID = "fixture-session-001"
 TURN_ID = "turn-fixture-001"

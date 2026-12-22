@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "turn_id": "turn-fixture-001",
+  "session_id": "fixture-session-001",
+  "workspace_root": "/fixture-workspace",
+  "created_at": 1797292800.0,
+  "updated_at": 1797292800.0,
+  "entries": [
+    {
+      "path": "/fixture-workspace/notes/plan.md",
+      "relative_path": "notes/plan.md",
+      "action": "modified",
+      "backup": "notes/plan.md",
+      "size_before": 23,
+      "size_after": 19,
+      "before_sha256": "c2097f55f01fc297fc7f4acf21438123e06e4d409a818524428534e850642f4f",
+      "after_sha256": "44eb8d000874bb086807a08a973f5b59b13af10b6adf3a5dab266301b27d1706",
+      "oversize": false,
+      "unbacked": false,
+      "order": 0,
+      "recorded_at": 1797292800.0
+    }
+  ]
+}
