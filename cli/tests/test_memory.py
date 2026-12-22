@@ -92,6 +92,7 @@ class MemoryTests(IsolatedMemoryCase):
             "reply_length": "concise",
             "structure": "conclusion-first",
             "extra": {"avoid": "夸张赞美"},
+            "parkUnconfirmedActions": True,
         }
         self.memory.save_preferences(preferences)
         self.assertEqual(self.memory.load_preferences(), preferences)

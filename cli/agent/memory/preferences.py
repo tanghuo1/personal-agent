@@ -20,6 +20,7 @@ DEFAULT_PREFERENCES: dict[str, Any] = {
     "reply_length": "concise",
     "structure": "conclusion-first",
     "extra": {},
+    "parkUnconfirmedActions": True,
 }
 
 

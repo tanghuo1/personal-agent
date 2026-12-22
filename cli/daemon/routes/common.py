@@ -59,6 +59,7 @@ PREFERENCES_FIELDS = (
     "structure",
     "extra",
     "mailSendDelaySeconds",
+    "parkUnconfirmedActions",
 )
 PREFERENCES_PERSONAS = ("companion", "assistant", "analyst", "coach")
 PREFERENCES_REPLY_LENGTHS = ("concise", "detailed")
@@ -440,6 +441,11 @@ def _validate_preferences_patch(body: dict[str, Any]) -> str | None:
             if float(delay) > MAX_MAIL_SEND_DELAY_SECONDS:
                 limit = int(MAX_MAIL_SEND_DELAY_SECONDS)
                 return f"mailSendDelaySeconds 不能超过 {limit} 秒"
+    if "parkUnconfirmedActions" in body:
+        flag = body["parkUnconfirmedActions"]
+        # null 表示清除偏好、回退到默认 true。
+        if flag is not None and not isinstance(flag, bool):
+            return "parkUnconfirmedActions 必须是布尔值"
     if "extra" in body:
         extra = body["extra"]
         if not isinstance(extra, dict):

@@ -95,6 +95,7 @@ class FunctionCallingTests(unittest.TestCase):
             "reply_length": "concise",
             "structure": "conclusion-first",
             "extra": {"note": "延续自定义偏好"},
+            "parkUnconfirmedActions": True,
         }
         with tempfile.TemporaryDirectory(
             prefix="personal-agent-prefs-"

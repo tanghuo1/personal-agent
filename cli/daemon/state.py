@@ -19,6 +19,7 @@ from . import actions as actions_store
 from . import briefing_preset as briefing_preset_store
 from . import mail_queue as mail_queue_store
 from . import notifications as notifications_store
+from . import parked as parked_store
 from . import protocol
 from .approvals import ApprovalRegistry
 from .events import EventHub
@@ -85,6 +86,15 @@ class Daemon:
                 logger.info("重启恢复：%d 封延迟邮件已过发送时间，将立即发出", overdue)
         except Exception as exc:  # noqa: BLE001 - 恢复失败不阻止 daemon 启动
             logger.warning("启动恢复发信队列失败：%s", exc)
+        # C1：启动时把停在 approved 的行标 failed（绝不自动重跑），并清理过期。
+        try:
+            crashed = parked_store.recover_on_startup(db_path=self.store.db_path)
+            if crashed:
+                logger.warning(
+                    "启动恢复：%d 条待批准操作批准后执行中断，已标记 failed", crashed
+                )
+        except Exception as exc:  # noqa: BLE001 - 恢复失败不阻止 daemon 启动
+            logger.warning("启动恢复待批准操作失败：%s", exc)
         # F11：启动时清理超过 90 天的操作记录。
         try:
             actions_store.purge_expired()
@@ -174,6 +184,13 @@ class Daemon:
     async def tick_schedules(self, now: float | None = None) -> int:
         """Fire due schedules once; busy sessions are deferred, never queued."""
         current = float(now if now is not None else time.time())
+        # C1：顺带清理 7 天未处理的待批准操作（不另起线程）。
+        try:
+            await asyncio.to_thread(
+                parked_store.expire_pending, now=current, db_path=self.store.db_path
+            )
+        except Exception:  # noqa: BLE001 - 清理失败不阻断调度循环
+            logger.exception("清理过期待批准操作失败（已忽略）")
         due = await asyncio.to_thread(self.schedules.due, current)
         fired = 0
         for item in due:
@@ -405,6 +422,13 @@ class Daemon:
 
     async def tick_mail_queue(self, now: float | None = None) -> list[dict[str, Any]]:
         """F12：发送所有已到点的延迟邮件（单封失败不影响后续项）。"""
+        # C1：顺带清理 7 天未处理的待批准操作（不另起线程）。
+        try:
+            await asyncio.to_thread(
+                parked_store.expire_pending, now=now, db_path=self.store.db_path
+            )
+        except Exception:  # noqa: BLE001 - 清理失败不阻断发信循环
+            logger.exception("清理过期待批准操作失败（已忽略）")
         return await asyncio.to_thread(mail_queue_store.process_due, now)
 
     async def run_mail_queue_loop(self) -> None:

@@ -35,13 +35,14 @@ from agent import memory as agent_memory  # noqa: E402
 from daemon import actions as actions_store  # noqa: E402
 from daemon import mail_queue as mail_queue_store  # noqa: E402
 from daemon import notifications as notifications_store  # noqa: E402
+from daemon import parked as parked_store  # noqa: E402
 from daemon.schedule import ScheduleStore  # noqa: E402
 from daemon.server import create_app  # noqa: E402
 from daemon.store import Store  # noqa: E402
 from tools import contact_tools  # noqa: E402
 
 FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "datadirs"
-FIXTURE_VERSIONS = ("0.1.13", "0.1.16")
+FIXTURE_VERSIONS = ("0.1.13", "0.1.16", "0.1.22")
 FIXTURE_TS = 1797292800.0
 SESSION_ID = "fixture-session-001"
 TURN_ID = "turn-fixture-001"
@@ -102,8 +103,10 @@ def _db_dump(db_path: Path) -> dict[str, object]:
 class _FixtureChainMixin:
     VERSION = ""
     EXPECTS_ACTIONS = False
+    ASSERTS_ACTION_ROW = True
     EXPECTS_MAIL_QUEUE = False
     EXPECTS_FILE_HISTORY = False
+    EXPECTS_PARKED = False
 
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(prefix="c3-upgrade-")
@@ -141,7 +144,12 @@ class _FixtureChainMixin:
         self.addCleanup(self._clear_init_cache)
 
     def _clear_init_cache(self) -> None:
-        for module in (actions_store, mail_queue_store, notifications_store):
+        for module in (
+            actions_store,
+            mail_queue_store,
+            notifications_store,
+            parked_store,
+        ):
             cache = getattr(module, "_INITIALIZED", None)
             if isinstance(cache, set):
                 cache.discard(str(self.db_path.resolve()))
@@ -304,9 +312,31 @@ class _FixtureChainMixin:
             {"sent_count"} <= _columns(self.db_path, "contacts"),
             "contacts 表缺少 sent_count 列",
         )
+        self.assertTrue(
+            {
+                "id",
+                "session_id",
+                "turn_id",
+                "schedule_id",
+                "tool",
+                "params",
+                "preview",
+                "attachments_sha256",
+                "capabilities",
+                "taint_sources",
+                "trigger",
+                "created_at",
+                "decided_at",
+                "expires_at",
+                "status",
+                "result",
+            }
+            <= _columns(self.db_path, "parked_actions"),
+            "旧库未迁移出 parked_actions 表",
+        )
 
     def _assert_version_specific_data(self, client, headers) -> None:
-        if self.EXPECTS_ACTIONS:
+        if self.EXPECTS_ACTIONS and self.ASSERTS_ACTION_ROW:
             actions = client.get("/api/actions", headers=headers).json()["actions"]
             action = next(
                 (item for item in actions if item["id"] == ACTION_ID), None
@@ -321,6 +351,14 @@ class _FixtureChainMixin:
             self.assertEqual(action["sessionId"], SESSION_ID)
             self.assertEqual(action["turnId"], TURN_ID)
             self.assertEqual(action["ts"], FIXTURE_TS)
+        elif self.EXPECTS_ACTIONS:
+            # 夹具时间戳固定，超过 90 天会被启动清理删掉：只断言表结构存在，
+            # 不断言 actions 表的行。
+            self.assertTrue(
+                {"id", "ts", "session_id", "turn_id", "tool", "capabilities"}
+                <= _columns(self.db_path, "actions"),
+                "旧库缺少 actions 表",
+            )
         else:
             # 0.1.13 还没有 actions 模块：当前代码启动后应建出空表。
             self.assertTrue(
@@ -367,6 +405,8 @@ class _FixtureChainMixin:
                 mail_queue_store.list_all(db_path=self.db_path), []
             )
 
+        if self.EXPECTS_PARKED:
+            self.assertEqual(parked_store.list_parked(db_path=self.db_path), [])
         history_root = self.data_dir / "file-history"
         marker = history_root / HISTORY_MARKER
         self.assertTrue(marker.is_file(), "file-history 缺少迁移版本标记")
@@ -414,6 +454,7 @@ class _FixtureChainMixin:
         notifications_store._ensure_schema(self.db_path)
         actions_store._ensure_schema(self.db_path)
         mail_queue_store._ensure_schema(self.db_path)
+        parked_store.ensure_schema(self.db_path)
         file_history.ensure_history_schema(self.data_dir)
         contact_tools.lookup_contacts("夹具")
 
@@ -482,6 +523,7 @@ class _FixtureChainMixin:
                     "contacts",
                     "actions",
                     "mail_queue",
+                    "parked_actions",
                 )
             }
         finally:
@@ -491,7 +533,11 @@ class _FixtureChainMixin:
         self.assertEqual(counts["schedules"], 1)
         self.assertEqual(counts["notifications"], 1)
         self.assertEqual(counts["contacts"], 1)
-        self.assertEqual(counts["actions"], 1 if self.EXPECTS_ACTIONS else 0)
+        if self.EXPECTS_ACTIONS and self.ASSERTS_ACTION_ROW:
+            self.assertEqual(counts["actions"], 1)
+        elif not self.EXPECTS_ACTIONS:
+            self.assertEqual(counts["actions"], 0)
+        self.assertEqual(counts.get("parked_actions", 0), 0)
         self.assertEqual(
             counts["mail_queue"], 1 if self.EXPECTS_MAIL_QUEUE else 0
         )
@@ -508,6 +554,16 @@ class ChainFrom016Tests(_FixtureChainMixin, unittest.TestCase):
     EXPECTS_ACTIONS = True
     EXPECTS_MAIL_QUEUE = True
     EXPECTS_FILE_HISTORY = True
+
+
+class ChainFrom022Tests(_FixtureChainMixin, unittest.TestCase):
+    VERSION = "0.1.22"
+    EXPECTS_ACTIONS = True
+    # 夹具时间戳固定，超过 90 天会被启动清理删掉：不断言 actions 行。
+    ASSERTS_ACTION_ROW = False
+    EXPECTS_MAIL_QUEUE = True
+    EXPECTS_FILE_HISTORY = True
+    EXPECTS_PARKED = True
 
 
 class FixtureHygieneTests(unittest.TestCase):
