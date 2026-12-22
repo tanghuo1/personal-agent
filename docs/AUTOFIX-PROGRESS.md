@@ -232,6 +232,11 @@
 - 阶段 B 结束（2026-12-21）：`desktop-v0.1.24` / CLI 0.1.21（`2d3833f`），tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 - 阶段 C 结束（2026-12-21）：`desktop-v0.1.25` / CLI 0.1.22（`627d9df`），tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 
+### 阶段 B 发版前 run_attempt 核对（规则 21）
+- 范围 fb6a64c..HEAD；有单独 run 的提交（全部 attempt=1 success）：a0ed181、eb0c41e、7d9eebe、11a33dc、f833dd5、49a5bda、5585bec、0e4e047、4a7c297、cac2c44（发版提交）。
+- 其余提交（fb226aa、5585bec 之外的 docs/修复）与随后的提交同 push 共享该 run；`run_attempt > 1`：**0 个**（阶段 B 没有重跑，也没有新的 CI 首次失败）。
+- 阶段 B 发布：`desktop-v0.1.27` / CLI 0.1.24（`cac2c44`），tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
+
 ### 待人工验证
 - A0：Linux 3 用例（b11 / w4 / r18 的 Linux 专属验证）本机未验证（无 WSL/Docker）。
 - C2：桌面系统通知文字（「将在 N 秒后发送给 x」）与点开定位未在真机验证。
