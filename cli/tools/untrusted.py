@@ -145,6 +145,20 @@ def source_for_tool(
                 uid = _clean_data_value(data.get("uid")) or "?"
             return f"mail:{account}/uid={uid}"
         return f"mail:{account}"
+    if name == "daily_briefing":
+        # A4：早报列出未读邮件主题；来源写第一个邮箱账户，未配置时写 external。
+        account = ""
+        try:
+            from agent import config as agent_config
+
+            accounts = agent_config.get_mail_accounts()
+        except Exception:  # noqa: BLE001 - 读取账号失败按未配置处理
+            accounts = []
+        if isinstance(accounts, list) and accounts and isinstance(accounts[0], dict):
+            raw_name = accounts[0].get("name")
+            if isinstance(raw_name, str) and raw_name.strip():
+                account = raw_name.strip()
+        return f"mail:{account}" if account else "external"
     if name in ("fetch_url", "download_url", "browser_open", "browser_read"):
         url = (
             args.get("url")

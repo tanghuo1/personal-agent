@@ -102,7 +102,7 @@ _READ_LOCAL_EXEMPT: dict[str, str] = {
     "calendar_remind_due": "只读 agent 自己的存储，不读用户文件",
     "calendar_today": "只读 agent 自己的存储，不读用户文件",
     "contact_lookup": "只读 agent 自己的存储，不读用户文件",
-    "daily_briefing": "只读 agent 自己的存储，不读用户文件（待办/日程/邮件摘要）",
+    "daily_briefing": "只读 agent 自己的存储，不读用户文件（未读邮件主题已按 returns_untrusted 包裹）",
     "echo_params": "只返回文件名或元数据（仅回显参数，不读文件）",
     "file_index_status": "只返回文件名或元数据（索引统计）",
     "list_dir": "只返回文件名或元数据（目录项名称/大小/行数）",

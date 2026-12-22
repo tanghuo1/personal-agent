@@ -39,6 +39,7 @@ def build_specs() -> dict[str, ToolSpec]:
     handler=daily_briefing,
     mutating=False,
     confirm_required=False,
+    returns_untrusted=True,
     ),
     "schedule_create": ToolSpec(
     name="schedule_create",

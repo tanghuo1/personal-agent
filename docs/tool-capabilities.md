@@ -86,13 +86,12 @@ tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_exter
 
 `/undo` 只跟踪写文件类工具记录的文件改动清单；经 `run_shell` 等命令删除或改动的文件不能 `/undo` 恢复。
 
-## 早报的已知限制（C2）
+## 早报（C2 / A4）
 
-现有早报本来就会列未读邮件的主题（`cli/tools/briefing_tools.py` 的 `_mail_section`），
-而 `daily_briefing` 不是 `returns_untrusted`，早报轮次读到外部主题却不置污染；
-新增的「等你批准的 N 件事」「昨天 agent 做了什么」两节只含工具名、打码后的邮箱、
+早报 `daily_briefing` 标记为 `returns_untrusted`：未读邮件主题等外部文本按
+`wrap_untrusted` 包裹并置会话 tainted（来源 `mail:<账户>`，未配置邮箱时为 `external`）。
+「等你批准的 N 件事」「昨天 agent 做了什么」两节只含工具名、打码后的邮箱、
 条数与计数，不含邮件主题/正文、日程标题或操作记录 summary 等外部文本。
-该缺口登记为已知限制，第六轮处理。
 
 ## 全部内置工具（71 个）
 
