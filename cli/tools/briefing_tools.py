@@ -13,8 +13,12 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import re
+import sqlite3
 import threading
-from datetime import date, datetime
+import time
+from datetime import date, datetime, time as dtime, timedelta
 
 from agent import memory
 
@@ -460,6 +464,202 @@ def _mail_section(limit: int) -> tuple[str, int]:
 
 
 # ---------------------------------------------------------------------------
+# C2：待批准与昨天操作记录（只读 mode=ro，不建表）
+# ---------------------------------------------------------------------------
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_SAFE_TOOL_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,40}$")
+_PENDING_TOOL_LABELS = {"mail_send": "发邮件", "calendar_add": "加日程"}
+MAX_PENDING_LIST = 5
+
+
+def _events_db_path():
+    return memory.data_dir() / "daemon" / "events.db"
+
+
+def _open_readonly_events() -> sqlite3.Connection | None:
+    """以 SQLite ``mode=ro`` 打开 events.db；库不存在或打不开返回 None。"""
+    path = _events_db_path()
+    if not path.is_file():
+        return None
+    connection: sqlite3.Connection | None = None
+    try:
+        uri = path.resolve().as_uri() + "?mode=ro"
+        connection = sqlite3.connect(uri, uri=True, timeout=5.0)
+        connection.row_factory = sqlite3.Row
+        return connection
+    except sqlite3.Error as exc:
+        if connection is not None:
+            connection.close()
+        logger.warning("只读打开事件库失败：%s", exc)
+        return None
+
+
+def _table_exists(connection: sqlite3.Connection, name: str) -> bool:
+    try:
+        row = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (name,),
+        ).fetchone()
+        return row is not None
+    except sqlite3.Error:
+        return False
+
+
+def _loads_params(raw: object) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str) or not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _masked_emails(raw: object) -> list[str]:
+    """只取符合邮箱格式的部分并打码本地部分（如 a***@example.com）。"""
+    if isinstance(raw, str):
+        texts = [raw]
+    elif isinstance(raw, (list, tuple)):
+        texts = [str(item) for item in raw if isinstance(item, str)]
+    else:
+        texts = []
+    masked: list[str] = []
+    for text in texts:
+        for match in _EMAIL_RE.findall(text):
+            local, domain = match.split("@", 1)
+            head = local[0] if local else "*"
+            value = f"{head}***@{domain}"
+            if value not in masked:
+                masked.append(value)
+    return masked
+
+
+def _tool_label(tool: object) -> str:
+    name = str(tool or "").strip()
+    return _PENDING_TOOL_LABELS.get(name, "其他操作")
+
+
+def _safe_tool(tool: object) -> str:
+    name = str(tool or "").strip()
+    return name if _SAFE_TOOL_RE.fullmatch(name) else "unknown_tool"
+
+
+def _pending_section(now: float) -> str:
+    """「等你批准的 N 件事」：最多列 5 条，只含工具、打码邮箱与过期时间。"""
+    rows: list[sqlite3.Row] = []
+    connection = _open_readonly_events()
+    if connection is not None:
+        try:
+            if _table_exists(connection, "parked_actions"):
+                rows = connection.execute(
+                    "SELECT tool, params, expires_at FROM parked_actions "
+                    "WHERE status = 'pending' ORDER BY expires_at ASC, id ASC"
+                ).fetchall()
+        except sqlite3.Error as exc:
+            logger.warning("早报只读查询待批准操作失败：%s", exc)
+            rows = []
+        finally:
+            connection.close()
+    count = len(rows)
+    if count == 0:
+        return "等你批准的 0 件事：\n没有等你批准的事"
+    lines = [f"等你批准的 {count} 件事："]
+    for row in rows[:MAX_PENDING_LIST]:
+        tool = str(row["tool"] or "")
+        label = _tool_label(tool)
+        detail = ""
+        if tool == "mail_send":
+            emails = _masked_emails(_loads_params(row["params"]).get("to"))
+            if emails:
+                detail = f" → {', '.join(emails[:3])}"
+        try:
+            expires_at = float(row["expires_at"] or 0.0)
+        except (TypeError, ValueError):
+            expires_at = 0.0
+        remaining = expires_at - now
+        if remaining <= 0:
+            expiry_text = "已过期"
+        elif remaining <= 86400:
+            expiry_text = "24 小时内过期"
+        else:
+            expiry_text = f"{math.ceil(remaining / 86400)} 天后过期"
+        lines.append(f"- {label}{detail}，{expiry_text}")
+    if count > MAX_PENDING_LIST:
+        lines.append(f"还有 {count - MAX_PENDING_LIST} 条")
+    return "\n".join(lines)
+
+
+def _yesterday_section(target: date) -> str:
+    """「昨天 agent 做了什么」：只做计数，不含 summary/主题/正文等外部文本。"""
+    yesterday = target - timedelta(days=1)
+    start = datetime.combine(yesterday, dtime.min).timestamp()
+    end = datetime.combine(target, dtime.min).timestamp()
+    tool_counts: dict[str, int] = {}
+    error_count = 0
+    cancelled_count = 0
+    unknown_count = 0
+    rejected_count = 0
+    expired_count = 0
+
+    connection = _open_readonly_events()
+    if connection is not None:
+        try:
+            if _table_exists(connection, "actions"):
+                rows = connection.execute(
+                    "SELECT tool, result, COUNT(*) AS n FROM actions "
+                    "WHERE ts >= ? AND ts < ? GROUP BY tool, result",
+                    (start, end),
+                ).fetchall()
+                for row in rows:
+                    tool = _safe_tool(row["tool"])
+                    number = int(row["n"] or 0)
+                    tool_counts[tool] = tool_counts.get(tool, 0) + number
+                    result = str(row["result"] or "").strip().lower()
+                    if result == "error":
+                        error_count += number
+                    elif result in ("cancelled", "canceled"):
+                        cancelled_count += number
+                    elif result != "ok":
+                        unknown_count += number
+            if _table_exists(connection, "parked_actions"):
+                rows = connection.execute(
+                    "SELECT status, COUNT(*) AS n FROM parked_actions "
+                    "WHERE status IN ('rejected', 'expired') "
+                    "AND decided_at >= ? AND decided_at < ? GROUP BY status",
+                    (start, end),
+                ).fetchall()
+                for row in rows:
+                    status = str(row["status"] or "")
+                    number = int(row["n"] or 0)
+                    if status == "rejected":
+                        rejected_count += number
+                    elif status == "expired":
+                        expired_count += number
+        except sqlite3.Error as exc:
+            logger.warning("早报只读查询操作记录失败：%s", exc)
+        finally:
+            connection.close()
+
+    lines = [f"昨天 agent 做了什么（{yesterday.isoformat()}）："]
+    if tool_counts:
+        ordered = sorted(tool_counts.items(), key=lambda item: (-item[1], item[0]))
+        for tool, number in ordered:
+            lines.append(f"- {_tool_label(tool)}（{tool}）：{number} 次")
+    else:
+        lines.append("昨天没有操作记录")
+    lines.append(
+        f"- 结果异常：error {error_count} 条、"
+        f"cancelled（撤回）{cancelled_count} 条、unknown {unknown_count} 条"
+    )
+    lines.append(
+        f"- 昨天被拒绝 {rejected_count} 条、过期 {expired_count} 条"
+    )
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # 工具：daily_briefing（只读，纯汇总）
 # ---------------------------------------------------------------------------
 def daily_briefing(params: dict) -> dict:
@@ -501,11 +701,15 @@ def daily_briefing(params: dict) -> dict:
     else:
         mail_text, unread_count = "", 0
 
+    pending_text = _pending_section(time.time())
+    yesterday_text = _yesterday_section(target)
     sections = [f"今天是 {_format_date(target)}", todos_text, events_text]
     if remind_text:
         sections.append(remind_text)
     if include_mail:
         sections.append(mail_text)
+    sections.append(pending_text)
+    sections.append(yesterday_text)
 
     summary = (
         f"今天 {todos_count} 件待办、{events_count} 个会议、{unread_count} 封未读"

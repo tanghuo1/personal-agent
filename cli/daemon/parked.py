@@ -328,6 +328,36 @@ def expire_pending(
         return 0
 
 
+def count_pending_readonly(*, db_path: Path | None = None) -> int | None:
+    """只读统计 pending 待批准数（SQLite mode=ro，不建表）。
+
+    库或表不存在返回 0；读取失败返回 None（调用方按「非静默」保守处理）。
+    """
+    path = Path(db_path) if db_path is not None else default_db_path()
+    if not path.is_file():
+        return 0
+    connection: sqlite3.Connection | None = None
+    try:
+        uri = path.resolve().as_uri() + "?mode=ro"
+        connection = sqlite3.connect(uri, uri=True, timeout=5.0)
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'parked_actions'"
+        ).fetchone()
+        if table is None:
+            return 0
+        row = connection.execute(
+            "SELECT COUNT(*) FROM parked_actions WHERE status = ?",
+            (STATUS_PENDING,),
+        ).fetchone()
+        return int(row[0]) if row is not None else 0
+    except sqlite3.Error as exc:
+        logger.warning("只读统计待批准操作失败：%s", exc)
+        return None
+    finally:
+        if connection is not None:
+            connection.close()
+
+
 def recover_on_startup(*, db_path: Path | None = None) -> int:
     """启动恢复：approved 行一律标 failed（绝不自动重跑），并顺带清理过期。"""
     path = Path(db_path) if db_path is not None else default_db_path()
@@ -712,6 +742,7 @@ __all__ = [
     "TRIGGER_GUARD",
     "TRIGGER_TIMEOUT",
     "approve_parked",
+    "count_pending_readonly",
     "ensure_schema",
     "expire_pending",
     "get_parked",

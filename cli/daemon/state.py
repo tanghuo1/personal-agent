@@ -77,6 +77,13 @@ class Daemon:
         self.epoch = int(time.time())
         self.store = Store(config.data_dir)
         self.schedules = ScheduleStore(self.store.db_path)
+        # C2：老用户的预置早报任务只更新过时的提示词（不动 enabled/cron，幂等）。
+        try:
+            migrated = briefing_preset_store.migrate_preset_prompts(self.schedules)
+            if migrated:
+                logger.info("已更新 %d 条旧版每日早报提示词", migrated)
+        except Exception as exc:  # noqa: BLE001 - 迁移失败不阻止 daemon 启动
+            logger.warning("更新旧版每日早报提示词失败：%s", exc)
         # F12：启动时恢复延迟发信队列（已过点的标记为重启补发）。
         try:
             overdue = mail_queue_store.recover_on_startup(
@@ -321,10 +328,18 @@ class Daemon:
                 status = str(event_data.get("status") or "").strip()
                 summary = f"状态：{status}" if status else ""
             body = summary[:200]
-            silent = (
+            silent = False
+            if (
                 source == briefing_preset_store.PRESET_SOURCE
                 and briefing_preset_store.is_briefing_quiet(summary)
-            )
+            ):
+                # C2：有待批准操作时即使模型回「今日无事」也不静默（只读查询）。
+                silent = (
+                    parked_store.count_pending_readonly(
+                        db_path=self.store.db_path
+                    )
+                    == 0
+                )
 
             def _record() -> None:
                 try:

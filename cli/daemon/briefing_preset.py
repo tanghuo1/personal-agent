@@ -23,10 +23,20 @@ PRESET_SOURCE = "preset:briefing"
 PRESET_NAME = "每日早报"
 PRESET_SESSION_ID = "daily-briefing"
 DEFAULT_TIME = "08:00"
+#: C2 之前的预置提示词（迁移时用于识别老任务，用户自己改过的提示词不动）。
+_LEGACY_PRESET_PROMPTS = (
+    (
+        "请调用 daily_briefing 工具生成今天的早报，并按「有事才说」的规则回复：\n"
+        "- 如果今天没有任何待办、日程或未读邮件，只回复：今日无事\n"
+        "- 否则用简洁的中文说明今天需要关注的事（待办、日程、未读邮件）。\n"
+        "不要编造信息。"
+    ),
+)
 PRESET_PROMPT = (
     "请调用 daily_briefing 工具生成今天的早报，并按「有事才说」的规则回复：\n"
-    "- 如果今天没有任何待办、日程或未读邮件，只回复：今日无事\n"
-    "- 否则用简洁的中文说明今天需要关注的事（待办、日程、未读邮件）。\n"
+    "- 如果早报里有「等你批准的」待批准操作，不得回复今日无事，要提醒用户去批准；\n"
+    "- 如果今天没有任何待办、日程、未读邮件，且没有待批准操作，只回复：今日无事\n"
+    "- 否则用简洁的中文说明今天需要关注的事（待办、日程、未读邮件、待批准操作、昨天 agent 做了什么）。\n"
     "不要编造信息。"
 )
 
@@ -187,6 +197,26 @@ def set_briefing_preset(
         return {"enabled": True, "time": chosen_time, "schedule": row}
 
 
+def migrate_preset_prompts(schedules: ScheduleStore) -> int:
+    """把仍是历史版本提示词的预置早报任务改成当前提示词（幂等）。
+
+    只改 prompt，不动 enabled / cron / next_run_at；用户自己改过的提示词不动。
+    返回更新的行数。
+    """
+    updated = 0
+    with _LOCK:
+        for row in schedules.list_by_source(PRESET_SOURCE):
+            prompt = row.get("prompt")
+            if prompt == PRESET_PROMPT or prompt not in _LEGACY_PRESET_PROMPTS:
+                continue
+            try:
+                schedules.update(row["id"], prompt=PRESET_PROMPT)
+                updated += 1
+            except Exception as exc:  # noqa: BLE001 - 单条失败不影响其余任务
+                logger.warning("更新早报提示词失败（id=%s）：%s", row.get("id"), exc)
+    return updated
+
+
 __all__ = [
     "DEFAULT_TIME",
     "PRESET_NAME",
@@ -196,6 +226,7 @@ __all__ = [
     "cron_to_time",
     "get_briefing_preset",
     "is_briefing_quiet",
+    "migrate_preset_prompts",
     "normalize_time",
     "set_briefing_preset",
     "time_to_cron",
