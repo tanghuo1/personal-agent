@@ -31,19 +31,19 @@ tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_exter
 
 ### agent 配置面（按真实函数取目录，不看工作区内外）
 
-- 项目技能目录 `project_skills_dir()`：开发态 `<仓库根>/skills`，打包态 `<安装目录>/skills`；
+- 项目技能目录 `project_skills_dir()`：开发态 `<仓库根>/cli/skills`，打包态 `<安装目录>/skills`；
 - 用户技能目录 `user_skills_dir()`：开发态与打包态均为 `<app_data_dir()>/skills`（Windows `%APPDATA%\personal-agent\skills`，其他平台 `~/.local/share/personal-agent/skills`）；
-- 项目提示词目录 `project_prompts_dir()`：开发态 `<仓库根>/prompts`，打包态 `<安装目录>/prompts`；
+- 项目提示词目录 `project_prompts_dir()`：开发态 `<仓库根>/cli/prompts`，打包态 `<安装目录>/prompts`；
 - 用户提示词目录 `user_prompts_dir()`：开发态与打包态均为 `<app_data_dir()>/prompts`；
-- 当前数据目录 `agent.memory.paths.data_dir()`：开发态默认 `<仓库根>/data`，打包态默认 `<app_data_dir()>`；`DATA_DIR` 环境变量可覆盖两者；
+- 当前数据目录 `agent.memory.paths.data_dir()`：开发态默认 `<仓库根>/cli/data`，打包态默认 `<app_data_dir()>`；`DATA_DIR` 环境变量可覆盖两者；
 - 应用数据目录 `app_data_dir()`：开发态与打包态相同（Windows `%APPDATA%\personal-agent`，其他平台 `~/.local/share/personal-agent`）；
-- `.env` 文件本身 `env_file_path()`：开发态 `<仓库根>/.env`，打包态 `<app_data_dir()>/.env`。
+- `.env` 文件本身 `env_file_path()`：开发态 `<仓库根>/cli/.env`，打包态 `<app_data_dir()>/.env`。
 
 豁免：当 `workspace_base()` 是数据目录或 `app_data_dir()` 的严格子目录（不等于
 它本身；桌面端备用工作区 `<DATA_DIR>/workspace`）时，位于 `workspace_base()`
 子树内的目标不因「位于数据目录内」这一条算敏感；技能目录、提示词目录、
 `env_file_path()` 与下面的文件名/目录/路径清单照常判定。工作区等于数据目录
-本身时不豁免；开发态 `workspace_base()` 为仓库根（包含数据目录），不适用豁免。
+本身时不豁免；开发态 `workspace_base()` 为 `<仓库根>/cli`（`PROJECT_ROOT`，包含数据目录），不适用豁免。
 
 ### 文件名、目录与路径清单
 
