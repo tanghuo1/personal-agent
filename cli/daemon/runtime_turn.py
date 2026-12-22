@@ -579,7 +579,10 @@ class RuntimeTurnMixin:
         )
         from tools import registry as registry_module
 
-        if active.agent_schedule and name not in registry_module.PARKABLE_TOOLS:
+        park_enabled = registry_module.park_unconfirmed_enabled()
+        if active.agent_schedule and (
+            name not in registry_module.PARKABLE_TOOLS or not park_enabled
+        ):
             self._notify_agent_schedule_approval(active, name)
         risk = self._risk(name, params, denial)
         from .redaction import redact_params
@@ -610,7 +613,7 @@ class RuntimeTurnMixin:
                 and decision == protocol.APPROVAL_DENY
                 and not active.cancel.is_set()
                 and name in registry_module.PARKABLE_TOOLS
-                and registry_module.park_unconfirmed_enabled()
+                and park_enabled
             ):
                 try:
                     from . import parked as parked_store
@@ -629,6 +632,8 @@ class RuntimeTurnMixin:
                 except Exception as exc:  # noqa: BLE001 - 停放失败按原拒绝处理
                     logger.warning("审批超时转存待批准失败 name=%s：%s", name, exc)
                     parked_row = None
+                if parked_row is None and active.agent_schedule:
+                    self._notify_agent_schedule_unparked(active, name, timed_out=True)
             # The effective grant is a single call; the row is persisted as
             # ``allow_once`` and can never be reused by a later call.
             self.store.resolve_approval(approval_id, decision)
@@ -704,6 +709,8 @@ class RuntimeTurnMixin:
                 reason,
                 exc,
             )
+            if active.agent_schedule and registry_module.park_unconfirmed_enabled():
+                self._notify_agent_schedule_unparked(active, name, timed_out=False)
             return None
         return parked_store.parked_result(row)
 
@@ -752,6 +759,25 @@ class RuntimeTurnMixin:
                 active.session_id,
                 exc,
             )
+
+    @staticmethod
+    def _notify_agent_schedule_unparked(active: ActiveTurn, tool: str, *, timed_out: bool) -> None:
+        """R18：助手定时任务停放失败时补发通知（操作未执行）。"""
+        try:
+            from . import notifications as notifications_store
+
+            body = (
+                "定时任务需要确认：审批超时，未能存为待批准，操作未执行"
+                if timed_out
+                else "定时任务需要确认：未能存为待批准，操作未执行"
+            )
+            notifications_store.add_notification(
+                "定时任务需要确认", body, "approval", active.session_id,
+                schedule_id=active.schedule_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - 通知失败不能阻塞审批
+            logger.warning("定时任务停放失败通知写入失败（session=%s tool=%s）：%s",
+                           active.session_id, tool, exc)
 
     @staticmethod
     def _risk(name: str, params: dict[str, Any], denial: dict[str, Any]) -> str:

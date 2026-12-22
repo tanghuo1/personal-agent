@@ -644,20 +644,13 @@ class DedupeAndDecisionTests(_ParkedBase):
         )
 
     def test_schedule_whitelist_park_merges_r18_notification(self) -> None:
-        self._register_external_file()
+        params = {
+            "to": "known@example.com",
+            "subject": "定时任务周报",
+            "body": "定时任务正文",
+        }
         responses = [
-            _message(
-                tool_calls=[
-                    _tool_call(
-                        "read_text_file", {"path": "downloads/note.txt"}, "read-ext"
-                    )
-                ]
-            ),
-            _message(
-                tool_calls=[
-                    _tool_call("calendar_add", self._calendar_params("定时任务日程"), "cal")
-                ]
-            ),
+            _message(tool_calls=[_tool_call("mail_send", params, "call-mail")]),
             _message("已转为待批准。"),
         ]
         store = self._store()
@@ -672,12 +665,164 @@ class DedupeAndDecisionTests(_ParkedBase):
             agent_schedule=True,
         )
         self.assertEqual(status, "done", store.list_events("s-r18", 0))
+        self.assertEqual(len(_events(store, "s-r18", protocol.EVENT_APPROVAL_REQUEST)), 1)
         notices = notifications_store.list_notifications(limit=50)
+        self.assertEqual(len(notices), 1, notices)
         parked_notices = [item for item in notices if item["source"] == "parked"]
         approval_notices = [item for item in notices if item["source"] == "approval"]
         self.assertEqual(len(parked_notices), 1, notices)
         self.assertEqual(approval_notices, [], "白名单工具停放后只发一条合并通知")
         self.assertEqual(parked_notices[0]["schedule_id"], "sched-r18")
+
+    def test_schedule_setting_off_mail_send_timeout_notifies_r18(self) -> None:
+        agent_memory.save_preferences({"parkUnconfirmedActions": False})
+        params = {
+            "to": "known@example.com",
+            "subject": "定时任务周报",
+            "body": "定时任务正文",
+        }
+        responses = [
+            _message(tool_calls=[_tool_call("mail_send", params, "call-mail")]),
+            _message("已拒绝。"),
+        ]
+        store = self._store()
+        runtime = self._runtime(store)
+        status, _ = self._run_turn(
+            runtime,
+            store,
+            "s-r18-off",
+            responses,
+            permission_mode="ask",
+            schedule_id="sched-r18-off",
+            agent_schedule=True,
+        )
+        self.assertEqual(status, "done", store.list_events("s-r18-off", 0))
+        self.assertEqual(parked_store.list_parked(db_path=self.db_path), [])
+        notices = notifications_store.list_notifications(limit=50)
+        schedule_notices = [
+            item for item in notices if "定时任务需要确认" in item["title"]
+        ]
+        self.assertEqual(len(schedule_notices), 1, notices)
+        self.assertIn("等待你的确认", schedule_notices[0]["body"])
+
+    def test_schedule_park_failure_timeout_notifies_unparked(self) -> None:
+        params = {
+            "to": "known@example.com",
+            "subject": "定时任务周报",
+            "body": "定时任务正文",
+        }
+        responses = [
+            _message(tool_calls=[_tool_call("mail_send", params, "call-mail")]),
+            _message("已拒绝。"),
+        ]
+        store = self._store()
+        runtime = self._runtime(store)
+        with mock.patch.object(
+            parked_store, "park_action", side_effect=RuntimeError("boom")
+        ):
+            status, _ = self._run_turn(
+                runtime,
+                store,
+                "s-r18-fail",
+                responses,
+                permission_mode="ask",
+                schedule_id="sched-r18-fail",
+                agent_schedule=True,
+            )
+        self.assertEqual(status, "done", store.list_events("s-r18-fail", 0))
+        self.assertEqual(parked_store.list_parked(db_path=self.db_path), [])
+        notices = notifications_store.list_notifications(limit=50)
+        unparked = [
+            item for item in notices if "未能存为待批准" in item["body"]
+        ]
+        self.assertEqual(len(unparked), 1, notices)
+        self.assertIn("审批超时", unparked[0]["body"])
+        self.assertIn("操作未执行", unparked[0]["body"])
+        self.assertEqual(unparked[0]["schedule_id"], "sched-r18-fail")
+
+    def test_schedule_guard_park_failure_notifies_unparked(self) -> None:
+        self._register_external_file()
+        responses = [
+            _message(
+                tool_calls=[
+                    _tool_call(
+                        "read_text_file", {"path": "downloads/note.txt"}, "read-ext"
+                    )
+                ]
+            ),
+            _message(
+                tool_calls=[
+                    _tool_call("calendar_add", self._calendar_params("定时日程"), "cal")
+                ]
+            ),
+            _message("需要确认。"),
+        ]
+        store = self._store()
+        runtime = self._runtime(store)
+        with mock.patch.object(
+            parked_store, "park_action", side_effect=RuntimeError("boom")
+        ):
+            status, _ = self._run_turn(
+                runtime,
+                store,
+                "s-r18-guard-fail",
+                responses,
+                permission_mode="auto",
+                schedule_id="sched-r18-guard",
+                agent_schedule=True,
+            )
+        self.assertEqual(status, "done", store.list_events("s-r18-guard-fail", 0))
+        self.assertEqual(parked_store.list_parked(db_path=self.db_path), [])
+        notices = notifications_store.list_notifications(limit=50)
+        unparked = [
+            item for item in notices if "未能存为待批准" in item["body"]
+        ]
+        self.assertEqual(len(unparked), 1, notices)
+        self.assertIn("操作未执行", unparked[0]["body"])
+        self.assertNotIn("审批超时", unparked[0]["body"])
+
+    def test_ensure_schema_half_migrated_table_adds_status(self) -> None:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(str(self.db_path))
+        try:
+            connection.execute(
+                """
+                CREATE TABLE parked_actions (
+                    id TEXT PRIMARY KEY,
+                    tool TEXT NOT NULL,
+                    params TEXT NOT NULL,
+                    trigger TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    expires_at REAL NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                "INSERT INTO parked_actions(id, tool, params, trigger, created_at, "
+                "expires_at) VALUES ('p1', 'calendar_add', '{}', 'guard', 1.0, 2.0)"
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        parked_store.ensure_schema(self.db_path)
+        connection = sqlite3.connect(str(self.db_path))
+        try:
+            columns = {
+                str(row[1])
+                for row in connection.execute(
+                    "PRAGMA table_info(parked_actions)"
+                ).fetchall()
+            }
+            self.assertIn("status", columns)
+            self.assertIn("session_id", columns)
+            self.assertIn("result", columns)
+            row = connection.execute(
+                "SELECT status FROM parked_actions WHERE id = 'p1'"
+            ).fetchone()
+            self.assertIsNotNone(row)
+        finally:
+            connection.close()
+        self.assertEqual(len(parked_store.list_parked(db_path=self.db_path)), 1)
 
     def test_client_timeout_decision_is_rejected(self) -> None:
         self.assertNotIn("timeout", protocol.APPROVAL_DECISIONS)

@@ -165,16 +165,21 @@ def ensure_schema(db_path: Path | None = None) -> None:
                     status TEXT NOT NULL DEFAULT 'pending',
                     result TEXT NOT NULL DEFAULT ''
                 );
+                """
+            )
+            # 半迁移的旧表缺列时先补列，再建引用这些列的索引。
+            for name, ddl in missing_columns:
+                connection.execute(
+                    f"ALTER TABLE parked_actions ADD COLUMN {name} {ddl}"
+                )
+            connection.executescript(
+                """
                 CREATE INDEX IF NOT EXISTS parked_actions_status_idx
                     ON parked_actions(status, expires_at);
                 CREATE INDEX IF NOT EXISTS parked_actions_session_idx
                     ON parked_actions(session_id, status);
                 """
             )
-            for name, ddl in missing_columns:
-                connection.execute(
-                    f"ALTER TABLE parked_actions ADD COLUMN {name} {ddl}"
-                )
         _INITIALIZED.add(key)
 
 
