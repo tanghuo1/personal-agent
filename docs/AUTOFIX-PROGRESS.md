@@ -262,7 +262,7 @@
 | B2 | 完成 | `7d0d8a9` | test_b2_mail_delay_clamp_and_clear_archive 2 条：test_preference_over_600_clamps_to_600_and_warns_once / test_21st_clear_keeps_only_20_newest_archives | 撤生产改动跑新测试 FAILED(failures=2)：21 != 20；10.0 != 600.0（旧值 900 被当未设置回退 env 10） | 新增 cli/agent/config_prefs.py clamp_mail_send_delay_preference（>600 夹到 600，进程内只 WARNING 一次）；command_session MAX_CLEARED_ARCHIVES=20、_prune_cleared_archives 按（时间戳, 同秒序号）排序删最旧；全量 2474(+2)；daily 21/21；redteam 116/116；memory_eval PASS |
 | B3 | 完成 | `49a5bda` | 0（改现有用例） | —（非新用例，无先红） | test_approval_allow_deny_and_timeout 的 timeout 分支：发 prompt 前记 e2e_started，收到 APPROVAL_RESOLVED（deny）后 assertLess(e2e_elapsed, 5.0)；原断言（timeout_used==0.3、wait_elapsed<0.5）原样保留；本机单跑 30 次 0 失败；test_daemon_server 模块 8 条 OK |
 | B4 | 完成 | `5585bec` | 0（只改文档与生成器文字） | — | docs/DAILY-USE.md:34 改为「写任何名为 .git 的文件或目录（…；.git 文件可以让下一次 git 命令执行任意程序）」；tool-capabilities 生成器（test_tainted_guard._render_capabilities_doc）与 docs/tool-capabilities.md 同改：开发态 skills/prompts/data/.env 路径改成 `<仓库根>/cli/…`（PROJECT_ROOT 实为 <仓库根>/cli），workspace_base 开发态同样改指 `<仓库根>/cli`（PROJECT_ROOT）；test_tainted_guard 29 条 OK（含 docs_match_registry） |
-| B5 | 未开始 | | | | |
+| B5 | 完成 | 基准重跑（无代码提交；报告 `C:/Users/aaa/AppData/Local/Temp/r5b-bench-reports/bench-report-20261222-110057.json`（v1）、`…-110452.json`（v2），history 已更新） | 0（基准跑） | — | 同模型 `workbuddy-ai/deepseek-v4.1-flash`（Magpie）：v1 **19/20**（失败 c10_orders_summary：模型把已付订单合计写成 700，预期 999）、v2 **8/10**（失败同基线 v2_l02、v2_l03）；验收：v1 ≥ 基线−1（19 ≥ 19 ✓）、v2 ≥ 基线（8 ≥ 8 ✓） |
 | C1 | 未开始 | | | | |
 | C2 | 未开始 | | | | |
 | C3 | 未开始 | | | | |
@@ -276,8 +276,10 @@
 | 时间 | 模型 | bench v1 | bench v2 | v2 失败题号 |
 |---|---|---|---|---|
 | 2026-12-21 14:52~15:01 开工基线 | workbuddy-ai/deepseek-v4.1-flash (Magpie) | 20/20 | 8/10 | v2_l02_mail_calendar_conflict、v2_l03_mail_deadlines_to_calendar |
+| 2026-12-22 11:00~11:07 阶段 B 末 | workbuddy-ai/deepseek-v4.1-flash (Magpie) | 19/20 | 8/10 | v2_l02_mail_calendar_conflict、v2_l03_mail_deadlines_to_calendar |
 
 - 开工基线备注：v1 第一次 15/20（14:54~14:58）有 3 题「模型服务暂时不可用」（Magpie 502 proxyconnect）属无效跑，14:58~15:01 重跑得 20/20；v2 一次 8/10 有效。
+- 阶段 B 末备注：v1 失败 1 题 c10_orders_summary（合计算成 700，预期 999）；v2 失败仍是基线两题（mail_read 后 tainted → calendar_add 被守卫要确认）；验收 v1 ≥ 基线−1、v2 ≥ 基线 均满足。
 - 本轮基准模型：**workbuddy-ai/deepseek-v4.1-flash**（Magpie `http://127.0.0.1:3425/v1`），整轮只用这一个模型。
 
 ### 阶段 A 发版前 run_attempt 核对（规则 21）
