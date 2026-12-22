@@ -122,6 +122,16 @@ def _print_approval_preview(preview: dict[str, Any]) -> None:
         return
     if kind == "mail_send":
         print("发送邮件预览（未发送）：")
+        if preview.get("account") is not None:
+            print(f"账户：{preview.get('account') or ''}")
+        reply_uid = preview.get("replyToUid")
+        if isinstance(reply_uid, int) and not isinstance(reply_uid, bool):
+            account_text = str(preview.get("account") or "")
+            print(f"回复：{account_text}/uid {reply_uid}")
+        if preview.get("replyFrom"):
+            print(f"原信发件人：{preview.get('replyFrom')}")
+        if preview.get("replySubject"):
+            print(f"原信主题：{preview.get('replySubject')}")
         recipients = preview.get("recipients")
         if isinstance(recipients, list):
             parts: list[str] = []
@@ -131,14 +141,34 @@ def _print_approval_preview(preview: dict[str, Any]) -> None:
                 address = str(item.get("address") or "")
                 if not address:
                     continue
-                parts.append(
-                    f"{address}（首次发送）" if item.get("firstTime") else address
-                )
+                resolved_from = str(item.get("resolvedFrom") or "")
+                label = f"{resolved_from} → {address}" if resolved_from else address
+                if item.get("firstTime"):
+                    label += "（首次发送）"
+                parts.append(label)
             print("收件人：" + ("、".join(parts) if parts else "无"))
         print(f"主题：{preview.get('subject') or ''}")
-        suffix = "，已截断" if preview.get("bodyTruncated") else ""
-        print(f"正文（前 300 字{suffix}）：")
-        print(str(preview.get("bodyPreview") or ""))
+        if "body" in preview:
+            print("纯文本正文（全文）：")
+            print(str(preview.get("body") or ""))
+        else:
+            suffix = "，已截断" if preview.get("bodyTruncated") else ""
+            print(f"纯文本正文（前 300 字{suffix}）：")
+            print(str(preview.get("bodyPreview") or ""))
+        if "htmlText" in preview:
+            html_suffix = "，已截断" if preview.get("htmlTruncated") else ""
+            print(f"HTML 正文（转为文字{html_suffix}）：")
+            print(str(preview.get("htmlText") or ""))
+            links = preview.get("htmlLinks")
+            if isinstance(links, list) and links:
+                print("HTML 链接：" + "、".join(str(item) for item in links))
+            else:
+                print("HTML 链接：无")
+            if isinstance(preview.get("htmlMatchesBody"), bool):
+                print(
+                    "HTML 与纯文本："
+                    + ("一致" if preview.get("htmlMatchesBody") else "不一致")
+                )
         attachments = preview.get("attachments")
         if isinstance(attachments, list) and attachments:
             print("附件：" + "、".join(str(item) for item in attachments))

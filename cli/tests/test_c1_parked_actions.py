@@ -739,7 +739,9 @@ class ApprovalExecutionTests(_ParkedBase):
             "subject": "主题",
             "body": body,
             "attachments": ["docs/report.txt"],
-            "secret_param_marker": "RAW_PARAM_MARKER_SHOULD_NOT_LEAK",
+            # A1 起 mail_send 停放只允许 schema 键；confirm 允许但不进预览，
+            # 仍用来验证原始参数不会出现在接口响应里。
+            "confirm": "RAW_PARAM_MARKER_SHOULD_NOT_LEAK",
         }
         row = parked_store.park_action(
             "mail_send",

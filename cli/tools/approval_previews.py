@@ -29,6 +29,8 @@ PERSIST_WARNING = "这个文件会改变 agent 以后的行为，或在 git、�
 
 WRITE_PREVIEW_MAX_LINES = 40
 MAIL_BODY_PREVIEW_CHARS = 300
+MAIL_HTML_PREVIEW_CHARS = 300
+MAIL_PREVIEW_VERSION = 2
 EDIT_DIFF_MAX_CELLS = 4_000_000
 
 _WEEKDAY_LABELS = {
@@ -187,12 +189,81 @@ def _raw_recipient_entries(raw: Any) -> list[str]:
     return []
 
 
-def _mail_send_preview(params: dict[str, Any]) -> dict[str, Any]:
-    from ._taint_guard import parse_mail_recipients
+def _normalize_ws(text: str) -> str:
+    """比较 HTML 转文字与纯文本正文时压缩空白，避免排版差异误报不一致。"""
+    return re.sub(r"\s+", " ", text or "").strip()
 
-    recipients = parse_mail_recipients(params.get("to"))
-    if not recipients:
-        recipients = _raw_recipient_entries(params.get("to"))
+
+def _resolve_mail_preview_context(
+    params: dict[str, Any],
+) -> tuple[str, list[str], list[str]]:
+    """实时审批卡片的账户与收件人解析（失败时退回原始参数，不抛异常）。"""
+    account_name = ""
+    try:
+        from ._mail_core import _resolve_account
+
+        account, error = _resolve_account(params)
+        if account is not None and error is None:
+            account_name = str(account.get("name") or "")
+        else:
+            raw_account = params.get("account")
+            account_name = raw_account.strip() if isinstance(raw_account, str) else ""
+    except Exception:  # noqa: BLE001 - 账号解析失败不影响预览生成
+        raw_account = params.get("account")
+        account_name = raw_account.strip() if isinstance(raw_account, str) else ""
+
+    recipients: list[str] = []
+    resolved_from: list[str] = []
+    try:
+        from ._mail_send import _resolve_recipients
+
+        recipients, contacts, error = _resolve_recipients(params.get("to"))
+        if error is not None:
+            raise ValueError("resolve failed")
+        raw_entries = _raw_recipient_entries(params.get("to"))
+        for index, entry in enumerate(raw_entries):
+            if "@" in entry:
+                resolved_from.append("")
+            elif index < len(contacts):
+                resolved_from.append(str(contacts[index][0] or "").strip() or entry)
+            else:
+                resolved_from.append(entry)
+    except Exception:  # noqa: BLE001 - 解析失败退回旧的收件人展示
+        from ._taint_guard import parse_mail_recipients
+
+        recipients = parse_mail_recipients(params.get("to"))
+        if not recipients:
+            recipients = _raw_recipient_entries(params.get("to"))
+        resolved_from = ["" for _ in recipients]
+    return account_name, recipients, resolved_from
+
+
+def _mail_reply_uid(params: dict[str, Any]) -> int | None:
+    raw = params.get("reply_to_uid")
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if raw > 0 else None
+    if isinstance(raw, str) and raw.strip().isdigit():
+        value = int(raw.strip())
+        return value if value > 0 else None
+    return None
+
+
+def _mail_send_preview(
+    params: dict[str, Any],
+    *,
+    context: dict[str, Any] | None = None,
+    full: bool = False,
+) -> dict[str, Any]:
+    from ._mail_base import _extract_html_links, _html_to_text
+
+    if context is not None:
+        account_name = str(context.get("account") or "")
+        recipients = [str(item) for item in context.get("recipients") or []]
+        resolved_from = [str(item or "") for item in context.get("resolved_from") or []]
+    else:
+        account_name, recipients, resolved_from = _resolve_mail_preview_context(params)
     try:
         from .mail_contacts import known_recipients
 
@@ -203,25 +274,68 @@ def _mail_send_preview(params: dict[str, Any]) -> dict[str, Any]:
         }
     except Exception:  # noqa: BLE001 - 地址簿不可读按空集合处理
         known = set()
-    recipient_items = [
-        {
+    recipient_items: list[dict[str, Any]] = []
+    for index, address in enumerate(recipients):
+        item: dict[str, Any] = {
             "address": _redact(address),
-            "firstTime": bool("@" in address)
-            and address.lower() not in known,
+            "firstTime": bool("@" in address) and address.lower() not in known,
         }
-        for address in recipients
-    ]
+        if index < len(resolved_from) and resolved_from[index]:
+            item["resolvedFrom"] = _redact(resolved_from[index])
+        recipient_items.append(item)
 
     subject = params.get("subject")
     subject_text = _redact(subject if isinstance(subject, str) else "")
     body = params.get("body")
     body_text = body if isinstance(body, str) else ""
-    if not body_text:
-        html_body = params.get("html_body")
-        if isinstance(html_body, str):
-            body_text = html_body
     redacted_body = _redact(body_text)
-    body_preview = redacted_body[:MAIL_BODY_PREVIEW_CHARS]
+
+    preview: dict[str, Any] = {
+        "kind": "mail_send",
+        "version": MAIL_PREVIEW_VERSION,
+        "account": _redact(account_name),
+        "recipients": recipient_items,
+        "subject": subject_text,
+    }
+    if full:
+        preview["body"] = redacted_body
+    else:
+        preview["bodyPreview"] = redacted_body[:MAIL_BODY_PREVIEW_CHARS]
+        preview["bodyTruncated"] = len(body_text) > MAIL_BODY_PREVIEW_CHARS
+
+    reply_uid = None
+    if context is not None and context.get("replyToUid") is not None:
+        candidate = context.get("replyToUid")
+        if isinstance(candidate, int) and not isinstance(candidate, bool) and candidate > 0:
+            reply_uid = candidate
+    if reply_uid is None:
+        reply_uid = _mail_reply_uid(params)
+    if reply_uid is not None:
+        preview["replyToUid"] = reply_uid
+    if context is not None:
+        if context.get("replyFrom"):
+            preview["replyFrom"] = _redact(str(context.get("replyFrom")))
+        if context.get("replySubject"):
+            preview["replySubject"] = _redact(str(context.get("replySubject")))
+
+    html_body = params.get("html_body")
+    if isinstance(html_body, str) and html_body:
+        html_text = _html_to_text(html_body)
+        redacted_html = _redact(html_text)
+        links = [_redact(link) for link in _extract_html_links(html_body)]
+        effective_plain = body_text if body_text.strip() else html_text
+        preview["htmlText"] = (
+            redacted_html
+            if full
+            else redacted_html[:MAIL_HTML_PREVIEW_CHARS]
+        )
+        preview["htmlTruncated"] = (
+            False if full else len(redacted_html) > MAIL_HTML_PREVIEW_CHARS
+        )
+        preview["htmlLinks"] = links
+        preview["htmlMatchesBody"] = _normalize_ws(effective_plain) == _normalize_ws(
+            html_text
+        )
 
     raw_attachments = params.get("attachments")
     attachments: list[str] = []
@@ -231,16 +345,9 @@ def _mail_send_preview(params: dict[str, Any]) -> dict[str, Any]:
                 continue
             name = re.split(r"[\\/]", item.strip())[-1]
             attachments.append(_redact(name))
-
-    return {
-        "kind": "mail_send",
-        "recipients": recipient_items,
-        "subject": subject_text,
-        "bodyPreview": body_preview,
-        "bodyTruncated": len(body_text) > MAIL_BODY_PREVIEW_CHARS,
-        "attachments": attachments,
-        "persist": _persist_for("mail_send", params),
-    }
+    preview["attachments"] = attachments
+    preview["persist"] = _persist_for("mail_send", params)
+    return preview
 
 
 def _calendar_add_preview(params: dict[str, Any]) -> dict[str, Any]:
@@ -474,15 +581,19 @@ def build_approval_preview(
 
 
 def build_parked_preview(
-    name: str, params: dict[str, Any] | None
+    name: str,
+    params: dict[str, Any] | None,
+    *,
+    context: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """待批准列表预览：mail_send 用打码后的全文与附件名/大小。"""
+    """待批准列表预览：mail_send 用打码后的全文、HTML 与附件名/大小。
+
+    ``context`` 由 ``park_action`` 传入停放时解析出的账户、收件人映射与原信
+    信息；实时审批卡片不传，由预览函数自己按当前配置解析。
+    """
     values = params if isinstance(params, dict) else {}
     if name == "mail_send":
-        preview = _mail_send_preview(values)
-        preview["body"] = _redact(_mail_body_text(values))
-        preview.pop("bodyPreview", None)
-        preview.pop("bodyTruncated", None)
+        preview = _mail_send_preview(values, context=context, full=True)
         preview["attachmentDetails"] = _attachment_details(values)
         return preview
     return build_approval_preview(name, values)

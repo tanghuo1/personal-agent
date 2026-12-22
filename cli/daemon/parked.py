@@ -19,6 +19,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from .parked_mail import (
+    MAIL_PREVIEW_VERSION,
+    PREVIEW_UPDATED_RESULT,
+    fail_outdated_mail_previews as _fail_outdated_mail_previews,
+    notify_outdated_mail_previews as _notify_outdated_mail_previews,
+    prepare_parked_params as _prepare_parked_params,
+)
 from .schedule import default_db_path
 
 logger = logging.getLogger("daemon.parked")
@@ -359,7 +366,12 @@ def count_pending_readonly(*, db_path: Path | None = None) -> int | None:
 
 
 def recover_on_startup(*, db_path: Path | None = None) -> int:
-    """启动恢复：approved 行一律标 failed（绝不自动重跑），并顺带清理过期。"""
+    """启动恢复：approved 行一律标 failed（绝不自动重跑），并顺带清理过期。
+
+    A1：过期清理之后，把预览里没有 ``version: 2`` 的 ``mail_send`` pending 行
+    标为 failed（旧预览漏掉 HTML、解析后的收件人、账户与回复），通知只发一次
+    （多行合成一条）；重复启动幂等。
+    """
     path = Path(db_path) if db_path is not None else default_db_path()
     failed = 0
     try:
@@ -371,6 +383,10 @@ def recover_on_startup(*, db_path: Path | None = None) -> int:
             )
             failed = int(cursor.rowcount or 0)
         expire_pending(db_path=path)
+        outdated = _fail_outdated_mail_previews(path)
+        if outdated:
+            _notify_outdated_mail_previews(outdated, path)
+            failed += len(outdated)
     except Exception as exc:  # noqa: BLE001
         logger.warning("启动恢复待批准操作失败：%s", exc)
     return failed
@@ -519,10 +535,12 @@ def park_action(
     except Exception:  # noqa: BLE001
         pass
     path = Path(db_path) if db_path is not None else default_db_path()
+    values = dict(params) if isinstance(params, dict) else {}
+    # A1：解析、读原信与白名单检查都在去重和拿 _SCHEMA_LOCK 之前完成。
+    preview_context = _prepare_parked_params(str(tool), values)
     ensure_schema(path)
     current = float(now if now is not None else time.time())
     expire_pending(now=current, db_path=path)
-    values = dict(params) if isinstance(params, dict) else {}
     normalized = _normalized_params(values)
 
     with _SCHEMA_LOCK, _connection(path) as connection:
@@ -554,11 +572,15 @@ def park_action(
             try:
                 from tools import approval_previews
 
-                preview = approval_previews.build_parked_preview(tool, values)
+                preview = approval_previews.build_parked_preview(
+                    tool, values, context=preview_context
+                )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("生成待批准预览失败 tool=%s：%s", tool, exc)
                 preview = None
-        preview_dict = preview if isinstance(preview, dict) else {}
+        preview_dict = dict(preview) if isinstance(preview, dict) else {}
+        if tool == "mail_send":
+            preview_dict.setdefault("version", MAIL_PREVIEW_VERSION)
         trigger_value = trigger if trigger in TRIGGERS else TRIGGER_GUARD
         parked_id = uuid.uuid4().hex
         expires_at = current + EXPIRY_SECONDS

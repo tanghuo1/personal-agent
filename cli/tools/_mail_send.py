@@ -122,6 +122,15 @@ def _resolve_recipients(
 _REPLY_SUBJECT_RE = re.compile(r"^\s*re\s*:", re.IGNORECASE)
 
 
+def _reply_subject(subject: str, original_subject: str) -> str:
+    """回复邮件的主题：原主题已有 Re: 前缀则原样，否则补「Re: 」。"""
+    if subject.strip() or not original_subject:
+        return subject
+    if _REPLY_SUBJECT_RE.match(original_subject):
+        return original_subject
+    return f"Re: {original_subject}"
+
+
 def _validate_reply_uid(value: Any) -> tuple[int | None, str | None]:
     """校验 reply_to_uid；未提供返回 (None, None)。"""
     if value is None:
@@ -133,7 +142,7 @@ def _validate_reply_uid(value: Any) -> tuple[int | None, str | None]:
 
 
 def _load_reply_source(account: dict[str, Any], uid: int) -> tuple[dict[str, str] | None, dict | None]:
-    """从 INBOX 取原邮件，返回 Subject 与 Message-ID。"""
+    """从 INBOX 取原邮件，返回发件人、Subject 与 Message-ID。"""
     conn = None
     try:
         conn = _open_imap(account)
@@ -144,6 +153,7 @@ def _load_reply_source(account: dict[str, Any], uid: int) -> tuple[dict[str, str
             return None, fail(f"未找到 uid={uid} 的原邮件")
         original = email.message_from_bytes(raw)
         return {
+            "from": _decode_header_value(original.get("From")),
             "subject": _decode_header_value(original.get("Subject")),
             "message_id": str(original.get("Message-ID") or "").strip(),
         }, None
@@ -343,12 +353,18 @@ def mail_send(params: dict) -> dict:
         original, reply_load_error = _load_reply_source(account, reply_uid)
         if reply_load_error is not None or original is None:
             return reply_load_error or fail("读取原邮件失败")
-        original_subject = original.get("subject") or ""
-        if not subject.strip() and original_subject:
-            if _REPLY_SUBJECT_RE.match(original_subject):
-                subject = original_subject
-            else:
-                subject = f"Re: {original_subject}"
+        # A1：待批准执行时主题已在停放时定死并写进 params，这里读原信只为
+        # 取 Message-ID；只有实时/直接执行才按原信主题自动补 Re:。
+        parked_execution = False
+        try:
+            from . import registry as registry_module
+
+            parked_execution = bool(registry_module.is_parked_execution())
+        except Exception:  # noqa: BLE001 - 上下文不可用按非待批准执行处理
+            parked_execution = False
+        if not parked_execution:
+            original_subject = original.get("subject") or ""
+            subject = _reply_subject(subject, original_subject)
         in_reply_to = original.get("message_id") or ""
 
     user = str(account.get("user") or "")

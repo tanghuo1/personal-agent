@@ -219,6 +219,48 @@ def _html_to_text(html: str) -> str:
     return parser.text()
 
 
+class _HTMLAttrExtractor(HTMLParser):
+    """收集 HTML 里所有 href / src 属性的目标地址（去重、保持出现顺序）。"""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._links: list[str] = []
+        self._seen: set[str] = set()
+
+    def _collect(self, attrs: list[tuple[str, str | None]]) -> None:
+        for name, value in attrs:
+            if name.lower() not in ("href", "src"):
+                continue
+            link = str(value or "").strip()
+            if link and link not in self._seen:
+                self._seen.add(link)
+                self._links.append(link)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        del tag
+        self._collect(attrs)
+
+    def handle_startendtag(
+        self, tag: str, attrs: list[tuple[str, str | None]]
+    ) -> None:
+        del tag
+        self._collect(attrs)
+
+    def links(self) -> list[str]:
+        return list(self._links)
+
+
+def _extract_html_links(html: str) -> list[str]:
+    """提取 HTML 正文中全部链接与资源地址（href / src），按出现顺序去重。"""
+    parser = _HTMLAttrExtractor()
+    try:
+        parser.feed(html)
+        parser.close()
+    except Exception:  # noqa: BLE001 - 残缺 HTML 不应让预览失败
+        pass
+    return parser.links()
+
+
 def _extract_body_text(message: email.message.Message) -> str:
     """按 text/plain 优先、text/html（去标签）兜底的顺序抽取正文。"""
     if not message.is_multipart():

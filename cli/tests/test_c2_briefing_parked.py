@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sqlite3
 import tempfile
@@ -53,7 +54,18 @@ class _C2BriefingCase(unittest.TestCase):
             "BARK_KEY": "",
             "NTFY_TOPIC": "",
             "FEISHU_WEBHOOK_URL": "",
-            "MAIL_ACCOUNTS": "",
+            "MAIL_ACCOUNTS": json.dumps(
+                [
+                    {
+                        "name": "fixture",
+                        "imap_host": "imap.example.test",
+                        "smtp_host": "smtp.example.test",
+                        "user": "fixture@example.test",
+                        "pass": "secret",
+                        "ssl": True,
+                    }
+                ]
+            ),
             "NOTIFY_DESKTOP": "0",
             "OUTBOUND_PROXY": "",
             "MCP_ENABLED": "0",
@@ -323,7 +335,18 @@ class BriefingNotQuietWithPendingTests(unittest.TestCase):
             "BARK_KEY": "",
             "NTFY_TOPIC": "",
             "FEISHU_WEBHOOK_URL": "",
-            "MAIL_ACCOUNTS": "",
+            "MAIL_ACCOUNTS": json.dumps(
+                [
+                    {
+                        "name": "fixture",
+                        "imap_host": "imap.example.test",
+                        "smtp_host": "smtp.example.test",
+                        "user": "fixture@example.test",
+                        "pass": "secret",
+                        "ssl": True,
+                    }
+                ]
+            ),
             "NOTIFY_DESKTOP": "0",
             "OUTBOUND_PROXY": "",
             "MCP_ENABLED": "0",
