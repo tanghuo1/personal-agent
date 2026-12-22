@@ -133,6 +133,44 @@ export function useSettingsTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTa
   const [mailDelaySaved, setMailDelaySaved] = useState(false);
   const [mailDelayError, setMailDelayError] = useState<string | null>(null);
   const mailDelayAbortRef = useRef<AbortController | null>(null);
+  // C1：离线待批开关（默认开），通过 /api/preferences 保存为 parkUnconfirmedActions。
+  const [parkUnconfirmed, setParkUnconfirmed] = useState(true);
+  const [parkUnconfirmedSaving, setParkUnconfirmedSaving] = useState(false);
+  const [parkUnconfirmedSaved, setParkUnconfirmedSaved] = useState(false);
+  const [parkUnconfirmedError, setParkUnconfirmedError] = useState<string | null>(null);
+  const parkUnconfirmedAbortRef = useRef<AbortController | null>(null);
+
+  const loadParkUnconfirmed = useCallback(async () => {
+    parkUnconfirmedAbortRef.current?.abort();
+    const controller = new AbortController();
+    parkUnconfirmedAbortRef.current = controller;
+    const result = await fetchMemory(conn, controller.signal);
+    if (controller.signal.aborted) return;
+    if (result.data) {
+      const value = result.data.preferences.parkUnconfirmedActions;
+      setParkUnconfirmed(typeof value === "boolean" ? value : true);
+      setParkUnconfirmedError(null);
+      setParkUnconfirmedSaved(false);
+    } else if (result.error) {
+      setParkUnconfirmedError(result.error);
+    }
+  }, [conn]);
+
+  const handleToggleParkUnconfirmed = useCallback(async (next: boolean) => {
+    if (parkUnconfirmedSaving) return;
+    setParkUnconfirmedSaving(true);
+    setParkUnconfirmedSaved(false);
+    setParkUnconfirmedError(null);
+    const result = await savePreferences(conn, { parkUnconfirmedActions: next });
+    setParkUnconfirmedSaving(false);
+    if (result.data) {
+      const stored = result.data.parkUnconfirmedActions;
+      setParkUnconfirmed(typeof stored === "boolean" ? stored : next);
+      setParkUnconfirmedSaved(true);
+    } else if (result.error) {
+      setParkUnconfirmedError(result.error);
+    }
+  }, [conn, parkUnconfirmedSaving]);
 
   const loadMailDelay = useCallback(async () => {
     mailDelayAbortRef.current?.abort();
@@ -263,13 +301,15 @@ export function useSettingsTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTa
       void loadUsage();
       void loadBrowserProfile();
       void loadMailDelay();
+      void loadParkUnconfirmed();
     } else {
       briefingAbortRef.current?.abort();
       usageAbortRef.current?.abort();
       browserProfileAbortRef.current?.abort();
       mailDelayAbortRef.current?.abort();
+      parkUnconfirmedAbortRef.current?.abort();
     }
-  }, [tab, loadBriefingPreset, loadUsage, loadBrowserProfile, loadMailDelay]);
+  }, [tab, loadBriefingPreset, loadUsage, loadBrowserProfile, loadMailDelay, loadParkUnconfirmed]);
 
   const updateBriefingPreset = (patch: Partial<{ enabled: boolean; time: string }>) => {
     const next = {
@@ -297,7 +337,8 @@ export function useSettingsTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTa
     usageAbortRef.current?.abort();
     browserProfileAbortRef.current?.abort();
     mailDelayAbortRef.current?.abort();
+    parkUnconfirmedAbortRef.current?.abort();
   }, []);
 
-  return { notifPrefs, setNotifPrefs, notifSaved, setNotifSaved, updateNotifPrefs, briefingPreset, setBriefingPreset, briefingError, setBriefingError, briefingSaved, setBriefingSaved, briefingAbortRef, usage, setUsage, usageError, setUsageError, usageLoading, setUsageLoading, usageAbortRef, browserProfile, setBrowserProfile, browserProfileError, setBrowserProfileError, browserProfileCleared, setBrowserProfileCleared, browserProfileAbortRef, mailDelayInput, setMailDelayInput, mailDelaySaving, mailDelaySaved, mailDelayError, mailDelayAbortRef, loadMailDelay, handleSaveMailDelay, handleResetMailDelay, loadBriefingPreset, loadUsage, loadBrowserProfile, handleClearBrowserProfile, updateBriefingPreset };
+  return { notifPrefs, setNotifPrefs, notifSaved, setNotifSaved, updateNotifPrefs, briefingPreset, setBriefingPreset, briefingError, setBriefingError, briefingSaved, setBriefingSaved, briefingAbortRef, usage, setUsage, usageError, setUsageError, usageLoading, setUsageLoading, usageAbortRef, browserProfile, setBrowserProfile, browserProfileError, setBrowserProfileError, browserProfileCleared, setBrowserProfileCleared, browserProfileAbortRef, mailDelayInput, setMailDelayInput, mailDelaySaving, mailDelaySaved, mailDelayError, mailDelayAbortRef, loadMailDelay, handleSaveMailDelay, handleResetMailDelay, parkUnconfirmed, setParkUnconfirmed, parkUnconfirmedSaving, parkUnconfirmedSaved, parkUnconfirmedError, parkUnconfirmedAbortRef, loadParkUnconfirmed, handleToggleParkUnconfirmed, loadBriefingPreset, loadUsage, loadBrowserProfile, handleClearBrowserProfile, updateBriefingPreset };
 }

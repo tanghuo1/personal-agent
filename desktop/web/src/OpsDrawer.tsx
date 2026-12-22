@@ -12,6 +12,7 @@ import {
   useInboxTab,
   useMailTab,
   useMobileTab,
+  useParkedTab,
   useSchedulesTab,
   useTasksTab,
   useTodayTab,
@@ -20,7 +21,7 @@ import {
 import { useMcpTab, useToolsTab } from "./OpsDrawerMcpToolsHooks";
 import { useMemoryTab } from "./OpsDrawerMemoryHooks";
 import { useDiagnosticsTab, useLogsTab, useSettingsTab } from "./OpsDrawerMiscHooks";
-import { ActionsPanel, InboxPanel, SchedulesPanel, TasksPanel, TodayPanel } from "./OpsDrawerBasicPanels";
+import { ActionsPanel, InboxPanel, ParkedPanel, SchedulesPanel, TasksPanel, TodayPanel } from "./OpsDrawerBasicPanels";
 import { CalendarPanel, MailPanel, MobilePanel, WatchesPanel } from "./OpsDrawerCommPanels";
 import { McpPanel, ToolsPanel } from "./OpsDrawerMcpToolsPanels";
 import { ContextPanel, MemoryPanel } from "./OpsDrawerMemoryPanels";
@@ -36,6 +37,7 @@ export default function OpsDrawer({
   reloadPage,
   onDraftReply,
   onSelectSession,
+  initialTab,
 }: {
   conn: ConnectionInfo;
   onClose: () => void;
@@ -47,10 +49,13 @@ export default function OpsDrawer({
   onDraftReply?: (prompt: string) => void;
   /** R21：操作记录每行「跳到会话」回调。 */
   onSelectSession?: (sessionId: string) => void;
+  /** C1：通知中心「查看」可直接打开「待批准」页签。 */
+  initialTab?: OpsTab;
 }) {
-  const [tab, setTab] = useState<OpsTab>("tasks");
+  const [tab, setTab] = useState<OpsTab>(initialTab ?? "tasks");
   const tasks = useTasksTab({ conn, sessionId, tab });
   const schedules = useSchedulesTab({ conn, tab });
+  const parked = useParkedTab({ conn, tab });
   const actions = useActionsTab({ conn, tab });
   const today = useTodayTab({ conn, tab });
   const inbox = useInboxTab({ conn, tab });
@@ -106,6 +111,7 @@ export default function OpsDrawer({
         <div className="ops-body">
           {tab === "tasks" && <TasksPanel o={tasks} sessionId={sessionId} />}
           {tab === "schedules" && <SchedulesPanel o={schedules} />}
+          {tab === "parked" && <ParkedPanel o={parked} />}
           {tab === "actions" && (
             <ActionsPanel o={actions} onSelectSession={onSelectSession} />
           )}

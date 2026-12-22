@@ -6,6 +6,7 @@ import type { DiagnosticStatus, LogLevelFilter, MemoryPreferences, PreferencesPa
 export type OpsTab =
   | "tasks"
   | "schedules"
+  | "parked"
   | "actions"
   | "today"
   | "inbox"
@@ -24,6 +25,7 @@ export type OpsTab =
 export const TABS: { id: OpsTab; label: string }[] = [
   { id: "tasks", label: "任务" },
   { id: "schedules", label: "定时任务" },
+  { id: "parked", label: "待批准" },
   { id: "actions", label: "操作记录" },
   { id: "today", label: "今日" },
   { id: "inbox", label: "收件箱" },
@@ -72,6 +74,21 @@ export const ACTION_RESULT_LABELS: Record<string, string> = {
   error: "失败",
   pending: "待发送",
   cancelled: "已撤回",
+};
+
+/** C1 待批准操作状态。 */
+export const PARKED_STATUS_LABELS: Record<string, string> = {
+  pending: "待批准",
+  approved: "执行中",
+  rejected: "已拒绝",
+  expired: "已过期",
+  executed: "已执行",
+  failed: "执行失败",
+};
+
+export const PARKED_TRIGGER_LABELS: Record<string, string> = {
+  timeout: "审批超时",
+  guard: "污染守卫",
 };
 
 export const RUN_STATUS_LABELS: Record<string, string> = {
@@ -128,7 +145,7 @@ export const LOG_LEVELS: { id: LogLevelFilter; label: string }[] = [
 ];
 
 export const PREFERENCE_ROWS: {
-  key: Exclude<keyof MemoryPreferences, "mailSendDelaySeconds">;
+  key: Exclude<keyof MemoryPreferences, "mailSendDelaySeconds" | "parkUnconfirmedActions">;
   label: string;
 }[] = [
   { key: "name", label: "名称" },

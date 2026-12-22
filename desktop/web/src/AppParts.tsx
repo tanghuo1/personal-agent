@@ -26,6 +26,7 @@ export const DECISION_LABELS: Record<string, string> = {
   allow_once: "允许一次",
   allow_always: "始终允许",
   deny: "拒绝",
+  parked: "已转为待批准",
 };
 
 /** 断线时点下的审批决定：等重连成功后补发。 */
@@ -195,6 +196,8 @@ export function ApprovalPreviewView({ preview }: { preview: ApprovalPreview }) {
   if (preview.kind === "mail_send") {
     const recipients = preview.recipients ?? [];
     const attachments = preview.attachments ?? [];
+    const attachmentDetails = preview.attachmentDetails ?? [];
+    const hasFullBody = typeof preview.body === "string";
     return (
       <div className="approval-preview" data-kind={preview.kind}>
         <div className="approval-preview-summary">发送邮件预览（未发送）</div>
@@ -210,12 +213,46 @@ export function ApprovalPreviewView({ preview }: { preview: ApprovalPreview }) {
         </div>
         <div className="approval-preview-subject">主题：{redactSecrets(preview.subject ?? "")}</div>
         <div className="approval-preview-body-label">
-          正文（前 300 字{preview.bodyTruncated ? "，已截断" : ""}）：
+          {hasFullBody
+            ? "正文（全文）："
+            : `正文（前 300 字${preview.bodyTruncated ? "，已截断" : ""}）：`}
         </div>
-        <pre className="approval-preview-body">{redactSecrets(preview.bodyPreview ?? "")}</pre>
+        <pre className="approval-preview-body">
+          {redactSecrets(hasFullBody ? preview.body ?? "" : preview.bodyPreview ?? "")}
+        </pre>
         <div className="approval-preview-attachments">
-          附件：{attachments.length > 0 ? attachments.map((name) => redactSecrets(name)).join("、") : "无"}
+          {attachmentDetails.length > 0
+            ? `附件：${attachmentDetails
+                .map((item) =>
+                  item.size != null
+                    ? `${redactSecrets(item.name)}（${formatBytes(item.size)}）`
+                    : redactSecrets(item.name),
+                )
+                .join("、")}`
+            : `附件：${attachments.length > 0 ? attachments.map((name) => redactSecrets(name)).join("、") : "无"}`}
         </div>
+        <PersistNotice persist={preview.persist} />
+      </div>
+    );
+  }
+  if (preview.kind === "calendar_add") {
+    const allDay = preview.allDay === true;
+    return (
+      <div className="approval-preview" data-kind={preview.kind}>
+        <div className="approval-preview-summary">添加日程预览（未添加）</div>
+        <div className="approval-preview-title">标题：{redactSecrets(preview.title ?? "")}</div>
+        <div className="approval-preview-start">开始：{redactSecrets(preview.start ?? "")}</div>
+        <div className="approval-preview-end">结束：{redactSecrets(preview.end ?? "")}</div>
+        <div className="approval-preview-allday">全天：{allDay ? "是" : "否"}</div>
+        {preview.location ? (
+          <div className="approval-preview-location">地点：{redactSecrets(preview.location)}</div>
+        ) : null}
+        {preview.note ? (
+          <div className="approval-preview-note">备注：{redactSecrets(preview.note)}</div>
+        ) : null}
+        {preview.rrule ? (
+          <div className="approval-preview-rrule">重复规则：{redactSecrets(preview.rrule)}</div>
+        ) : null}
         <PersistNotice persist={preview.persist} />
       </div>
     );

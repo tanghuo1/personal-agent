@@ -28,7 +28,7 @@ import {
   recallUp,
   type HistoryNavigation,
 } from "./inputHistory";
-import OpsDrawer from "./OpsDrawer";
+import OpsDrawer, { type OpsTab } from "./OpsDrawer";
 import { fetchSessionEvents, useWsClient } from "./ws";
 import { fetchCommands, runCommand, type CommandInfo } from "./ops";
 import { newSessionId } from "./AppParts";
@@ -83,6 +83,8 @@ export default function App() {
   const [retryNotice, setRetryNotice] = useState<string | null>(null);
   /** 运维抽屉：关闭即卸载，任务轮询随组件清理停止。 */
   const [opsOpen, setOpsOpen] = useState(false);
+  /** C1：从通知「查看」打开时可直接定位到「待批准」页签。 */
+  const [opsInitialTab, setOpsInitialTab] = useState<OpsTab>("tasks");
 
   const selectSession = (id: string) => {
     setRetryNotice(null);
@@ -96,7 +98,7 @@ export default function App() {
     focusedNotificationId,
     focusNotification,
     openNotification,
-    withdrawNotification,
+    handleNotificationAction,
     markAllRead,
   } = useNotificationCenter({
     conn: ws.conn,
@@ -105,6 +107,10 @@ export default function App() {
     reloadSessions: ws.reloadSessions,
     sessionsRef,
     selectSession,
+    openParkedList: () => {
+      setOpsInitialTab("parked");
+      setOpsOpen(true);
+    },
   });
   const {
     ruleProposals,
@@ -123,6 +129,7 @@ export default function App() {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
+        if (!opsOpen) setOpsInitialTab("tasks");
         setOpsOpen((open) => !open);
         return;
       }
@@ -662,7 +669,10 @@ export default function App() {
         state={state}
         conn={ws.conn}
         opsOpen={opsOpen}
-        onOpenOps={() => setOpsOpen(true)}
+        onOpenOps={() => {
+          setOpsInitialTab("tasks");
+          setOpsOpen(true);
+        }}
         activeCount={activeCount}
         unreadCount={unreadCount}
         notificationsOpen={notificationsOpen}
@@ -670,7 +680,7 @@ export default function App() {
         focusedNotificationId={focusedNotificationId}
         notifications={notifications}
         openNotification={openNotification}
-        withdrawNotification={withdrawNotification}
+        handleNotificationAction={handleNotificationAction}
         markAllRead={markAllRead}
       />
       <AppSidebar
@@ -758,6 +768,7 @@ export default function App() {
           sessionId={state.activeId}
           onDraftReply={startDraftReply}
           onSelectSession={openSessionFromOps}
+          initialTab={opsInitialTab}
         />
       )}
     </div>

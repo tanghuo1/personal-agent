@@ -19,7 +19,7 @@ export function AppHeader({
   focusedNotificationId,
   notifications,
   openNotification,
-  withdrawNotification,
+  handleNotificationAction,
   markAllRead,
 }: {
   state: AppState;
@@ -33,7 +33,7 @@ export function AppHeader({
   focusedNotificationId?: string | null;
   notifications: NotificationItem[];
   openNotification: (item: NotificationItem) => void;
-  withdrawNotification: (item: NotificationItem) => void;
+  handleNotificationAction: (item: NotificationItem) => void;
   markAllRead: () => void;
 }) {
   return (
@@ -141,7 +141,7 @@ export function AppHeader({
                           className="ops-btn notif-action"
                           data-action-ref={item.actionRef}
                           aria-label={`${item.actionLabel} ${item.title}`}
-                          onClick={() => withdrawNotification(item)}
+                          onClick={() => handleNotificationAction(item)}
                         >
                           {redactSecrets(item.actionLabel)}
                         </button>

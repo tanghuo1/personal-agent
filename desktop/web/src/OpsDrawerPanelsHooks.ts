@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  TASKS_POLL_MS, actionMatchesFilter, clearActions, deleteSchedule, fetchActions, fetchCalendar, fetchInbox, fetchMailMessage, fetchMailPresets, fetchMobilePair, fetchRuns, fetchSchedules, fetchTasks, fetchToday, fetchWatches, groupActionsByDay, saveMailAccount, testMailAccount, withdrawQueuedMail,
-  type ActionFilter, type ActionItem, type ActionsPayload, type CalendarPayload, type InboxPayload, type MailAccountDraft, type MailMessage, type MailPresetsPayload, type MobilePairPayload, type RunsPayload, type ScheduleItem, type SchedulesPayload, type TasksPayload, type TodayPayload, type WatchesPayload,
+  TASKS_POLL_MS, actionMatchesFilter, approveParked, clearActions, deleteSchedule, fetchActions, fetchCalendar, fetchInbox, fetchMailMessage, fetchMailPresets, fetchMobilePair, fetchParked, fetchRuns, fetchSchedules, fetchTasks, fetchToday, fetchWatches, groupActionsByDay, rejectParked, saveMailAccount, testMailAccount, withdrawQueuedMail,
+  type ActionFilter, type ActionItem, type ActionsPayload, type CalendarPayload, type InboxPayload, type MailAccountDraft, type MailMessage, type MailPresetsPayload, type MobilePairPayload, type ParkedAction, type ParkedPayload, type RunsPayload, type ScheduleItem, type SchedulesPayload, type TasksPayload, type TodayPayload, type WatchesPayload,
 } from "./ops";
 import { buildWeek, type OpsTab } from "./OpsDrawerParts";
 import type { ConnectionInfo } from "./protocol";
@@ -200,6 +200,75 @@ export function useActionsTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTab
   }, []);
 
   return { actions, setActions, actionsError, setActionsError, actionsLoading, setActionsLoading, actionsClearing, setActionsClearing, actionWithdrawing, setActionWithdrawing, actionFilter, setActionFilter, actionsAbortRef, loadActions, handleWithdrawAction, handleClearActions, visibleActionGroups };
+}
+
+/** C1 待批准列表：进入页签时拉取；批准/拒绝后刷新。 */
+export function useParkedTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTab }) {
+  const [parked, setParked] = useState<ParkedPayload | null>(null);
+  const [parkedError, setParkedError] = useState<string | null>(null);
+  const [parkedLoading, setParkedLoading] = useState(false);
+  const [parkedBusyId, setParkedBusyId] = useState<string | null>(null);
+  const [parkedNotice, setParkedNotice] = useState<string | null>(null);
+  const parkedAbortRef = useRef<AbortController | null>(null);
+
+  const loadParked = useCallback(async () => {
+    parkedAbortRef.current?.abort();
+    const controller = new AbortController();
+    parkedAbortRef.current = controller;
+    setParkedLoading(true);
+    const result = await fetchParked(conn, controller.signal);
+    if (controller.signal.aborted) return;
+    setParkedLoading(false);
+    if (result.data) {
+      setParked(result.data);
+      setParkedError(null);
+    } else if (result.error) {
+      setParkedError(result.error);
+    }
+  }, [conn]);
+
+  useEffect(() => {
+    if (tab === "parked") void loadParked();
+    else parkedAbortRef.current?.abort();
+  }, [tab, loadParked]);
+
+  const handleApproveParked = useCallback(async (item: ParkedAction) => {
+    if (parkedBusyId) return;
+    setParkedBusyId(item.id);
+    setParkedError(null);
+    setParkedNotice(null);
+    const result = await approveParked(conn, item.id);
+    setParkedBusyId(null);
+    if (result.error) {
+      setParkedError(result.error);
+      await loadParked();
+      return;
+    }
+    setParkedNotice(result.data?.ok === false ? "已批准，但执行失败，请查看结果" : "已批准并执行");
+    await loadParked();
+  }, [conn, parkedBusyId, loadParked]);
+
+  const handleRejectParked = useCallback(async (item: ParkedAction) => {
+    if (parkedBusyId) return;
+    setParkedBusyId(item.id);
+    setParkedError(null);
+    setParkedNotice(null);
+    const result = await rejectParked(conn, item.id);
+    setParkedBusyId(null);
+    if (result.error) {
+      setParkedError(result.error);
+      await loadParked();
+      return;
+    }
+    setParkedNotice("已拒绝，不会执行");
+    await loadParked();
+  }, [conn, parkedBusyId, loadParked]);
+
+  useEffect(() => () => {
+    parkedAbortRef.current?.abort();
+  }, []);
+
+  return { parked, setParked, parkedError, setParkedError, parkedLoading, setParkedLoading, parkedBusyId, setParkedBusyId, parkedNotice, setParkedNotice, parkedAbortRef, loadParked, handleApproveParked, handleRejectParked };
 }
 
 export function useTodayTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTab }) {

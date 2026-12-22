@@ -156,7 +156,7 @@ export function DiagnosticsPanel({o}: { o: ReturnType<typeof useDiagnosticsTab> 
 }
 
 export function SettingsPanel({o, security}: { o: ReturnType<typeof useSettingsTab>; security?: ReturnType<typeof useDiagnosticsTab> }) {
-  const { notifPrefs, notifSaved, updateNotifPrefs, briefingPreset, briefingError, briefingSaved, usage, usageError, usageLoading, browserProfile, browserProfileError, browserProfileCleared, handleClearBrowserProfile, updateBriefingPreset, mailDelayInput, setMailDelayInput, mailDelaySaving, mailDelaySaved, mailDelayError, handleSaveMailDelay, handleResetMailDelay } = o;
+  const { notifPrefs, notifSaved, updateNotifPrefs, briefingPreset, briefingError, briefingSaved, usage, usageError, usageLoading, browserProfile, browserProfileError, browserProfileCleared, handleClearBrowserProfile, updateBriefingPreset, mailDelayInput, setMailDelayInput, mailDelaySaving, mailDelaySaved, mailDelayError, handleSaveMailDelay, handleResetMailDelay, parkUnconfirmed, parkUnconfirmedSaving, parkUnconfirmedSaved, parkUnconfirmedError, handleToggleParkUnconfirmed } = o;
   const securityItems = security?.diagnostics?.security;
   return (
     <>
@@ -322,6 +322,32 @@ export function SettingsPanel({o, security}: { o: ReturnType<typeof useSettingsT
                     </span>
                   )}
                 </div>
+              </section>
+              <section className="ops-group parked-settings">
+                <h3 className="ops-group-title">离线待批</h3>
+                <label className="notif-toggle">
+                  <input
+                    type="checkbox"
+                    aria-label="未确认操作转为待批准"
+                    checked={parkUnconfirmed}
+                    disabled={parkUnconfirmedSaving}
+                    onChange={(event) => void handleToggleParkUnconfirmed(event.target.checked)}
+                  />
+                  <span>审批超时或污染守卫拦截时，把发邮件/加日程存为待批准操作（默认开）</span>
+                </label>
+                <div className="ops-meta dim">
+                  开启后：ask 模式审批超时、auto 模式被污染守卫拦下的 mail_send / calendar_add 会存为待批准操作，稍后在「待批准」里批准或拒绝；关闭后恢复原来的拒绝行为。
+                </div>
+                {parkUnconfirmedError && (
+                  <div className="ops-error" role="alert">
+                    {redactSecrets(parkUnconfirmedError)}
+                  </div>
+                )}
+                {parkUnconfirmedSaved && (
+                  <div className="pref-status" role="status">
+                    离线待批设置已保存
+                  </div>
+                )}
               </section>
               <section className="ops-group browser-profile-settings">
                 <h3 className="ops-group-title">浏览器持久资料</h3>

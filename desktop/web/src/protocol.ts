@@ -125,6 +125,12 @@ export interface ApprovalPreviewRecipient {
   firstTime: boolean;
 }
 
+/** C1：待批准列表里 mail_send 附件的名称与大小。 */
+export interface ApprovalPreviewAttachmentDetail {
+  name: string;
+  size: number | null;
+}
+
 /** 审批预览：各工具由 daemon 规范化并脱敏，前端只负责渲染。 */
 export interface ApprovalPreview {
   kind: "apply_patch" | string;
@@ -156,7 +162,19 @@ export interface ApprovalPreview {
   subject?: string;
   bodyPreview?: string;
   bodyTruncated?: boolean;
+  /** C1：待批准列表里的打码后全文。 */
+  body?: string;
   attachments?: string[];
+  /** C1：待批准列表里的附件名与大小。 */
+  attachmentDetails?: ApprovalPreviewAttachmentDetail[];
+  /** C1 calendar_add 预览。 */
+  title?: string;
+  start?: string;
+  end?: string;
+  allDay?: boolean;
+  location?: string;
+  note?: string;
+  rrule?: string;
   /** C1 run_shell。 */
   command?: string;
   cwd?: string;
@@ -302,6 +320,16 @@ export function parseApprovalPreview(value: unknown): ApprovalPreview | undefine
         if (typeof entry === "string") attachments.push(entry);
       }
     }
+    const attachmentDetails: ApprovalPreviewAttachmentDetail[] = [];
+    if (Array.isArray(raw.attachmentDetails)) {
+      for (const entry of raw.attachmentDetails) {
+        if (typeof entry !== "object" || entry === null) continue;
+        const detail = entry as Record<string, unknown>;
+        if (typeof detail.name !== "string") continue;
+        const size = previewNumber(detail.size);
+        attachmentDetails.push({ name: detail.name, size: size ?? null });
+      }
+    }
     return {
       kind,
       files: [],
@@ -310,7 +338,25 @@ export function parseApprovalPreview(value: unknown): ApprovalPreview | undefine
       subject: typeof raw.subject === "string" ? raw.subject : "",
       bodyPreview: typeof raw.bodyPreview === "string" ? raw.bodyPreview : "",
       bodyTruncated: raw.bodyTruncated === true,
+      body: typeof raw.body === "string" ? raw.body : undefined,
       attachments,
+      attachmentDetails,
+      persist: raw.persist === true,
+    };
+  }
+  if (kind === "calendar_add") {
+    if (typeof raw.title !== "string" || typeof raw.start !== "string") return undefined;
+    return {
+      kind,
+      files: [],
+      diff: "",
+      title: raw.title,
+      start: raw.start,
+      end: typeof raw.end === "string" ? raw.end : "",
+      allDay: raw.allDay === true,
+      location: typeof raw.location === "string" ? raw.location : "",
+      note: typeof raw.note === "string" ? raw.note : "",
+      rrule: typeof raw.rrule === "string" ? raw.rrule : "",
       persist: raw.persist === true,
     };
   }

@@ -208,6 +208,8 @@ export interface MemoryPreferences {
   extra?: string;
   /** B3：发信撤回窗口（秒），优先于环境变量 MAIL_SEND_DELAY_SECONDS。 */
   mailSendDelaySeconds?: number;
+  /** C1：审批超时/守卫拦截时是否转为待批准操作（默认开）。 */
+  parkUnconfirmedActions?: boolean;
 }
 
 export interface MemoryPayload {
@@ -255,6 +257,8 @@ export interface PreferencesPatch {
   structure?: string;
   /** B4：null 表示清除偏好，回退到环境变量 MAIL_SEND_DELAY_SECONDS。 */
   mailSendDelaySeconds?: number | null;
+  /** C1：null 表示清除偏好（默认开启）。 */
+  parkUnconfirmedActions?: boolean | null;
 }
 
 /** 项目规则文件：GET /api/project-rules（只读）。 */
@@ -625,6 +629,7 @@ export function normalizePreferences(raw: unknown): MemoryPreferences {
   if (typeof delay === "number" && Number.isFinite(delay) && delay >= 0) {
     preferences.mailSendDelaySeconds = delay;
   }
+  if (typeof body.parkUnconfirmedActions === "boolean") preferences.parkUnconfirmedActions = body.parkUnconfirmedActions;
   return preferences;
 }
 

@@ -622,10 +622,13 @@ function applyEvent(state: AppState, sessionId: string, msg: EventMessage): AppS
       const id = String(data.id ?? "");
       if (!id) break;
       const pending = s.pendingApprovals.find((p) => p.id === id);
+      // C1：超时转存待批准时后端仍记 deny，并带 parked: true；历史显示「已转为待批准」。
       const decision =
-        typeof data.decision === "string" && data.decision
-          ? data.decision
-          : pending?.decision ?? "unknown";
+        data.parked === true
+          ? "parked"
+          : typeof data.decision === "string" && data.decision
+            ? data.decision
+            : pending?.decision ?? "unknown";
       s.pendingApprovals = s.pendingApprovals.filter((p) => p.id !== id);
       const item: ApprovalHistoryItem = {
         id,

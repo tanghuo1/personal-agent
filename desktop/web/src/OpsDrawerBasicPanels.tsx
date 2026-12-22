@@ -1,8 +1,10 @@
 // 运维抽屉基础页签组件：任务 / 定时任务 / 操作记录 / 今日 / 收件箱（从 OpsDrawer.tsx 拆出）。
 
-import { useActionsTab, useInboxTab, useSchedulesTab, useTasksTab, useTodayTab } from "./OpsDrawerPanelsHooks";
-import { ACTION_RESULT_LABELS, RUN_STATUS_LABELS, RUN_TOOLS_ROW_STYLE, RUN_TOOL_MORE_STYLE, RUN_TOOL_PILL_LIMIT, RUN_TOOL_PILL_STYLE, TASK_STATUS_LABELS, formatClock, formatDateTime, formatSeconds } from "./OpsDrawerParts";
+import { useActionsTab, useInboxTab, useParkedTab, useSchedulesTab, useTasksTab, useTodayTab } from "./OpsDrawerPanelsHooks";
+import { ACTION_RESULT_LABELS, PARKED_STATUS_LABELS, PARKED_TRIGGER_LABELS, RUN_STATUS_LABELS, RUN_TOOLS_ROW_STYLE, RUN_TOOL_MORE_STYLE, RUN_TOOL_PILL_LIMIT, RUN_TOOL_PILL_STYLE, TASK_STATUS_LABELS, formatClock, formatDateTime, formatSeconds } from "./OpsDrawerParts";
+import { ApprovalPreviewView } from "./AppParts";
 import { redactSecrets } from "./markdown";
+import { toolLabel } from "./state";
 import { ACTION_CAPABILITY_LABELS, ACTION_FILTERS, buildDraftReplyPrompt, classifyRunOutcome, type ActionItem } from "./ops";
 
 export function TasksPanel({o, sessionId}: { o: ReturnType<typeof useTasksTab>, sessionId: string | null | undefined }) {
@@ -378,6 +380,112 @@ export function ActionsPanel({o, onSelectSession}: { o: ReturnType<typeof useAct
                 </section>
               ))}
             </div>
+    </>
+  );
+}
+
+/** C1 待批准列表：预览、来源、时间与批准/拒绝。 */
+export function ParkedPanel({ o }: { o: ReturnType<typeof useParkedTab> }) {
+  const { parked, parkedError, parkedLoading, parkedBusyId, parkedNotice, loadParked, handleApproveParked, handleRejectParked } = o;
+  return (
+    <>
+      <div className="ops-section">
+        <div className="ops-toolbar">
+          <span className="ops-meta">
+            {parked
+              ? `${parked.parked.length} 条待批准操作`
+              : parkedLoading
+                ? "加载中…"
+                : ""}
+          </span>
+          <button
+            type="button"
+            className="ops-btn"
+            onClick={() => void loadParked()}
+            disabled={parkedLoading}
+          >
+            {parkedLoading ? "刷新中…" : "刷新"}
+          </button>
+        </div>
+        {parkedError && (
+          <div className="ops-error" role="alert">
+            {redactSecrets(parkedError)}
+          </div>
+        )}
+        {parkedNotice && (
+          <div className="pref-status" role="status">
+            {redactSecrets(parkedNotice)}
+          </div>
+        )}
+        {parked && parked.parked.length === 0 && (
+          <div className="ops-empty">暂无待批准操作。</div>
+        )}
+        <ul className="task-list parked-list">
+          {parked?.parked.map((item) => {
+            const sources = item.taintSources
+              .map((source) => (source.tool ? `${source.tool}：${source.source}` : source.source))
+              .join("、");
+            const pending = item.status === "pending";
+            return (
+              <li
+                key={item.id}
+                className="task-item parked-item"
+                data-parked-id={item.id}
+                data-status={item.status}
+              >
+                <div className="task-head">
+                  <span className="tool-name">{toolLabel(item.tool)}</span>
+                  <span className="task-status">{PARKED_STATUS_LABELS[item.status] ?? item.status}</span>
+                  <span className="task-exit">
+                    {PARKED_TRIGGER_LABELS[item.trigger] ?? item.trigger}
+                  </span>
+                </div>
+                {item.sessionDeleted && (
+                  <div className="ops-meta parked-session-deleted">原会话已删除</div>
+                )}
+                {item.preview ? (
+                  <ApprovalPreviewView preview={item.preview} />
+                ) : (
+                  <div className="ops-meta dim">（无预览）</div>
+                )}
+                <div className="ops-meta parked-sources">
+                  来源：{sources ? redactSecrets(sources) : "无外部内容"}
+                </div>
+                <div className="ops-meta parked-times">
+                  创建时间：{formatDateTime(item.createdAt)} · 过期时间：{formatDateTime(item.expiresAt)}
+                </div>
+                {item.result && (
+                  <div className="ops-meta parked-result">
+                    结果：{redactSecrets(item.result)}
+                  </div>
+                )}
+                {pending && (
+                  <div className="pref-actions parked-actions">
+                    <button
+                      type="button"
+                      className="ops-btn"
+                      aria-label={`批准 ${item.id}`}
+                      disabled={parkedBusyId !== null}
+                      onClick={() => void handleApproveParked(item)}
+                    >
+                      {parkedBusyId === item.id ? "处理中…" : "批准"}
+                    </button>
+                    <button
+                      type="button"
+                      className="ops-btn"
+                      aria-label={`拒绝 ${item.id}`}
+                      disabled={parkedBusyId !== null}
+                      onClick={() => void handleRejectParked(item)}
+                    >
+                      拒绝
+                    </button>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </div>
     </>
   );
 }

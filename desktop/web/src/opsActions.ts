@@ -1,6 +1,6 @@
 // 运维面板 API：操作记录、用量面板与浏览器持久资料（从 ops.ts 拆出）。
 
-import type { ConnectionInfo } from "./protocol";
+import { parseApprovalPreview, parseTaintSources, type ApprovalPreview, type ConnectionInfo, type TaintSource } from "./protocol";
 import { asNumber, asString, asStringArray, pickNumber, request, requestWithDetail } from "./opsShared";
 import type { Fetched } from "./opsShared";
 
@@ -159,6 +159,116 @@ export function withdrawQueuedMail(
       return { ok: body.ok !== false, id: asString(body.id) || queueId };
     },
     "撤回邮件",
+  );
+}
+
+// ---------------------------------------------------------------------------
+// C1 离线待批：GET /api/parked、POST /api/parked/{id}/approve|reject
+// 列表只返回预览、来源、时间与状态，不包含原始 params。
+// ---------------------------------------------------------------------------
+export interface ParkedAction {
+  id: string;
+  sessionId: string | null;
+  scheduleId: string | null;
+  tool: string;
+  preview?: ApprovalPreview;
+  capabilities: string[];
+  taintSources: TaintSource[];
+  trigger: string;
+  createdAt: number;
+  decidedAt: number | null;
+  expiresAt: number;
+  status: string;
+  result: string;
+  sessionDeleted: boolean;
+}
+
+export interface ParkedPayload {
+  parked: ParkedAction[];
+}
+
+export function normalizeParkedAction(raw: unknown): ParkedAction | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const row = raw as Record<string, unknown>;
+  const id = asString(row.id).trim();
+  if (!id) return null;
+  const sessionId = asString(row.sessionId) || asString(row.session_id);
+  const scheduleId = asString(row.scheduleId) || asString(row.schedule_id);
+  const decidedAt = pickNumber(row, "decidedAt", "decided_at");
+  return {
+    id,
+    sessionId: sessionId || null,
+    scheduleId: scheduleId || null,
+    tool: asString(row.tool),
+    preview: parseApprovalPreview(row.preview),
+    capabilities: asStringArray(row.capabilities),
+    taintSources: parseTaintSources(row.taintSources ?? row.taint_sources) ?? [],
+    trigger: asString(row.trigger),
+    createdAt: pickNumber(row, "createdAt", "created_at") ?? 0,
+    decidedAt,
+    expiresAt: pickNumber(row, "expiresAt", "expires_at") ?? 0,
+    status: asString(row.status) || "pending",
+    result: asString(row.result),
+    sessionDeleted: row.sessionDeleted === true || row.session_deleted === true,
+  };
+}
+
+export function normalizeParked(raw: unknown): ParkedPayload {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const list = Array.isArray(raw) ? raw : Array.isArray(body.parked) ? body.parked : [];
+  const parked: ParkedAction[] = [];
+  for (const entry of list) {
+    const item = normalizeParkedAction(entry);
+    if (item) parked.push(item);
+  }
+  return { parked };
+}
+
+export function fetchParked(
+  conn: ConnectionInfo,
+  signal?: AbortSignal,
+): Promise<Fetched<ParkedPayload>> {
+  return request(conn, "/api/parked", { method: "GET", signal }, normalizeParked, "待批准列表获取");
+}
+
+export interface ParkedDecisionResult {
+  ok: boolean;
+  parked?: ParkedAction;
+  result: unknown;
+}
+
+function parseParkedDecision(raw: unknown): ParkedDecisionResult {
+  const body = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  return {
+    ok: body.ok !== false,
+    parked: normalizeParkedAction(body.parked) ?? undefined,
+    result: body.result,
+  };
+}
+
+export function approveParked(
+  conn: ConnectionInfo,
+  parkedId: string,
+): Promise<Fetched<ParkedDecisionResult>> {
+  return requestWithDetail(
+    conn,
+    `/api/parked/${encodeURIComponent(parkedId)}/approve`,
+    { method: "POST" },
+    parseParkedDecision,
+    "批准待批准操作",
+  );
+}
+
+export function rejectParked(
+  conn: ConnectionInfo,
+  parkedId: string,
+): Promise<Fetched<ParkedDecisionResult>> {
+  return requestWithDetail(
+    conn,
+    `/api/parked/${encodeURIComponent(parkedId)}/reject`,
+    { method: "POST" },
+    parseParkedDecision,
+    "拒绝待批准操作",
   );
 }
 

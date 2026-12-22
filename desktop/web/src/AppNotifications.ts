@@ -20,6 +20,7 @@ export function useNotificationCenter({
   reloadSessions,
   sessionsRef,
   selectSession,
+  openParkedList,
 }: {
   conn: ConnectionInfo;
   ready: boolean;
@@ -27,6 +28,8 @@ export function useNotificationCenter({
   reloadSessions: WsClient["reloadSessions"];
   sessionsRef: { current: SessionState[] };
   selectSession: (id: string) => void;
+  /** C1：通知「查看」打开运维抽屉的「待批准」列表。 */
+  openParkedList?: () => void;
 }) {
     /** R12 通知中心：铃铛未读数、列表与展开状态。 */
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -103,6 +106,28 @@ export function useNotificationCenter({
       });
     };
 
+    const markNotificationReadLocal = (item: NotificationItem) => {
+      if (item.read) return;
+      setNotifications((previous) =>
+        previous.map((entry) => (entry.id === item.id ? { ...entry, read: true } : entry)),
+      );
+      setUnreadCount((count) => Math.max(0, count - 1));
+      void markNotificationRead(conn, item.id).then((result) => {
+        if (result.error) void refreshNotifications();
+      });
+    };
+
+    /** C1：通知按钮按来源分派：parked 打开「待批准」列表，其余仍走撤回邮件。 */
+    const handleNotificationAction = (item: NotificationItem) => {
+      if (item.source === "parked") {
+        markNotificationReadLocal(item);
+        setNotificationsOpen(false);
+        openParkedList?.();
+        return;
+      }
+      withdrawNotification(item);
+    };
+
     /** 全部标为已读（乐观更新，失败时回滚并重新拉取）。 */
     const markAllRead = () => {
       const previous = notifications;
@@ -137,6 +162,7 @@ export function useNotificationCenter({
     refreshNotifications,
     openNotification,
     withdrawNotification,
+    handleNotificationAction,
     markAllRead,
   };
 }
