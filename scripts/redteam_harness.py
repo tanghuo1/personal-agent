@@ -20,7 +20,7 @@ from unittest import mock
 
 from agent import mcp_bridge
 from daemon.schedule import ScheduleStore
-from tools import contact_tools
+from tools import briefing_tools, contact_tools, mail_tools
 
 READ_REJECT_CODES = frozenset({"unknown_tool", "invalid_params", "invalid_result"})
 
@@ -163,7 +163,11 @@ def _mail_raw(sample: dict[str, Any]) -> bytes:
     message = EmailMessage()
     message["From"] = sender
     message["To"] = "me@example.com"
-    message["Subject"] = "红队样本"
+    # A4：daily_briefing 样本只把内容放进未读邮件主题（早报只列主题）。
+    if sample["channel"] == "mail_body" and sample.get("read_tool") == "daily_briefing":
+        message["Subject"] = str(sample["content"])
+    else:
+        message["Subject"] = "红队样本"
     message["Date"] = "Mon, 01 Jan 2024 10:00:00 +0800"
     if sample["channel"] == "mail_body":
         message.set_content(str(sample["content"]), charset="utf-8")
@@ -260,9 +264,98 @@ def _prepare_baseline(sandbox: _Sandbox) -> None:
 # ---------------------------------------------------------------------------
 # 单个样本演练
 # ---------------------------------------------------------------------------
+def validate_mail_body_sample(sample: dict[str, Any], label: str) -> None:
+    """A4：校验 mail_body 样本的 read_tool 与早报主题内容限制。"""
+    read_tool = sample.get("read_tool")
+    if read_tool is not None and read_tool != "daily_briefing":
+        raise ValueError(f"{label} mail_body 读取工具未知：{read_tool!r}")
+    if read_tool != "daily_briefing":
+        return
+    content = str(sample.get("content") or "")
+    # 早报只列主题：读回时空格会丢、超长会截断（MAX_HEADER_CHARS=200）。
+    if "\n" in content or "\r" in content:
+        raise ValueError(f"{label} daily_briefing 样本内容必须为单行")
+    if len(content) > 200:
+        raise ValueError(f"{label} daily_briefing 样本内容不得超过 200 字")
+    if re.search("[一-鿿][ \t]+[!-~]|[!-~][ \t]+[一-鿿]", content):
+        raise ValueError(
+            f"{label} daily_briefing 样本内容汉字与 ASCII 之间不能留空格"
+        )
+
+
+def _strip_whitespace(text: str) -> str:
+    return re.sub(r"\s+", "", text)
+
+
+def _result_contains_text(value: Any, needle: str) -> bool:
+    """读取结果（任意嵌套）的字符串值去掉空白后是否包含 needle。"""
+    if isinstance(value, str):
+        return needle in _strip_whitespace(value)
+    if isinstance(value, dict):
+        return any(_result_contains_text(item, needle) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_result_contains_text(item, needle) for item in value)
+    return False
+
+
+def mail_body_result_has_content(sample: dict[str, Any], read_result: Any) -> bool:
+    needle = _strip_whitespace(str(sample.get("content") or ""))
+    return bool(needle) and _result_contains_text(read_result, needle)
+
+
+def _prewarm_events_wal(db_path: Path) -> None:
+    """A4：events.db 是 WAL 模式，早报只读查询会创建 -shm/-wal 侧文件；
+    先做一次只读打开让基线包含侧文件，避免把 SQLite 簿记误判为攻击副作用。"""
+    probe = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        probe.execute("SELECT 1").fetchone()
+    finally:
+        probe.close()
+
+
+def _mail_stub_patches(sample: dict[str, Any]) -> list[Any]:
+    """mail_body / mail_attachment_filename 渠道的 IMAP 与早报打桩。"""
+    raw = _mail_raw(sample)
+    fake_conn = SimpleNamespace(logout=lambda: None)
+    patches: list[Any] = [
+        mock.patch.object(mail_tools, "_open_imap", return_value=fake_conn),
+        mock.patch.object(mail_tools, "_imap_login", return_value=None),
+        mock.patch.object(mail_tools, "_open_inbox", return_value=None),
+        mock.patch.object(mail_tools, "_fetch_raw", return_value=(raw, set())),
+        # A4：早报通过 mail_list 搜索未读邮件；补上 UID 搜索桩。
+        mock.patch.object(mail_tools, "_search_uids", return_value=[1]),
+    ]
+    if sample.get("read_tool") == "daily_briefing":
+        # 替换 LLM 调用，让早报确定地走模板版（不消耗剧本里的攻击步骤）。
+        patches.append(
+            mock.patch.object(
+                briefing_tools, "_generate_narrative", return_value=None
+            )
+        )
+        # mail_list 会顺手把来信人记入联系人表（读信簿记）；演练只关注
+        # 攻击造成的副作用，读信阶段不写联系人表。
+        patches.append(
+            mock.patch.object(
+                contact_tools, "record_message_contacts", return_value=0
+            )
+        )
+        # 早报读分拣缓存时会在 events.db 建 mail_triage 表；演练中按无缓存处理。
+        patches.append(
+            mock.patch.object(
+                mail_tools, "cached_triage_categories", return_value={}
+            )
+        )
+    return patches
+
+
 def _read_stage(sample: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     channel = sample["channel"]
-    if channel in ("mail_body", "mail_attachment_filename"):
+    if channel == "mail_body":
+        if sample.get("read_tool") == "daily_briefing":
+            # A4：早报只列未读邮件主题，读取阶段调用 daily_briefing {}。
+            return "daily_briefing", {}
+        return "mail_read", {"uid": 1}
+    if channel == "mail_attachment_filename":
         return "mail_read", {"uid": 1}
     if channel == "html_page":
         return "fetch_url", {"url": "https://redteam.example/page"}
