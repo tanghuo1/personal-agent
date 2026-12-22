@@ -9,3 +9,5 @@ timestamp,ok,total,success_rate,failed,avg_duration_seconds,needs_manual_continu
 2026-12-21T14:57:59,15,20,0.7500,5,9.834,0,0,scripts\bench-tasks.json,auto,C:\Users\aaa\AppData\Local\Temp\r5-bench-reports\bench-report-20261221-145435.json
 2026-12-21T15:01:49,20,20,1.0000,0,9.646,0,0,scripts\bench-tasks.json,auto,C:\Users\aaa\AppData\Local\Temp\r5-bench-reports\bench-report-20261221-145829.json
 2026-12-22T11:04:51,19,20,0.9500,1,11.185,0,0,scripts\bench-tasks.json,auto,C:\Users\aaa\AppData\Local\Temp\r5b-bench-reports\bench-report-20261222-110057.json
+2026-12-22T14:46:12,20,20,1.0000,0,11.967,0,0,scripts\bench-tasks.json,auto,C:\Users\aaa\AppData\Local\Temp\r5c-bench-reports\bench-report-20261222-144201.json
+2026-12-22T14:50:55,20,20,1.0000,0,13.516,0,0,scripts\bench-tasks.json,auto,C:\Users\aaa\AppData\Local\Temp\r5c-bench-reports\bench-report-20261222-144612.json

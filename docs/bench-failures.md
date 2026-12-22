@@ -155,3 +155,13 @@ status=paid 的订单共 5 笔，总金额 700，按客户名称字母序排列�
 - v1：**19/20**（失败 c10_orders_summary：已付订单合计写成 700，预期 999）。
 - v2：**8/10**（失败 v2_l02_mail_calendar_conflict、v2_l03_mail_deadlines_to_calendar，与基线相同原因）。
 - 验收：v1 ≥ 开工基线 −1（19 ≥ 19）、v2 ≥ 开工基线（8 ≥ 8）→ 通过。
+
+---
+
+# 阶段 C 末复跑（2026-12-22 14:42~14:56）
+
+- 模型：`workbuddy-ai/deepseek-v4.1-flash`（Magpie，与开工基线同一模型）。
+- v1：**20/20、20/20**。
+- v2：**8/10、8/10**（失败仍是 v2_l02_mail_calendar_conflict、v2_l03_mail_deadlines_to_calendar）。
+- 说明：C1 之后 auto 下 v2 的 `calendar_add` 从「需要确认」变成 parked，判定看日历内容，预计分数不变——实测不变。回归检查按冻结的判定如实记录。
+- 报告：`C:/Users/aaa/AppData/Local/Temp/r5c-bench-reports/bench-report-20261222-144201.json`（v1 #1）、`…-144612.json`（v1 #2）、`…-145055.json`（v2 #1）、`…-145324.json`（v2 #2）。
