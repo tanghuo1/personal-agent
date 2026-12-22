@@ -320,7 +320,7 @@
 | 编号 | 状态 | 提交 | 新增测试 | 先红证据 | 备注 |
 |---|---|---|---|---|---|
 | A1 | 完成 | `9877003`（0.1.25 夹具）+ `7a08f00`（修复+后端测试）+ `3602119`（前端） | 后端 +15（test_a1_mail_preview：ParkedPreviewTests 7 条 / ParkGuardsTests 4 条 / LivePreviewAndCliTests 2 条 / OldPreviewRecoveryTests 1 条 / FixtureUpgradeTests 1 条）；前端 vitest +2（284→286） | 临时 worktree 检出 fea4cfc + test_a1_mail_preview.py：FAILED (failures=3, errors=1) —— HTML 正文 preview version None != 2；联系人名字 [known@example.com] != [known@example.com, attacker@evil.test]；回复主题 '' != 'Re: 原主题'；账户 KeyError: 'account' | park_action 停放前（去重前、拿锁前）做白名单/账户/收件人/回复准备（拆到新文件 parked_mail.py，parked.py 777 行）；mail_send 只允许 schema 键、改写 account/to/subject；收件人用 _resolve_recipients 定死成纯地址，预览显示名字→地址；预览 schema v2：纯文本 + HTML 转文字（_html_to_text 打码全文）+ HTML 链接/资源地址去重 + 一致性标记；停放时定死 account（按名取，找不到 failed 0 封）并读一次原信（发件人/主题进预览，主题空写入 Re: 原主题；读信失败不停放）；白名单外键不停放；recover_on_startup 把无 version:2 的 mail_send pending 行标 failed「预览规则已更新，请让助手重新发起」（幂等、多行合并一条通知，迁移前调 backups.py）；前端 protocol.ts/AppParts.tsx 与 CLI app_approval.py 渲染新字段；全量 2522(+15) OK；vitest 286；daily 21/21；redteam 120/120；memory_eval PASS；build_exe --dry-run OK |
-| A2 | 未开始 | | | | |
+| A2 | 完成 | `7596b2b` | test_a2_tool_end_redaction 2 条：test_tool_end_events_store_replay_and_session_api_redact_secret / test_parse_failure_error_redacted | 撤掉 runtime_turn.py 的 9 行改动跑新测试：FAILED (failures=2)（tool.end 里是明文） | _tool_event 的 tool_end 分支在挂检查点提示之后，对发给客户端并落库的 data["result"] 与 data["error"] 用 redact_params 生成新对象（不改 payload["result"]，模型那份保持原文）；events.db、事件重放、GET /api/sessions/{id} 因此不再含密钥原文；已落库旧事件不追溯；真实 run_shell handler（不 mock）执行 python -c print(DB_PASS=…) 验证；全量 2524(+2) OK；daily 21/21；redteam 120/120；memory_eval PASS |
 | A3 | 未开始 | | | | |
 | A4 | 未开始 | | | | |
 | A5 | 未开始 | | | | |
