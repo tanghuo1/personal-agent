@@ -280,13 +280,14 @@ class VersionConsistencyTests(unittest.TestCase):
             app = server.create_app(
                 {"data_dir": data_dir, "web_dir": data_dir / "missing-web"}
             )
-            client = TestClient(app)
-            client.__enter__()
-            self.addCleanup(client.__exit__, None, None, None)
-            response = client.get(
-                "/api/health",
-                headers={"x-pa-token": app.state.daemon.token},
-            )
+            # 先在 with 里关掉 client（停掉 lifespan 的后台循环），再让临时目录被清理：
+            # 后台 tick 的 SQLite 连接会在 Windows 上把 events.db 锁住，
+            # 原写法在 with 块结束时临时目录先被删，慢机器上偶发 WinError 32。
+            with TestClient(app) as client:
+                response = client.get(
+                    "/api/health",
+                    headers={"x-pa-token": app.state.daemon.token},
+                )
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["version"], server.DAEMON_VERSION)
