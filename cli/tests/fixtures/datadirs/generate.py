@@ -6,6 +6,7 @@
 
 - ``desktop-v0.1.16``（CLI 0.1.13）→ ``0.1.13/``
 - ``desktop-v0.1.19``（CLI 0.1.16）→ ``0.1.16/``
+- ``desktop-v0.1.25``（CLI 0.1.22）→ ``0.1.22/``
 
 用法（任意目录）::
 
@@ -25,6 +26,7 @@ SCRIPT = REPO_ROOT / "scripts" / "make_datadir_fixture.py"
 TARGETS = (
     ("desktop-v0.1.16", "0.1.13"),
     ("desktop-v0.1.19", "0.1.16"),
+    ("desktop-v0.1.25", "0.1.22"),
 )
 
 
