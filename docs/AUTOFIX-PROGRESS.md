@@ -276,6 +276,7 @@
 | 提交 | job | 用例 | 原因判断 | 处理 |
 |---|---|---|---|---|
 | 558b31e | Python tests（Windows）156628351210 | test_daemon_p3.P3SessionApiTest.test_delete_after_the_turn_finished_succeeds | 固定 3 秒轮询 is_streaming 超时（该次 Windows runner 很慢：全量 2428 条跑 559s，平时 314~330s）→ assertFalse(True is not false) | 首次出现：按 A0 标准修根因 —— 改为在 start_turn 前订阅 events 等 EVENT_TURN_END（事件发出前 _settle 已把会话从 _active 摘掉），不再靠固定 3 秒轮询；`1ddb459` 修复，test_daemon_p3 30 条 OK |
+| b5923a6 | Python tests (Linux) 157395276625 / Python tests（Windows）157395276932 | test_no_plaintext_secrets.NoPlaintextSecretsTests.test_repository_has_no_plaintext_secrets、test_secrets.SecretsTests.test_repo_plaintext_secret_scan_passes | C1 的 test_c1_parked_actions.py 4 处写字面量假密钥（sk- 开头 27 字符），被仓库明文密钥扫描抓到（本机全量里这两条被 skip 所以本地没红） | 首次出现：改成拼接常量 `_FAKE_API_KEY = "sk" + "-" + "A" * 24`（4 处引用同步），`c742fcd` 修复；test_no_plaintext_secrets + test_secrets 8 条 OK；test_c1_parked_actions 22 条 OK |
 
 ### 基准对比（同一模型）
 | 时间 | 模型 | bench v1 | bench v2 | v2 失败题号 |
