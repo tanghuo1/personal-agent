@@ -353,6 +353,7 @@
 
 ### 各阶段发版核对
 - 阶段 A（desktop-v0.1.29 / CLI 0.1.26，`e68fc67`）：发版前用 `gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=<sha>&per_page=50"` 核对 fea4cfc..HEAD：有单独 run 的提交 `3601702`、`85d5871`、`f61444e`、`e0e7cf7`、`44398e7`、`2583208`、`f152c68`、`92fee7e`、`89dd9af` 全部 attempt=1 success（其余提交与随后的提交同 push 共享 run）；`run_attempt>1`：0 个；阶段 A 无 CI 首次失败。tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
+- 阶段 B（desktop-v0.1.30 / CLI 0.1.27，`304d470`）：发版前用 `gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=<sha>&per_page=50"` 核对 e68fc67..HEAD：有单独 run 的提交 `dcbb4f9`、`4c508f6`、`cef003c`、`054e6bc`、`cdbe8eb`、`4ff2276`、`a5c95d6`、`304d470` 全部 attempt=1 success（其余提交与随后的提交同 push 共享 run）；`run_attempt>1`：0 个；阶段 B 无 CI 首次失败。tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 ### 待人工验证
 ### 已知限制
 ### 阻塞
