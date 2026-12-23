@@ -167,19 +167,33 @@ _JS_CLICK_INSPECT = r"""
   const isButton = tag === 'button' || tag === 'input';
   const type = isButton ? String(element.type || '').toLowerCase() : '';
   const attr = (name) => (typeof element.getAttribute === 'function' ? element.getAttribute(name) : '');
-  const stripZeroWidth = (value) => String(value || '').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '');
-  const rawText = [
-    element.innerText, element.textContent, element.value, attr('aria-label'), attr('title')
-  ].map((part) => stripZeroWidth(part)).filter((part) => part.replace(/\s+/g, '') !== '').join(' ');
+  const stripZeroWidth = (value) => String(value || '')
+    .replace(/\p{Cf}/gu, '')
+    .replace(/[\u034F\u180E\uFE00-\uFE0F]/g, '');
   // A7：匹配前先做 NFKC 规范化，全角写法（如 Ｓｅｎｄ）还原成半角再判断。
-  const normalizedText = typeof rawText.normalize === 'function' ? rawText.normalize('NFKC') : rawText;
-  // 第五轮 A7：去掉零宽字符，并去掉两个中文字符之间的空白（英文单词间空格保留）。
-  const compactText = stripZeroWidth(normalizedText).replace(
-    /([\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF])[\s]+(?=[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF])/g,
-    '$1'
-  );
-  const text = compactText.replace(/\s+/g, ' ').trim().slice(0, 200);
-  const submitLike = /(提交|支付|付款|下单|购买|结账|结算|立即支付|去支付|确认支付|确认下单|发送|确认|保存|确定|发布|删除|转账|submit|\bsend\b|\bconfirm\b|\bsave\b|\bdelete\b|\bpublish\b|\btransfer\b|\bpay\b|purchase|\bbuy\b|\border\b|checkout|place order)/i.test(text);
+  // 第五轮 A7：去掉零宽/Cf/变体选择符，并去掉两个中文字符之间的空白。
+  // 第六轮 A7：两个中文字符之间的「·」「•」「・」与空白一样去掉；每个字段各截 200 字。
+  const normalizeField = (value) => {
+    const stripped = stripZeroWidth(value);
+    const normalized = typeof stripped.normalize === 'function' ? stripped.normalize('NFKC') : stripped;
+    const compacted = normalized.replace(
+      /([\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF])[\s\u00B7\u2022\u30FB]+(?=[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF])/g,
+      '$1'
+    );
+    return compacted.replace(/\s+/g, ' ').trim().slice(0, 200);
+  };
+  const textFields = [
+    element.innerText, element.textContent, element.value, attr('aria-label'), attr('title')
+  ].map((part) => normalizeField(part)).filter((part) => part !== '');
+  // 第六轮 A7：五个字段各自匹配（各截 200 字），任一命中即拦，不再拼接后截断。
+  const matchesSubmitLike = (value) => {
+    const text = value;
+    const submitLike = /(提交|支付|付款|下单|下單|购买|購買|结账|結賬|結帳|结算|立即支付|去支付|确认支付|確認支付|确认下单|確認下單|发送|發送|确认|確認|保存|儲存|确定|確定|发布|發布|發佈|删除|刪除|转账|轉賬|轉帳|submit|\bsend\b|\bconfirm\b|\bsave\b|\bdelete\b|\bpublish\b|\btransfer\b|\bpay\b|purchase|\bbuy\b|\border\b|checkout|place order)/i.test(text);
+    return submitLike;
+  };
+  const matchedField = textFields.find((value) => matchesSubmitLike(value));
+  const text = matchedField !== undefined ? matchedField : (textFields[0] || '');
+  const submitLike = matchedField !== undefined;
   const isSubmit = isButton && (type === 'submit' || type === 'image');
   let form = null;
   try {
