@@ -348,6 +348,7 @@
 - 本轮基准模型固定：**workbuddy-ai/deepseek-v4.1-flash**（Magpie `http://127.0.0.1:3425/v1`），整轮只用这一个模型。
 
 ### 各阶段发版核对
+- 阶段 A（desktop-v0.1.29 / CLI 0.1.26，`e68fc67`）：发版前用 `gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=<sha>&per_page=50"` 核对 fea4cfc..HEAD：有单独 run 的提交 `3601702`、`85d5871`、`f61444e`、`e0e7cf7`、`44398e7`、`2583208`、`f152c68`、`92fee7e`、`89dd9af` 全部 attempt=1 success（其余提交与随后的提交同 push 共享 run）；`run_attempt>1`：0 个；阶段 A 无 CI 首次失败。tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 ### 待人工验证
 ### 已知限制
 ### 阻塞
