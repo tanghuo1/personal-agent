@@ -1,10 +1,11 @@
-"""仓库明文密钥扫描测试（任务书 S4）。
+"""仓库明文密钥扫描测试（任务书 S4 / B4）。
 
-扫描所有 git 跟踪文件，发现常见明文密钥形态即失败：
+扫描所有 git 跟踪文件以及未跟踪且未被忽略的文件，发现常见明文密钥形态即失败：
 - ``sk-`` 开头的 20+ 位字母数字；
 - ``ghp_`` 开头的 30+ 位字母数字；
 - ``tvly-`` 开头的 10+ 位字母数字。
 
+二进制文件与大于 1 MB 的文件跳过。
 ``cli/.env.example`` 里的占位符允许存在，不参与命中判定。
 """
 
@@ -12,12 +13,17 @@ from __future__ import annotations
 
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # 允许包含示例占位符的文件（相对仓库根、POSIX 分隔符）。
 EXEMPT_PATHS = frozenset({"cli/.env.example"})
+# 超过该字节数的文件跳过扫描，避免本机 bench 输出/临时数据拖慢或误报。
+MAX_SCAN_BYTES = 1024 * 1024
+# 判定二进制文件时检查的文件头长度。
+BINARY_PROBE_BYTES = 8192
 
 SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("openai-style-key", re.compile(r"sk-[A-Za-z0-9]{20,}")),
@@ -26,10 +32,9 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
-def list_tracked_files(repo_root: Path = REPO_ROOT) -> list[str]:
-    """返回仓库内所有 git 跟踪文件的相对路径（POSIX 分隔符）。"""
+def _list_git_files(args: list[str], repo_root: Path) -> list[str]:
     result = subprocess.run(
-        ["git", "ls-files", "-z"],
+        ["git", *args, "-z"],
         cwd=str(repo_root),
         check=True,
         capture_output=True,
@@ -38,22 +43,38 @@ def list_tracked_files(repo_root: Path = REPO_ROOT) -> list[str]:
     return [item.replace("\\", "/") for item in raw.split("\0") if item]
 
 
+def list_tracked_files(repo_root: Path = REPO_ROOT) -> list[str]:
+    """返回仓库内所有 git 跟踪文件的相对路径（POSIX 分隔符）。"""
+    return _list_git_files(["ls-files"], repo_root)
+
+
+def list_untracked_files(repo_root: Path = REPO_ROOT) -> list[str]:
+    """返回未跟踪且未被 .gitignore 忽略的文件的相对路径（POSIX 分隔符）。"""
+    return _list_git_files(["ls-files", "--others", "--exclude-standard"], repo_root)
+
+
 def _mask(match: str) -> str:
     """报告用掩码：只保留前缀与长度，不输出完整密钥。"""
     return f"{match[:4]}…(len={len(match)})"
 
 
 def scan_repository(repo_root: Path = REPO_ROOT) -> list[str]:
-    """扫描所有受跟踪文件，返回可读的命中列表（空列表表示通过）。"""
+    """扫描受跟踪与未跟踪（未被忽略）文件，返回可读的命中列表（空列表表示通过）。"""
     findings: list[str] = []
-    for rel_path in list_tracked_files(repo_root):
+    rel_paths = list_tracked_files(repo_root) + list_untracked_files(repo_root)
+    for rel_path in rel_paths:
         if rel_path in EXEMPT_PATHS:
             continue
         file_path = repo_root / rel_path
         try:
-            content = file_path.read_text(encoding="utf-8", errors="ignore")
+            data = file_path.read_bytes()
         except OSError:
             continue
+        if len(data) > MAX_SCAN_BYTES:
+            continue
+        if b"\0" in data[:BINARY_PROBE_BYTES]:
+            continue
+        content = data.decode("utf-8", errors="ignore")
         for line_no, line in enumerate(content.splitlines(), start=1):
             for label, pattern in SECRET_PATTERNS:
                 for match in pattern.finditer(line):
@@ -61,6 +82,20 @@ def scan_repository(repo_root: Path = REPO_ROOT) -> list[str]:
                         f"{rel_path}:{line_no}: {label} {_mask(match.group(0))}"
                     )
     return findings
+
+
+def _fake_openai_key() -> str:
+    """用拼接常量构造假密钥，避免本测试文件自身被扫描命中。"""
+    return "sk" + "-" + "A" * 24
+
+
+def _init_temp_repo(repo_root: Path) -> None:
+    subprocess.run(
+        ["git", "init", "-q"],
+        cwd=str(repo_root),
+        check=True,
+        capture_output=True,
+    )
 
 
 class NoPlaintextSecretsTests(unittest.TestCase):
@@ -72,6 +107,49 @@ class NoPlaintextSecretsTests(unittest.TestCase):
             [],
             "发现疑似明文密钥：\n" + "\n".join(findings),
         )
+
+    def test_scan_detects_untracked_file_with_secret(self) -> None:
+        """未跟踪且未被忽略的文件里的假密钥应被扫描发现。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = Path(tmp)
+            _init_temp_repo(repo_root)
+            (repo_root / "untracked_secret.txt").write_text(
+                f"token = {_fake_openai_key()}\n", encoding="utf-8"
+            )
+            findings = scan_repository(repo_root)
+            self.assertEqual(len(findings), 1, findings)
+            self.assertIn("untracked_secret.txt:1: openai-style-key", findings[0])
+
+    def test_scan_skips_gitignored_untracked_file(self) -> None:
+        """被 .gitignore 忽略的文件不参与扫描。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = Path(tmp)
+            _init_temp_repo(repo_root)
+            (repo_root / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
+            (repo_root / "ignored.txt").write_text(
+                f"token = {_fake_openai_key()}\n", encoding="utf-8"
+            )
+            self.assertEqual(scan_repository(repo_root), [])
+
+    def test_scan_skips_binary_and_large_files(self) -> None:
+        """二进制文件与大于 1 MB 的文件跳过扫描。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = Path(tmp)
+            _init_temp_repo(repo_root)
+            (repo_root / "binary.bin").write_bytes(
+                b"\x00\x01" + _fake_openai_key().encode("utf-8") + b"\n"
+            )
+            (repo_root / "large.log").write_bytes(
+                b"x" * (MAX_SCAN_BYTES + 1)
+                + f"\n{_fake_openai_key()}\n".encode("utf-8")
+            )
+            subprocess.run(
+                ["git", "add", "binary.bin", "large.log"],
+                cwd=str(repo_root),
+                check=True,
+                capture_output=True,
+            )
+            self.assertEqual(scan_repository(repo_root), [])
 
 
 if __name__ == "__main__":
