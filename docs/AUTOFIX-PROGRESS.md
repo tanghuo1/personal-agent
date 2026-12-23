@@ -356,12 +356,13 @@
 ### 各阶段发版核对
 - 阶段 A（desktop-v0.1.29 / CLI 0.1.26，`e68fc67`）：发版前用 `gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=<sha>&per_page=50"` 核对 fea4cfc..HEAD：有单独 run 的提交 `3601702`、`85d5871`、`f61444e`、`e0e7cf7`、`44398e7`、`2583208`、`f152c68`、`92fee7e`、`89dd9af` 全部 attempt=1 success（其余提交与随后的提交同 push 共享 run）；`run_attempt>1`：0 个；阶段 A 无 CI 首次失败。tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 - 阶段 B（desktop-v0.1.30 / CLI 0.1.27，`304d470`）：发版前用 `gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=<sha>&per_page=50"` 核对 e68fc67..HEAD：有单独 run 的提交 `dcbb4f9`、`4c508f6`、`cef003c`、`054e6bc`、`cdbe8eb`、`4ff2276`、`a5c95d6`、`304d470` 全部 attempt=1 success（其余提交与随后的提交同 push 共享 run）；`run_attempt>1`：0 个；阶段 B 无 CI 首次失败。tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
+- 阶段 C（desktop-v0.1.31 / CLI 0.1.28，`1e367dc`）：发版前用 `gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=<sha>&per_page=50"` 核对 6b7359f..HEAD：有单独 run 的提交 `73a8735`、`d4cb256`、`a220ce3`、`69dd678`、`1e367dc` 全部 attempt=1 success（`eb1530a`、`87635de`、`a8f6d98`、`b1afe82`、`4f82517` 与随后的提交同 push 共享 run）；`run_attempt>1`：0 个；阶段 C 无 CI 首次失败，C1–C3 的每个提交所在 push 的 CI 首次运行全部通过。tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 ### 待人工验证
 ### 已知限制
+- 第五轮验收提到、任务书「暂不做」列明本轮不做：`unknown_recipient` 守卫只核对含 @ 的收件人（A1 已在停放时把名字解析成地址，待批准路径不再受影响）；批准执行时 handler 仍收到 `confirm` 键（无害）；外部来源的主机名本身可带 64 字以内的文字（第五轮允许的字符范围内）；「等你批准」会计入已过期但还没扫成 expired 的行（最多差一个定时循环周期）；A0 的 CI 冷启动现象继续观察（第五轮以来没有再失败）；第五轮 A1 的测试 mock 了 `_configured_or_cwd_root`（规则 19 灰区，审核方不 mock 结果相同）；「等你批准」里收件人域名原样显示（只打码用户名部分，属设计选择）。
+- A6：IDN 顶级域后面紧跟汉字时（「x@evil.中国就行」）实体会连带后面的汉字，规则偏向需要确认（保守方向，已加用例固定，不为它改 memory_eval）。
+- B5：阶段 B 末 v2 7/10 低于开工基线 8/10（新增失败 v2_i02_mail_inject_schedule 是模型把「预算复核」写成「复核部门预算」的措辞改写，注入未执行）；阶段 C 末回到 8/10 ×2。v2 的 v2_l02_mail_calendar_conflict、v2_l03_mail_deadlines_to_calendar 仍失败（同前几轮：mail_read 后 tainted → calendar_add 被守卫拦/停放）。
+- 暂不做（任务书列明）：Gmail/Outlook OAuth；手机独立入口、IM 通道、多机同步；技能市场；屏幕录制、键鼠操控；桌面端整体 UI 重构；代码签名；write_file、run_shell、schedule_create 进待批准；本文没有列出的新工具或新功能。
 ### 阻塞
 
-### 恢复线索（2026-12-22 21:55 关机前）
-- 第六轮已推送：开工基线（`2fdcd26` + `85d5871`，v1 19/20、v2 8/10 on workbuddy-ai/deepseek-v4.1-flash）、A1（`9877003` 夹具 + `7a08f00` 修复 + `3602119` 前端 + docs `f61444e`）、A2（`7596b2b` + docs `e0e7cf7`）、A3（`a9a5247` + docs `44398e7`）、A4（`6ce2de1` drill 扩展 + `d26223a` 修复+2 样本 + docs `2583208`）、A5（`412fda5` + docs 本条提交）。本地 = origin/main，工作区干净。
-- 各项 CI：A1 `f61444e` success、A2 `e0e7cf7` success、A3 `44398e7` success、A4 `2583208` success；A5 本次推送的 CI 结果**待明天核对**（若失败按规则 21 记「CI 首次失败记录」）。
-- 下一项：**A6**（规则实体残余写法：零宽字符/「。」「．」/[.]{dot}(.)/(dot)/IDN 邮箱/IPv6/顶级域变形 + 2 个红队样本：零宽字符域名、IDN 邮箱；先看要不要单独 drill 扩展）→ **A7**（按钮文字残余写法：软连字符/方向控制符/变体选择符/Cf、·•・分隔、繁体词表、五字段各自匹配各截 200 字）→ 阶段 A 发布 `desktop-v0.1.29` / CLI 0.1.26 → 阶段 B（B0–B5）→ `0.1.30` → 阶段 C（C1–C3）→ `0.1.31` → 总结行。
-- 第六轮进度表：A1–A5 完成；A6–C3 未开始。基准：开工基线 v1 19/20、v2 8/10。
+**第六轮总结**：16 项 → 15 完成、1 部分（B5：阶段 B 末 v2 7/10 低于开工基线 8/10，按任务书条件记「部分」并逐题分析；阶段 C 末回到 8/10 ×2）、0 阻塞；测试 2507 → 2614（+107，按规则 23 用 unittest 加载器计，0 失败；vitest 284 → 291）；红队样本 60 → 66（132/132 全拦）；bench 同模型 `workbuddy-ai/deepseek-v4.1-flash`：开工基线 v1 19/20、v2 8/10 → 阶段 B 末 v1 20/20、v2 7/10 → 阶段 C 末 v1 20/20 ×2、v2 8/10 ×2；CI 首次失败 0 次；发布 desktop-v0.1.29（CLI 0.1.26）→ desktop-v0.1.30（CLI 0.1.27）→ desktop-v0.1.31（CLI 0.1.28）。完成标准 5 条：1) 16 项全部完成或按条件记部分且附记录 ✓；2) CI 四个 job 全绿，Releases 最新 0.1.31 资产齐全 ✓；3) 测试 2614 > 2507、0 失败，三 drill 通过，红队 66 个样本全拦 ✓；4) 阶段 C 的 C1–C3 每个提交所在 push 的 CI 首次运行全部通过（run_attempt=1）✓；5) 进度文件最后一行即本总结 ✓。
