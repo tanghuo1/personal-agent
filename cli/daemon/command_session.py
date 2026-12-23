@@ -56,8 +56,16 @@ def _archive_sort_key(path: Path) -> tuple[int, str, int, str]:
 
 
 def _prune_cleared_archives(directory: Path, keep: int = MAX_CLEARED_ARCHIVES) -> None:
-    """只保留同目录最近 ``keep`` 个 ``history.cleared-*.json``，删最旧的。"""
-    archives = list(directory.glob("history.cleared-*.json"))
+    """只保留同目录最近 ``keep`` 个 ``history.cleared-*.json``，删最旧的。
+
+    不符合归档命名规则的同前缀文件（如 ``history.cleared-notes.json``）不参与
+    计数，也不会被删除。
+    """
+    archives = [
+        path
+        for path in directory.glob("history.cleared-*.json")
+        if _CLEARED_ARCHIVE_RE.match(path.name)
+    ]
     if len(archives) <= keep:
         return
     archives.sort(key=_archive_sort_key)
@@ -68,10 +76,29 @@ def _prune_cleared_archives(directory: Path, keep: int = MAX_CLEARED_ARCHIVES) -
             logger.debug("删除旧归档失败：%s (%s)", stale.name, exc)
 
 
+def _next_archive_path(path: Path, stamp: str) -> Path:
+    """同一时间戳的下一个归档名：已有归档的最大序号 + 1。
+
+    基础名 ``history.cleared-<时间戳>.json`` 只在该时间戳还没有任何归档时使用，
+    删掉后不再复用（否则新归档序号为 0、会被当成最旧删掉）。
+    """
+    prefix = f"history.cleared-{stamp}"
+    counters: list[int] = []
+    for sibling in path.parent.glob(f"{prefix}*.json"):
+        match = _CLEARED_ARCHIVE_RE.match(sibling.name)
+        if not match or match.group(1) != stamp:
+            continue
+        counter = match.group(2)
+        counters.append(int(counter) if counter else 0)
+    if not counters:
+        return path.with_name(f"{prefix}.json")
+    return path.with_name(f"{prefix}-{max(counters) + 1}.json")
+
+
 def _archive_history(path: Path) -> Path | None:
     """清空前把历史原内容另存为同目录 ``history.cleared-<时间戳>.json``。
 
-    同一秒内重名时依次加 ``-1``、``-2`` 序号；历史文件不存在或为空时
+    同一秒内已有归档时序号取最大序号 + 1；历史文件不存在或为空时
     返回 ``None``。内容按原字节复制，保证归档与清空前完全一致。
     """
     try:
@@ -81,9 +108,8 @@ def _archive_history(path: Path) -> Path | None:
     if not content:
         return None
     stamp = _cleared_stamp()
-    candidate = path.with_name(f"history.cleared-{stamp}.json")
-    counter = 1
     while True:
+        candidate = _next_archive_path(path, stamp)
         try:
             with candidate.open("xb") as handle:
                 handle.write(content)
@@ -92,8 +118,7 @@ def _archive_history(path: Path) -> Path | None:
             _prune_cleared_archives(candidate.parent)
             return candidate
         except FileExistsError:
-            candidate = path.with_name(f"history.cleared-{stamp}-{counter}.json")
-            counter += 1
+            continue
 
 
 @dataclass

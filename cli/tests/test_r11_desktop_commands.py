@@ -189,6 +189,71 @@ class DesktopCommandSessionTests(unittest.TestCase):
         self.assertEqual(first_archive.read_bytes(), first_bytes)
         self.assertEqual(second_archive.read_bytes(), second_bytes)
 
+    def test_clear_25_same_second_keeps_latest_20_without_reusing_base_name(self) -> None:
+        self.create_session("sess-a")
+        session_dir = self.data_dir / "sessions" / "sess-a"
+        history = self.history_path("sess-a")
+        with mock.patch(
+            "daemon.command_session._cleared_stamp", return_value="20261220-120000"
+        ):
+            for index in range(25):
+                history_module.write_history(
+                    [{"role": "user", "content": f"clear-{index}"}],
+                    path=history,
+                )
+                response = self.post_command("/clear", "sess-a")
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIn("已清空", response.json()["output"])
+
+        archives = sorted(
+            session_dir.glob("history.cleared-*.json"),
+            key=lambda item: int(item.stem.rsplit("-", 1)[1]),
+        )
+        self.assertEqual(len(archives), 20)
+        expected_names = [
+            f"history.cleared-20261220-120000-{index}.json"
+            for index in range(5, 25)
+        ]
+        self.assertEqual([archive.name for archive in archives], expected_names)
+        self.assertFalse((session_dir / "history.cleared-20261220-120000.json").exists())
+        for offset, archive in enumerate(archives):
+            self.assertEqual(
+                [item["content"] for item in history_module.read_history(archive)],
+                [f"clear-{offset + 5}"],
+            )
+
+    def test_clear_prune_keeps_non_matching_prefixed_files(self) -> None:
+        self.create_session("sess-a")
+        session_dir = self.data_dir / "sessions" / "sess-a"
+        history = self.history_path("sess-a")
+        notes = session_dir / "history.cleared-notes.json"
+        history_module.write_history(
+            [{"role": "user", "content": "notes"}], path=notes
+        )
+        notes_bytes = notes.read_bytes()
+        with mock.patch(
+            "daemon.command_session._cleared_stamp", return_value="20261220-120000"
+        ):
+            for index in range(25):
+                history_module.write_history(
+                    [{"role": "user", "content": f"clear-{index}"}],
+                    path=history,
+                )
+                response = self.post_command("/clear", "sess-a")
+                self.assertEqual(response.status_code, 200, response.text)
+
+        self.assertTrue(notes.is_file())
+        self.assertEqual(notes.read_bytes(), notes_bytes)
+        archives = sorted(
+            session_dir.glob("history.cleared-*.json"),
+            key=lambda item: item.name,
+        )
+        self.assertEqual(len(archives), 21)
+        self.assertEqual(
+            len([item for item in archives if item.name != "history.cleared-notes.json"]),
+            20,
+        )
+
     def test_session_new_and_switch_return_target_session_id(self) -> None:
         self.create_session("sess-a")
         self.create_session("sess-b")
