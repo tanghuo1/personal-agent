@@ -599,6 +599,7 @@ def _yesterday_section(target: date) -> str:
     tool_counts: dict[str, int] = {}
     error_count = 0
     cancelled_count = 0
+    pending_count = 0
     unknown_count = 0
     rejected_count = 0
     expired_count = 0
@@ -621,6 +622,8 @@ def _yesterday_section(target: date) -> str:
                         error_count += number
                     elif result in ("cancelled", "canceled"):
                         cancelled_count += number
+                    elif result == "pending":
+                        pending_count += number
                     elif result != "ok":
                         unknown_count += number
             if _table_exists(connection, "parked_actions"):
@@ -651,7 +654,8 @@ def _yesterday_section(target: date) -> str:
         lines.append("昨天没有操作记录")
     lines.append(
         f"- 结果异常：error {error_count} 条、"
-        f"cancelled（撤回）{cancelled_count} 条、unknown {unknown_count} 条"
+        f"cancelled（撤回）{cancelled_count} 条、"
+        f"排队中 {pending_count} 条、unknown {unknown_count} 条"
     )
     lines.append(
         f"- 昨天被拒绝 {rejected_count} 条、过期 {expired_count} 条"

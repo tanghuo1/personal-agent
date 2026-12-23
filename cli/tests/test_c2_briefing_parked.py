@@ -282,6 +282,46 @@ class BriefingSectionsTests(_C2BriefingCase):
         self.assertIn("昨天被拒绝 1 条", text_16)
         self.assertIn("过期 0 条", text_16)
 
+    def test_pending_action_counted_as_queued_separately_from_unknown(self) -> None:
+        yesterday = datetime(2026, 12, 14, 12, 0).timestamp()
+        actions_store.record_action(
+            "mail_send",
+            {"to": "queued@example.com", "subject": "s", "body": "b"},
+            {"ok": True, "data": {"queue_id": "q1"}},
+            result_status="pending",
+            ts=yesterday,
+            db_path=self.db_path,
+        )
+        actions_store.record_action(
+            "mail_send",
+            {"to": "unknown@example.com", "subject": "s", "body": "b"},
+            {"ok": False},
+            result_status="unknown",
+            ts=yesterday + 60,
+            db_path=self.db_path,
+        )
+
+        text = self.briefing(date="2026-12-15")["text"]
+        self.assertIn("排队中 1 条", text)
+        self.assertIn("unknown 1 条", text)
+        self.assertIn("error 0 条", text)
+        self.assertIn("cancelled（撤回）0 条", text)
+
+    def test_unrecognized_result_status_counted_as_unknown(self) -> None:
+        yesterday = datetime(2026, 12, 14, 12, 0).timestamp()
+        actions_store.record_action(
+            "mail_send",
+            {"to": "weird@example.com", "subject": "s", "body": "b"},
+            {"ok": False},
+            result_status="mystery",
+            ts=yesterday,
+            db_path=self.db_path,
+        )
+
+        text = self.briefing(date="2026-12-15")["text"]
+        self.assertIn("排队中 0 条", text)
+        self.assertIn("unknown 1 条", text)
+
     def test_missing_db_or_tables_no_error_and_no_create(self) -> None:
         data = self.briefing(date="2026-12-15")
         self.assertIn("等你批准的 0 件事", data["text"])
