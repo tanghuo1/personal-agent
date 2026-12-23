@@ -1,5 +1,7 @@
 // 桌面端协议 v1（daemon/protocol.py 的 TS 镜像；线上形状以 Python 侧为准）。
 
+import { applyPreviewConflicts, type ApprovalPreviewConflicts } from "./approvalConflicts";
+
 export const PROTOCOL_VERSION = 1;
 
 // ---- 客户端 → 服务端 ----
@@ -213,6 +215,8 @@ export interface ApprovalPreview {
   organizer?: string;
   source?: ApprovalPreviewInviteSource;
   error?: string;
+  /** C2：calendar_add / calendar_accept_invite 的冲突提示。 */
+  conflicts?: ApprovalPreviewConflicts;
   /** C1 run_shell。 */
   command?: string;
   cwd?: string;
@@ -407,7 +411,7 @@ export function parseApprovalPreview(value: unknown): ApprovalPreview | undefine
   }
   if (kind === "calendar_add") {
     if (typeof raw.title !== "string" || typeof raw.start !== "string") return undefined;
-    return {
+    return applyPreviewConflicts<ApprovalPreview>({
       kind,
       files: [],
       diff: "",
@@ -419,7 +423,7 @@ export function parseApprovalPreview(value: unknown): ApprovalPreview | undefine
       note: typeof raw.note === "string" ? raw.note : "",
       rrule: typeof raw.rrule === "string" ? raw.rrule : "",
       persist: raw.persist === true,
-    };
+    }, raw);
   }
   if (kind === "calendar_accept_invite") {
     if (!Array.isArray(raw.events)) return undefined;
@@ -442,7 +446,7 @@ export function parseApprovalPreview(value: unknown): ApprovalPreview | undefine
     }
     const rawSource = typeof raw.source === "object" && raw.source !== null
       ? (raw.source as Record<string, unknown>) : {};
-    return {
+    return applyPreviewConflicts<ApprovalPreview>({
       kind,
       files: [],
       diff: "",
@@ -456,7 +460,7 @@ export function parseApprovalPreview(value: unknown): ApprovalPreview | undefine
       },
       error: typeof raw.error === "string" ? raw.error : undefined,
       persist: raw.persist === true,
-    };
+    }, raw);
   }
   if (kind === "run_shell") {
     if (typeof raw.command !== "string") return undefined;

@@ -22,3 +22,22 @@ def prepare_calendar_accept_params(values: dict[str, Any]) -> dict[str, Any]:
     if source.get("folder"):
         values["folder"] = str(source["folder"])
     return {"snapshot": snapshot}
+
+
+def display_preview(row: dict[str, Any]) -> dict[str, Any]:
+    """C2：公开预览在显示时按当前日历现算冲突（不写回数据库）。"""
+    preview = row.get("preview") if isinstance(row.get("preview"), dict) else {}
+    tool = str(row.get("tool") or "")
+    if tool not in ("calendar_add", "calendar_accept_invite"):
+        return preview
+    try:
+        from tools import approval_previews
+
+        return approval_previews.refresh_parked_conflicts(
+            tool,
+            preview,
+            params=row.get("params") if isinstance(row.get("params"), dict) else {},
+            snapshot=row.get("snapshot") if isinstance(row.get("snapshot"), dict) else {},
+        )
+    except Exception:  # noqa: BLE001 - 现算失败退回已存预览
+        return preview

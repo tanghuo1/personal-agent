@@ -75,6 +75,25 @@ def _terminal_approval_preview(
     return None
 
 
+def _print_calendar_conflicts(preview: dict[str, Any]) -> None:
+    """C2：打印日程冲突提示（标题已由预览打码）。"""
+    conflicts = preview.get("conflicts")
+    conflicts = conflicts if isinstance(conflicts, dict) else {}
+    events = conflicts.get("events")
+    events = events if isinstance(events, list) else []
+    count = conflicts.get("count")
+    if isinstance(count, bool) or not isinstance(count, int):
+        count = len(events)
+    print(f"与 {count} 个日程时间重叠")
+    for item in events:
+        if not isinstance(item, dict):
+            continue
+        start = str(item.get("start") or "")
+        if item.get("allDay"):
+            start = f"{start}（全天）"
+        print(f"  {item.get('title') or ''}（{start} - {item.get('end') or ''}）")
+
+
 def _print_persist_warning(preview: dict[str, Any]) -> None:
     """命中 persist 时打印醒目说明（与界面文案一致）。"""
     if preview.get("persist"):
@@ -218,6 +237,7 @@ def _print_approval_preview(preview: dict[str, Any]) -> None:
             print(f"备注：{preview.get('note')}")
         if preview.get("rrule"):
             print(f"重复规则：{preview.get('rrule')}")
+        _print_calendar_conflicts(preview)
         _print_persist_warning(preview)
         return
     if kind == "calendar_accept_invite":
@@ -254,6 +274,7 @@ def _print_approval_preview(preview: dict[str, Any]) -> None:
                 print(f"      重复规则：{item.get('rrule')}")
             if item.get("note"):
                 print(f"      备注：{item.get('note')}")
+        _print_calendar_conflicts(preview)
         _print_persist_warning(preview)
         return
     if kind == "browser_act":

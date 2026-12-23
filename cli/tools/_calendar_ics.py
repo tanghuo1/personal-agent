@@ -358,6 +358,37 @@ def _format_ics_event(event: dict[str, Any], *, uid: str, start: datetime, end: 
     return lines
 
 
+def _expand_rrule_occurrences(
+    event: dict[str, Any],
+    start_dt: datetime,
+    end_dt: datetime,
+    window_from: datetime,
+    window_to: datetime,
+) -> list[tuple[datetime, datetime]]:
+    """按 ``[window_from, window_to]`` 展开事件的 RRULE 为 (开始, 结束) 列表。
+
+    非法 RRULE 记日志并返回空列表（与导出跳过该事件一致）。
+    """
+    rrule_text = str(event.get("rrule") or "").strip()
+    try:
+        from dateutil.rrule import rrulestr
+
+        rule = rrulestr(rrule_text, dtstart=start_dt)
+        times = rule.between(window_from, window_to, inc=True)
+    except Exception as exc:  # noqa: BLE001 - 非法 RRULE 跳过该事件
+        logger.warning("展开 RRULE 失败（id=%s）：%s", event.get("id"), exc)
+        return []
+    duration = end_dt - start_dt
+    occurrences: list[tuple[datetime, datetime]] = []
+    for occurrence in times:
+        if not isinstance(occurrence, datetime):
+            continue
+        if occurrence.tzinfo is not None:
+            occurrence = occurrence.astimezone().replace(tzinfo=None)
+        occurrences.append((occurrence, occurrence + duration))
+    return occurrences
+
+
 def calendar_export_ics(
     path: Any = None,
     from_: Any = None,
@@ -415,31 +446,23 @@ def calendar_export_ics(
         base_uid = str(event.get("uid") or event.get("id") or "event")
         rrule_text = str(event.get("rrule") or "").strip()
         if rrule_text:
-            try:
-                from dateutil.rrule import rrulestr
-
-                rule = rrulestr(rrule_text, dtstart=start_dt)
-                window_from = from_dt if from_dt is not None else start_dt
-                window_to = (
-                    to_dt
-                    if to_dt is not None
-                    else window_from + timedelta(days=366)
-                )
-                times = rule.between(window_from, window_to, inc=True)
-            except Exception as exc:  # noqa: BLE001 - 非法 RRULE 跳过该事件
-                logger.warning("展开 RRULE 失败（id=%s）：%s", event.get("id"), exc)
+            window_from = from_dt if from_dt is not None else start_dt
+            window_to = (
+                to_dt
+                if to_dt is not None
+                else window_from + timedelta(days=366)
+            )
+            expanded = _expand_rrule_occurrences(
+                event, start_dt, end_dt, window_from, window_to
+            )
+            if not expanded:
                 continue
-            duration = end_dt - start_dt
-            for index, occurrence in enumerate(times):
-                if not isinstance(occurrence, datetime):
-                    continue
-                if occurrence.tzinfo is not None:
-                    occurrence = occurrence.astimezone().replace(tzinfo=None)
+            for index, (occurrence, occurrence_end) in enumerate(expanded):
                 occurrences.append(
                     (
                         event,
                         occurrence,
-                        occurrence + duration,
+                        occurrence_end,
                         all_day,
                         f"{base_uid}-{index + 1}",
                     )

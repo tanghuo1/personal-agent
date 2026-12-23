@@ -159,6 +159,23 @@ function PersistNotice({ persist }: { persist?: boolean }) {
   );
 }
 
+function ConflictNotice({ conflicts }: { conflicts?: ApprovalPreview["conflicts"] }) {
+  if (!conflicts) return null;
+  return (
+    <div className="approval-preview-conflicts">
+      <div className="approval-preview-conflicts-summary">
+        与 {conflicts.count} 个日程时间重叠
+      </div>
+      {conflicts.events.map((item, index) => (
+        <div className="approval-preview-conflict" key={`${item.start}-${item.end}-${index}`}>
+          {redactSecrets(item.title)}（{redactSecrets(item.start)}
+          {item.allDay ? "（全天）" : ""} - {redactSecrets(item.end)}）
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** 各工具的规范化审批预览；raw params 只在没有 preview 时兜底。 */
 export function ApprovalPreviewView({ preview }: { preview: ApprovalPreview }) {
   if (preview.kind === "write_file") {
@@ -293,6 +310,7 @@ export function ApprovalPreviewView({ preview }: { preview: ApprovalPreview }) {
         {preview.rrule ? (
           <div className="approval-preview-rrule">重复规则：{redactSecrets(preview.rrule)}</div>
         ) : null}
+        <ConflictNotice conflicts={preview.conflicts} />
         <PersistNotice persist={preview.persist} />
       </div>
     );
@@ -337,6 +355,7 @@ export function ApprovalPreviewView({ preview }: { preview: ApprovalPreview }) {
                 ) : null}
               </div>
             ))}
+            <ConflictNotice conflicts={preview.conflicts} />
           </>
         )}
         <PersistNotice persist={preview.persist} />

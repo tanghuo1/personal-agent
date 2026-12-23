@@ -646,3 +646,102 @@ describe("C1 calendar_accept_invite previews", () => {
     expect(text).toContain("组织者：organizer@example.com");
   });
 });
+
+describe("C2 calendar conflict previews", () => {
+  const conflicts = {
+    count: 1,
+    events: [
+      {
+        title: "外部邀请 ***",
+        start: "2026-12-24T10:30:00",
+        end: "2026-12-24T11:30:00",
+        allDay: false,
+        source: "local",
+      },
+    ],
+  };
+
+  it("parses conflict previews and rejects malformed conflicts", () => {
+    const parsed = parseApprovalPreview({
+      kind: "calendar_add",
+      title: "项目评审",
+      start: "2026-12-24T10:00",
+      end: "2026-12-24T11:00",
+      conflicts,
+    });
+    expect(parsed?.conflicts?.count).toBe(1);
+    expect(parsed?.conflicts?.events[0].title).toBe("外部邀请 ***");
+    expect(parsed?.conflicts?.events[0].start).toBe("2026-12-24T10:30:00");
+    const bad = parseApprovalPreview({
+      kind: "calendar_add",
+      title: "项目评审",
+      start: "2026-12-24T10:00",
+      conflicts: { count: 1, events: [{ start: "缺少标题" }] },
+    });
+    expect(bad).toBeUndefined();
+  });
+
+  it("renders conflicts in parked calendar_add preview and live invite card", async () => {
+    const parkedConflict = {
+      ...parkedCalendar,
+      id: "p-conflict",
+      preview: { ...parkedCalendar.preview, conflicts },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input).replace(/^https?:\/\/[^/]+/, "");
+        if (path === "/api/parked") return json({ parked: [parkedConflict] });
+        if (path === "/api/tasks") return json({ tasks: [], active: 0 });
+        return json({});
+      }),
+    );
+    const scope = await renderDrawer("parked");
+    const text = scope.textContent ?? "";
+    expect(text).toContain("与 1 个日程时间重叠");
+    expect(text).toContain("外部邀请 ***");
+    expect(text).toContain("2026-12-24T10:30:00");
+    expect(text).toContain("2026-12-24T11:30:00");
+
+    await mountApp([]);
+    await receive({
+      type: "event",
+      seq: 1,
+      turnId: "t1",
+      sessionId: "s1",
+      name: "approval.request",
+      ts: 1,
+      data: {
+        id: "ap-invite-conflict",
+        tool: "calendar_accept_invite",
+        params: { uid: 1 },
+        risk: "high",
+        reason: "tainted",
+        preview: {
+          kind: "calendar_accept_invite",
+          events: [
+            {
+              uid: "invite-1@example.com",
+              title: "邀请会议",
+              start: "2026-12-18T10:00:00",
+              end: "2026-12-18T11:00:00",
+              allDay: false,
+              location: "",
+              organizer: "organizer@example.com",
+              rrule: "",
+              note: "",
+            },
+          ],
+          organizer: "organizer@example.com",
+          source: { account: "tester", uid: 1, from: "", subject: "" },
+          conflicts,
+          persist: false,
+        },
+      },
+    });
+    await settle();
+    const liveText = appContainer!.textContent ?? "";
+    expect(liveText).toContain("与 1 个日程时间重叠");
+    expect(liveText).toContain("外部邀请 ***");
+  });
+});

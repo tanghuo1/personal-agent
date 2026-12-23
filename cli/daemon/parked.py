@@ -26,6 +26,7 @@ from .parked_mail import (
     notify_outdated_mail_previews as _notify_outdated_mail_previews,
     prepare_parked_params as _prepare_parked_params,
 )
+from .parked_calendar import display_preview as _display_preview
 from .schedule import default_db_path
 
 logger = logging.getLogger("daemon.parked")
@@ -242,7 +243,7 @@ def public_payload(
         "sessionId": row.get("sessionId"),
         "scheduleId": row.get("scheduleId"),
         "tool": row.get("tool", ""),
-        "preview": row.get("preview") or {},
+        "preview": _display_preview(row),
         "capabilities": list(row.get("capabilities") or []),
         "taintSources": list(row.get("taintSources") or []),
         "trigger": row.get("trigger", ""),

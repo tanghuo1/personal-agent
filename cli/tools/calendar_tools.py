@@ -37,7 +37,7 @@ DEFAULT_LIST_DAYS = 7
 
 _ID_PATTERN = re.compile(r"^evt_(\d+)$")
 
-from . import _calendar_external, _calendar_ics, _calendar_store
+from . import _calendar_conflicts, _calendar_external, _calendar_ics, _calendar_store
 from ._reexport import split_facade
 
 
@@ -123,9 +123,17 @@ def calendar_add(params: dict) -> dict:
         "created_at": now_iso(),
         "reminded": False,
     }
+    conflicts = _overlapping_events(start_dt, end_dt)
     events.append(event)
     _save_events(events)
-    return ok(event, f"已添加日程：{title}（{event['start']}）")
+    data = dict(event)
+    data["conflicts"] = {
+        "count": len(conflicts),
+        "events": [
+            {"start": item["start"], "end": item["end"]} for item in conflicts
+        ],
+    }
+    return ok(data, f"已添加日程：{title}（{event['start']}）")
 
 
 # ---------------------------------------------------------------------------
@@ -352,7 +360,9 @@ def calendar_remind_due(params: dict) -> dict:
     )
 
 
-split_facade(globals(), _calendar_store, _calendar_ics, _calendar_external)
+split_facade(
+    globals(), _calendar_store, _calendar_ics, _calendar_external, _calendar_conflicts
+)
 
 
 __all__ = [
