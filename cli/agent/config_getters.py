@@ -20,7 +20,7 @@ from .config_env import (
     _resolve_data_dir,
 )
 from .config_mail import quarantine_corrupt_mail_accounts  # noqa: F401
-from .config_mail import report_corrupt_mail_accounts
+from .config_mail import mail_config_file_corrupt, report_corrupt_mail_accounts
 from .config_prefs import clamp_mail_send_delay_preference
 
 logger = logging.getLogger("agent.config")
@@ -376,7 +376,8 @@ def get_mail_accounts() -> list[dict[str, object]]:
 
     配置形状见模块常量区的说明：JSON 数组（也容忍单个对象）。未设置、
     JSON 非法或条目缺 ``user`` / ``imap_host`` / ``smtp_host`` 时跳过该来源/条目；
-    工具层据空列表返回「邮箱未配置」，不抛异常。
+    合并后为空时工具层按 :func:`mail_config_file_corrupt` 区分「配置文件
+    无法解析」与「邮箱未配置」，不抛异常。
 
     合并顺序：先读环境变量，再读文件；同名账号以文件（配置向导保存）为准，
     环境变量里的其余账号仍然生效。

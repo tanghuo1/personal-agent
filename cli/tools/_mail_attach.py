@@ -6,9 +6,9 @@ import logging
 import unicodedata
 
 from ._mail_base import (
-    MAIL_NOT_CONFIGURED,
     MAX_ATTACHMENT_BYTES,
     _coerce_int,
+    _mail_not_configured_error,
     _config,
     _decode_header_value,
     _sanitize_error,
@@ -337,7 +337,7 @@ def mail_accounts(params: dict) -> dict:
 
     accounts = _config.get_mail_accounts()
     if not accounts:
-        return fail(MAIL_NOT_CONFIGURED)
+        return _mail_not_configured_error()
 
     items = [
         {

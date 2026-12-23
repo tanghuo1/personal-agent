@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -103,11 +104,43 @@ def report_corrupt_mail_accounts(source: Path) -> bool:
     return True
 
 
+def mail_config_file_corrupt(path: Path | None = None) -> bool:
+    """``DATA_DIR/mail_accounts.json`` 是否存在且无法解析。
+
+    无法解析指编码错误（如 GBK）、不是合法 JSON 或 JSON 顶层既不是数组
+    也不是对象（与配置读取的损坏判定一致）。文件不存在、为空或合法时返回
+    False。只读文件，不触发告警或通知。
+
+    参数：path 为配置文件路径，省略时取当前数据目录下的 mail_accounts.json。
+    返回：文件损坏返回 True，否则 False。
+    """
+    if path is None:
+        from .config_getters import mail_accounts_file
+
+        path = mail_accounts_file()
+    try:
+        if not path.is_file():
+            return False
+        raw = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        return True
+    except OSError:
+        return False
+    if not raw.strip():
+        return False
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return True
+    return not isinstance(payload, (list, dict))
+
+
 __all__ = [
     "MAIL_CONFIG_NOTIFICATION_SOURCE",
     "MAIL_CORRUPT_BACKUP_PREFIX",
     "MAIL_CORRUPT_NOTIFICATION_BODY",
     "MAIL_CORRUPT_NOTIFICATION_TITLE",
+    "mail_config_file_corrupt",
     "quarantine_corrupt_mail_accounts",
     "report_corrupt_mail_accounts",
     "reset_corrupt_mail_notifications",

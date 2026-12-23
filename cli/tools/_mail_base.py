@@ -45,6 +45,20 @@ MAIL_NOT_CONFIGURED = (
     "邮箱未配置：请先在环境变量 MAIL_ACCOUNTS 中填写邮箱账号"
     "（JSON 数组，含 imap_host / smtp_host / user / password），再使用邮箱工具。"
 )
+MAIL_CONFIG_CORRUPT = (
+    "邮箱配置文件无法解析（编码错误或不是合法 JSON），请修复或删除后重新配置"
+)
+MAIL_CONFIG_CORRUPT_CODE = "mail_config_corrupt"
+
+
+def _mail_not_configured_error() -> dict:
+    """合并后无可用账号时的失败结果：区分配置文件损坏与未配置。"""
+    if _config.mail_config_file_corrupt():
+        return fail(
+            MAIL_CONFIG_CORRUPT,
+            {"error_code": MAIL_CONFIG_CORRUPT_CODE},
+        )
+    return fail(MAIL_NOT_CONFIGURED)
 
 _IMAP_MONTHS = (
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",

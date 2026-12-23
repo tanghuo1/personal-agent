@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from ._mail_base import (
     DEFAULT_LIST_LIMIT,
-    MAIL_NOT_CONFIGURED,
     MAX_BODY_CHARS,
     MAX_HEADER_CHARS,
     MAX_LIST_LIMIT,
@@ -13,6 +12,7 @@ from ._mail_base import (
     _UID_PATTERN,
     _account_password,
     _coerce_int,
+    _mail_not_configured_error,
     _config,
     _decode_header_value,
     _extract_body_text,
@@ -45,7 +45,7 @@ def _resolve_account(
 
     accounts = _config.get_mail_accounts()
     if not accounts:
-        return None, fail(MAIL_NOT_CONFIGURED)
+        return None, _mail_not_configured_error()
 
     name = (raw_name or "").strip()
     if not name:

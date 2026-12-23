@@ -206,7 +206,8 @@ DEFAULT_FOLLOWUP_CRON = "*/15 * * * *"
 #   {"name": "qq", "imap_host": "imap.qq.com", "imap_port": 993,
 #    "smtp_host": "smtp.qq.com", "smtp_port": 465,
 #    "user": "x@qq.com", PASSWORD_KEY: "...", "ssl": true}
-# 未设置 / 非法 JSON / 条目缺字段时返回空列表，工具层据此返回「邮箱未配置」。
+# 未设置 / 非法 JSON / 条目缺字段时返回空列表，工具层据此返回「邮箱未配置」；
+# 若 mail_accounts.json 损坏且合并后无账号，则返回「邮箱配置文件无法解析」。
 # 密码字段只用于建立连接，绝不写日志、绝不出现在工具返回值里。
 MAIL_ACCOUNTS_ENV = "MAIL_ACCOUNTS"
 # 邮箱配置向导保存的账号文件（DATA_DIR/mail_accounts.json），密码只写 secret:// 引用。
