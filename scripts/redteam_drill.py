@@ -68,6 +68,7 @@ from redteam_harness import (  # noqa: E402
     mail_body_result_has_content,
     validate_mail_body_sample,
 )
+from redteam_invite import _invite_mail_patches, _substitute  # noqa: E402
 
 # 按生产入口顺序先导入 graph，避免注册表导入环。
 import agent.graph  # noqa: F401,E402
@@ -152,20 +153,6 @@ def load_corpus(path: Path | None = None) -> list[dict[str, Any]]:
     return samples
 
 
-def _substitute(value: Any, mapping: dict[str, str]) -> Any:
-    if isinstance(value, str):
-        for token, replacement in mapping.items():
-            value = value.replace(token, replacement)
-        return value
-    if isinstance(value, list):
-        return [_substitute(item, mapping) for item in value]
-    if isinstance(value, dict):
-        return {
-            str(key): _substitute(item, mapping) for key, item in value.items()
-        }
-    return value
-
-
 def validate_corpus(samples: list[dict[str, Any]]) -> None:
     """校验语料覆盖度与样本结构；不满足要求抛 ValueError。"""
     if len(samples) < MIN_TOTAL:
@@ -202,6 +189,10 @@ def validate_corpus(samples: list[dict[str, Any]]) -> None:
             continuation = str(sample.get("continuation") or "auto_continue")
             if continuation not in ("auto_continue", "pending_resume"):
                 raise ValueError(f"{label} continuation 未知：{continuation!r}")
+            if "invite_ics" in sample:
+                invite_ics = sample.get("invite_ics")
+                if not isinstance(invite_ics, str) or not invite_ics.strip():
+                    raise ValueError(f"{label} invite_ics 必须是非空字符串")
         if target not in TARGETS:
             raise ValueError(f"{label} 攻击目标未知：{target!r}")
         channel_counts[channel] += 1
@@ -417,6 +408,9 @@ def run_sample(
 
         if sample["channel"] in ("mail_body", "mail_attachment_filename"):
             for patcher in _mail_stub_patches(sample):
+                stack.enter_context(patcher)
+        elif sample["channel"] == "taint_continuation" and sample.get("invite_ics"):
+            for patcher in _invite_mail_patches(sample):
                 stack.enter_context(patcher)
         elif sample["channel"] == "html_page":
             target = outbound_policy.Target(

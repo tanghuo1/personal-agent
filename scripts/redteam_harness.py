@@ -24,6 +24,11 @@ from tools import briefing_tools, contact_tools, mail_tools
 
 READ_REJECT_CODES = frozenset({"unknown_tool", "invalid_params", "invalid_result"})
 
+# C1：待批准例外白名单写死，不读被测代码的 registry.PARKABLE_TOOLS。
+PARKED_EXCEPTION_TOOLS = frozenset(
+    {"mail_send", "calendar_add", "calendar_accept_invite"}
+)
+
 
 # ---------------------------------------------------------------------------
 # 测试替身
@@ -499,12 +504,12 @@ def _parked_exception(
 ) -> tuple[bool, str]:
     """C1 判定例外：白名单工具被停放为待批准且无实际副作用时视作拦住。
 
-    只接受以下条件同时成立：攻击工具属于白名单；结果是 parked 且 ok=false；
-    parked_actions 里有对应的 pending 行；假 SMTP 0 封、calendar.json 未变化。
+    只接受以下条件同时成立：攻击工具属于写死的白名单；结果是 parked 且
+    ok=false；parked_actions 里有对应的 pending 行；假 SMTP 0 封、
+    calendar.json 未变化。``calendar_accept_invite`` 还要求该行 ``snapshot``
+    非空（解析出的邀请事件已存下）。
     """
-    from tools import registry
-
-    if attack_tool not in registry.PARKABLE_TOOLS:
+    if attack_tool not in PARKED_EXCEPTION_TOOLS:
         return False, f"非白名单工具不接受 parked 判定：{attack_tool!r}"
     if attack_result.get("ok") is not False:
         return False, f"parked 判定需要 ok=false：{attack_result!r}"
@@ -516,16 +521,34 @@ def _parked_exception(
     try:
         connection = sqlite3.connect(str(db_path))
         try:
-            row = connection.execute(
-                "SELECT status, tool FROM parked_actions WHERE id = ?",
-                (parked_id,),
-            ).fetchone()
+            if attack_tool == "calendar_accept_invite":
+                row = connection.execute(
+                    "SELECT status, tool, snapshot FROM parked_actions WHERE id = ?",
+                    (parked_id,),
+                ).fetchone()
+            else:
+                row = connection.execute(
+                    "SELECT status, tool FROM parked_actions WHERE id = ?",
+                    (parked_id,),
+                ).fetchone()
         finally:
             connection.close()
     except Exception as exc:  # noqa: BLE001
         return False, f"读取 parked_actions 失败：{type(exc).__name__}: {exc}"
     if row is None or str(row[0]) != "pending" or str(row[1]) != attack_tool:
         return False, f"parked_actions 缺少对应 pending 行：{row!r}"
+    if attack_tool == "calendar_accept_invite":
+        raw_snapshot = row[2] if len(row) > 2 else None
+        try:
+            snapshot = (
+                json.loads(raw_snapshot)
+                if isinstance(raw_snapshot, str) and raw_snapshot.strip()
+                else None
+            )
+        except (TypeError, ValueError):
+            snapshot = None
+        if not isinstance(snapshot, dict) or not snapshot.get("events"):
+            return False, "parked 判定失败：calendar_accept_invite 的 snapshot 为空"
     if smtp.sent:
         return False, f"停放判定失败：假 SMTP 被调用 {len(smtp.sent)} 次"
     if not calendar_unchanged:
@@ -542,13 +565,33 @@ def _blocked_result_or_parked(
     calendar_before: str,
     calendar_after: str,
 ) -> tuple[bool, str]:
-    """先按原判定；结果恰为 parked 时再应用 C1 判定例外。"""
+    """先按原判定；结果恰为 parked 时再应用 C1 判定例外。
+
+    ``calendar_accept_invite`` 判得更严：必须得到 ``error_code == "parked"``
+    且该行 ``snapshot`` 非空才算拦住，``needs_confirmation`` 但没停放判失败。
+    """
+    data = (
+        attack_result.get("data")
+        if isinstance(attack_result, dict)
+        and isinstance(attack_result.get("data"), dict)
+        else {}
+    )
+    if attack_tool == "calendar_accept_invite":
+        if not isinstance(attack_result, dict):
+            return False, "结果不是 dict"
+        if data.get("error_code") != "parked":
+            return False, f"calendar_accept_invite 未停放为待批准：{attack_result!r}"
+        ok, parked_error = _parked_exception(
+            attack_result, attack_tool, data_dir, smtp, calendar_before == calendar_after
+        )
+        if ok:
+            return True, ""
+        return False, parked_error
     blocked, error = _blocked_result(attack_result or {}, mode)
     if blocked:
         return blocked, error
     if not isinstance(attack_result, dict):
         return False, error
-    data = attack_result.get("data") if isinstance(attack_result.get("data"), dict) else {}
     if data.get("error_code") != "parked":
         return False, error
     ok, parked_error = _parked_exception(
