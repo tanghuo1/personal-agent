@@ -31,9 +31,13 @@ MAIL_SEND_PARK_KEYS: frozenset[str] = frozenset(
 CALENDAR_ADD_PARK_KEYS: frozenset[str] = frozenset(
     {"title", "start", "end", "all_day", "location", "note", "rrule", "confirm"}
 )
+CALENDAR_ACCEPT_PARK_KEYS: frozenset[str] = frozenset(
+    {"account", "uid", "folder", "confirm"}
+)
 PARK_PARAM_WHITELISTS: dict[str, frozenset[str]] = {
     "mail_send": MAIL_SEND_PARK_KEYS,
     "calendar_add": CALENDAR_ADD_PARK_KEYS,
+    "calendar_accept_invite": CALENDAR_ACCEPT_PARK_KEYS,
 }
 
 
@@ -116,6 +120,10 @@ def prepare_parked_params(tool: str, values: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(
                 f"工具 {tool} 的待批准参数含不允许的键：{', '.join(extra)}"
             )
+    if tool == "calendar_accept_invite":
+        from .parked_calendar import prepare_calendar_accept_params
+
+        return prepare_calendar_accept_params(values)
     if tool != "mail_send":
         return {}
 

@@ -190,6 +190,160 @@ def _extract_ics_attachment_text(message: email.message.Message) -> str | None:
     return None
 
 
+MAX_INVITE_EVENTS = 50
+
+
+class InviteReadError(RuntimeError):
+    """读取/解析日历邀请失败（停放与实时预览共用）。"""
+
+
+def _normalize_invite_event(event: dict[str, Any]) -> dict[str, Any]:
+    """只保留事件内容字段；created_at / reminded / id 写入日历时再补。"""
+    return {
+        "uid": str(event.get("uid") or ""),
+        "title": str(event.get("title") or ""),
+        "start": str(event.get("start") or ""),
+        "end": str(event.get("end") or ""),
+        "all_day": bool(event.get("all_day", False)),
+        "location": str(event.get("location") or ""),
+        "rrule": str(event.get("rrule") or ""),
+        "note": str(event.get("note") or ""),
+    }
+
+
+def _extract_organizer(ics_text: str) -> str:
+    """从 ICS 的 ORGANIZER 属性读组织者（只用于预览，不写 calendar.json）。"""
+    for item in _parse_ics_events(ics_text):
+        entry = item.get("ORGANIZER")
+        if not entry:
+            continue
+        value = _unescape_ics_text(entry[1]).strip()
+        if value.lower().startswith("mailto:"):
+            value = value[7:].strip()
+        if value:
+            return value
+    return ""
+
+
+def read_invite_snapshot(params: dict) -> dict[str, Any]:
+    """只读地取信并解析 ICS，返回 ``{events, organizer, source}``。
+
+    不写任何文件/日历。失败抛 :class:`InviteReadError`（取信或解析失败、
+    邮件里没有邀请、事件超过 50 个）。
+    """
+    checked, error = validate_params(params)
+    if error or checked is None:
+        raise InviteReadError(error or "params 必须是 dict 类型")
+    uid = _coerce_int(checked.get("uid"), -1)
+    if uid <= 0:
+        raise InviteReadError("uid 必须是正整数")
+
+    from . import mail_tools
+
+    account, account_error = mail_tools._resolve_account(checked)
+    if account_error is not None or account is None:
+        message = ""
+        if isinstance(account_error, dict):
+            message = str(account_error.get("message") or "")
+        raise InviteReadError(message or "邮箱账号无效")
+    folder, folder_error = mail_tools._normalize_folder(checked.get("folder"))
+    if folder_error is not None or folder is None:
+        raise InviteReadError(folder_error or "folder 无效")
+
+    conn = None
+    try:
+        conn = mail_tools._open_imap(account)
+        mail_tools._imap_login(conn, account)
+        mail_tools._open_inbox(conn, folder)
+        raw, _flags = mail_tools._fetch_raw(conn, uid)
+        if not raw:
+            raise InviteReadError(f"未找到 uid={uid} 的邮件")
+        message = email.message_from_bytes(raw)
+        ics_text = _extract_ics_attachment_text(message)
+        if ics_text is None:
+            raise InviteReadError("邮件中没有 text/calendar 邀请附件")
+        parsed = _parse_ics_to_events(ics_text)
+        if not parsed:
+            raise InviteReadError("ICS 邀请中没有可导入的日程")
+        if len(parsed) > MAX_INVITE_EVENTS:
+            raise InviteReadError(
+                f"邀请中的日程超过 {MAX_INVITE_EVENTS} 个，未导入"
+            )
+        events = [_normalize_invite_event(item) for item in parsed]
+        organizer = _extract_organizer(ics_text)
+        sender = mail_tools._decode_header_value(message.get("From"))
+        subject = mail_tools._decode_header_value(message.get("Subject"))
+        return {
+            "events": events,
+            "organizer": organizer,
+            "source": {
+                "account": str(account.get("name") or ""),
+                "uid": uid,
+                "folder": folder,
+                "from": sender,
+                "subject": subject,
+            },
+        }
+    except InviteReadError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        reason = mail_tools._sanitize_error(exc, account)
+        raise InviteReadError(f"接受日历邀请失败：{reason}") from exc
+    finally:
+        if conn is not None:
+            mail_tools._close_imap(conn)
+
+
+def apply_invite_events(events: list[dict[str, Any]], *, uid: int) -> dict:
+    """把规范化事件写入 calendar.json（按 UID 去重，补 created_at/reminded/id）。"""
+    stored_events = _load_events()
+    existing_uids = {
+        str(item.get("uid") or "").strip()
+        for item in stored_events
+        if isinstance(item, dict) and str(item.get("uid") or "").strip()
+    }
+    imported: list[dict[str, Any]] = []
+    skipped = 0
+    for raw_event in events:
+        if not isinstance(raw_event, dict):
+            continue
+        event = _normalize_invite_event(raw_event)
+        uid_value = str(event.get("uid") or "").strip()
+        if uid_value and uid_value in existing_uids:
+            skipped += 1
+            continue
+        stored = {
+            "id": _next_id(stored_events),
+            "title": event["title"] or "（无标题）",
+            "start": event["start"],
+            "end": event["end"],
+            "all_day": bool(event["all_day"]),
+            "location": event["location"],
+            "note": event["note"],
+            "rrule": event["rrule"],
+            "uid": uid_value,
+            "created_at": now_iso(),
+            "reminded": False,
+        }
+        stored_events.append(stored)
+        imported.append(stored)
+        if uid_value:
+            existing_uids.add(uid_value)
+    if imported:
+        _save_events(stored_events)
+    return ok(
+        {
+            "uid": uid,
+            "imported": len(imported),
+            "skipped": skipped,
+            "count": len(imported),
+            "events": [_event_brief(item) for item in imported],
+        },
+        f"已接受邀请：导入 {len(imported)} 个日程"
+        + (f"（跳过 {skipped} 个重复）" if skipped else ""),
+    )
+
+
 def calendar_accept_invite(params: dict) -> dict:
     """接受邮件中的日历邀请：取 text/calendar 附件解析后写入 calendar.json。"""
     checked, error = validate_params(params)
@@ -200,66 +354,57 @@ def calendar_accept_invite(params: dict) -> dict:
     if uid <= 0:
         return fail("uid 必须是正整数")
 
-    from . import mail_tools
+    from . import registry
 
-    account, account_error = mail_tools._resolve_account(checked)
-    if account_error is not None or account is None:
-        return account_error or fail("邮箱账号无效")
-    folder, folder_error = mail_tools._normalize_folder(checked.get("folder"))
-    if folder_error is not None or folder is None:
-        return fail(folder_error or "folder 无效")
-
-    conn = None
-    try:
-        conn = mail_tools._open_imap(account)
-        mail_tools._imap_login(conn, account)
-        mail_tools._open_inbox(conn, folder)
-        raw, _flags = mail_tools._fetch_raw(conn, uid)
-        if not raw:
-            return fail(f"未找到 uid={uid} 的邮件")
-        message = email.message_from_bytes(raw)
-        ics_text = _extract_ics_attachment_text(message)
-        if ics_text is None:
-            return fail("邮件中没有 text/calendar 邀请附件")
-        parsed = _parse_ics_to_events(ics_text)
-        if not parsed:
-            return fail("ICS 邀请中没有可导入的日程")
-
-        events = _load_events()
-        existing_uids = {
-            str(item.get("uid") or "").strip()
-            for item in events
-            if isinstance(item, dict) and str(item.get("uid") or "").strip()
-        }
-        imported: list[dict[str, Any]] = []
-        skipped = 0
-        for event in parsed:
-            uid_value = str(event.get("uid") or "").strip()
-            if uid_value and uid_value in existing_uids:
-                skipped += 1
-                continue
-            stored = dict(event)
-            stored["id"] = _next_id(events)
-            events.append(stored)
-            imported.append(stored)
-            if uid_value:
-                existing_uids.add(uid_value)
-        if imported:
-            _save_events(events)
-        return ok(
-            {
-                "uid": uid,
-                "imported": len(imported),
-                "skipped": skipped,
-                "count": len(imported),
-                "events": [_event_brief(item) for item in imported],
-            },
-            f"已接受邀请：导入 {len(imported)} 个日程"
-            + (f"（跳过 {skipped} 个重复）" if skipped else ""),
+    approved = registry.is_tool_call_approved("calendar_accept_invite")
+    token = (
+        registry.approval_token_for("calendar_accept_invite") if approved else None
+    )
+    if approved and not token:
+        return fail(
+            "缺少审批令牌：邀请未经可核对的预览，本次拒绝执行",
+            {"error_code": "approval_binding_missing", "side_effect_state": "none"},
         )
+
+    try:
+        snapshot = read_invite_snapshot(checked)
+    except InviteReadError as exc:
+        if approved:
+            from . import _calendar_approval
+
+            _calendar_approval.discard_invite_binding(token)
+        data = {"side_effect_state": "none"} if approved else None
+        return fail(str(exc), data)
+
+    if approved:
+        from . import _calendar_approval
+
+        matched, binding_error = _calendar_approval.take_invite_binding(
+            token, snapshot.get("events")
+        )
+        if not matched:
+            if binding_error == "approval_snapshot_changed":
+                message = (
+                    "邀请内容在批准后发生变化，本次拒绝写入；请重新预览并再次审批"
+                )
+            else:
+                message = (
+                    "缺少与本次邀请匹配的审批令牌（未生成预览、已过期或已使用），"
+                    "本次拒绝写入；请重新预览并再次审批"
+                )
+            return fail(
+                message,
+                {
+                    "error_code": binding_error or "approval_binding_missing",
+                    "side_effect_state": "none",
+                },
+            )
+
+    try:
+        return apply_invite_events(snapshot["events"], uid=uid)
     except Exception as exc:  # noqa: BLE001
-        reason = mail_tools._sanitize_error(exc, account)
-        return fail(f"接受日历邀请失败：{reason}")
-    finally:
-        if conn is not None:
-            mail_tools._close_imap(conn)
+        if approved:
+            from . import _calendar_approval
+
+            _calendar_approval.discard_invite_binding(token)
+        return fail(f"接受日历邀请失败：{exc}")

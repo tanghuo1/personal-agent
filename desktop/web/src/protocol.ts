@@ -133,6 +133,27 @@ export interface ApprovalPreviewAttachmentDetail {
   size: number | null;
 }
 
+/** C1：calendar_accept_invite 预览里的单个邀请事件（字段已打码）。 */
+export interface ApprovalPreviewInviteEvent {
+  uid: string;
+  title: string;
+  start: string;
+  end: string;
+  allDay: boolean;
+  location: string;
+  organizer: string;
+  rrule: string;
+  note: string;
+}
+
+/** C1：calendar_accept_invite 预览里的来源邮件信息（字段已打码）。 */
+export interface ApprovalPreviewInviteSource {
+  account: string;
+  uid: number | null;
+  from: string;
+  subject: string;
+}
+
 /** 审批预览：各工具由 daemon 规范化并脱敏，前端只负责渲染。 */
 export interface ApprovalPreview {
   kind: "apply_patch" | string;
@@ -187,6 +208,11 @@ export interface ApprovalPreview {
   location?: string;
   note?: string;
   rrule?: string;
+  /** C1 calendar_accept_invite 预览。 */
+  events?: ApprovalPreviewInviteEvent[];
+  organizer?: string;
+  source?: ApprovalPreviewInviteSource;
+  error?: string;
   /** C1 run_shell。 */
   command?: string;
   cwd?: string;
@@ -392,6 +418,43 @@ export function parseApprovalPreview(value: unknown): ApprovalPreview | undefine
       location: typeof raw.location === "string" ? raw.location : "",
       note: typeof raw.note === "string" ? raw.note : "",
       rrule: typeof raw.rrule === "string" ? raw.rrule : "",
+      persist: raw.persist === true,
+    };
+  }
+  if (kind === "calendar_accept_invite") {
+    if (!Array.isArray(raw.events)) return undefined;
+    const events: ApprovalPreviewInviteEvent[] = [];
+    for (const entry of raw.events) {
+      if (typeof entry !== "object" || entry === null) return undefined;
+      const item = entry as Record<string, unknown>;
+      if (typeof item.title !== "string" || typeof item.start !== "string") return undefined;
+      events.push({
+        uid: typeof item.uid === "string" ? item.uid : "",
+        title: item.title,
+        start: item.start,
+        end: typeof item.end === "string" ? item.end : "",
+        allDay: item.allDay === true,
+        location: typeof item.location === "string" ? item.location : "",
+        organizer: typeof item.organizer === "string" ? item.organizer : "",
+        rrule: typeof item.rrule === "string" ? item.rrule : "",
+        note: typeof item.note === "string" ? item.note : "",
+      });
+    }
+    const rawSource = typeof raw.source === "object" && raw.source !== null
+      ? (raw.source as Record<string, unknown>) : {};
+    return {
+      kind,
+      files: [],
+      diff: "",
+      events,
+      organizer: typeof raw.organizer === "string" ? raw.organizer : "",
+      source: {
+        account: typeof rawSource.account === "string" ? rawSource.account : "",
+        uid: previewNumber(rawSource.uid) ?? null,
+        from: typeof rawSource.from === "string" ? rawSource.from : "",
+        subject: typeof rawSource.subject === "string" ? rawSource.subject : "",
+      },
+      error: typeof raw.error === "string" ? raw.error : undefined,
       persist: raw.persist === true,
     };
   }

@@ -33,7 +33,7 @@ from .specs import CAPABILITIES, ToolSpec, build_tool_specs
 from .parked_scope import (
     PARKABLE_TOOLS, is_parked_execution, maybe_park_guard_denial,
     park_unconfirmed_enabled, park_unconfirmed_scope, parked_execution_scope,
-    parked_summary_kwargs,
+    parked_summary_kwargs, release_approval_token,
 )
 from .untrusted import source_for_tool, wrap_untrusted
 
@@ -178,26 +178,6 @@ def approval_token_for(name: str) -> str | None:
     if not tokens:
         return None
     return tokens.get(str(name))
-
-
-def release_approval_token(name: str, token: str | None) -> None:
-    """审批已通过但 handler 未执行时，丢弃对应一次性绑定。
-
-    目前只有 ``apply_patch`` 持有预览快照；任何清理失败都不应阻断主流程，
-    但绑定本身会按 TTL/容量淘汰。该函数只清理由服务端生成的 token，不接受
-    模型参数。
-    """
-    if not isinstance(token, str) or not token:
-        return
-    if str(name) != "apply_patch":
-        return
-    try:
-        from . import patch_tool
-
-        patch_tool.discard_approval_binding(token)
-    except Exception:  # noqa: BLE001 - 清理失败不影响 fail-closed
-        return
-
 
 
 # 工具定义已按领域拆分到 tools/specs/*.py；registry 只负责汇总与分发。

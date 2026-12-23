@@ -59,6 +59,7 @@ _PARKED_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("tool", "TEXT"),
     ("params", "TEXT"),
     ("preview", "TEXT"),
+    ("snapshot", "TEXT NOT NULL DEFAULT '{}'"),
     ("attachments_sha256", "TEXT"),
     ("capabilities", "TEXT"),
     ("taint_sources", "TEXT"),
@@ -155,6 +156,7 @@ def ensure_schema(db_path: Path | None = None) -> None:
                     tool TEXT NOT NULL,
                     params TEXT NOT NULL,
                     preview TEXT NOT NULL DEFAULT '{}',
+                    snapshot TEXT NOT NULL DEFAULT '{}',
                     attachments_sha256 TEXT NOT NULL DEFAULT '[]',
                     capabilities TEXT NOT NULL DEFAULT '[]',
                     taint_sources TEXT NOT NULL DEFAULT '[]',
@@ -200,6 +202,7 @@ def _full_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         return None
     params = _loads(row["params"], {})
     preview = _loads(row["preview"], {})
+    snapshot = _loads(row["snapshot"], {})
     attachments = _loads(row["attachments_sha256"], [])
     capabilities = _loads(row["capabilities"], [])
     taint_sources = _loads(row["taint_sources"], [])
@@ -213,6 +216,7 @@ def _full_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         "tool": str(row["tool"] or ""),
         "params": params if isinstance(params, dict) else {},
         "preview": preview if isinstance(preview, dict) else {},
+        "snapshot": snapshot if isinstance(snapshot, dict) else {},
         "attachmentsSha256": attachments if isinstance(attachments, list) else [],
         "capabilities": [str(item) for item in capabilities]
         if isinstance(capabilities, list)
@@ -586,6 +590,12 @@ def park_action(
         preview_dict = dict(preview) if isinstance(preview, dict) else {}
         if tool == "mail_send":
             preview_dict.setdefault("version", MAIL_PREVIEW_VERSION)
+        snapshot_value = (
+            preview_context.get("snapshot")
+            if isinstance(preview_context, dict)
+            and isinstance(preview_context.get("snapshot"), dict)
+            else {}
+        )
         trigger_value = trigger if trigger in TRIGGERS else TRIGGER_GUARD
         parked_id = uuid.uuid4().hex
         expires_at = current + EXPIRY_SECONDS
@@ -600,9 +610,9 @@ def park_action(
             """
             INSERT INTO parked_actions(
                 id, session_id, turn_id, schedule_id, tool, params, preview,
-                attachments_sha256, capabilities, taint_sources, trigger,
-                created_at, decided_at, expires_at, status, result
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, '')
+                snapshot, attachments_sha256, capabilities, taint_sources,
+                trigger, created_at, decided_at, expires_at, status, result
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, '')
             """,
             (
                 parked_id,
@@ -612,6 +622,7 @@ def park_action(
                 str(tool),
                 json.dumps(values, ensure_ascii=False),
                 json.dumps(preview_dict, ensure_ascii=False),
+                json.dumps(snapshot_value, ensure_ascii=False),
                 json.dumps(attachments, ensure_ascii=False),
                 json.dumps(capabilities, ensure_ascii=False),
                 json.dumps(taint_sources, ensure_ascii=False),

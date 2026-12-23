@@ -510,3 +510,139 @@ describe("C1 notification dispatch and parked decision", () => {
     expect(decision!.dataset.decision).toBe("parked");
   });
 });
+
+describe("C1 calendar_accept_invite previews", () => {
+  const invitePreview = {
+    kind: "calendar_accept_invite",
+    events: [
+      {
+        uid: "invite-1@example.com",
+        title: "邀请会议",
+        start: "2026-12-18T10:00:00",
+        end: "2026-12-18T11:00:00",
+        allDay: false,
+        location: "线上会议室",
+        organizer: "organizer@example.com",
+        rrule: "FREQ=WEEKLY;COUNT=2",
+        note: "带上材料",
+      },
+      {
+        uid: "allday-1@example.com",
+        title: "全天会议",
+        start: "2026-12-25T00:00:00",
+        end: "2026-12-25T23:59:59",
+        allDay: true,
+        location: "",
+        organizer: "",
+        rrule: "",
+        note: "",
+      },
+    ],
+    organizer: "organizer@example.com",
+    source: {
+      account: "tester",
+      uid: 1,
+      from: "组织者 <organizer@example.com>",
+      subject: "会议邀请",
+    },
+    persist: false,
+  };
+
+  it("parses valid invite preview and rejects malformed ones", () => {
+    const parsed = parseApprovalPreview(invitePreview);
+    expect(parsed?.kind).toBe("calendar_accept_invite");
+    expect(parsed?.events).toHaveLength(2);
+    expect(parsed?.events?.[0].title).toBe("邀请会议");
+    expect(parsed?.events?.[0].allDay).toBe(false);
+    expect(parsed?.events?.[1].allDay).toBe(true);
+    expect(parsed?.organizer).toBe("organizer@example.com");
+    expect(parsed?.source?.account).toBe("tester");
+    expect(parsed?.source?.uid).toBe(1);
+    expect(parseApprovalPreview({ kind: "calendar_accept_invite" })).toBeUndefined();
+    expect(
+      parseApprovalPreview({
+        kind: "calendar_accept_invite",
+        events: [{ title: "缺少时间" }],
+      }),
+    ).toBeUndefined();
+  });
+
+  it("renders invite events, source and error state in the parked drawer", async () => {
+    const parkedInvite = {
+      id: "p-invite",
+      sessionId: "s3",
+      scheduleId: null,
+      tool: "calendar_accept_invite",
+      preview: invitePreview,
+      capabilities: ["persist", "read_external"],
+      taintSources: [{ tool: "mail_read", source: "msg:1" }],
+      trigger: "guard",
+      createdAt: 1797292800,
+      decidedAt: null,
+      expiresAt: 1797897600,
+      status: "pending",
+      result: "",
+      sessionDeleted: false,
+    };
+    const parkedError = {
+      ...parkedInvite,
+      id: "p-invite-error",
+      preview: {
+        kind: "calendar_accept_invite",
+        events: [],
+        organizer: "",
+        source: { account: "tester", uid: 2, from: "", subject: "" },
+        error: "无法读取邀请",
+        persist: false,
+      },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input).replace(/^https?:\/\/[^/]+/, "");
+        if (path === "/api/parked") return json({ parked: [parkedInvite, parkedError] });
+        if (path === "/api/tasks") return json({ tasks: [], active: 0 });
+        return json({});
+      }),
+    );
+    const scope = await renderDrawer("parked");
+    const text = scope.textContent ?? "";
+    expect(text).toContain("接受日历邀请预览（未写入日历）");
+    expect(text).toContain("来源邮件：账户 tester，uid 1，发件人 组织者 <organizer@example.com>，主题 会议邀请");
+    expect(text).toContain("标题：邀请会议");
+    expect(text).toContain("开始：2026-12-18T10:00:00");
+    expect(text).toContain("结束：2026-12-18T11:00:00");
+    expect(text).toContain("地点：线上会议室");
+    expect(text).toContain("组织者：organizer@example.com");
+    expect(text).toContain("重复规则：FREQ=WEEKLY;COUNT=2");
+    expect(text).toContain("备注：带上材料");
+    expect(text).toContain("开始：2026-12-25T00:00:00（全天）");
+    expect(text).toContain("无法读取邀请");
+  });
+
+  it("renders a live approval card for calendar_accept_invite without leaking tokens", async () => {
+    await mountApp([]);
+    await receive({
+      type: "event",
+      seq: 1,
+      turnId: "t1",
+      sessionId: "s1",
+      name: "approval.request",
+      ts: 1,
+      data: {
+        id: "ap-invite",
+        tool: "calendar_accept_invite",
+        params: { uid: 1 },
+        risk: "high",
+        reason: "tainted",
+        preview: invitePreview,
+      },
+    });
+    await settle();
+    const text = appContainer!.textContent ?? "";
+    expect(text).toContain("接受日历邀请预览（未写入日历）");
+    expect(text).toContain("标题：邀请会议");
+    expect(text).toContain("来源邮件：账户 tester，uid 1");
+    expect(text).toContain("组织者：organizer@example.com");
+  });
+});

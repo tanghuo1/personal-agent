@@ -10,7 +10,9 @@ from typing import Any, Callable
 logger = logging.getLogger("tools.registry")
 
 # C1：白名单工具（可存为待批准操作）。
-PARKABLE_TOOLS: frozenset[str] = frozenset({"calendar_add", "mail_send"})
+PARKABLE_TOOLS: frozenset[str] = frozenset(
+    {"calendar_add", "mail_send", "calendar_accept_invite"}
+)
 
 # C1：daemon 在轮次内提供的停放回调；没有回调（CLI/裸内核）时行为不变。
 _PARK_CALLBACK: contextvars.ContextVar[Callable[..., Any] | None] = contextvars.ContextVar(
@@ -107,3 +109,29 @@ def parked_summary_kwargs(
     if not base_summary.startswith("[待批准]"):
         base_summary = f"[待批准] {base_summary}"
     return {"summary": base_summary}
+
+
+def release_approval_token(name: str, token: str | None) -> None:
+    """审批已通过但 handler 未执行时，丢弃对应一次性绑定。
+
+    ``apply_patch`` 绑定预览快照，``calendar_accept_invite`` 绑定规范化邀请
+    事件的 sha256；任何清理失败都不应阻断主流程，绑定本身按 TTL/容量淘汰。
+    该函数只清理由服务端生成的 token，不接受模型参数。
+    """
+    if not isinstance(token, str) or not token:
+        return
+    if str(name) == "apply_patch":
+        try:
+            from . import patch_tool
+
+            patch_tool.discard_approval_binding(token)
+        except Exception:  # noqa: BLE001 - 清理失败不影响 fail-closed
+            return
+        return
+    if str(name) == "calendar_accept_invite":
+        try:
+            from . import _calendar_approval
+
+            _calendar_approval.discard_invite_binding(token)
+        except Exception:  # noqa: BLE001 - 清理失败不影响 fail-closed
+            return

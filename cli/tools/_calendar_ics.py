@@ -214,7 +214,15 @@ def _parse_ics_events(text: str) -> list[dict[str, Any]]:
         if prop is None:
             continue
         name, params, value = prop
-        if name in ("DTSTART", "DTEND", "SUMMARY", "LOCATION", "RRULE", "UID"):
+        if name in (
+            "DTSTART",
+            "DTEND",
+            "SUMMARY",
+            "LOCATION",
+            "RRULE",
+            "UID",
+            "ORGANIZER",
+        ):
             current[name] = (params, value)
     return events
 

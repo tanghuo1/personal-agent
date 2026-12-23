@@ -220,6 +220,42 @@ def _print_approval_preview(preview: dict[str, Any]) -> None:
             print(f"重复规则：{preview.get('rrule')}")
         _print_persist_warning(preview)
         return
+    if kind == "calendar_accept_invite":
+        print("接受日历邀请预览（未写入日历）：")
+        if preview.get("error"):
+            print(str(preview.get("error")))
+            return
+        source = preview.get("source")
+        source = source if isinstance(source, dict) else {}
+        print(
+            "来源邮件："
+            f"账户 {source.get('account') or ''}，"
+            f"uid {source.get('uid') if source.get('uid') is not None else ''}，"
+            f"发件人 {source.get('from') or ''}，"
+            f"主题 {source.get('subject') or ''}"
+        )
+        events = preview.get("events")
+        events = events if isinstance(events, list) else []
+        print(f"日程（{len(events)} 个）：")
+        for index, item in enumerate(events, 1):
+            if not isinstance(item, dict):
+                continue
+            print(f"  [{index}] 标题：{item.get('title') or ''}")
+            start = str(item.get("start") or "")
+            if item.get("allDay"):
+                start = f"{start}（全天）"
+            print(f"      开始：{start}")
+            print(f"      结束：{item.get('end') or ''}")
+            if item.get("location"):
+                print(f"      地点：{item.get('location')}")
+            if item.get("organizer"):
+                print(f"      组织者：{item.get('organizer')}")
+            if item.get("rrule"):
+                print(f"      重复规则：{item.get('rrule')}")
+            if item.get("note"):
+                print(f"      备注：{item.get('note')}")
+        _print_persist_warning(preview)
+        return
     if kind == "browser_act":
         print("浏览器操作审批预览：")
         print(f"页面 URL：{preview.get('url') or '（未知）'}")

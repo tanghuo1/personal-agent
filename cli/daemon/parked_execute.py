@@ -91,6 +91,8 @@ def execute_parked_row(
                 }
             else:
                 result = _run_handler(row, params, path)
+        elif tool == "calendar_accept_invite":
+            result = _run_calendar_accept_invite(row, params)
         else:
             result = _run_handler(row, params, path)
     except Exception as exc:  # noqa: BLE001
@@ -114,6 +116,62 @@ def execute_parked_row(
         "data": {"error_code": "invalid_result", "side_effect_state": "none"},
         "message": "工具返回结构异常",
     }
+
+
+def _run_calendar_accept_invite(
+    row: dict[str, Any], params: dict[str, Any]
+) -> dict[str, Any]:
+    """用停放时存下的 snapshot 事件写入日历，不再取信。"""
+    from tools import _calendar_external, registry
+
+    tool = "calendar_accept_invite"
+    clean = {key: value for key, value in params.items() if key != "confirm"}
+    errors = registry.validate_params(tool, clean)
+    if errors:
+        return {
+            "ok": False,
+            "data": {"error_code": "invalid_params", "side_effect_state": "none"},
+            "message": "参数校验失败：" + "；".join(errors),
+        }
+    denial = registry.check_tool_permission(
+        tool,
+        clean,
+        permission_mode=None,
+        plan_mode=False,
+        allowed_tools=None,
+        approved=True,
+    )
+    if denial is not None:
+        data = denial.get("data")
+        data = dict(data) if isinstance(data, dict) else {}
+        data["side_effect_state"] = "none"
+        return {**denial, "data": data}
+    snapshot = row.get("snapshot") if isinstance(row.get("snapshot"), dict) else {}
+    events = snapshot.get("events") if isinstance(snapshot.get("events"), list) else []
+    if not events:
+        return {
+            "ok": False,
+            "data": {"error_code": "empty_snapshot", "side_effect_state": "none"},
+            "message": "待批准操作缺少邀请快照，未写入日历",
+        }
+    uid_value = clean.get("uid")
+    uid = uid_value if isinstance(uid_value, int) and not isinstance(uid_value, bool) else 0
+    with (
+        registry.action_context(row.get("sessionId"), row.get("turnId")),
+        registry.approved_tool_call(tool),
+        registry.parked_execution_scope(),
+    ):
+        result = _calendar_external.apply_invite_events(events, uid=uid)
+        spec = registry.TOOL_REGISTRY.get(tool)
+        if spec is not None:
+            registry._record_tool_action(spec, clean, result)
+    if not isinstance(result, dict) or "ok" not in result:
+        return {
+            "ok": False,
+            "data": {"error_code": "invalid_result", "side_effect_state": "none"},
+            "message": "工具返回结构异常",
+        }
+    return result
 
 
 def _run_handler(

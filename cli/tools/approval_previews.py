@@ -22,6 +22,7 @@ PREVIEW_TOOL_NAMES: frozenset[str] = frozenset(
         "schedule_create",
         "mail_save_attachment",
         "calendar_add",
+        "calendar_accept_invite",
     }
 )
 
@@ -559,6 +560,91 @@ def _mail_save_attachment_preview(params: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _calendar_invite_source_preview(
+    snapshot: dict[str, Any], params: dict[str, Any]
+) -> dict[str, Any]:
+    source = snapshot.get("source")
+    source = source if isinstance(source, dict) else {}
+    account = source.get("account") or params.get("account")
+    uid = source.get("uid") if source.get("uid") is not None else params.get("uid")
+    if isinstance(uid, bool) or not isinstance(uid, int):
+        uid = None
+    return {
+        "account": _redact(account if isinstance(account, str) else ""),
+        "uid": uid,
+        "from": _redact(str(source.get("from") or "")),
+        "subject": _redact(str(source.get("subject") or "")),
+    }
+
+
+def _calendar_accept_invite_preview(
+    params: dict[str, Any],
+    *,
+    context: dict[str, Any] | None = None,
+    live: bool = True,
+) -> dict[str, Any]:
+    """calendar_accept_invite 预览：事件内容（打码）与来源邮件。
+
+    实时审批（``live=True``）会只读取信一次并登记一次性审批令牌；取信失败
+    返回带 ``error`` 标记、不带令牌的预览（批准时因缺令牌被拒绝执行）。
+    待批准预览使用停放时存下的 ``context["snapshot"]``，不联网、不发令牌。
+    """
+    preview: dict[str, Any] = {
+        "kind": "calendar_accept_invite",
+        "events": [],
+        "organizer": "",
+        "source": _calendar_invite_source_preview({}, params),
+        "persist": _persist_for("calendar_accept_invite", params),
+    }
+    snapshot: dict[str, Any] | None = None
+    if isinstance(context, dict) and isinstance(context.get("snapshot"), dict):
+        snapshot = context["snapshot"]
+    elif live:
+        try:
+            from . import _calendar_external
+
+            snapshot = _calendar_external.read_invite_snapshot(params)
+        except Exception:  # noqa: BLE001 - 取信失败不阻断审批流程
+            preview["error"] = "无法读取邀请"
+            return preview
+    if snapshot is None:
+        preview["error"] = "无法读取邀请"
+        return preview
+    if live:
+        try:
+            from . import _calendar_approval
+
+            preview["approvalToken"] = _calendar_approval.remember_invite_binding(
+                snapshot.get("events")
+            )
+        except Exception:  # noqa: BLE001 - 绑定失败按无法读取邀请处理
+            preview["error"] = "无法读取邀请"
+            return preview
+    organizer = _redact(str(snapshot.get("organizer") or ""))
+    events: list[dict[str, Any]] = []
+    raw_events = snapshot.get("events")
+    for item in raw_events if isinstance(raw_events, list) else []:
+        if not isinstance(item, dict):
+            continue
+        events.append(
+            {
+                "uid": _redact(str(item.get("uid") or "")),
+                "title": _redact(str(item.get("title") or "")),
+                "start": _redact(str(item.get("start") or "")),
+                "end": _redact(str(item.get("end") or "")),
+                "allDay": bool(item.get("all_day", False)),
+                "location": _redact(str(item.get("location") or "")),
+                "organizer": organizer,
+                "rrule": _redact(str(item.get("rrule") or "")),
+                "note": _redact(str(item.get("note") or "")),
+            }
+        )
+    preview["events"] = events
+    preview["organizer"] = organizer
+    preview["source"] = _calendar_invite_source_preview(snapshot, params)
+    return preview
+
+
 _BUILDERS = {
     "write_file": _write_file_preview,
     "edit_file": _edit_file_preview,
@@ -567,6 +653,7 @@ _BUILDERS = {
     "schedule_create": _schedule_create_preview,
     "mail_save_attachment": _mail_save_attachment_preview,
     "calendar_add": _calendar_add_preview,
+    "calendar_accept_invite": _calendar_accept_invite_preview,
 }
 
 
@@ -596,6 +683,8 @@ def build_parked_preview(
         preview = _mail_send_preview(values, context=context, full=True)
         preview["attachmentDetails"] = _attachment_details(values)
         return preview
+    if name == "calendar_accept_invite":
+        return _calendar_accept_invite_preview(values, context=context, live=False)
     return build_approval_preview(name, values)
 
 

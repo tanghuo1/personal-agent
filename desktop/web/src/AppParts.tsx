@@ -297,6 +297,52 @@ export function ApprovalPreviewView({ preview }: { preview: ApprovalPreview }) {
       </div>
     );
   }
+  if (preview.kind === "calendar_accept_invite") {
+    const source = preview.source;
+    const events = preview.events ?? [];
+    return (
+      <div className="approval-preview" data-kind={preview.kind}>
+        <div className="approval-preview-summary">接受日历邀请预览（未写入日历）</div>
+        {preview.error ? (
+          <div className="approval-preview-error">{preview.error}</div>
+        ) : (
+          <>
+            {source ? (
+              <div className="approval-preview-source">
+                来源邮件：账户 {redactSecrets(source.account)}，uid {source.uid ?? ""}，发件人{" "}
+                {redactSecrets(source.from)}，主题 {redactSecrets(source.subject)}
+              </div>
+            ) : null}
+            {events.map((event, index) => (
+              <div className="approval-preview-event" key={`${event.uid}-${index}`}>
+                <div className="approval-preview-title">标题：{redactSecrets(event.title)}</div>
+                <div className="approval-preview-start">
+                  开始：{redactSecrets(event.start)}
+                  {event.allDay ? "（全天）" : ""}
+                </div>
+                <div className="approval-preview-end">结束：{redactSecrets(event.end)}</div>
+                {event.location ? (
+                  <div className="approval-preview-location">地点：{redactSecrets(event.location)}</div>
+                ) : null}
+                {event.organizer ? (
+                  <div className="approval-preview-organizer">
+                    组织者：{redactSecrets(event.organizer)}
+                  </div>
+                ) : null}
+                {event.rrule ? (
+                  <div className="approval-preview-rrule">重复规则：{redactSecrets(event.rrule)}</div>
+                ) : null}
+                {event.note ? (
+                  <div className="approval-preview-note">备注：{redactSecrets(event.note)}</div>
+                ) : null}
+              </div>
+            ))}
+          </>
+        )}
+        <PersistNotice persist={preview.persist} />
+      </div>
+    );
+  }
   if (preview.kind === "run_shell") {
     return (
       <div className="approval-preview" data-kind={preview.kind}>
