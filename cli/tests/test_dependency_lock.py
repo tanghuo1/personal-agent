@@ -113,6 +113,7 @@ class DependencyLockTests(unittest.TestCase):
             "test": "cli/requirements-windows.lock",
             "test-linux": "cli/requirements-linux.lock",
             "e2e": "cli/requirements-windows.lock",
+            "e2e-linux": "cli/requirements-linux.lock",
             "desktop": "cli/requirements-windows.lock",
         }
         for job_name, lock_ref in expected_locks.items():

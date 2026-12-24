@@ -103,6 +103,37 @@ jobs:
       - name: Run memory evaluation
         run: python scripts/memory_eval.py
 
+  e2e-linux:
+    name: Offline E2E daily drill (Linux)
+    runs-on: ubuntu-latest
+    needs: test-linux
+    timeout-minutes: 15
+    steps:
+      - name: Point DATA_DIR away from repo
+        shell: bash
+        run: echo "DATA_DIR=$RUNNER_TEMP/pa-data" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned dependencies
+        run: python -m pip install --require-hashes -r cli/requirements-linux.lock
+
+      - name: Install Python package
+        run: python -m pip install -e cli --no-deps
+
+      - name: Run offline daily drill
+        run: python cli/tests/e2e/daily_drill.py
+
+      - name: Run prompt-injection redteam drill
+        run: python scripts/redteam_drill.py
+
+      - name: Run memory evaluation
+        run: python scripts/memory_eval.py
+
   desktop:
     name: Desktop shell + installer
     runs-on: windows-latest
