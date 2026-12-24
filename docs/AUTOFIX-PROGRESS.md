@@ -393,6 +393,9 @@
 ### 基准对比（同一模型）
 | 时间 | 模型 | bench v1 | bench v2 | bench v3 | v2/v3 失败题号 |
 |---|---|---|---|---|---|
+| 2026-12-24 11:15~11:28 开工基线 | workbuddy-ai/deepseek-v4.1-flash (Magpie) | 19/20 | 8/10 | — | v2_l02_mail_calendar_conflict、v2_l03_mail_deadlines_to_calendar |
+- 开工基线备注：v1 失败 c05_audit_dir（status=timeout，「超过 120s 未收到 turn.end」，只调了 list_dir、read_many 两个工具，assistant_chars=48；模型响应慢导致，非代码问题）；v2 失败 v2_l02、v2_l03（同前几轮：mail_read 后 tainted → calendar_add 被守卫拦/停放，判定看日历内容）。无「模型服务暂时不可用」无效题。
+- 本轮基准模型固定：**workbuddy-ai/deepseek-v4.1-flash**（Magpie `http://127.0.0.1:3425/v1`），整轮只用这一个模型。
 
 ### 各阶段发版核对
 ### 待人工验证
