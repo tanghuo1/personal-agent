@@ -18,6 +18,7 @@ import logging.handlers
 import os
 import re
 import traceback
+import unicodedata
 from pathlib import Path
 
 from . import config
@@ -154,6 +155,48 @@ _AUTH_BASIC_RE = re.compile(
     r"(?i)(?P<prefix>\bAuthorization\s*:\s*Basic\s+)(?P<value>[^\s,;&]+)"
 )
 
+# A5：常见命令行密码参数。规则限定在命令名（及子命令）之后，避免误伤
+# docker run -p、grep -a、ls -a、cp -P 等无关选项。
+_DOCKER_LOGIN_PASSWORD_RE = re.compile(
+    r"(?i)(?P<prefix>(?<![\w-])(?:docker|podman)\s+login\b"
+    r"[^;&|\n]{0,512}?\s-p(?:\s+|=))"
+    r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
+)
+
+_REDIS_CLI_PASSWORD_RE = re.compile(
+    r"(?i)(?P<prefix>(?<![\w-])redis-cli\b[^;&|\n]{0,512}?"
+    r"\s(?:-a|--pass)(?:\s+|=))"
+    r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
+)
+
+_ZIP_PASSWORD_RE = re.compile(
+    r"(?i)(?P<prefix>(?<![\w-])(?:zip|unzip)\b[^;&|\n]{0,512}?\s-P(?:\s+|=))"
+    r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
+)
+
+_7Z_PASSWORD_RE = re.compile(
+    r"(?i)(?P<prefix>(?<![\w-])7z\b[^;&|\n]{0,512}?\s-p)"
+    r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
+)
+
+_HTTPASSWD_PASSWORD_RE = re.compile(
+    r"(?i)(?P<prefix>(?<![\w-])htpasswd\b[^;&|\n]{0,256}?\s-b\s+"
+    + r"(?:" + _ARG_VALUE_PATTERN + r")\s+(?:" + _ARG_VALUE_PATTERN + r")\s+)"
+    r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
+)
+
+_OPENSSL_ENC_PASSWORD_RE = re.compile(
+    r"(?i)(?P<prefix>(?<![\w-])openssl\s+enc\b[^;&|\n]{0,512}?"
+    r"\s-k(?:\s+|=)?)"
+    r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
+)
+
+_AWS_CONFIGURE_SECRET_RE = re.compile(
+    r"(?i)(?P<prefix>(?<![\w-])aws\s+configure\s+set\s+"
+    r"aws_secret_access_key\s+)"
+    r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
+)
+
 
 def _split_key_segments(key: str) -> list[str]:
     """按 ``_``、``-``、``.`` 与驼峰把键名拆成小写段。"""
@@ -215,6 +258,7 @@ def _mask_cn_value(match: re.Match[str]) -> str:
     else:
         core = value
     core = core.strip(_CN_VALUE_WRAPPERS)
+    core = unicodedata.normalize("NFKC", core).strip(_CN_VALUE_WRAPPERS)
     if len(core) < 4:
         return match.group(0)
     if not any(ch.isascii() and ch.isalnum() for ch in core):
@@ -294,6 +338,13 @@ def redact_text(value: str) -> str:
     text = _API_KEY_HEADER_RE.sub(_mask_arg_value, text)
     text = _AUTH_BASIC_RE.sub(_mask_arg_value, text)
     text = _OPTION_VALUE_RE.sub(_mask_arg_value, text)
+    text = _DOCKER_LOGIN_PASSWORD_RE.sub(_mask_arg_value, text)
+    text = _REDIS_CLI_PASSWORD_RE.sub(_mask_arg_value, text)
+    text = _ZIP_PASSWORD_RE.sub(_mask_arg_value, text)
+    text = _7Z_PASSWORD_RE.sub(_mask_arg_value, text)
+    text = _HTTPASSWD_PASSWORD_RE.sub(_mask_arg_value, text)
+    text = _OPENSSL_ENC_PASSWORD_RE.sub(_mask_arg_value, text)
+    text = _AWS_CONFIGURE_SECRET_RE.sub(_mask_arg_value, text)
     text = _CN_KV_RE.sub(_mask_cn_value, text)
     text = _XML_SECRET_RE.sub(_mask_xml_secret, text)
     text = _GENERIC_KV_RE.sub(_redact_generic_kv, text)

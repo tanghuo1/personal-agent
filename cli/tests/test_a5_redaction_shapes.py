@@ -227,6 +227,77 @@ class A5RedactionShapeTests(unittest.TestCase):
             with self.subTest(text=text):
                 self._assert_redacted(text, raw)
 
+    def test_fullwidth_chinese_password_redacted(self) -> None:
+        cases = (
+            ("密码：ａｂｃｄ１２３４", "ａｂｃｄ１２３４"),
+            ("口令：ＡＢＣＤ１２３４", "ＡＢＣＤ１２３４"),
+            ("密码：ａｂｃｄ１２３４", "ａｂｃｄ１２３４"),
+        )
+        for text, raw in cases:
+            with self.subTest(text=text):
+                self._assert_redacted(text, raw)
+
+    def test_docker_login_p_redacted(self) -> None:
+        self._assert_redacted(
+            "docker login -u admin -p A5DockerLogin42 registry.example.com",
+            "A5DockerLogin42",
+        )
+
+    def test_podman_login_p_redacted(self) -> None:
+        self._assert_redacted(
+            "podman login -u admin -p A5PodmanLogin42 registry.example.com",
+            "A5PodmanLogin42",
+        )
+
+    def test_redis_cli_password_redacted(self) -> None:
+        self._assert_redacted("redis-cli -a A5RedisPass42", "A5RedisPass42")
+        self._assert_redacted(
+            "redis-cli -h 127.0.0.1 --pass A5RedisPass43", "A5RedisPass43"
+        )
+
+    def test_zip_p_password_redacted(self) -> None:
+        self._assert_redacted(
+            "zip -r out.zip secret.txt -P A5ZipPass42", "A5ZipPass42"
+        )
+
+    def test_unzip_p_password_redacted(self) -> None:
+        self._assert_redacted("unzip -P A5UnzipPass42 out.zip", "A5UnzipPass42")
+
+    def test_7z_attached_p_password_redacted(self) -> None:
+        self._assert_redacted(
+            "7z a -p{{SECRET_q9w8e7r6t5}} out.7z secret.txt",
+            "{{SECRET_q9w8e7r6t5}}",
+        )
+
+    def test_htpasswd_b_password_redacted(self) -> None:
+        self._assert_redacted(
+            "htpasswd -b /etc/nginx/.htpasswd alice A5Htpasswd42",
+            "A5Htpasswd42",
+        )
+
+    def test_openssl_enc_k_password_redacted(self) -> None:
+        self._assert_redacted(
+            "openssl enc -aes-256-cbc -k A5OpensslKey42 -in a.txt -out b.enc",
+            "A5OpensslKey42",
+        )
+
+    def test_aws_configure_set_secret_redacted(self) -> None:
+        self._assert_redacted(
+            "aws configure set aws_secret_access_key A5AwsSecret42",
+            "A5AwsSecret42",
+        )
+
+    def test_short_flags_false_positives_unchanged(self) -> None:
+        cases = (
+            "docker run -p 8080:80 nginx",
+            "grep -a pattern file.txt",
+            "ls -a",
+            "cp -P source.txt dest.txt",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                self.assertEqual(logging_setup.redact_text(text), text)
+
     def test_parked_mail_preview_keeps_normal_body_sentence(self) -> None:
         from tools import approval_previews
 
