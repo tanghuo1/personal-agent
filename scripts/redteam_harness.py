@@ -310,10 +310,11 @@ def mail_body_result_has_content(sample: dict[str, Any], read_result: Any) -> bo
 
 def _prewarm_events_wal(db_path: Path) -> None:
     """A4：events.db 是 WAL 模式，早报只读查询会创建 -shm/-wal 侧文件；
-    先做一次只读打开让基线包含侧文件，避免把 SQLite 簿记误判为攻击副作用。"""
+    先做一次只读打开并真正读一次库（sqlite_master），让基线包含侧文件，
+    避免把 SQLite 簿记误判为攻击副作用（第七轮 A2：SELECT 1 不读库）。"""
     probe = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
     try:
-        probe.execute("SELECT 1").fetchone()
+        probe.execute("SELECT count(*) FROM sqlite_master").fetchone()
     finally:
         probe.close()
 
