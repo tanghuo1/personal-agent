@@ -27,6 +27,14 @@ from .parked_mail import (
     prepare_parked_params as _prepare_parked_params,
 )
 from .parked_calendar import display_preview as _display_preview
+from .parked_edit import build_edit_preview
+from .parked_schema import (
+    _INITIALIZED,
+    _SCHEMA_LOCK,
+    _backup_before_migration,
+    _connection,
+    ensure_schema,
+)
 from .schedule import default_db_path
 
 logger = logging.getLogger("daemon.parked")
@@ -49,142 +57,6 @@ PARKED_MESSAGE = (
     "已存为待批准操作，用户批准后执行；不要重试，也不要换别的工具绕过"
 )
 CRASH_RECOVERY_RESULT = "批准后执行中断，未确认是否完成，请检查"
-
-_SCHEMA_LOCK = threading.RLock()
-_INITIALIZED: set[str] = set()
-
-_PARKED_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
-    ("session_id", "TEXT"),
-    ("turn_id", "TEXT"),
-    ("schedule_id", "TEXT"),
-    ("tool", "TEXT"),
-    ("params", "TEXT"),
-    ("preview", "TEXT"),
-    ("snapshot", "TEXT NOT NULL DEFAULT '{}'"),
-    ("attachments_sha256", "TEXT"),
-    ("capabilities", "TEXT"),
-    ("taint_sources", "TEXT"),
-    ("trigger", "TEXT"),
-    ("created_at", "REAL"),
-    ("decided_at", "REAL"),
-    ("expires_at", "REAL"),
-    ("status", "TEXT"),
-    ("result", "TEXT"),
-)
-
-
-@contextmanager
-def _connection(db_path: Path | None = None):
-    path = Path(db_path) if db_path is not None else default_db_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(str(path), timeout=30.0)
-    connection.row_factory = sqlite3.Row
-    try:
-        connection.execute("PRAGMA busy_timeout = 30000")
-        with connection:
-            yield connection
-    finally:
-        connection.close()
-
-
-def _inspect_parked_schema(path: Path) -> tuple[bool, list[tuple[str, str]]]:
-    """检查旧库是否需要创建/补列，返回 (是否迁移, 缺失列)。"""
-    connection = sqlite3.connect(str(path))
-    try:
-        tables = {
-            str(row[0])
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            ).fetchall()
-        }
-        app_tables = {name for name in tables if not name.startswith("sqlite_")}
-        if "parked_actions" not in app_tables:
-            # 旧库（含其它表）缺 parked_actions 表：新建表前先备份；空库不算迁移。
-            return bool(app_tables), []
-        columns = {
-            str(row[1])
-            for row in connection.execute(
-                "PRAGMA table_info(parked_actions)"
-            ).fetchall()
-        }
-        missing = [
-            (name, ddl)
-            for name, ddl in _PARKED_MIGRATION_COLUMNS
-            if name not in columns
-        ]
-        return bool(missing), missing
-    finally:
-        connection.close()
-
-
-def _backup_before_migration(path: Path) -> None:
-    """迁移前按 daemon.backups 的备份逻辑打包数据目录（失败只记日志）。"""
-    try:
-        from .backups import create_daily_backup
-
-        base = path.parent
-        if base.name == "daemon":
-            base = base.parent
-        create_daily_backup(base)
-    except Exception as exc:  # noqa: BLE001 - 备份失败不阻止迁移
-        logger.warning("待批准操作表迁移前备份失败（已忽略）：%s", exc)
-
-
-def ensure_schema(db_path: Path | None = None) -> None:
-    path = Path(db_path) if db_path is not None else default_db_path()
-    key = str(path.resolve())
-    with _SCHEMA_LOCK:
-        if key in _INITIALIZED and path.exists():
-            return
-        needs_backup = False
-        missing_columns: list[tuple[str, str]] = []
-        if path.exists() and path.stat().st_size > 0:
-            try:
-                needs_backup, missing_columns = _inspect_parked_schema(path)
-            except sqlite3.Error:
-                needs_backup, missing_columns = False, []
-        if needs_backup:
-            _backup_before_migration(path)
-        with _connection(path) as connection:
-            connection.execute("PRAGMA journal_mode = WAL")
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS parked_actions (
-                    id TEXT PRIMARY KEY,
-                    session_id TEXT,
-                    turn_id TEXT,
-                    schedule_id TEXT,
-                    tool TEXT NOT NULL,
-                    params TEXT NOT NULL,
-                    preview TEXT NOT NULL DEFAULT '{}',
-                    snapshot TEXT NOT NULL DEFAULT '{}',
-                    attachments_sha256 TEXT NOT NULL DEFAULT '[]',
-                    capabilities TEXT NOT NULL DEFAULT '[]',
-                    taint_sources TEXT NOT NULL DEFAULT '[]',
-                    trigger TEXT NOT NULL,
-                    created_at REAL NOT NULL,
-                    decided_at REAL,
-                    expires_at REAL NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'pending',
-                    result TEXT NOT NULL DEFAULT ''
-                );
-                """
-            )
-            # 半迁移的旧表缺列时先补列，再建引用这些列的索引。
-            for name, ddl in missing_columns:
-                connection.execute(
-                    f"ALTER TABLE parked_actions ADD COLUMN {name} {ddl}"
-                )
-            connection.executescript(
-                """
-                CREATE INDEX IF NOT EXISTS parked_actions_status_idx
-                    ON parked_actions(status, expires_at);
-                CREATE INDEX IF NOT EXISTS parked_actions_session_idx
-                    ON parked_actions(session_id, status);
-                """
-            )
-        _INITIALIZED.add(key)
-
 
 def _loads(raw: Any, default: Any) -> Any:
     if isinstance(raw, (list, dict)):
@@ -231,6 +103,13 @@ def _full_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         "expiresAt": float(row["expires_at"] or 0.0),
         "status": str(row["status"] or STATUS_PENDING),
         "result": str(row["result"] or ""),
+        "originalParams": (
+            _loads(row["original_params"], {})
+            if row["original_params"]
+            else None
+        ),
+        "editCount": int(row["edit_count"] or 0) if row["edit_count"] is not None else 0,
+        "editedAt": float(row["edited_at"]) if row["edited_at"] is not None else None,
     }
 
 
@@ -243,7 +122,7 @@ def public_payload(
         "sessionId": row.get("sessionId"),
         "scheduleId": row.get("scheduleId"),
         "tool": row.get("tool", ""),
-        "preview": _display_preview(row),
+        "preview": build_edit_preview(row, _display_preview(row)),
         "capabilities": list(row.get("capabilities") or []),
         "taintSources": list(row.get("taintSources") or []),
         "trigger": row.get("trigger", ""),
@@ -588,11 +467,29 @@ def park_action(
         preview_dict = dict(preview) if isinstance(preview, dict) else {}
         if tool == "mail_send":
             preview_dict.setdefault("version", MAIL_PREVIEW_VERSION)
-        snapshot_value = (
-            preview_context.get("snapshot")
-            if isinstance(preview_context, dict)
-            and isinstance(preview_context.get("snapshot"), dict)
-            else {}
+        if tool == "mail_send" and isinstance(preview_context, dict) and preview_context:
+            # C1 编辑：mail_send 把完整预览上下文存进 snapshot，改主题时不再连 IMAP。
+            snapshot_value = dict(preview_context)
+            snapshot_value["contextStored"] = True
+            for reply_key in ("replyToUid", "replyFrom", "replySubject"):
+                snapshot_value.setdefault(reply_key, None)
+        else:
+            snapshot_value = (
+                preview_context.get("snapshot")
+                if isinstance(preview_context, dict)
+                and isinstance(preview_context.get("snapshot"), dict)
+                else {}
+            )
+        preview_dict = build_edit_preview(
+            {
+                "tool": str(tool),
+                "params": values,
+                "snapshot": snapshot_value,
+                "preview": preview_dict,
+                "editCount": 0,
+                "originalParams": None,
+            },
+            preview_dict,
         )
         trigger_value = trigger if trigger in TRIGGERS else TRIGGER_GUARD
         parked_id = uuid.uuid4().hex

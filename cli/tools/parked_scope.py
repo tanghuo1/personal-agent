@@ -23,6 +23,9 @@ _PARK_CALLBACK: contextvars.ContextVar[Callable[..., Any] | None] = contextvars.
 _PARKED_EXECUTION: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "parked_execution", default=False
 )
+_PARKED_EDITED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "parked_edited", default=False
+)
 
 
 @contextlib.contextmanager
@@ -41,12 +44,14 @@ def park_unconfirmed_scope(callback: Callable[..., Any] | None):
 
 
 @contextlib.contextmanager
-def parked_execution_scope():
-    """在 ``with`` 作用域内标记正在执行待批准操作。"""
+def parked_execution_scope(edited: bool = False):
+    """在 ``with`` 作用域内标记正在执行待批准操作（``edited`` 表示改过再批）。"""
     token = _PARKED_EXECUTION.set(True)
+    edited_token = _PARKED_EDITED.set(bool(edited))
     try:
         yield
     finally:
+        _PARKED_EDITED.reset(edited_token)
         _PARKED_EXECUTION.reset(token)
 
 
@@ -97,7 +102,7 @@ def maybe_park_guard_denial(
 def parked_summary_kwargs(
     name: str, values: dict[str, Any], result: Any, capabilities: frozenset[str]
 ) -> dict[str, Any]:
-    """待批准执行时给操作记录 summary 加「[待批准]」前缀。"""
+    """待批准执行时给操作记录 summary 加「[待批准]」或「[待批准·已修改]」前缀。"""
     if not is_parked_execution():
         return {}
     from daemon.actions import build_action_summary
@@ -106,8 +111,9 @@ def parked_summary_kwargs(
     base_summary, _base_target = build_action_summary(
         name, values, result_dict, capabilities
     )
-    if not base_summary.startswith("[待批准]"):
-        base_summary = f"[待批准] {base_summary}"
+    prefix = "[待批准·已修改]" if _PARKED_EDITED.get() else "[待批准]"
+    if not base_summary.startswith("[待批准"):
+        base_summary = f"{prefix} {base_summary}"
     return {"summary": base_summary}
 
 
