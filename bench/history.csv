@@ -16,3 +16,4 @@ timestamp,ok,total,success_rate,failed,avg_duration_seconds,needs_manual_continu
 2026-12-23T20:11:40,20,20,1.0000,0,13.109,0,0,scripts\bench-tasks.json,auto,C:\Users\aaa\AppData\Local\Temp\r6-bench-reports\bench-report-20261223-200706.json,workbuddy-ai/deepseek-v4.1-flash
 2026-12-23T20:15:23,20,20,1.0000,0,10.506,0,0,scripts\bench-tasks.json,auto,C:\Users\aaa\AppData\Local\Temp\r6-bench-reports\bench-report-20261223-201141.json,workbuddy-ai/deepseek-v4.1-flash
 2026-12-24T11:24:55,19,20,0.9500,1,20.891,0,1,scripts\bench-tasks.json,auto,C:\Users\aaa\AppData\Local\Temp\r7-bench-reports\bench-report-20261224-111522.json,workbuddy-ai/deepseek-v4.1-flash
+2026-12-24T19:04:27,19,20,0.9500,1,14.734,0,0,scripts\bench-tasks.json,auto,C:\Users\aaa\AppData\Local\Temp\r7-bench-reports\bench-report-20261224-185916.json,workbuddy-ai/deepseek-v4.1-flash

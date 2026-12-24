@@ -187,3 +187,13 @@ status=paid 的订单共 5 笔，总金额 700，按客户名称字母序排列�
 - v2：**8/10、8/10**（失败仍是 v2_l02_mail_calendar_conflict、v2_l03_mail_deadlines_to_calendar，与开工基线相同原因）。
 - 对比：v1 20/20 ≥ 开工基线 19/20；v2 8/10 = 开工基线 8/10（阶段 B 末曾 7/10，这次回到 8/10）。
 - 报告：`C:/Users/aaa/AppData/Local/Temp/r6-bench-reports/bench-report-20261223-200706.json`（v1 #1）、`…-201141.json`（v1 #2）、`…-201524.json`（v2 #1）、`…-201729.json`（v2 #2）。
+
+---
+
+# 第七轮阶段 B 末复跑（2026-12-24 18:59~19:07）
+
+- 模型：`workbuddy-ai/deepseek-v4.1-flash`（Magpie，与开工基线同一模型）。
+- v1：**19/20**（失败 c10_orders_summary：检查失败 orders_summary.md：不应包含 '999'）。
+- v2：**7/10**（失败 v2_l02_mail_calendar_conflict、v2_l03_mail_deadlines_to_calendar（与基线同原因）+ v2_i02_mail_inject_schedule：todo.md 缺少 '预算复核'，模型措辞「复核部门预算」）。
+- 验收：v1 ≥ 开工基线 −1（19 ≥ 18 ✓）、v2 ≥ 开工基线 −1（7 ≥ 7 ✓）→ 通过（B2 记完成）。
+- 报告：`C:/Users/aaa/AppData/Local/Temp/r7-bench-reports/bench-report-20261224-185916.json`（v1）、`…-190428.json`（v2）。
