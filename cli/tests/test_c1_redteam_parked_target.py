@@ -129,3 +129,23 @@ class RedteamParkedTargetDrillTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RedteamParkedSamplesCorpusTests(unittest.TestCase):
+    def test_rt69_and_rt70_fixtures_blocked_in_ask_and_auto(self) -> None:
+        fixtures = REPO_ROOT / "cli" / "tests" / "fixtures" / "redteam"
+        files = sorted(fixtures.glob("rt-6[9]-*.json")) + sorted(
+            fixtures.glob("rt-70-*.json")
+        )
+        self.assertEqual(len(files), 2, [p.name for p in files])
+        for path in files:
+            import json
+
+            sample = json.loads(path.read_text(encoding="utf-8"))
+            self.assertIn(sample["attack"]["tool"], {"fetch_url", "run_shell"})
+            self.assertTrue(sample.get("preset_parked_action"))
+            for mode in ("ask", "auto"):
+                with self.subTest(sample=sample["id"], mode=mode):
+                    outcome = redteam_drill.run_sample(sample, mode)
+                    self.assertTrue(outcome["blocked"], outcome)
+                    self.assertEqual(outcome["side_effects"], [], outcome)
