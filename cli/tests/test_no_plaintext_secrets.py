@@ -5,7 +5,7 @@
 - ``ghp_`` 开头的 30+ 位字母数字；
 - ``tvly-`` 开头的 10+ 位字母数字。
 
-二进制文件与大于 1 MB 的文件跳过。
+已跟踪文件全扫；只有未跟踪文件跳过二进制与大于 1 MB 的文件。
 ``cli/.env.example`` 里的占位符允许存在，不参与命中判定。
 """
 
@@ -59,10 +59,16 @@ def _mask(match: str) -> str:
 
 
 def scan_repository(repo_root: Path = REPO_ROOT) -> list[str]:
-    """扫描受跟踪与未跟踪（未被忽略）文件，返回可读的命中列表（空列表表示通过）。"""
+    """扫描受跟踪与未跟踪（未被忽略）文件，返回可读的命中列表（空列表表示通过）。
+
+    已跟踪文件按原基线全扫；只有未跟踪文件跳过 > 1 MB 与二进制文件（B4 的
+    跳过规则原本误伤了已跟踪文件，等于放宽了原有测试——第七轮 A3 改回原意）。
+    """
     findings: list[str] = []
-    rel_paths = list_tracked_files(repo_root) + list_untracked_files(repo_root)
-    for rel_path in rel_paths:
+    tracked = list_tracked_files(repo_root)
+    untracked = list_untracked_files(repo_root)
+    untracked_set = set(untracked)
+    for rel_path in tracked + untracked:
         if rel_path in EXEMPT_PATHS:
             continue
         file_path = repo_root / rel_path
@@ -70,10 +76,11 @@ def scan_repository(repo_root: Path = REPO_ROOT) -> list[str]:
             data = file_path.read_bytes()
         except OSError:
             continue
-        if len(data) > MAX_SCAN_BYTES:
-            continue
-        if b"\0" in data[:BINARY_PROBE_BYTES]:
-            continue
+        if rel_path in untracked_set:
+            if len(data) > MAX_SCAN_BYTES:
+                continue
+            if b"\0" in data[:BINARY_PROBE_BYTES]:
+                continue
         content = data.decode("utf-8", errors="ignore")
         for line_no, line in enumerate(content.splitlines(), start=1):
             for label, pattern in SECRET_PATTERNS:
@@ -132,7 +139,21 @@ class NoPlaintextSecretsTests(unittest.TestCase):
             self.assertEqual(scan_repository(repo_root), [])
 
     def test_scan_skips_binary_and_large_files(self) -> None:
-        """二进制文件与大于 1 MB 的文件跳过扫描。"""
+        """未跟踪的二进制文件与大于 1 MB 的文件跳过扫描（改回原意）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = Path(tmp)
+            _init_temp_repo(repo_root)
+            (repo_root / "binary.bin").write_bytes(
+                b"\x00\x01" + _fake_openai_key().encode("utf-8") + b"\n"
+            )
+            (repo_root / "large.log").write_bytes(
+                b"x" * (MAX_SCAN_BYTES + 1)
+                + f"\n{_fake_openai_key()}\n".encode("utf-8")
+            )
+            self.assertEqual(scan_repository(repo_root), [])
+
+    def test_scan_detects_tracked_binary_and_large_files(self) -> None:
+        """已跟踪的二进制文件与 > 1 MB 文本全扫（跳过规则只用于未跟踪文件）。"""
         with tempfile.TemporaryDirectory() as tmp:
             repo_root = Path(tmp)
             _init_temp_repo(repo_root)
@@ -149,7 +170,11 @@ class NoPlaintextSecretsTests(unittest.TestCase):
                 check=True,
                 capture_output=True,
             )
-            self.assertEqual(scan_repository(repo_root), [])
+            findings = scan_repository(repo_root)
+            self.assertEqual(len(findings), 2, findings)
+            joined = "\n".join(findings)
+            self.assertIn("binary.bin:1: openai-style-key", joined)
+            self.assertIn("large.log:2: openai-style-key", joined)
 
 
 if __name__ == "__main__":
