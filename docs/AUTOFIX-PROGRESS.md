@@ -380,7 +380,7 @@
 | A7 | 未开始 | | | | |
 | A8 | 未开始 | | | | |
 | B0 | 未开始 | | | | |
-| B1 | 未开始 | | | | |
+| B1 | 完成 | `6425396` | 0（CI 配置 + expected_locks 改严） | — | ci.yml 新增 e2e-linux job（ubuntu-latest，needs: test-linux，timeout-minutes 15，DATA_DIR=$RUNNER_TEMP/pa-data，requirements-linux.lock + pip install -e cli --no-deps，三条命令同 e2e：daily_drill / redteam_drill / memory_eval）；test_dependency_lock.expected_locks 加 e2e-linux→cli/requirements-linux.lock；与 A2 同一次推送（先 A2 后 B1，push 3d5a269）；e2e-linux 首次运行 attempt=1 success：https://github.com/tanghuo1/personal-agent/actions/runs/51509488648 （5 个 job 全绿：Python tests / Python tests (Linux) / Offline E2E daily drill (Linux) / Desktop shell + installer / Offline E2E daily drill） |
 | B2 | 未开始 | | | | |
 | C1 | 未开始 | | | | |
 | C2 | 未开始 | | | | |
