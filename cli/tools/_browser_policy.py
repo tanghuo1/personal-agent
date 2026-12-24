@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import fail, ok, validate_params
+from .invisible_chars import js_invisible_char_class
 from agent import secrets as _secrets
 
 # 页面正文 / 标题返回上限。工具级硬上限防止一次调用把上下文撑爆。
@@ -156,7 +157,7 @@ _JS_CLICK = r"""
 })()
 """
 
-_JS_CLICK_INSPECT = r"""
+_JS_CLICK_INSPECT_TEMPLATE = r"""
 (() => {
   const selector = %s;
   let element;
@@ -168,11 +169,11 @@ _JS_CLICK_INSPECT = r"""
   const type = isButton ? String(element.type || '').toLowerCase() : '';
   const attr = (name) => (typeof element.getAttribute === 'function' ? element.getAttribute(name) : '');
   const stripZeroWidth = (value) => String(value || '')
-    .replace(/\p{Cf}/gu, '')
-    .replace(/[\u034F\u180E\uFE00-\uFE0F]/g, '');
+    .replace(/__INVISIBLE_CHAR_CLASS__/gu, '');
   // A7：匹配前先做 NFKC 规范化，全角写法（如 Ｓｅｎｄ）还原成半角再判断。
   // 第五轮 A7：去掉零宽/Cf/变体选择符，并去掉两个中文字符之间的空白。
   // 第六轮 A7：两个中文字符之间的「·」「•」「・」与空白一样去掉；每个字段各截 200 字。
+  // 第七轮 A6：不可见字符表统一由 tools.invisible_chars 生成（Cf + 组合符/变体选择符/填充符）。
   const normalizeField = (value) => {
     const stripped = stripZeroWidth(value);
     const normalized = typeof stripped.normalize === 'function' ? stripped.normalize('NFKC') : stripped;
@@ -228,6 +229,10 @@ _JS_CLICK_INSPECT = r"""
   };
 })()
 """
+# 模板仍只保留一个 %s（供 % json.dumps(selector) 填充），不可见字符类在此一次性嵌入。
+_JS_CLICK_INSPECT = _JS_CLICK_INSPECT_TEMPLATE.replace(
+    "__INVISIBLE_CHAR_CLASS__", js_invisible_char_class()
+)
 
 _JS_ELEMENT_TEXT = r"""
 (() => {

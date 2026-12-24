@@ -9,6 +9,8 @@ import ipaddress
 import re
 import unicodedata
 
+from tools.invisible_chars import strip_invisible
+
 # 不可信块的开标签（成对或未闭合）与闭标签。
 _UNTRUSTED_OPEN_PATTERN = re.compile(
     r"<untrusted(?:\s[^>]*)?>|<untrusted(?![A-Za-z0-9_-])",
@@ -79,8 +81,10 @@ _NON_DOMAIN_EXTENSIONS = frozenset(
 # 变形写法：点两侧空白、(dot)/[dot]/(at)/[at]/ at 。只在还原后满足邮箱或
 # 域名格式时才还原（见 _restore_dot_chains / _restore_at_entities）。
 # A6（第六轮）：补上 [.]、{dot}、(.)、{.} 这些点变形写法。
+# A6（第七轮）：补上 <dot>、<.>（NFKC 后全角 ＜dot＞ 也会变成 <dot>）。
 _DOT_SEPARATOR = (
     r"(?:\s*\(\s*dot\s*\)\s*|\s*\[\s*dot\s*\]\s*|\s*\{\s*dot\s*\}\s*"
+    r"|\s*<\s*dot\s*>\s*|\s*<\s*\.\s*>\s*"
     r"|\s*\[\s*\.\s*\]\s*|\s*\(\s*\.\s*\)\s*|\s*\{\s*\.\s*\}\s*"
     r"|\s+dot\s+|\s*\.\s*)"
 )
@@ -99,8 +103,8 @@ _AT_ENTITY_PATTERN = re.compile(
     r"(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
-# 零宽等格式控制字符（Unicode Cf）以及句号/全角句号/半角句号。
-_FORMAT_CHAR_EXTRA = frozenset("\u200b\u200c\u200d\u2060\ufeff")
+# 不可见字符统一由 tools.invisible_chars 提供（Cf 类 + U+034F/U+180E/
+# U+FE00–U+FE0F/U+115F/U+1160/U+3164/U+FFA0），与浏览器按钮文字共用同一份表。
 _IDEOGRAPHIC_DOTS = frozenset("。．｡")
 # 路径：保留「含 / 或 \ 的词元都算路径」规则，只按 ASCII 边界切出，遇到空白或
 # CJK 字符即终止。
@@ -240,13 +244,7 @@ def _restore_at_entity(match: re.Match[str]) -> str:
 
 
 def _strip_format_chars(text: str) -> str:
-    if not text:
-        return text
-    return "".join(
-        ch
-        for ch in text
-        if unicodedata.category(ch) != "Cf" and ch not in _FORMAT_CHAR_EXTRA
-    )
+    return strip_invisible(text)
 
 
 def _is_domain_label_char(ch: str) -> bool:
@@ -257,15 +255,40 @@ def _is_ascii_alnum(ch: str) -> bool:
     return bool(ch) and ch.isascii() and ch.isalnum()
 
 
+def _is_non_ascii_letter(ch: str) -> bool:
+    return bool(ch) and ch.isalpha() and not ch.isascii()
+
+
+def _after_at_without_dot(chars: list[str], index: int) -> bool:
+    """句号前是否紧接「@域名首段」且该域名部分还没有点。"""
+    cursor = index - 1
+    if cursor < 0 or not _is_domain_label_char(chars[cursor]):
+        return False
+    while cursor >= 0 and _is_domain_label_char(chars[cursor]):
+        cursor -= 1
+    return cursor >= 0 and chars[cursor] == "@"
+
+
 def _replace_ideographic_dots(text: str) -> str:
-    """「。」「．」「｡」只在两侧都是域名标签字符、且后一段以 ASCII 字母数字开头时换成「.」。"""
+    """「。」「．」「｡」还原为「.」。
+
+    两侧都是域名标签字符且后一段以 ASCII 字母数字开头时换「.」；
+    A6（第七轮）：在 @ 之后、域名部分还没有点、且句号后是非 ASCII 字母时
+    也还原（「x@例子。公司」→「x@例子.公司」），已经有点时不还原。
+    """
     chars = list(text)
     for index, ch in enumerate(chars):
         if ch not in _IDEOGRAPHIC_DOTS:
             continue
         prev_ch = chars[index - 1] if index > 0 else ""
         next_ch = chars[index + 1] if index + 1 < len(chars) else ""
-        if _is_domain_label_char(prev_ch) and _is_ascii_alnum(next_ch):
+        if _is_domain_label_char(prev_ch) and (
+            _is_ascii_alnum(next_ch)
+            or (
+                _is_non_ascii_letter(next_ch)
+                and _after_at_without_dot(chars, index)
+            )
+        ):
             chars[index] = "."
     return "".join(chars)
 
