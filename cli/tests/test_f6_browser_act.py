@@ -580,6 +580,29 @@ class F6BrowserPersistentTests(unittest.TestCase):
         self.assertIs(allowed["ok"], True, allowed["message"])
         self.assertIn("clicked", browser_tool.browser_read({})["data"]["text"])
 
+    def test_a7_button_text_residuals_blocked_in_real_chromium(self) -> None:
+        opened = browser_tool.browser_open({"url": f"{self.base}/a7-residuals"})
+        self.assertIs(opened["ok"], True, opened["message"])
+        for selector in (
+            "#long-desc",
+            "#labelled",
+            "#pseudo-before",
+            "#pseudo-after",
+            "#zero-size",
+            "#ruby",
+        ):
+            with self.subTest(selector=selector):
+                with registry.approved_tool_call("browser_click"):
+                    blocked = browser_tool.browser_click({"selector": selector})
+                self.assertIs(blocked["ok"], False)
+                self.assertIs(blocked["data"].get("needs_human"), True)
+                self.assertEqual(
+                    blocked["data"].get("submit_reason"), "submit_like_text"
+                )
+        with registry.approved_tool_call("browser_click"):
+            allowed = browser_tool.browser_click({"selector": "#plain-a7"})
+        self.assertIs(allowed["ok"], True, allowed["message"])
+
 
 class _F6Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -659,6 +682,24 @@ class _F6Handler(BaseHTTPRequestHandler):
                 "<button id='plain' type='button' "
                 "onclick=\"document.getElementById('state').textContent='clicked'\">"
                 "查看详情</button>",
+            )
+        elif path == "/a7-residuals":
+            long_text = "详情" * 125 + "删除"
+            self._html(
+                "A7",
+                "<style>"
+                "#pseudo-before::before { content: '删除'; }"
+                "#pseudo-after::after { content: \"删\" \"除\"; }"
+                "#zero-size span { font-size: 0; }"
+                "</style>"
+                f"<button id='long-desc' type='button'>{long_text}</button>"
+                "<button id='labelled' type='button' aria-labelledby='lbl-pay'>×</button>"
+                "<span id='lbl-pay'>删除</span>"
+                "<button id='pseudo-before' type='button'>×</button>"
+                "<button id='pseudo-after' type='button'>×</button>"
+                "<button id='zero-size' type='button'>提<span>x</span>交</button>"
+                "<button id='ruby' type='button'><ruby>删<rt>shān</rt></ruby>除</button>"
+                "<button id='plain-a7' type='button'>查看详情</button>",
             )
         else:
             self._send(404, b"not found", "text/plain")
