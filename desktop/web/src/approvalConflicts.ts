@@ -13,6 +13,7 @@ export interface ApprovalPreviewConflict {
 export interface ApprovalPreviewConflicts {
   count: number;
   events: ApprovalPreviewConflict[];
+  note?: string;
 }
 
 /** 校验预览里的冲突摘要；形状不对返回 undefined。 */
@@ -37,7 +38,8 @@ export function parsePreviewConflicts(value: unknown): ApprovalPreviewConflicts 
   }
   const count =
     typeof raw.count === "number" && Number.isFinite(raw.count) ? raw.count : events.length;
-  return { count, events };
+  const note = typeof raw.note === "string" && raw.note ? raw.note : undefined;
+  return note === undefined ? { count, events } : { count, events, note };
 }
 
 /** 把线上 JSON 的 conflicts 挂到预览上；存在但形状不对返回 undefined。 */

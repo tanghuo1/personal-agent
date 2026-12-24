@@ -84,7 +84,12 @@ def _print_calendar_conflicts(preview: dict[str, Any]) -> None:
     count = conflicts.get("count")
     if isinstance(count, bool) or not isinstance(count, int):
         count = len(events)
+    if count <= 0:
+        return
     print(f"与 {count} 个日程时间重叠")
+    note = conflicts.get("note")
+    if isinstance(note, str) and note.strip():
+        print(f"  {note.strip()}")
     for item in events:
         if not isinstance(item, dict):
             continue

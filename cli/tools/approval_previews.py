@@ -401,7 +401,7 @@ def _conflict_preview(items: Any) -> dict[str, Any]:
                 "source": str(item.get("source") or ""),
             }
         )
-    return {"count": len(events), "events": events}
+    return {"count": len(events), "events": events, "note": "按未来 90 天计算"}
 
 
 def _calendar_add_conflicts(params: dict[str, Any]) -> dict[str, Any]:

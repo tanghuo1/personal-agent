@@ -160,12 +160,15 @@ function PersistNotice({ persist }: { persist?: boolean }) {
 }
 
 function ConflictNotice({ conflicts }: { conflicts?: ApprovalPreview["conflicts"] }) {
-  if (!conflicts) return null;
+  if (!conflicts || conflicts.count <= 0 || conflicts.events.length === 0) return null;
   return (
     <div className="approval-preview-conflicts">
       <div className="approval-preview-conflicts-summary">
         与 {conflicts.count} 个日程时间重叠
       </div>
+      {conflicts.note ? (
+        <div className="approval-preview-conflicts-note">{redactSecrets(conflicts.note)}</div>
+      ) : null}
       {conflicts.events.map((item, index) => (
         <div className="approval-preview-conflict" key={`${item.start}-${item.end}-${index}`}>
           {redactSecrets(item.title)}（{redactSecrets(item.start)}

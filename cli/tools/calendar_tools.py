@@ -123,7 +123,7 @@ def calendar_add(params: dict) -> dict:
         "created_at": now_iso(),
         "reminded": False,
     }
-    conflicts = _overlapping_events(start_dt, end_dt)
+    conflicts = _calendar_conflicts.new_event_conflicts(start_dt, end_dt, rrule)
     events.append(event)
     _save_events(events)
     data = dict(event)
