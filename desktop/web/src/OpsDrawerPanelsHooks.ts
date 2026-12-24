@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  TASKS_POLL_MS, actionMatchesFilter, approveParked, clearActions, deleteSchedule, fetchActions, fetchCalendar, fetchInbox, fetchMailMessage, fetchMailPresets, fetchMobilePair, fetchParked, fetchRuns, fetchSchedules, fetchTasks, fetchToday, fetchWatches, groupActionsByDay, rejectParked, saveMailAccount, testMailAccount, withdrawQueuedMail,
-  type ActionFilter, type ActionItem, type ActionsPayload, type CalendarPayload, type InboxPayload, type MailAccountDraft, type MailMessage, type MailPresetsPayload, type MobilePairPayload, type ParkedAction, type ParkedPayload, type RunsPayload, type ScheduleItem, type SchedulesPayload, type TasksPayload, type TodayPayload, type WatchesPayload,
+  TASKS_POLL_MS, actionMatchesFilter, approveParked, clearActions, deleteSchedule, editParked, fetchActions, fetchCalendar, fetchInbox, fetchMailMessage, fetchMailPresets, fetchMobilePair, fetchParked, fetchRuns, fetchSchedules, fetchTasks, fetchToday, fetchWatches, groupActionsByDay, rejectParked, saveMailAccount, testMailAccount, withdrawQueuedMail,
+  type ActionFilter, type ActionItem, type ActionsPayload, type CalendarPayload, type InboxPayload, type MailAccountDraft, type MailMessage, type MailPresetsPayload, type MobilePairPayload, type ParkedAction, type ParkedEditRequest, type ParkedPayload, type RunsPayload, type ScheduleItem, type SchedulesPayload, type TasksPayload, type TodayPayload, type WatchesPayload,
 } from "./ops";
 import { buildWeek, type OpsTab } from "./OpsDrawerParts";
 import type { ConnectionInfo } from "./protocol";
@@ -268,7 +268,24 @@ export function useParkedTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTab 
     parkedAbortRef.current?.abort();
   }, []);
 
-  return { parked, setParked, parkedError, setParkedError, parkedLoading, setParkedLoading, parkedBusyId, setParkedBusyId, parkedNotice, setParkedNotice, parkedAbortRef, loadParked, handleApproveParked, handleRejectParked };
+  const handleEditParked = useCallback(async (item: ParkedAction, edit: ParkedEditRequest): Promise<boolean> => {
+    if (parkedBusyId) return false;
+    setParkedBusyId(item.id);
+    setParkedError(null);
+    setParkedNotice(null);
+    const result = await editParked(conn, item.id, edit);
+    setParkedBusyId(null);
+    if (result.error) {
+      setParkedError(result.error);
+      await loadParked();
+      return false;
+    }
+    setParkedNotice("已保存修改，仍需点击批准才会执行");
+    await loadParked();
+    return true;
+  }, [conn, parkedBusyId, loadParked]);
+
+  return { parked, setParked, parkedError, setParkedError, parkedLoading, setParkedLoading, parkedBusyId, setParkedBusyId, parkedNotice, setParkedNotice, parkedAbortRef, loadParked, handleApproveParked, handleRejectParked, handleEditParked };
 }
 
 export function useTodayTab({ conn, tab }: { conn: ConnectionInfo, tab: OpsTab }) {

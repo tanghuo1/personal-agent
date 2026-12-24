@@ -1,6 +1,9 @@
 // 运维抽屉基础页签组件：任务 / 定时任务 / 操作记录 / 今日 / 收件箱（从 OpsDrawer.tsx 拆出）。
 
+import { useState } from "react";
 import { useActionsTab, useInboxTab, useParkedTab, useSchedulesTab, useTasksTab, useTodayTab } from "./OpsDrawerPanelsHooks";
+import type { ParkedAction } from "./ops";
+import { ParkedEditHistory, ParkedEditModal } from "./ParkedEditForm";
 import { ACTION_RESULT_LABELS, PARKED_STATUS_LABELS, PARKED_TRIGGER_LABELS, RUN_STATUS_LABELS, RUN_TOOLS_ROW_STYLE, RUN_TOOL_MORE_STYLE, RUN_TOOL_PILL_LIMIT, RUN_TOOL_PILL_STYLE, TASK_STATUS_LABELS, formatClock, formatDateTime, formatSeconds } from "./OpsDrawerParts";
 import { ApprovalPreviewView } from "./AppParts";
 import { redactSecrets } from "./markdown";
@@ -384,9 +387,10 @@ export function ActionsPanel({o, onSelectSession}: { o: ReturnType<typeof useAct
   );
 }
 
-/** C1 待批准列表：预览、来源、时间与批准/拒绝。 */
+/** C1 待批准列表：预览、来源、时间、修改与批准/拒绝。 */
 export function ParkedPanel({ o }: { o: ReturnType<typeof useParkedTab> }) {
-  const { parked, parkedError, parkedLoading, parkedBusyId, parkedNotice, loadParked, handleApproveParked, handleRejectParked } = o;
+  const { parked, parkedError, parkedLoading, parkedBusyId, parkedNotice, loadParked, handleApproveParked, handleRejectParked, handleEditParked } = o;
+  const [editingItem, setEditingItem] = useState<ParkedAction | null>(null);
   return (
     <>
       <div className="ops-section">
@@ -454,6 +458,7 @@ export function ParkedPanel({ o }: { o: ReturnType<typeof useParkedTab> }) {
                 <div className="ops-meta parked-times">
                   创建时间：{formatDateTime(item.createdAt)} · 过期时间：{formatDateTime(item.expiresAt)}
                 </div>
+                {item.preview && <ParkedEditHistory preview={item.preview} />}
                 {item.result && (
                   <div className="ops-meta parked-result">
                     结果：{redactSecrets(item.result)}
@@ -479,12 +484,33 @@ export function ParkedPanel({ o }: { o: ReturnType<typeof useParkedTab> }) {
                     >
                       拒绝
                     </button>
+                    <button
+                      type="button"
+                      className="ops-btn"
+                      aria-label={`修改 ${item.id}`}
+                      disabled={parkedBusyId !== null}
+                      onClick={() => setEditingItem(item)}
+                    >
+                      修改
+                    </button>
                   </div>
                 )}
               </li>
             );
           })}
         </ul>
+        {editingItem && (() => {
+          const current = parked?.parked.find((p) => p.id === editingItem.id) ?? editingItem;
+          return (
+            <ParkedEditModal
+              key={`${current.id}:${current.preview?.editCount ?? 0}`}
+              item={current}
+              busy={parkedBusyId !== null}
+              onClose={() => setEditingItem(null)}
+              onSubmit={async (edit) => handleEditParked(current, edit)}
+            />
+          );
+        })()}
       </div>
     </>
   );

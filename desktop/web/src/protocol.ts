@@ -2,6 +2,7 @@
 
 import { applyPreviewConflicts, type ApprovalPreviewConflicts } from "./approvalConflicts";
 import { parseMailHtmlPreview, type ApprovalPreviewResource } from "./approvalMailPreview";
+import { parseEditPreviewFields, type ApprovalEditedField } from "./approvalEditPreview";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -207,6 +208,8 @@ export interface ApprovalPreview {
   attachments?: string[];
   /** C1：待批准列表里的附件名与大小。 */
   attachmentDetails?: ApprovalPreviewAttachmentDetail[];
+  /** C1 待批准编辑：可改字段、修改次数与已改字段原值（打码）。 */
+  editable?: string[]; editCount?: number; editedFields?: ApprovalEditedField[];
   /** C1 calendar_add 预览。 */
   title?: string;
   start?: string;
@@ -401,6 +404,7 @@ export function parseApprovalPreview(value: unknown): ApprovalPreview | undefine
       ...parseMailHtmlPreview(raw),
       attachments,
       attachmentDetails,
+      ...parseEditPreviewFields(raw),
       persist: raw.persist === true,
     };
   }
@@ -417,6 +421,7 @@ export function parseApprovalPreview(value: unknown): ApprovalPreview | undefine
       location: typeof raw.location === "string" ? raw.location : "",
       note: typeof raw.note === "string" ? raw.note : "",
       rrule: typeof raw.rrule === "string" ? raw.rrule : "",
+      ...parseEditPreviewFields(raw),
       persist: raw.persist === true,
     }, raw);
   }

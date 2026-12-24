@@ -272,6 +272,30 @@ export function rejectParked(
   );
 }
 
+export interface ParkedEditRequest {
+  editCount: number;
+  set: Record<string, unknown>;
+  remove: Record<string, unknown>;
+}
+
+export function editParked(
+  conn: ConnectionInfo,
+  parkedId: string,
+  edit: ParkedEditRequest,
+): Promise<Fetched<ParkedDecisionResult>> {
+  return requestWithDetail(
+    conn,
+    `/api/parked/${encodeURIComponent(parkedId)}/edit`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(edit),
+    },
+    parseParkedDecision,
+    "修改待批准操作",
+  );
+}
+
 // ---------------------------------------------------------------------------
 // F10 用量面板：GET /api/usage（今日/本月/上限/按模型拆分）
 // ---------------------------------------------------------------------------
