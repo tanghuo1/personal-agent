@@ -183,6 +183,26 @@ def _print_approval_preview(preview: dict[str, Any]) -> None:
                 print("HTML 链接：" + "、".join(str(item) for item in links))
             else:
                 print("HTML 链接：无")
+            hidden = preview.get("htmlHidden")
+            if isinstance(hidden, str):
+                print("HTML 隐藏文字：" + (hidden if hidden else "无"))
+            resources = preview.get("htmlResources")
+            if isinstance(resources, list):
+                resource_parts: list[str] = []
+                for item in resources:
+                    if not isinstance(item, dict):
+                        continue
+                    url = str(item.get("url") or "")
+                    if not url:
+                        continue
+                    kind = str(item.get("kind") or "其他")
+                    resource_parts.append(f"{kind}：{url}")
+                print(
+                    "链接与资源地址："
+                    + ("、".join(resource_parts) if resource_parts else "无")
+                )
+            if preview.get("htmlOnly") is True:
+                print("只有 HTML 正文")
             if isinstance(preview.get("htmlMatchesBody"), bool):
                 print(
                     "HTML 与纯文本："

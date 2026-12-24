@@ -272,6 +272,24 @@ export function ApprovalPreviewView({ preview }: { preview: ApprovalPreview }) {
             HTML 链接：{htmlLinks.length > 0 ? htmlLinks.map((link) => redactSecrets(link)).join("、") : "无"}
           </div>
         )}
+        {preview.htmlHidden !== undefined && (
+          <div className="approval-preview-html-hidden">
+            HTML 隐藏文字：{preview.htmlHidden ? redactSecrets(preview.htmlHidden) : "无"}
+          </div>
+        )}
+        {preview.htmlResources !== undefined && (
+          <div className="approval-preview-html-resources">
+            链接与资源地址：
+            {preview.htmlResources.length > 0
+              ? preview.htmlResources
+                  .map((item) => `${redactSecrets(item.kind)}：${redactSecrets(item.url)}`)
+                  .join("、")
+              : "无"}
+          </div>
+        )}
+        {preview.htmlOnly === true && (
+          <div className="approval-preview-html-only">只有 HTML 正文</div>
+        )}
         {typeof preview.htmlMatchesBody === "boolean" && (
           <div className="approval-preview-html-match">
             HTML 与纯文本{preview.htmlMatchesBody ? "一致" : "不一致"}

@@ -31,7 +31,7 @@ PERSIST_WARNING = "这个文件会改变 agent 以后的行为，或在 git、�
 WRITE_PREVIEW_MAX_LINES = 40
 MAIL_BODY_PREVIEW_CHARS = 300
 MAIL_HTML_PREVIEW_CHARS = 300
-MAIL_PREVIEW_VERSION = 2
+MAIL_PREVIEW_VERSION = 3
 EDIT_DIFF_MAX_CELLS = 4_000_000
 
 _WEEKDAY_LABELS = {
@@ -251,6 +251,26 @@ def _mail_reply_uid(params: dict[str, Any]) -> int | None:
     return None
 
 
+def _html_matches_body(
+    body_text: str,
+    html_text: str,
+    hidden_items: list[str],
+    resource_items: list[dict[str, str]],
+) -> bool:
+    """A1：纯文本与 HTML 同时一致才算一致（隐藏文字为空、可见文字相同、资源都在正文里）。"""
+    if hidden_items:
+        return False
+    if _normalize_ws(body_text) != _normalize_ws(html_text):
+        return False
+    for item in resource_items:
+        url = str(item.get("url") or "")
+        if url[:7].lower() == "mailto:":
+            url = url[7:]
+        if url and url not in body_text:
+            return False
+    return True
+
+
 def _mail_send_preview(
     params: dict[str, Any],
     *,
@@ -321,10 +341,13 @@ def _mail_send_preview(
 
     html_body = params.get("html_body")
     if isinstance(html_body, str) and html_body:
+        from ._html_hidden import collect_hidden_content
+
         html_text = _html_to_text(html_body)
         redacted_html = _redact(html_text)
         links = [_redact(link) for link in _extract_html_links(html_body)]
-        effective_plain = body_text if body_text.strip() else html_text
+        hidden_items, resource_items = collect_hidden_content(html_body)
+        redacted_hidden = _redact("\n".join(hidden_items))
         preview["htmlText"] = (
             redacted_html
             if full
@@ -334,9 +357,21 @@ def _mail_send_preview(
             False if full else len(redacted_html) > MAIL_HTML_PREVIEW_CHARS
         )
         preview["htmlLinks"] = links
-        preview["htmlMatchesBody"] = _normalize_ws(effective_plain) == _normalize_ws(
-            html_text
+        preview["htmlHidden"] = (
+            redacted_hidden
+            if full
+            else redacted_hidden[:MAIL_HTML_PREVIEW_CHARS]
         )
+        preview["htmlResources"] = [
+            {"url": _redact(item["url"]), "kind": item["kind"]}
+            for item in resource_items
+        ]
+        if not body_text.strip():
+            preview["htmlOnly"] = True
+        else:
+            preview["htmlMatchesBody"] = _html_matches_body(
+                body_text, html_text, hidden_items, resource_items
+            )
 
     raw_attachments = params.get("attachments")
     attachments: list[str] = []

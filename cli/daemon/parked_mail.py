@@ -10,10 +10,11 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from tools.approval_previews import MAIL_PREVIEW_VERSION
+
 logger = logging.getLogger("daemon.parked")
 
 PREVIEW_UPDATED_RESULT = "预览规则已更新，请让助手重新发起"
-MAIL_PREVIEW_VERSION = 2
 
 # A1：停放参数白名单（params 里只放 schema 允许的键；confirm 会被执行前剥离）。
 MAIL_SEND_PARK_KEYS: frozenset[str] = frozenset(
@@ -42,7 +43,7 @@ PARK_PARAM_WHITELISTS: dict[str, frozenset[str]] = {
 
 
 def fail_outdated_mail_previews(path: Path) -> list[dict[str, Any]]:
-    """把旧预览（无 version: 2）的 mail_send pending 行标为 failed。
+    """把旧预览（version 不等于当前常量）的 mail_send pending 行标为 failed。
 
     修改旧行前按规则 16 调用 daemon.backups 的备份逻辑；幂等，重复调用
     不会重复改行。

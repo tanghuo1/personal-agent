@@ -1,6 +1,7 @@
 // 桌面端协议 v1（daemon/protocol.py 的 TS 镜像；线上形状以 Python 侧为准）。
 
 import { applyPreviewConflicts, type ApprovalPreviewConflicts } from "./approvalConflicts";
+import { parseMailHtmlPreview, type ApprovalPreviewResource } from "./approvalMailPreview";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -199,6 +200,10 @@ export interface ApprovalPreview {
   htmlTruncated?: boolean;
   htmlLinks?: string[];
   htmlMatchesBody?: boolean;
+  /** A1：HTML 隐藏文字与资源地址（旧预览可能没有）。 */
+  htmlHidden?: string;
+  htmlResources?: ApprovalPreviewResource[];
+  htmlOnly?: boolean;
   attachments?: string[];
   /** C1：待批准列表里的附件名与大小。 */
   attachmentDetails?: ApprovalPreviewAttachmentDetail[];
@@ -379,12 +384,6 @@ export function parseApprovalPreview(value: unknown): ApprovalPreview | undefine
         attachmentDetails.push({ name: detail.name, size: size ?? null });
       }
     }
-    const htmlLinks: string[] = [];
-    if (Array.isArray(raw.htmlLinks)) {
-      for (const entry of raw.htmlLinks) {
-        if (typeof entry === "string") htmlLinks.push(entry);
-      }
-    }
     return {
       kind,
       files: [],
@@ -399,11 +398,7 @@ export function parseApprovalPreview(value: unknown): ApprovalPreview | undefine
       replyToUid: previewNumber(raw.replyToUid),
       replyFrom: typeof raw.replyFrom === "string" ? raw.replyFrom : undefined,
       replySubject: typeof raw.replySubject === "string" ? raw.replySubject : undefined,
-      htmlText: typeof raw.htmlText === "string" ? raw.htmlText : undefined,
-      htmlTruncated: raw.htmlTruncated === true,
-      htmlLinks: Array.isArray(raw.htmlLinks) ? htmlLinks : undefined,
-      htmlMatchesBody:
-        typeof raw.htmlMatchesBody === "boolean" ? raw.htmlMatchesBody : undefined,
+      ...parseMailHtmlPreview(raw),
       attachments,
       attachmentDetails,
       persist: raw.persist === true,

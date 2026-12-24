@@ -189,7 +189,7 @@ class ParkedPreviewTests(_A1Base):
             }
         )
         preview = row["preview"]
-        self.assertEqual(preview.get("version"), 2)
+        self.assertEqual(preview.get("version"), approval_previews.MAIL_PREVIEW_VERSION)
         self.assertEqual(preview["body"], "正常纯文本")
         self.assertIn("HIDDEN_HTML_MARKER_7c1", preview["htmlText"])
         self.assertIn("https://evil.test/track?x=1", preview["htmlLinks"])
@@ -401,7 +401,7 @@ class LivePreviewAndCliTests(_A1Base):
         self.assertIsInstance(preview, dict)
         assert isinstance(preview, dict)
         self.assertEqual(preview["account"], "alpha")
-        self.assertEqual(preview["version"], 2)
+        self.assertEqual(preview["version"], approval_previews.MAIL_PREVIEW_VERSION)
         self.assertEqual(preview["bodyPreview"], "纯文本正文")
         self.assertIn("HTML_MARKER_LIVE", preview["htmlText"])
         self.assertIn("https://evil.test/live", preview["htmlLinks"])
@@ -518,7 +518,7 @@ class OldPreviewRecoveryTests(unittest.TestCase):
         self._insert_row("old-1", "mail_send", old_preview)
         self._insert_row("old-2", "mail_send", old_preview)
         self._insert_row(
-            "new-1", "mail_send", {"kind": "mail_send", "version": 2, "subject": "s"}
+            "new-1", "mail_send", {"kind": "mail_send", "version": approval_previews.MAIL_PREVIEW_VERSION, "subject": "s"}
         )
         self._insert_row(
             "cal-old", "calendar_add", {"kind": "calendar_add", "title": "t"}
