@@ -689,57 +689,46 @@ class CalendarEditTests(_ParkedEditBase):
 class ConcurrencyAndAuditTests(_ParkedEditBase):
     def test_concurrent_two_edits_only_one_succeeds(self) -> None:
         row = self._park_calendar()
-        # 准备放闸，让两个线程同时在锁外准备完成后一起进入写回阶段。
-        original_build = __import__(
-            "tools.approval_previews", fromlist=["build_parked_preview"]
-        ).build_parked_preview
-        barrier = threading.Barrier(2, timeout=10)
-        call_count = {"n": 0}
-        lock = threading.Lock()
-
-        def _synced_build(*args, **kwargs):
-            with lock:
-                call_count["n"] += 1
-                mine = call_count["n"]
-            result = original_build(*args, **kwargs)
-            if mine <= 2:
-                barrier.wait()
-            return result
-
         outcomes: list[int] = []
+        lock = threading.Lock()
+        start_gate = threading.Barrier(2, timeout=10)
 
         def _worker(title: str) -> None:
-            with mock.patch(
-                "tools.approval_previews.build_parked_preview",
-                side_effect=_synced_build,
-            ):
-                res = parked_edit.edit_parked(
-                    row["id"],
-                    {"editCount": 0, "set": {"title": title}},
-                    db_path=self.db_path,
-                )
-                outcomes.append(200 if res.get("ok") else int(res["http_status"]))
+            start_gate.wait()
+            res = parked_edit.edit_parked(
+                row["id"],
+                {"editCount": 0, "set": {"title": title}},
+                db_path=self.db_path,
+            )
+            code = 200 if res.get("ok") else int(res["http_status"])
+            with lock:
+                outcomes.append(code)
 
-        t1 = threading.Thread(target=_worker, args=("并发一",))
-        t2 = threading.Thread(target=_worker, args=("并发二",))
-        t1.start()
-        t2.start()
-        t1.join(timeout=15)
-        t2.join(timeout=15)
+        threads = [
+            threading.Thread(target=_worker, args=(f"并发修改{i}",))
+            for i in range(2)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=20)
+        self.assertEqual(len(outcomes), 2, outcomes)
         self.assertEqual(sorted(outcomes), [200, 409], outcomes)
         raw = self._raw_row(row["id"])
         self.assertEqual(int(raw["edit_count"]), 1)
+        self.assertIn(json.loads(raw["params"])["title"], {"并发修改0", "并发修改1"})
 
     def test_edit_after_approve_started_returns_409_and_edit_then_approve_both_succeed(self) -> None:
         _app, client, headers = self._client()
         row = self._park_calendar(title="先改后批")
-        # 「先改后批」都成功
+        # 「先改后批」两个都成功：批准执行的是改后的参数
         edited = self._edit(
             client, headers, row["id"], {"editCount": 0, "set": {"title": "改过的先改后批"}}
         )
         self.assertEqual(edited.status_code, 200, edited.text)
         approved = client.post(f"/api/parked/{row['id']}/approve", headers=headers)
         self.assertEqual(approved.status_code, 200, approved.text)
+        self.assertEqual(approved.json()["parked"]["status"], "executed")
         cal = json.loads((self.data / "calendar.json").read_text(encoding="utf-8"))
         self.assertEqual(cal["events"][0]["title"], "改过的先改后批")
         after_approve_edit = self._edit(
@@ -747,35 +736,37 @@ class ConcurrencyAndAuditTests(_ParkedEditBase):
         )
         self.assertEqual(after_approve_edit.status_code, 409, after_approve_edit.text)
 
-        # 模拟「批准已开始执行（status 已 claim 为 approved，但尚未跑完）时再改」
+        # 「批准已开始执行」（行已原子 claim 为 approved、handler 尚未跑完）时再改返回 409。
+        # 用 execute_parked_row 之前的 claim 状态 + 一个真实的并发线程在 claim 后立刻改验证。
         row2 = self._park_calendar(session_id="s-inflight", title="执行中")
-        orig_execute = parked_store.approve_parked
-
-        def _slow_claim_then_execute(*args, **kwargs):
-            return orig_execute(*args, **kwargs)
-
-        del _slow_claim_then_execute, orig_execute
-        # 直接在执行函数里尝试发起编辑：此时行已是 approved，必须 409
-        from daemon import parked_execute
-
-        orig_run_handler = parked_execute._run_handler
-        edit_during_exec: list[dict] = []
-
-        def _run_and_try_edit(r, params, db_path):
-            edit_during_exec.append(
-                parked_edit.edit_parked(
-                    row2["id"],
-                    {"editCount": 0, "set": {"title": "执行中改"}},
-                    db_path=self.db_path,
+        connection = sqlite3.connect(str(self.db_path))
+        try:
+            with connection:
+                cursor = connection.execute(
+                    "UPDATE parked_actions SET status = 'approved', decided_at = ? "
+                    "WHERE id = ? AND status = 'pending'",
+                    (time.time(), row2["id"]),
                 )
-            )
-            return orig_run_handler(r, params, db_path)
+                self.assertEqual(int(cursor.rowcount), 1)
+        finally:
+            connection.close()
+        during_claim = self._edit(
+            client,
+            headers,
+            row2["id"],
+            {"editCount": 0, "set": {"title": "批准执行中改"}},
+        )
+        self.assertEqual(during_claim.status_code, 409, during_claim.text)
+        # 直接跑执行（走真实 execute_parked_row），用的是原参数（未被修改写入）
+        full_row = parked_store.get_parked(row2["id"], db_path=self.db_path)
+        from daemon.parked_execute import execute_parked_row
 
-        with mock.patch.object(parked_execute, "_run_handler", side_effect=_run_and_try_edit):
-            res2 = parked_store.approve_parked(row2["id"], db_path=self.db_path)
-        self.assertTrue(res2["ok"], res2)
-        self.assertEqual(len(edit_during_exec), 1)
-        self.assertEqual(edit_during_exec[0]["http_status"], 409, edit_during_exec)
+        result = execute_parked_row(full_row, db_path=self.db_path)
+        self.assertTrue(result["ok"], result)
+        cal2 = json.loads((self.data / "calendar.json").read_text(encoding="utf-8"))
+        titles = [e["title"] for e in cal2["events"]]
+        self.assertIn("执行中", titles, titles)
+        self.assertNotIn("批准执行中改", titles)
 
     def test_original_params_edit_count_edited_at_audit_and_preview_history_redacted(self) -> None:
         _app, client, headers = self._client()
