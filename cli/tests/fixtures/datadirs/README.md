@@ -9,6 +9,7 @@
 | `0.1.16/` | `desktop-v0.1.19` | 0.1.16 | 同上，另有操作记录、发送队列、文件历史 |
 | `0.1.22/` | `desktop-v0.1.25` | 0.1.22 | 同上，带操作记录、发送队列、文件历史；尚无 parked_actions 表 |
 | `0.1.25/` | `desktop-v0.1.28` | 0.1.25 | 同上，另有 parked_actions 表与一条旧版预览的 pending `mail_send` 行（`created_at` 为夹具固定时间、`expires_at` 为 2100 年） |
+| `0.1.28/` | `desktop-v0.1.31` | 0.1.28 | 同上，parked_actions 已带 A1 完整列，含一条 pending `calendar_add` 行（`expires_at` 为 2100 年），用于验证 `original_params` / `edit_count` / `edited_at` 迁移 |
 
 四份夹具都是固定假数据（`fixture@example.test`、`夹具项目` 等），
 不含任何真实密钥、token、端口文件或日志。生成时脚本会在临时
@@ -28,6 +29,8 @@ worktree 与临时目录。
     --tag desktop-v0.1.25 --out cli/tests/fixtures/datadirs/0.1.22
 .venv/Scripts/python.exe scripts/make_datadir_fixture.py \
     --tag desktop-v0.1.28 --out cli/tests/fixtures/datadirs/0.1.25
+.venv/Scripts/python.exe scripts/make_datadir_fixture.py \
+    --tag desktop-v0.1.31 --out cli/tests/fixtures/datadirs/0.1.28
 ```
 
 对应的升级链测试在 `cli/tests/test_c3_upgrade_chain.py`（以及 B6 的

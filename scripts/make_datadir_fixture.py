@@ -247,18 +247,30 @@ if (Path.cwd() / "agent" / "file_history.py").is_file():
         data_dir=DATA_DIR,
     )
 
-# 9) 待批准操作（C1 起存在：0.1.25 夹具用它测预览规则升级）
+# 9) 待批准操作（C1 起存在：0.1.25 夹具用它测预览规则升级；有 parked_mail.py
+#    的版本停放前会解析邮箱账户，未配置邮箱的环境改放 calendar_add）
 parked_store = None
 if (Path.cwd() / "daemon" / "parked.py").is_file():
     from daemon import parked as parked_store
 if parked_store is not None:
-    parked_row = parked_store.park_action(
-        "mail_send",
-        {
+    if (Path.cwd() / "daemon" / "parked_mail.py").is_file():
+        parked_tool = "calendar_add"
+        parked_params = {
+            "title": "夹具待批准日程",
+            "start": "2027-01-10T10:00",
+            "end": "2027-01-10T11:00",
+            "location": "夹具会议室",
+        }
+    else:
+        parked_tool = "mail_send"
+        parked_params = {
             "to": "fixture@example.test",
             "subject": "夹具待批准邮件",
             "body": "这是夹具待批准邮件正文",
-        },
+        }
+    parked_row = parked_store.park_action(
+        parked_tool,
+        parked_params,
         session_id=SESSION_ID,
         turn_id=TURN_ID,
         trigger="timeout",

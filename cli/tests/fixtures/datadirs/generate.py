@@ -8,6 +8,7 @@
 - ``desktop-v0.1.19``（CLI 0.1.16）→ ``0.1.16/``
 - ``desktop-v0.1.25``（CLI 0.1.22）→ ``0.1.22/``
 - ``desktop-v0.1.28``（CLI 0.1.25）→ ``0.1.25/``（含一条旧版 pending mail_send 行）
+- ``desktop-v0.1.31``（CLI 0.1.28）→ ``0.1.28/``（含一条 pending calendar_add 行）
 
 用法（任意目录）::
 
@@ -29,6 +30,7 @@ TARGETS = (
     ("desktop-v0.1.19", "0.1.16"),
     ("desktop-v0.1.25", "0.1.22"),
     ("desktop-v0.1.28", "0.1.25"),
+    ("desktop-v0.1.31", "0.1.28"),
 )
 
 

@@ -42,7 +42,7 @@ from daemon.store import Store  # noqa: E402
 from tools import contact_tools  # noqa: E402
 
 FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "datadirs"
-FIXTURE_VERSIONS = ("0.1.13", "0.1.16", "0.1.22", "0.1.25")
+FIXTURE_VERSIONS = ("0.1.13", "0.1.16", "0.1.22", "0.1.25", "0.1.28")
 FIXTURE_TS = 1797292800.0
 SESSION_ID = "fixture-session-001"
 TURN_ID = "turn-fixture-001"
@@ -107,6 +107,7 @@ class _FixtureChainMixin:
     EXPECTS_MAIL_QUEUE = False
     EXPECTS_FILE_HISTORY = False
     EXPECTS_PARKED = False
+    EXPECTED_PARKED_COUNT = 0
 
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(prefix="c3-upgrade-")
@@ -406,7 +407,11 @@ class _FixtureChainMixin:
             )
 
         if self.EXPECTS_PARKED:
-            self.assertEqual(parked_store.list_parked(db_path=self.db_path), [])
+            items = parked_store.list_parked(db_path=self.db_path)
+            self.assertEqual(len(items), self.EXPECTED_PARKED_COUNT)
+            if self.EXPECTED_PARKED_COUNT == 1:
+                self.assertEqual(items[0]["id"], "parked-fixture-001")
+                self.assertEqual(items[0]["status"], "pending")
         history_root = self.data_dir / "file-history"
         marker = history_root / HISTORY_MARKER
         self.assertTrue(marker.is_file(), "file-history 缺少迁移版本标记")
@@ -537,7 +542,7 @@ class _FixtureChainMixin:
             self.assertEqual(counts["actions"], 1)
         elif not self.EXPECTS_ACTIONS:
             self.assertEqual(counts["actions"], 0)
-        self.assertEqual(counts.get("parked_actions", 0), 0)
+        self.assertEqual(counts.get("parked_actions", 0), self.EXPECTED_PARKED_COUNT)
         self.assertEqual(
             counts["mail_queue"], 1 if self.EXPECTS_MAIL_QUEUE else 0
         )
@@ -564,6 +569,28 @@ class ChainFrom022Tests(_FixtureChainMixin, unittest.TestCase):
     EXPECTS_MAIL_QUEUE = True
     EXPECTS_FILE_HISTORY = True
     EXPECTS_PARKED = True
+
+
+class ChainFrom028Tests(_FixtureChainMixin, unittest.TestCase):
+    VERSION = "0.1.28"
+    EXPECTS_ACTIONS = True
+    # 夹具时间戳固定，超过 90 天会被启动清理删掉：不断言 actions 行。
+    ASSERTS_ACTION_ROW = False
+    EXPECTS_MAIL_QUEUE = True
+    EXPECTS_FILE_HISTORY = True
+    EXPECTS_PARKED = True
+    EXPECTED_PARKED_COUNT = 1
+
+    def test_0_1_28_fixture_parked_calendar_add_row_preserved(self) -> None:
+        self._clear_init_cache()
+        _app, client, headers = self._start_daemon()
+        self._assert_health_ok(client, headers)
+        rows = client.get("/api/parked", headers=headers).json()["parked"]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(rows[0]["id"], "parked-fixture-001")
+        self.assertEqual(rows[0]["tool"], "calendar_add")
+        self.assertEqual(rows[0]["status"], "pending")
+        self.assertEqual(rows[0]["expiresAt"], 4102444800.0)
 
 
 class FixtureHygieneTests(unittest.TestCase):
