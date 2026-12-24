@@ -404,6 +404,7 @@
 - 本轮基准模型固定：**workbuddy-ai/deepseek-v4.1-flash**（Magpie `http://127.0.0.1:3425/v1`），整轮只用这一个模型。
 
 ### 各阶段发版核对
+- 阶段 B（desktop-v0.1.33 / CLI 0.1.30，`a19174d`）：发版前用 `gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=<sha>&per_page=50"` 核对 b0d8386..HEAD：有单独 run 的提交 `dcdce83`、`a19174d` 全部 attempt=1 success（`062ffad`、`b191168` 与随后的提交同 push 共享 run）；`run_attempt>1`：0 个；阶段 B 无 CI 首次失败。tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 - 阶段 A（desktop-v0.1.32 / CLI 0.1.29，`a670dc6`）：发版前用 `gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=<sha>&per_page=50"` 核对 5791df3..HEAD：有单独 run 的提交 `2f8b51f`、`e590485`、`1eb325c`、`3d5a269`、`7cf6461`、`f747695`、`10ccb5c`、`121061e`、`b3b3b07`、`8de4a23`、`187dec7` 全部 attempt=1 success（`d1ea47d`、`ecd36d8`、`6425396`、`0e25b1f`、`4ef029e`、`5fb7ad9`、`4e8bd60`、`026fd87`、`ceec91f` 与随后的提交同 push 共享 run）；`run_attempt>1`：0 个；阶段 A 无 CI 首次失败。tag CI 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 ### 待人工验证
 ### 已知限制
