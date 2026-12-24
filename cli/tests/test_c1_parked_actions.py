@@ -740,6 +740,45 @@ class DedupeAndDecisionTests(_ParkedBase):
         self.assertIn("操作未执行", unparked[0]["body"])
         self.assertEqual(unparked[0]["schedule_id"], "sched-r18-fail")
 
+    def test_schedule_park_preview_failure_notifies_unparked(self) -> None:
+        params = {
+            "to": "known@example.com",
+            "subject": "定时任务周报",
+            "body": "定时任务正文",
+        }
+        responses = [
+            _message(tool_calls=[_tool_call("mail_send", params, "call-mail")]),
+            _message("已拒绝。"),
+        ]
+        store = self._store()
+        runtime = self._runtime(store)
+        with mock.patch(
+            "tools.approval_previews.build_parked_preview",
+            side_effect=RuntimeError("preview boom"),
+        ):
+            status, _ = self._run_turn(
+                runtime,
+                store,
+                "s-r18-preview-fail",
+                responses,
+                permission_mode="ask",
+                schedule_id="sched-r18-preview",
+                agent_schedule=True,
+            )
+        self.assertEqual(status, "done", store.list_events("s-r18-preview-fail", 0))
+        self.assertEqual(
+            parked_store.list_parked(db_path=self.db_path),
+            [],
+            "预览生成抛异常时不得停放空卡片",
+        )
+        notices = notifications_store.list_notifications(limit=50)
+        unparked = [
+            item for item in notices if "未能存为待批准" in item["body"]
+        ]
+        self.assertEqual(len(unparked), 1, notices)
+        self.assertIn("审批超时", unparked[0]["body"])
+        self.assertEqual(unparked[0]["schedule_id"], "sched-r18-preview")
+
     def test_schedule_guard_park_failure_notifies_unparked(self) -> None:
         self._register_external_file()
         responses = [

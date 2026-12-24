@@ -579,15 +579,12 @@ def park_action(
                 return existing
 
         if preview is None:
-            try:
-                from tools import approval_previews
+            # A8：预览生成抛异常时不得以空预览停放，异常交由调用方按停放失败处理。
+            from tools import approval_previews
 
-                preview = approval_previews.build_parked_preview(
-                    tool, values, context=preview_context
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("生成待批准预览失败 tool=%s：%s", tool, exc)
-                preview = None
+            preview = approval_previews.build_parked_preview(
+                tool, values, context=preview_context
+            )
         preview_dict = dict(preview) if isinstance(preview, dict) else {}
         if tool == "mail_send":
             preview_dict.setdefault("version", MAIL_PREVIEW_VERSION)

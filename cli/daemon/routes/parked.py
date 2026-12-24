@@ -11,13 +11,14 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from .. import parked as parked_store
+from ..redaction import redact_params
 
 logger = logging.getLogger("daemon.server")
 
 
 def _error_response(result: dict[str, Any]) -> JSONResponse:
     code = str(result.get("code") or "")
-    message = str(result.get("error") or "操作失败")
+    message = redact_params(str(result.get("error") or "操作失败"))
     if code == "not_found":
         return JSONResponse({"error": message}, status_code=404)
     if code in {"conflict", "expired"}:
@@ -49,10 +50,12 @@ def build_routes(daemon: Any) -> list[Route]:
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception("批准待批准操作失败 id=%s", parked_id)
-            return JSONResponse({"error": str(exc)}, status_code=502)
+            return JSONResponse(
+                {"error": redact_params(str(exc))}, status_code=502
+            )
         if "code" in result and not result.get("parked"):
             return _error_response(result)
-        return JSONResponse(result)
+        return JSONResponse(redact_params(result))
 
     async def reject_parked_endpoint(request: Request) -> JSONResponse:
         """POST /api/parked/{id}/reject：原子拒绝，不执行。"""
@@ -65,10 +68,12 @@ def build_routes(daemon: Any) -> list[Route]:
             )
         except Exception as exc:  # noqa: BLE001
             logger.exception("拒绝待批准操作失败 id=%s", parked_id)
-            return JSONResponse({"error": str(exc)}, status_code=502)
+            return JSONResponse(
+                {"error": redact_params(str(exc))}, status_code=502
+            )
         if not result.get("ok"):
             return _error_response(result)
-        return JSONResponse(result)
+        return JSONResponse(redact_params(result))
 
     return [
         Route("/api/parked", list_parked_endpoint, methods=["GET"]),

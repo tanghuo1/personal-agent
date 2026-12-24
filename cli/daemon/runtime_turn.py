@@ -19,6 +19,7 @@ from .runtime_helpers import (
     TurnCancelled,
     _TOOL_RISK,
     _model_error_code,
+    release_unused_approval_token,
 )
 from .snapshot_guard import SnapshotDecision, SnapshotGuard
 from .store import STATUS_PAUSED_BUDGET
@@ -596,6 +597,7 @@ class RuntimeTurnMixin:
         request_data.update(self._approval_denial_fields(denial))
         if client_preview is not None:
             request_data["preview"] = client_preview
+        token_handed_back = False
         try:
             self._emit(
                 active,
@@ -665,12 +667,16 @@ class RuntimeTurnMixin:
             if decision == protocol.APPROVAL_ALLOW_ONCE and approval_token:
                 # Hand the token back only to the kernel's trusted approval
                 # context; it never travels to the client or tool params.
+                token_handed_back = True
                 return {"decision": decision, "approvalToken": approval_token}
             return decision
         except BaseException:
             self.approvals.resolve(approval_id, protocol.APPROVAL_DENY)
             self.store.resolve_approval(approval_id, protocol.APPROVAL_DENY)
             raise
+        finally:  # A8：拒绝/超时/转停放/异常时令牌未交回内核，立即丢弃绑定。
+            if not token_handed_back:
+                release_unused_approval_token(name, approval_token)
 
     def _park_guard(
         self,

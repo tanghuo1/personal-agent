@@ -14,6 +14,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from starlette.testclient import TestClient
+
 # 按生产入口顺序先导入 graph，避免注册表导入环。
 import agent.graph  # noqa: F401,E402
 from agent import config, graph  # noqa: E402
@@ -24,6 +26,7 @@ from daemon import protocol  # noqa: E402
 from daemon.events import EventHub  # noqa: E402
 from daemon.runtime import Runtime  # noqa: E402
 from daemon.runtime_helpers import _approval_preview  # noqa: E402
+from daemon.server import create_app  # noqa: E402
 from daemon.store import Store  # noqa: E402
 from tools import (  # noqa: E402
     _calendar_approval,
@@ -636,6 +639,51 @@ class ExecutionTests(_InviteBase):
         )
         self.assertFalse((self.data / "calendar.json").exists())
 
+    def test_approve_response_redacts_invite_title_secret(self) -> None:
+        secret_ics = INVITE_ICS.replace("邀请会议", f"会议 {FAKE_API_KEY}")
+        fake = FakeIMAP({1: _invite_bytes(secret_ics)})
+        app = create_app(
+            {
+                "data_dir": self.data,
+                "web_dir": self.data / "missing-web",
+                "schedule_tick_seconds": 3600,
+                "mail_queue_tick_seconds": 3600,
+            }
+        )
+        client = TestClient(app)
+        client.__enter__()
+        self.addCleanup(client.__exit__, None, None, None)
+        headers = {"x-pa-token": app.state.daemon.token}
+        with mock.patch.object(mail_tools, "_open_imap", return_value=fake):
+            row = parked_store.park_action(
+                "calendar_accept_invite",
+                {"uid": 1},
+                session_id="s-redact-title",
+                turn_id="t-redact-title",
+                trigger="timeout",
+                db_path=app.state.store.db_path,
+            )
+        response = client.post(f"/api/parked/{row['id']}/approve", headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertTrue(body.get("ok"), body)
+        self.assertEqual(body["parked"]["status"], "executed")
+        self.assertNotIn(FAKE_API_KEY, response.text)
+        self.assertIn("***", body["result"]["data"]["events"][0]["title"])
+        # 拒绝接口的响应同样过脱敏出口。
+        with mock.patch.object(mail_tools, "_open_imap", return_value=fake):
+            row2 = parked_store.park_action(
+                "calendar_accept_invite",
+                {"uid": 1},
+                session_id="s-redact-title-reject",
+                turn_id="t-redact-title-reject",
+                trigger="timeout",
+                db_path=app.state.store.db_path,
+            )
+        rejected = client.post(f"/api/parked/{row2['id']}/reject", headers=headers)
+        self.assertEqual(rejected.status_code, 200, rejected.text)
+        self.assertNotIn(FAKE_API_KEY, rejected.text)
+
 
 class LiveApprovalTests(_InviteBase):
     def test_live_approval_same_mail_succeeds(self) -> None:
@@ -756,6 +804,41 @@ class LiveApprovalTests(_InviteBase):
         )
         self.assertFalse((self.data / "calendar.json").exists())
 
+    def test_live_approval_deny_discards_invite_binding(self) -> None:
+        fake = FakeIMAP({1: _invite_bytes()})
+        responses = [
+            _message(
+                tool_calls=[
+                    _tool_call("calendar_accept_invite", {"uid": 1}, "accept")
+                ]
+            ),
+            _message("已拒绝。"),
+        ]
+        store = self._store()
+        runtime = self._runtime(store, approval_timeout=5.0)
+        chat = _ScriptedChat(responses)
+        with mock.patch("agent.llm.chat", side_effect=chat), mock.patch(
+            "agent.llm.get_client",
+            side_effect=AssertionError("离线测试不应创建真实模型客户端"),
+        ), mock.patch.object(mail_tools, "_open_imap", return_value=fake):
+            turn = runtime.start_turn(
+                "s-live-deny", "r-live", "接受邀请", permission_mode="ask"
+            )
+            pending = _pending_approval(runtime)
+            self.assertEqual(len(_calendar_approval._BINDINGS), 1)
+            runtime.approvals.resolve(pending["id"], protocol.APPROVAL_DENY)
+            status = _wait_turn(store, turn["id"])
+        self.assertEqual(status, "done", store.list_events("s-live-deny", 0))
+        self.assertEqual(
+            len(_calendar_approval._BINDINGS),
+            0,
+            "拒绝后一次性绑定必须立即丢弃",
+        )
+        results = _tool_end_results(store, "s-live-deny", "calendar_accept_invite")
+        self.assertEqual(len(results), 1, results)
+        self.assertIs(results[0].get("ok"), False, results[0])
+        self.assertFalse((self.data / "calendar.json").exists())
+
     def test_release_approval_token_discards_calendar_binding(self) -> None:
         fake = FakeIMAP({1: _invite_bytes()})
         with mock.patch.object(mail_tools, "_open_imap", return_value=fake):
@@ -855,6 +938,27 @@ class PreviewAndCliTests(_InviteBase):
             )
         self.assertEqual(decision, "deny")
         self.assertIn("无法读取邀请", "\n".join(outputs))
+
+    def test_cli_deny_discards_invite_binding(self) -> None:
+        fake = FakeIMAP({1: _invite_bytes()})
+        stdin = SimpleNamespace(isatty=lambda: True)
+        with (
+            mock.patch.object(mail_tools, "_open_imap", return_value=fake),
+            mock.patch.object(cli_app.sys, "stdin", stdin),
+            mock.patch("builtins.input", return_value="n"),
+            mock.patch("builtins.print"),
+        ):
+            decision = cli_app._terminal_approval_handler(
+                "calendar_accept_invite",
+                {"uid": 1},
+                {"data": {"needs_confirmation": True}},
+            )
+        self.assertEqual(decision, "deny")
+        self.assertEqual(
+            len(_calendar_approval._BINDINGS),
+            0,
+            "CLI 拒绝后一次性绑定必须立即丢弃",
+        )
 
 
 class UpgradeTests(unittest.TestCase):

@@ -158,6 +158,18 @@ class TurnCancelled(BaseException):
     """Control flow that passes through callback Exception-safe wrappers."""
 
 
+def release_unused_approval_token(name: str, token: str | None) -> None:
+    """A8：审批未把令牌交回内核时立即丢弃一次性绑定（失败不阻断主流程）。"""
+    if not isinstance(token, str) or not token:
+        return
+    try:
+        from tools import registry
+
+        registry.release_approval_token(name, token)
+    except Exception:  # noqa: BLE001 - 清理失败不影响主流程
+        logger.warning("释放审批令牌绑定失败 name=%s", name)
+
+
 @dataclass
 class ActiveTurn:
     id: str

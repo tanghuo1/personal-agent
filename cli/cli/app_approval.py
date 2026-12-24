@@ -391,49 +391,70 @@ def _terminal_approval_handler(
             name, params if isinstance(params, dict) else {}
         )
         return "deny"
-    print("")
-    print(f"需要确认：{name}")
-    if preview is not None:
-        _print_approval_preview(preview)
-    elif target:
-        print(f"目标：{redact_text(target)}")
-    print("允许本次操作？[y/N] ", end="", flush=True)
+    approval_token = (
+        preview.get("approvalToken") if isinstance(preview, dict) else None
+    )
+    token_handed_back = False
+    try:
+        print("")
+        print(f"需要确认：{name}")
+        if preview is not None:
+            _print_approval_preview(preview)
+        elif target:
+            print(f"目标：{redact_text(target)}")
+        print("允许本次操作？[y/N] ", end="", flush=True)
 
-    timeout = _approval_timeout()
-    answer: str | None = None
-    if timeout <= 0:
-        try:
-            answer = input()
-        except (EOFError, KeyboardInterrupt):
-            answer = None
-        except Exception as exc:  # noqa: BLE001 - 读取失败按拒绝处理
-            logger.warning("读取工具审批输入失败：%s", exc)
-            answer = None
-    else:
-        box: dict[str, str | None] = {"value": None}
-
-        def _read() -> None:
+        timeout = _approval_timeout()
+        answer: str | None = None
+        if timeout <= 0:
             try:
-                box["value"] = input()
-            except Exception:  # noqa: BLE001 - 后台读取失败按拒绝处理
-                box["value"] = None
+                answer = input()
+            except (EOFError, KeyboardInterrupt):
+                answer = None
+            except Exception as exc:  # noqa: BLE001 - 读取失败按拒绝处理
+                logger.warning("读取工具审批输入失败：%s", exc)
+                answer = None
+        else:
+            box: dict[str, str | None] = {"value": None}
 
-        reader = threading.Thread(target=_read, daemon=True)
-        reader.start()
-        reader.join(timeout)
-        if reader.is_alive():
-            logger.warning("工具审批超时，按拒绝处理：%s", name)
-            print("")
-            return "deny"
-        answer = box.get("value")
+            def _read() -> None:
+                try:
+                    box["value"] = input()
+                except Exception:  # noqa: BLE001 - 后台读取失败按拒绝处理
+                    box["value"] = None
 
-    if answer is not None and answer.strip().lower() in APPROVAL_ALLOW_WORDS:
-        token = (
-            preview.get("approvalToken") if isinstance(preview, dict) else None
-        )
-        if isinstance(token, str) and token:
-            # 令牌只回传给内核的受信审批上下文；不打印、不进模型参数。
-            return {"decision": "allow_once", "approvalToken": token}
-        return "allow_once"
-    return "deny"
+            reader = threading.Thread(target=_read, daemon=True)
+            reader.start()
+            reader.join(timeout)
+            if reader.is_alive():
+                logger.warning("工具审批超时，按拒绝处理：%s", name)
+                print("")
+                return "deny"
+            answer = box.get("value")
+
+        if answer is not None and answer.strip().lower() in APPROVAL_ALLOW_WORDS:
+            if isinstance(approval_token, str) and approval_token:
+                # 令牌只回传给内核的受信审批上下文；不打印、不进模型参数。
+                token_handed_back = True
+                return {
+                    "decision": "allow_once",
+                    "approvalToken": approval_token,
+                }
+            return "allow_once"
+        return "deny"
+    finally:
+        # A8：拒绝/超时/异常时令牌不交回内核，立即丢弃一次性绑定。
+        if (
+            isinstance(approval_token, str)
+            and approval_token
+            and not token_handed_back
+        ):
+            try:
+                from tools import registry
+
+                registry.release_approval_token(name, approval_token)
+            except Exception:  # noqa: BLE001 - 清理失败不影响主流程
+                logger.warning(
+                    "释放审批令牌绑定失败 name=%s", name, exc_info=True
+                )
 
