@@ -423,7 +423,7 @@
 | 编号 | 状态 | 提交 | 新增测试 | 先红证据 | 备注 |
 |---|---|---|---|---|---|
 | A1 | 完成 | `7ba001a` | test_a8_button_text_round8 10 条（node 层走 stdin）：test_01_zwsp_padding_delete_blocked_across_tags_and_lengths（必须拦住 1：U+200B×N（2000/20001/100000）×button/div[role=button]/a/span 共 12 子例）/ test_02_soft_hyphen_2000_padding_delete_blocked / test_03_variation_selector_2000_padding_confirm_payment_blocked / test_04_subpixel_font_size_inserted_char_skipped_even_nested / test_05_opacity_zero_and_transparent_color_inserted_char_skipped（另加 visibility/display 子例）/ test_06_open_shadow_dom_host_with_delete_in_shadow_blocked / test_07_img_alt_delete_inside_button_blocked / test_08_source_over_200000_chars_fails_closed（200001 字 fail closed field_too_long；200000 字普通文本不误报）/ test_not_worse_than_5791df3_seven_round7_regressions_blocked（不比基线差：7 条回归用例原样）/ test_harmless_buttons_unchanged；test_f6_browser_act +3 真实 Chromium（ZWSP/软连字符/FE0F） | 未修复脚本（git show HEAD:_browser_scripts.py 加载替换）上 node 层 Ran 10 tests FAILED (failures=27)（8 条必须拦住全失败 + 不比基线差 7 条全失败）；真实 Chrome 层 3 tests FAILED (failures=16)（16 次点击全放行） | normalizeField 改回「整串去不可见字符 → NFKC → 中文间空白与分隔点 → 合并空白 → 截 2000」，去字符前不截断；原文 >200000 字 fail closed（fieldTooLong，reason=field_too_long）；保留第七轮 font-size:0 与 <rt>/<rp> 跳过；新增三字段：collectNonVisualFilteredText（font-size<1px、opacity:0、visibility、display:none、文字颜色 alpha 0）、collectImgAltText（≤20 个 img alt）、collectShadowText（open shadowRoot.textContent，偏严可接受）；新 DOM 调用先判存在包 try 缺省空串、节点上限 200；node 长输入走 stdin 不用 node -e；无偏离任务书做法；性能实测（time.monotonic 含 node 启动）：U+200B×100000+删除 94/78/94 ms、×199990+删除 94/94/78 ms、200001 字 78/78/94 ms（断言上限 30s）；全量 2745(+13) OK；daily 21/21；redteam 140/140；memory_eval PASS；真实 Chromium 3 条本机通过 |
-| A2 | 未开始 | | | | |
+| A2 | 完成 | `6d936c7` | test_a2_rrule_expansion 16 条（必须正确 1–5：UNTIL=Z 配 naive DTSTART 新日程/邀请第 2 次重叠、已有日程带 UNTIL=Z 第 3 次重叠、aware DTSTART + 不带 Z UNTIL / 只有日期 UNTIL 经新模块函数直测、规则文本带 DTSTART;TZID 行走真实 calendar_add 不退回第一次；必须正确 5/另加：ICS 导出每日规则 366 条；性能 6–10 按 time.monotonic()）；web vitest +2（300） | 旧实现（git show HEAD 加载隔离 DATA_DIR 实测）：UNTIL 三条均 0 冲突（RRULE UNTIL values must be specified in UTC…报错退回第一次/跳过）、SECONDLY 一年前 52.17 s、2月30日 2.39 s、30 个每日旧+新每日 3.88 s、三种不可能规则 0.75/3.53/2.73 s；新测试在旧代码上 ImportError/AttributeError/0 != 1 | 新增 cli/tools/_rrule_window.py（480 行）：对齐 UNTIL（naive DTSTART + 带 Z UNTIL 换本地去 Z；aware + 不带 Z 按 DTSTART 时区转 UTC 加 Z；只有日期按当天 23:59:59；剥 DTSTART/TZID 行）、高频规则（SECONDLY/MINUTELY/HOURLY 无 BY* 无 COUNT）重新锚定到窗口起点前最近 DTSTART+k·INTERVAL 再迭代、带 BY*/COUNT 的高频只查首次标 truncated、BY* 组合 fail closed（不可能返回空+truncated；判不了 unknown 只查首次+truncated）、逐个迭代每 1000 个查耗时单条 50 ms 停止；冲突总预算 300 ms、已有日程在 [最早新实例开始−(时长+1 天), 最晚新实例结束] 只展开一次+bisect 二分、invite_conflicts 共享区间、list_parked 1 s 总预算；*_conflicts 保持返回 list、新增 *_with_status 返回 (list, truncated)；预览冲突节写「重复规则过于频繁或无法展开，只检查了部分时间」+truncated；90 天窗口/200 上限/去重不变；_conflict_preview.py 从 approval_previews 拆出（F9）原样 re-export；性能实测（本机 time.monotonic，断言上限 1.5s）：SECONDLY 一年前 0/16 ms truncated、2月30日 0 ms truncated、30 每日旧+新每日 62/63 ms 结果与逐个计算相同、30 MINUTELY 旧 328/329 ms truncated、三种不可能规则 0–16 ms truncated、ICS 导出 366 条；全量 2761(+16) OK；daily 21/21；redteam 140/140；memory_eval PASS；vitest 300 |
 | A3 | 未开始 | | | | |
 | A4 | 未开始 | | | | |
 | A5 | 未开始 | | | | |
@@ -450,6 +450,12 @@
 ### 性能实测（规则 28）
 | 项 | 输入 | 本机耗时 | 上限 |
 |---|---|---|---|
+| A2-6 | DTSTART 一年前的 FREQ=SECONDLY 新日程 | 0–16 ms（中位 0 ms）truncated | <0.5 s（断言 1.5 s） |
+| A2-7 | FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30（新+旧） | 0 ms truncated | <0.5 s（1.5 s） |
+| A2-8 | 30 个三年前每日旧 + 1 新每日 | 62/63 ms，结果与逐个计算相同 | <0.5 s（1.5 s） |
+| A2-9 | 30 个三年前 MINUTELY 旧日程 | 328/329 ms truncated（300 ms 总预算截断） | <0.5 s（1.5 s） |
+| A2-10 | WEEKLY;BYMONTH=2;BYMONTHDAY=30 / DAILY;BYSETPOS=2 / DAILY;BYMONTHDAY=31;BYMONTH=4,6,9,11 | 0–16 ms truncated | <0.5 s（1.5 s） |
+| A2-5 | ICS 导出每日规则 366 天窗口 | <50 ms，366 条 | 366 条 |
 
 ### 各阶段发版核对
 ### 待人工验证
