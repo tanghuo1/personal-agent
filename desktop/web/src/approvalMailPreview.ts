@@ -7,6 +7,14 @@ export interface ApprovalPreviewResource {
   kind: string;
 }
 
+/** A3：HTML 分析完整性/截断/不一致原因（全部可选，旧预览没有这些字段）。 */
+export interface MailHtmlAnalysisExtra {
+  htmlHiddenTruncated?: boolean;
+  htmlAnalysisIncomplete?: boolean;
+  htmlIncompleteReason?: string;
+  htmlMismatchReason?: string;
+}
+
 /** 解析 mail_send 的 HTML 文本、链接、隐藏文字、资源地址与只有 HTML 标记。 */
 export function parseMailHtmlPreview(
   raw: Record<string, unknown>,
@@ -19,6 +27,10 @@ export function parseMailHtmlPreview(
   | "htmlHidden"
   | "htmlResources"
   | "htmlOnly"
+  | "htmlHiddenTruncated"
+  | "htmlAnalysisIncomplete"
+  | "htmlIncompleteReason"
+  | "htmlMismatchReason"
 > {
   const htmlLinks: string[] = [];
   if (Array.isArray(raw.htmlLinks)) {
@@ -45,5 +57,17 @@ export function parseMailHtmlPreview(
     htmlHidden: typeof raw.htmlHidden === "string" ? raw.htmlHidden : undefined,
     htmlResources: Array.isArray(raw.htmlResources) ? htmlResources : undefined,
     htmlOnly: raw.htmlOnly === true ? true : undefined,
+    htmlHiddenTruncated:
+      raw.htmlHiddenTruncated === true ? true : undefined,
+    htmlAnalysisIncomplete:
+      raw.htmlAnalysisIncomplete === true ? true : undefined,
+    htmlIncompleteReason:
+      typeof raw.htmlIncompleteReason === "string" && raw.htmlIncompleteReason
+        ? raw.htmlIncompleteReason
+        : undefined,
+    htmlMismatchReason:
+      typeof raw.htmlMismatchReason === "string" && raw.htmlMismatchReason
+        ? raw.htmlMismatchReason
+        : undefined,
   };
 }

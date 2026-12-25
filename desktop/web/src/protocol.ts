@@ -1,7 +1,7 @@
 // 桌面端协议 v1（daemon/protocol.py 的 TS 镜像；线上形状以 Python 侧为准）。
 
 import { applyPreviewConflicts, type ApprovalPreviewConflicts } from "./approvalConflicts";
-import { parseMailHtmlPreview, type ApprovalPreviewResource } from "./approvalMailPreview";
+import { parseMailHtmlPreview, type ApprovalPreviewResource, type MailHtmlAnalysisExtra } from "./approvalMailPreview";
 import { parseEditPreviewFields, type ApprovalEditedField } from "./approvalEditPreview";
 
 export const PROTOCOL_VERSION = 1;
@@ -159,7 +159,7 @@ export interface ApprovalPreviewInviteSource {
 }
 
 /** 审批预览：各工具由 daemon 规范化并脱敏，前端只负责渲染。 */
-export interface ApprovalPreview {
+export interface ApprovalPreview extends MailHtmlAnalysisExtra {
   kind: "apply_patch" | string;
   fileCount?: number;
   additions?: number;

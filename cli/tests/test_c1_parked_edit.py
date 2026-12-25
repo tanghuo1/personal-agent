@@ -30,6 +30,7 @@ from daemon import parked_edit  # noqa: E402
 from daemon import mail_queue as mail_queue_store  # noqa: E402
 from daemon.server import create_app  # noqa: E402
 from tools import contact_tools, mail_tools, registry  # noqa: E402
+from tools.approval_previews import MAIL_PREVIEW_VERSION  # noqa: E402
 
 ACCOUNT = {
     "name": "tester",
@@ -213,7 +214,7 @@ class MailEditTests(_ParkedEditBase):
         self.assertTrue(body["ok"])
         self.assertEqual(body["parked"]["preview"]["subject"], "新主题")
         self.assertEqual(body["parked"]["preview"]["body"], "新正文")
-        self.assertEqual(body["parked"]["preview"]["version"], 3)
+        self.assertEqual(body["parked"]["preview"]["version"], MAIL_PREVIEW_VERSION)
         self.assertEqual(body["parked"]["preview"]["editCount"], 1)
         self.assertEqual(body["parked"]["preview"]["editable"], ["to", "subject", "body"])
 

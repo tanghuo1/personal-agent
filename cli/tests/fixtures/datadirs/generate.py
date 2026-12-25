@@ -9,6 +9,7 @@
 - ``desktop-v0.1.25``（CLI 0.1.22）→ ``0.1.22/``
 - ``desktop-v0.1.28``（CLI 0.1.25）→ ``0.1.25/``（含一条旧版 pending mail_send 行）
 - ``desktop-v0.1.31``（CLI 0.1.28）→ ``0.1.28/``（含一条 pending calendar_add 行）
+- ``desktop-v0.1.35``（CLI 0.1.31）→ ``0.1.35/``（含一条 version 3 的 pending mail_send 行）
 
 用法（任意目录）::
 
@@ -35,7 +36,12 @@ TARGETS = (
 
 
 def main() -> int:
-    for tag, version in TARGETS:
+    targets = list(TARGETS) + [
+        ("desktop-v0.1.35", "0.1.35", True),
+    ]
+    for entry in targets:
+        tag, version = entry[0], entry[1]
+        extra = ["--parked-mail"] if len(entry) > 2 and entry[2] else []
         subprocess.run(
             [
                 sys.executable,
@@ -46,6 +52,7 @@ def main() -> int:
                 version,
                 "--out",
                 str(FIXTURE_ROOT / version),
+                *extra,
             ],
             cwd=str(REPO_ROOT),
             check=True,

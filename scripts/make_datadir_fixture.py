@@ -253,7 +253,8 @@ parked_store = None
 if (Path.cwd() / "daemon" / "parked.py").is_file():
     from daemon import parked as parked_store
 if parked_store is not None:
-    if (Path.cwd() / "daemon" / "parked_mail.py").is_file():
+    parked_mail_seed = os.environ.get("FIXTURE_PARKED_MAIL") == "1"
+    if (Path.cwd() / "daemon" / "parked_mail.py").is_file() and not parked_mail_seed:
         parked_tool = "calendar_add"
         parked_params = {
             "title": "夹具待批准日程",
@@ -261,6 +262,27 @@ if parked_store is not None:
             "end": "2027-01-10T11:00",
             "location": "夹具会议室",
         }
+    elif parked_mail_seed:
+        parked_tool = "mail_send"
+        parked_params = {
+            "to": "fixture@example.test",
+            "subject": "夹具待批准邮件",
+            "body": "这是夹具待批准邮件正文",
+        }
+        os.environ["MAIL_ACCOUNTS"] = json.dumps(
+            [
+                {
+                    "name": "fixture-account",
+                    "user": "fixture@example.test",
+                    "pass": "fixture-fake-password",
+                    "imap_host": "127.0.0.1",
+                    "smtp_host": "127.0.0.1",
+                    "imap_port": 993,
+                    "smtp_port": 465,
+                    "ssl": True,
+                }
+            ]
+        )
     else:
         parked_tool = "mail_send"
         parked_params = {
@@ -535,6 +557,7 @@ def build_fixture(
     worktree_path: Path | None = None,
     keep_worktree: bool = False,
     python: str | None = None,
+    parked_mail: bool = False,
 ) -> dict[str, object]:
     python = python or str(REPO_ROOT / ".venv" / "Scripts" / "python.exe")
     if not Path(python).is_file():
@@ -571,6 +594,8 @@ def build_fixture(
         env = _clean_env(data_dir, worktree_cli)
         env["FIXTURE_TS"] = str(FIXTURE_TS)
         env["FIXTURE_FUTURE_TS"] = str(FIXTURE_FUTURE_TS)
+        if parked_mail:
+            env["FIXTURE_PARKED_MAIL"] = "1"
         seeded = _run(
             [python, str(seed_script)],
             cwd=worktree_cli,
@@ -628,6 +653,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--worktree", default=None, help="自定义临时 worktree 路径")
     parser.add_argument("--keep-worktree", action="store_true", help="保留 worktree（调试）")
+    parser.add_argument(
+        "--parked-mail",
+        action="store_true",
+        help="播种一条 mail_send pending 行（需该 tag 支持邮箱预览停放，如 desktop-v0.1.35）",
+    )
     args = parser.parse_args(argv)
 
     version = args.version or _cli_version_at_tag(args.tag)
@@ -641,6 +671,7 @@ def main(argv: list[str] | None = None) -> int:
         out_dir=out_dir,
         worktree_path=Path(args.worktree).resolve() if args.worktree else None,
         keep_worktree=args.keep_worktree,
+        parked_mail=args.parked_mail,
     )
     files = sorted(path for path in out_dir.rglob("*") if path.is_file())
     total = sum(path.stat().st_size for path in files)

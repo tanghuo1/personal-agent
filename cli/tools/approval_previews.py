@@ -31,7 +31,7 @@ PERSIST_WARNING = "这个文件会改变 agent 以后的行为，或在 git、�
 WRITE_PREVIEW_MAX_LINES = 40
 MAIL_BODY_PREVIEW_CHARS = 300
 MAIL_HTML_PREVIEW_CHARS = 300
-MAIL_PREVIEW_VERSION = 3
+MAIL_PREVIEW_VERSION = 4
 EDIT_DIFF_MAX_CELLS = 4_000_000
 
 _WEEKDAY_LABELS = {
@@ -251,33 +251,12 @@ def _mail_reply_uid(params: dict[str, Any]) -> int | None:
     return None
 
 
-def _html_matches_body(
-    body_text: str,
-    html_text: str,
-    hidden_items: list[str],
-    resource_items: list[dict[str, str]],
-) -> bool:
-    """A1：纯文本与 HTML 同时一致才算一致（隐藏文字为空、可见文字相同、资源都在正文里）。"""
-    if hidden_items:
-        return False
-    if _normalize_ws(body_text) != _normalize_ws(html_text):
-        return False
-    for item in resource_items:
-        url = str(item.get("url") or "")
-        if url[:7].lower() == "mailto:":
-            url = url[7:]
-        if url and url not in body_text:
-            return False
-    return True
-
-
 def _mail_send_preview(
     params: dict[str, Any],
     *,
     context: dict[str, Any] | None = None,
     full: bool = False,
 ) -> dict[str, Any]:
-    from ._mail_base import _extract_html_links, _html_to_text
 
     if context is not None:
         account_name = str(context.get("account") or "")
@@ -341,13 +320,13 @@ def _mail_send_preview(
 
     html_body = params.get("html_body")
     if isinstance(html_body, str) and html_body:
-        from ._html_hidden import collect_hidden_content
+        from ._html_hidden import analyze_html
+        from ._mail_consistency import evaluate_html_consistency
 
-        html_text = _html_to_text(html_body)
-        redacted_html = _redact(html_text)
-        links = [_redact(link) for link in _extract_html_links(html_body)]
-        hidden_items, resource_items = collect_hidden_content(html_body)
-        redacted_hidden = _redact("\n".join(hidden_items))
+        analysis = analyze_html(html_body)
+        redacted_html = _redact(analysis.text)
+        links = [_redact(link) for link in analysis.links]
+        redacted_hidden = _redact("\n".join(analysis.hidden))
         preview["htmlText"] = (
             redacted_html
             if full
@@ -362,16 +341,24 @@ def _mail_send_preview(
             if full
             else redacted_hidden[:MAIL_HTML_PREVIEW_CHARS]
         )
+        if not full and len(redacted_hidden) > MAIL_HTML_PREVIEW_CHARS:
+            preview["htmlHiddenTruncated"] = True
         preview["htmlResources"] = [
             {"url": _redact(item["url"]), "kind": item["kind"]}
-            for item in resource_items
+            for item in analysis.resources
         ]
+        if analysis.incomplete:
+            preview["htmlAnalysisIncomplete"] = True
+            preview["htmlIncompleteReason"] = _redact(
+                analysis.incomplete_reason
+            )
         if not body_text.strip():
             preview["htmlOnly"] = True
         else:
-            preview["htmlMatchesBody"] = _html_matches_body(
-                body_text, html_text, hidden_items, resource_items
-            )
+            matched, reason = evaluate_html_consistency(body_text, analysis)
+            preview["htmlMatchesBody"] = matched
+            if not matched and reason:
+                preview["htmlMismatchReason"] = _redact(reason)
 
     raw_attachments = params.get("attachments")
     attachments: list[str] = []

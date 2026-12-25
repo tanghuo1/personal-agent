@@ -1,0 +1,9 @@
+{
+  "name": "夹具用户",
+  "persona": "companion",
+  "tone": "简洁直接，像私人助理一样回应",
+  "reply_length": "concise",
+  "structure": "conclusion-first",
+  "extra": {},
+  "parkUnconfirmedActions": true
+}

@@ -194,7 +194,8 @@ def _print_approval_preview(preview: dict[str, Any]) -> None:
                 print("HTML 链接：无")
             hidden = preview.get("htmlHidden")
             if isinstance(hidden, str):
-                print("HTML 隐藏文字：" + (hidden if hidden else "无"))
+                hidden_suffix = "（已截断）" if preview.get("htmlHiddenTruncated") else ""
+                print("HTML 隐藏文字" + hidden_suffix + "：" + (hidden if hidden else "无"))
             resources = preview.get("htmlResources")
             if isinstance(resources, list):
                 resource_parts: list[str] = []
@@ -217,6 +218,11 @@ def _print_approval_preview(preview: dict[str, Any]) -> None:
                     "HTML 与纯文本："
                     + ("一致" if preview.get("htmlMatchesBody") else "不一致")
                 )
+            if preview.get("htmlAnalysisIncomplete") is True:
+                reason = str(preview.get("htmlIncompleteReason") or "")
+                print("HTML 分析未完成" + (f"：{reason}" if reason else ""))
+            elif preview.get("htmlMatchesBody") is False and preview.get("htmlMismatchReason"):
+                print(f"不一致原因：{preview['htmlMismatchReason']}")
         attachments = preview.get("attachments")
         if isinstance(attachments, list) and attachments:
             print("附件：" + "、".join(str(item) for item in attachments))

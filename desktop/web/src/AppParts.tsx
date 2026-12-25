@@ -287,7 +287,8 @@ export function ApprovalPreviewView({ preview }: { preview: ApprovalPreview }) {
         )}
         {preview.htmlHidden !== undefined && (
           <div className="approval-preview-html-hidden">
-            HTML 隐藏文字：{preview.htmlHidden ? redactSecrets(preview.htmlHidden) : "无"}
+            HTML 隐藏文字{preview.htmlHiddenTruncated ? "（已截断）" : ""}：
+            {preview.htmlHidden ? redactSecrets(preview.htmlHidden) : "无"}
           </div>
         )}
         {preview.htmlResources !== undefined && (
@@ -303,9 +304,21 @@ export function ApprovalPreviewView({ preview }: { preview: ApprovalPreview }) {
         {preview.htmlOnly === true && (
           <div className="approval-preview-html-only">只有 HTML 正文</div>
         )}
+        {preview.htmlAnalysisIncomplete === true && (
+          <div className="approval-preview-html-incomplete">
+            HTML 分析未完成
+            {preview.htmlIncompleteReason ? `：${redactSecrets(preview.htmlIncompleteReason)}` : ""}
+            ，请勿直接批准
+          </div>
+        )}
         {typeof preview.htmlMatchesBody === "boolean" && (
           <div className="approval-preview-html-match">
             HTML 与纯文本{preview.htmlMatchesBody ? "一致" : "不一致"}
+          </div>
+        )}
+        {preview.htmlMatchesBody === false && preview.htmlMismatchReason && (
+          <div className="approval-preview-html-mismatch-reason">
+            不一致原因：{redactSecrets(preview.htmlMismatchReason)}
           </div>
         )}
         <div className="approval-preview-attachments">
