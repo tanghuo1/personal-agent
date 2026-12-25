@@ -220,7 +220,10 @@ class TaskBudgetContinueTests(unittest.TestCase):
             with mock.patch("daemon.runtime.run_agent", side_effect=fake_agent):
                 with self.open_socket("s1") as socket:
                     socket.send_json(protocol.prompt("r1", "s1", "审计 17 个文件"))
-                    self.assertTrue(entered.wait(1))
+                    # Windows runner 上从 socket 发送到 fake_agent 线程进入可能
+                    # 超过 1 秒（CI 首次失败 6f86ecb→0892089 记录）；等待窗口放宽
+                    # 到 10 秒，语义不变（entered.set() 在 fake_agent 首行立即触发）。
+                    self.assertTrue(entered.wait(10))
                     socket.send_json(protocol.abort("r1", "s1"))
                     events: list[dict] = []
                     for _ in range(200):

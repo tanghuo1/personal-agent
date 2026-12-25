@@ -394,6 +394,7 @@
 ### CI 首次失败记录
 | 提交 | job | 用例 | 原因判断 | 处理 |
 |---|---|---|---|---|
+- 记录：`0892089`（desktop-v0.1.34 tag CI，run 51729856590）| Python tests | test_task_budget_continue.TaskBudgetContinueTests.test_abort_stops_immediately_without_continuation（entered.wait(1) False）| Windows runner 慢：socket 发送到 fake_agent 线程进入超过 1 秒等待窗口（本机 30 次 0.4~0.5s 均过；run 51729856550 同提交同一测试通过=时序抖动）| 修根因 `fix(ci)`：wait(1) → wait(10)（entered.set() 在 fake_agent 首行立即触发，语义不变），提交号见「各阶段发版核对」阶段 C 行；第二次出现必须当场修根因——本条为首次，修根因后同提交 tag 重发（规则 17：用下一个补丁号）→ desktop-v0.1.35 / CLI 0.1.31 重发
 
 ### 基准对比（同一模型）
 | 时间 | 模型 | bench v1 | bench v2 | bench v3 | v2/v3 失败题号 |
