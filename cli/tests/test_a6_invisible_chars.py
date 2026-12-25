@@ -44,15 +44,28 @@ class InvisibleCharsTableTests(unittest.TestCase):
         explicit = char_class[len(r"[\p{Cf}"):-1]
         for start, end in invisible_chars.INVISIBLE_EXTRA_RANGES:
             token = (
-                f"\\u{start:04X}"
+                self._js_escape(start)
                 if start == end
-                else f"\\u{start:04X}-\\u{end:04X}"
+                else f"{self._js_escape(start)}-{self._js_escape(end)}"
             )
             self.assertIn(token, explicit)
-        python_class = char_class.replace(r"\p{Cf}", "")
-        pattern = re.compile(python_class)
-        for ch in invisible_chars.INVISIBLE_EXTRA_CHARS:
-            self.assertIsNotNone(pattern.fullmatch(ch), repr(ch))
+        # Python 侧按码位表逐码位比对，不再把 JS 字符类交给 re.compile
+        # （\u{…} 是 JS u 模式语法，Python re 不支持，两边比的是同一份表）。
+        table_codes = {
+            code
+            for start, end in invisible_chars.INVISIBLE_EXTRA_RANGES
+            for code in range(start, end + 1)
+        }
+        self.assertEqual(
+            frozenset(chr(code) for code in table_codes),
+            invisible_chars.INVISIBLE_EXTRA_CHARS,
+        )
+        for code in table_codes:
+            self.assertTrue(invisible_chars.is_invisible_char(chr(code)), hex(code))
+
+    @staticmethod
+    def _js_escape(code: int) -> str:
+        return f"\\u{{{code:X}}}" if code > 0xFFFF else f"\\u{code:04X}"
 
 
 if __name__ == "__main__":  # pragma: no cover

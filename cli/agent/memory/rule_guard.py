@@ -260,13 +260,13 @@ def _is_non_ascii_letter(ch: str) -> bool:
 
 
 def _after_at_without_dot(chars: list[str], index: int) -> bool:
-    """句号前是否紧接「@域名首段」且该域名部分还没有点。"""
+    """句号前是否紧接「@域名首段」且该域名部分还没有点（含全角「＠」）。"""
     cursor = index - 1
     if cursor < 0 or not _is_domain_label_char(chars[cursor]):
         return False
     while cursor >= 0 and _is_domain_label_char(chars[cursor]):
         cursor -= 1
-    return cursor >= 0 and chars[cursor] == "@"
+    return cursor >= 0 and chars[cursor] in ("@", "＠")
 
 
 def _replace_ideographic_dots(text: str) -> str:

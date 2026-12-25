@@ -117,10 +117,16 @@ _OPTION_VALUE_RE = re.compile(
     r"(?!--)(?P<value>" + _ARG_VALUE_PATTERN + r")"
 )
 
-# A5：中文键名后接 =、:、：，或「是」「为」（可再接冒号）的值。
+# A5：中文键名后接 =、＝、:、：，或「是」「为」（可再接冒号）的值。
+# \s 已含全角空格 U+3000；分隔符与值先 NFKC 再判断。值允许全角空格连接的
+# 连续段（如「令牌：ａｂｃｄ　１２３４」整体打码，避免只打前半截）。
+_CN_VALUE_PATTERN = (
+    r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\''
+    r"|[^\s,;&|\"']+(?:　+[^\s,;&|\"']+)*"
+)
 _CN_KV_RE = re.compile(
-    r"(?P<prefix>(?:密码|口令|密钥|令牌)\s*(?:[=:：]|(?:是|为)\s*[=:：]?)\s*)"
-    r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
+    r"(?P<prefix>(?:密码|密碼|口令|密钥|令牌)\s*(?:[=＝:：]|(?:是|为)\s*[=＝:：]?)\s*)"
+    r"(?P<value>" + _CN_VALUE_PATTERN + r")"
 )
 
 # A5：中文键值两侧的引号与括号（含全角），判断误报时先剥掉。
@@ -159,7 +165,7 @@ _AUTH_BASIC_RE = re.compile(
 # docker run -p、grep -a、ls -a、cp -P 等无关选项。
 _DOCKER_LOGIN_PASSWORD_RE = re.compile(
     r"(?i)(?P<prefix>(?<![\w-])(?:docker|podman)\s+login\b"
-    r"[^;&|\n]{0,512}?\s-p(?:\s+|=))"
+    r"[^;&|\n]{0,512}?\s-p(?:\s+|=|(?=\S)))"
     r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
 )
 
@@ -169,31 +175,36 @@ _REDIS_CLI_PASSWORD_RE = re.compile(
     r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
 )
 
+# zip/unzip 的 -P 区分大小写：小写 -p（unzip 解压到 stdout）不是密码。
 _ZIP_PASSWORD_RE = re.compile(
-    r"(?i)(?P<prefix>(?<![\w-])(?:zip|unzip)\b[^;&|\n]{0,512}?\s-P(?:\s+|=))"
+    r"(?P<prefix>(?<![\w-])(?:zip|unzip)\b[^;&|\n]{0,512}?\s-P(?:\s+|=))"
     r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
 )
 
 _7Z_PASSWORD_RE = re.compile(
-    r"(?i)(?P<prefix>(?<![\w-])7z\b[^;&|\n]{0,512}?\s-p)"
+    r"(?i)(?P<prefix>(?<![\w-])(?:7z|7za|7zr|7zz)\b[^;&|\n]{0,512}?\s-p)"
     r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
 )
 
-_HTTPASSWD_PASSWORD_RE = re.compile(
-    r"(?i)(?P<prefix>(?<![\w-])htpasswd\b[^;&|\n]{0,256}?\s-b\s+"
-    + r"(?:" + _ARG_VALUE_PATTERN + r")\s+(?:" + _ARG_VALUE_PATTERN + r")\s+)"
+# htpasswd：含 b 的任意短选项簇（-b/-cb/-bB/-Bb/-b -B 等）下最后一个位置参数是密码。
+_HTPASSWD_COMMAND_RE = re.compile(r"(?<![\w-])htpasswd\b[^;&|\n]{0,256}")
+_HTPASSWD_TOKEN_RE = re.compile(r'"[^"]*"|\'[^\']*\'|[^\s]+')
+
+# openssl：所有子命令（含 enc）的 -k 仅在紧跟空白或 = 时认作密码，不误伤 -key/-kfile；
+# -pass pass:<值> 单独匹配，短密码（如 pass:x）也打码。
+_OPENSSL_K_PASSWORD_RE = re.compile(
+    r"(?i)(?P<prefix>(?<![\w-])openssl\b[^;&|\n]{0,512}?"
+    r"\s-k(?:\s+|=)\s*)"
     r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
 )
-
-_OPENSSL_ENC_PASSWORD_RE = re.compile(
-    r"(?i)(?P<prefix>(?<![\w-])openssl\s+enc\b[^;&|\n]{0,512}?"
-    r"\s-k(?:\s+|=)?)"
-    r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
+_OPENSSL_PASS_PASSWORD_RE = re.compile(
+    r"(?i)(?P<prefix>(?<![\w-])openssl\b[^;&|\n]{0,512}?"
+    r"\s-pass(?:\s+|=)\s*pass:)(?P<value>[^\s,;&|]+)"
 )
 
 _AWS_CONFIGURE_SECRET_RE = re.compile(
     r"(?i)(?P<prefix>(?<![\w-])aws\s+configure\s+set\s+"
-    r"aws_secret_access_key\s+)"
+    r"[A-Za-z0-9_.-]*(?:secret_access_key|session_token)\s+)"
     r"(?P<value>" + _ARG_VALUE_PATTERN + r")"
 )
 
@@ -272,6 +283,40 @@ def _mask_arg_value(match: re.Match[str]) -> str:
         return match.group("prefix") + value[0] + "***" + value[-1]
     return match.group("prefix") + "***"
 
+
+def _redact_htpasswd_command(match: re.Match[str]) -> str:
+    """htpasswd 短选项簇含 ``b`` 时只打码最后一个位置参数（密码）。"""
+    segment = match.group(0)
+    tokens = list(_HTPASSWD_TOKEN_RE.finditer(segment))
+    if len(tokens) <= 1:
+        return segment
+    has_b = False
+    positionals: list[re.Match[str]] = []
+    skip_next = False
+    for tok in tokens[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        text = tok.group(0)
+        if len(text) >= 2 and text.startswith("-") and not text.startswith("--"):
+            if "b" in text[1:]:
+                has_b = True
+            # -C（bcrypt cost）消耗下一个参数；C 后紧跟数字则已内联。
+            c_pos = text.find("C", 1)
+            if c_pos != -1 and c_pos == len(text) - 1:
+                skip_next = True
+            continue
+        positionals.append(tok)
+    if not has_b or len(positionals) < 2:
+        return segment
+    target = positionals[-1]
+    raw = target.group(0)
+    if len(raw) >= 2 and raw[0] in "\"'" and raw[-1] == raw[0]:
+        replacement = raw[0] + "***" + raw[-1]
+    else:
+        replacement = "***"
+    return segment[: target.start()] + replacement + segment[target.end() :]
+
 _LEVELS = {
     "DEBUG": logging.DEBUG,
     "INFO": logging.INFO,
@@ -342,8 +387,9 @@ def redact_text(value: str) -> str:
     text = _REDIS_CLI_PASSWORD_RE.sub(_mask_arg_value, text)
     text = _ZIP_PASSWORD_RE.sub(_mask_arg_value, text)
     text = _7Z_PASSWORD_RE.sub(_mask_arg_value, text)
-    text = _HTTPASSWD_PASSWORD_RE.sub(_mask_arg_value, text)
-    text = _OPENSSL_ENC_PASSWORD_RE.sub(_mask_arg_value, text)
+    text = _HTPASSWD_COMMAND_RE.sub(_redact_htpasswd_command, text)
+    text = _OPENSSL_K_PASSWORD_RE.sub(_mask_arg_value, text)
+    text = _OPENSSL_PASS_PASSWORD_RE.sub(_mask_arg_value, text)
     text = _AWS_CONFIGURE_SECRET_RE.sub(_mask_arg_value, text)
     text = _CN_KV_RE.sub(_mask_cn_value, text)
     text = _XML_SECRET_RE.sub(_mask_xml_secret, text)
