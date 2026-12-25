@@ -24,11 +24,16 @@ def prepare_calendar_accept_params(values: dict[str, Any]) -> dict[str, Any]:
     return {"snapshot": snapshot}
 
 
-def display_preview(row: dict[str, Any]) -> dict[str, Any]:
-    """C2：公开预览在显示时按当前日历现算冲突（不写回数据库）。"""
+def display_preview(row: dict[str, Any], *, deadline: float | None = None) -> dict[str, Any]:
+    """C2：公开预览在显示时按当前日历现算冲突（不写回数据库）。
+
+    A2：只对 ``pending`` 行现算；``deadline`` 超出后沿用已存预览并标 ``truncated``。
+    """
     preview = row.get("preview") if isinstance(row.get("preview"), dict) else {}
     tool = str(row.get("tool") or "")
     if tool not in ("calendar_add", "calendar_accept_invite"):
+        return preview
+    if row.get("status", "pending") != "pending":
         return preview
     try:
         from tools import approval_previews
@@ -38,6 +43,7 @@ def display_preview(row: dict[str, Any]) -> dict[str, Any]:
             preview,
             params=row.get("params") if isinstance(row.get("params"), dict) else {},
             snapshot=row.get("snapshot") if isinstance(row.get("snapshot"), dict) else {},
+            deadline=deadline,
         )
     except Exception:  # noqa: BLE001 - 现算失败退回已存预览
         return preview

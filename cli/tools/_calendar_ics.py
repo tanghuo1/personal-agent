@@ -367,25 +367,24 @@ def _expand_rrule_occurrences(
 ) -> list[tuple[datetime, datetime]]:
     """按 ``[window_from, window_to]`` 展开事件的 RRULE 为 (开始, 结束) 列表。
 
-    非法 RRULE 记日志并返回空列表（与导出跳过该事件一致）。
+    走共用 `_rrule_window.expand_rrule`：ICS 导出不套 200 个上限，非法 RRULE
+    记日志并返回空列表（与导出跳过该事件一致）。
     """
-    rrule_text = str(event.get("rrule") or "").strip()
-    try:
-        from dateutil.rrule import rrulestr
+    from ._rrule_window import expand_rrule
 
-        rule = rrulestr(rrule_text, dtstart=start_dt)
-        times = rule.between(window_from, window_to, inc=True)
-    except Exception as exc:  # noqa: BLE001 - 非法 RRULE 跳过该事件
-        logger.warning("展开 RRULE 失败（id=%s）：%s", event.get("id"), exc)
+    rrule_text = str(event.get("rrule") or "").strip()
+    if not rrule_text:
         return []
-    duration = end_dt - start_dt
-    occurrences: list[tuple[datetime, datetime]] = []
-    for occurrence in times:
-        if not isinstance(occurrence, datetime):
-            continue
-        if occurrence.tzinfo is not None:
-            occurrence = occurrence.astimezone().replace(tzinfo=None)
-        occurrences.append((occurrence, occurrence + duration))
+    occurrences, _ = expand_rrule(
+        rrule_text,
+        start_dt,
+        end_dt,
+        window_from,
+        window_to,
+        max_occurrences=None,
+        first_on_fallback=False,
+        window_right_inc=False,
+    )
     return occurrences
 
 

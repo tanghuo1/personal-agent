@@ -160,7 +160,17 @@ function PersistNotice({ persist }: { persist?: boolean }) {
 }
 
 function ConflictNotice({ conflicts }: { conflicts?: ApprovalPreview["conflicts"] }) {
-  if (!conflicts || conflicts.count <= 0 || conflicts.events.length === 0) return null;
+  if (!conflicts) return null;
+  if (conflicts.count <= 0 || conflicts.events.length === 0) {
+    if (conflicts.truncated && conflicts.note) {
+      return (
+        <div className="approval-preview-conflicts">
+          <div className="approval-preview-conflicts-note">{redactSecrets(conflicts.note)}</div>
+        </div>
+      );
+    }
+    return null;
+  }
   return (
     <div className="approval-preview-conflicts">
       <div className="approval-preview-conflicts-summary">

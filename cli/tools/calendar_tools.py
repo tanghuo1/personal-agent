@@ -123,7 +123,9 @@ def calendar_add(params: dict) -> dict:
         "created_at": now_iso(),
         "reminded": False,
     }
-    conflicts = _calendar_conflicts.new_event_conflicts(start_dt, end_dt, rrule)
+    conflicts, truncated = _calendar_conflicts.new_event_conflicts_with_status(
+        start_dt, end_dt, rrule
+    )
     events.append(event)
     _save_events(events)
     data = dict(event)
@@ -133,6 +135,8 @@ def calendar_add(params: dict) -> dict:
             {"start": item["start"], "end": item["end"]} for item in conflicts
         ],
     }
+    if truncated:
+        data["conflicts"]["truncated"] = True
     return ok(data, f"已添加日程：{title}（{event['start']}）")
 
 

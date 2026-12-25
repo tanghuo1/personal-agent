@@ -386,66 +386,12 @@ def _mail_send_preview(
     return preview
 
 
-def _conflict_preview(items: Any) -> dict[str, Any]:
-    """C2：冲突列表 → 预览字段（标题与时间统一打码，不带 id/uid）。"""
-    events: list[dict[str, Any]] = []
-    for item in items if isinstance(items, list) else []:
-        if not isinstance(item, dict):
-            continue
-        events.append(
-            {
-                "title": _redact(str(item.get("title") or "")),
-                "start": _redact(str(item.get("start") or "")),
-                "end": _redact(str(item.get("end") or "")),
-                "allDay": bool(item.get("all_day", False)),
-                "source": str(item.get("source") or ""),
-            }
-        )
-    return {"count": len(events), "events": events, "note": "按未来 90 天计算"}
-
-
-def _calendar_add_conflicts(params: dict[str, Any]) -> dict[str, Any]:
-    try:
-        from . import _calendar_conflicts
-
-        return _conflict_preview(_calendar_conflicts.calendar_add_conflicts(params))
-    except Exception:  # noqa: BLE001 - 冲突查询失败不影响审批预览
-        return {"count": 0, "events": []}
-
-
-def _invite_conflicts(snapshot: dict[str, Any]) -> dict[str, Any]:
-    try:
-        from . import _calendar_conflicts
-
-        raw_events = snapshot.get("events")
-        return _conflict_preview(
-            _calendar_conflicts.invite_conflicts(
-                raw_events if isinstance(raw_events, list) else []
-            )
-        )
-    except Exception:  # noqa: BLE001 - 冲突查询失败不影响审批预览
-        return {"count": 0, "events": []}
-
-
-def refresh_parked_conflicts(
-    name: str,
-    preview: dict[str, Any],
-    *,
-    params: dict[str, Any],
-    snapshot: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """C2：显示待批准预览时按当前日历现算冲突（只改返回值，不写回数据库）。"""
-    if not isinstance(preview, dict):
-        return preview
-    if name == "calendar_add":
-        conflicts = _calendar_add_conflicts(params)
-    elif name == "calendar_accept_invite":
-        conflicts = _invite_conflicts(snapshot if isinstance(snapshot, dict) else {})
-    else:
-        return preview
-    updated = dict(preview)
-    updated["conflicts"] = conflicts
-    return updated
+from ._conflict_preview import (  # noqa: F401  (re-export for existing callers)
+    PARKED_LIST_CONFLICT_BUDGET_S,
+    _calendar_add_conflicts,
+    _invite_conflicts,
+    refresh_parked_conflicts,
+)
 
 
 def _calendar_add_preview(params: dict[str, Any]) -> dict[str, Any]:

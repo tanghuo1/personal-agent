@@ -92,3 +92,40 @@ describe("A4 conflict notice visibility", () => {
     expect(text).toContain("外部邀请 ***");
   });
 });
+
+describe("A2 conflict truncation notice", () => {
+  it("shows the partial note when truncated even with zero conflicts", async () => {
+    const view = await renderPreview({
+      kind: "calendar_add",
+      title: "每秒重复",
+      start: "2026-12-25T10:00",
+      end: "2026-12-25T10:01",
+      allDay: false,
+      rrule: "FREQ=SECONDLY",
+      conflicts: {
+        count: 0,
+        events: [],
+        truncated: true,
+        note: "重复规则过于频繁或无法展开，只检查了部分时间",
+      },
+      persist: false,
+    });
+    const text = view.textContent ?? "";
+    expect(text).toContain("重复规则过于频繁或无法展开，只检查了部分时间");
+    expect(text).not.toContain("个日程时间重叠");
+  });
+
+  it("keeps count=0 hidden when not truncated", async () => {
+    const view = await renderPreview({
+      kind: "calendar_add",
+      title: "普通日程",
+      start: "2026-12-25T10:00",
+      end: "2026-12-25T11:00",
+      allDay: false,
+      rrule: "",
+      conflicts: { count: 0, events: [], note: "按未来 90 天计算" },
+      persist: false,
+    });
+    expect(view.querySelector(".approval-preview-conflicts")).toBeNull();
+  });
+});

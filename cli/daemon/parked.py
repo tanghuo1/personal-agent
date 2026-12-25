@@ -114,7 +114,10 @@ def _full_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
 
 
 def public_payload(
-    row: dict[str, Any], *, session_exists: bool | None = None
+    row: dict[str, Any],
+    *,
+    session_exists: bool | None = None,
+    conflict_deadline: float | None = None,
 ) -> dict[str, Any]:
     """接口/前端可见字段：只含预览、来源、时间与状态，绝不返回原始 params。"""
     payload = {
@@ -122,7 +125,9 @@ def public_payload(
         "sessionId": row.get("sessionId"),
         "scheduleId": row.get("scheduleId"),
         "tool": row.get("tool", ""),
-        "preview": build_edit_preview(row, _display_preview(row)),
+        "preview": build_edit_preview(
+            row, _display_preview(row, deadline=conflict_deadline)
+        ),
         "capabilities": list(row.get("capabilities") or []),
         "taintSources": list(row.get("taintSources") or []),
         "trigger": row.get("trigger", ""),
@@ -192,12 +197,21 @@ def list_parked(
                 (bound,),
             ).fetchall()
             result: list[dict[str, Any]] = []
+            from tools.approval_previews import PARKED_LIST_CONFLICT_BUDGET_S
+
+            list_deadline = time.monotonic() + PARKED_LIST_CONFLICT_BUDGET_S
             for raw in rows:
                 full = _full_row(raw)
                 if full is None:
                     continue
                 exists = _session_exists(connection, full.get("sessionId"))
-                result.append(public_payload(full, session_exists=exists))
+                result.append(
+                    public_payload(
+                        full,
+                        session_exists=exists,
+                        conflict_deadline=list_deadline,
+                    )
+                )
         return result
     except Exception as exc:  # noqa: BLE001
         logger.warning("读取待批准列表失败：%s", exc)

@@ -14,6 +14,8 @@ export interface ApprovalPreviewConflicts {
   count: number;
   events: ApprovalPreviewConflict[];
   note?: string;
+  /** A2：重复规则截断时提示只检查了部分时间（count 为 0 也显示该说明）。 */
+  truncated?: boolean;
 }
 
 /** 校验预览里的冲突摘要；形状不对返回 undefined。 */
@@ -39,7 +41,10 @@ export function parsePreviewConflicts(value: unknown): ApprovalPreviewConflicts 
   const count =
     typeof raw.count === "number" && Number.isFinite(raw.count) ? raw.count : events.length;
   const note = typeof raw.note === "string" && raw.note ? raw.note : undefined;
-  return note === undefined ? { count, events } : { count, events, note };
+  const result: ApprovalPreviewConflicts =
+    note === undefined ? { count, events } : { count, events, note };
+  if (raw.truncated === true) result.truncated = true;
+  return result;
 }
 
 /** 把线上 JSON 的 conflicts 挂到预览上；存在但形状不对返回 undefined。 */
