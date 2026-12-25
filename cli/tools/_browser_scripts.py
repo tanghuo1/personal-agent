@@ -63,10 +63,17 @@ _JS_CLICK_INSPECT_TEMPLATE = r"""
   // 第五轮 A7：去掉零宽/Cf/变体选择符，并去掉两个中文字符之间的空白。
   // 第六轮 A7：两个中文字符之间的「·」「•」「・」与空白一样去掉。
   // 第七轮 A6：不可见字符表统一由 tools.invisible_chars 生成（Cf + 组合符/变体选择符/填充符）。
-  // 第七轮 A7：每个字段先截到 2000 字再规范化/匹配（仍保留上限）。
+  // 第八轮 A1：去不可见字符之前不做截断（修 c49a356 先截 2000 字导致的绕过回归）；
+  // 原文超过 200000 字 fail closed，直接判需要人工确认、不再规范化。
+  const MAX_FIELD_SOURCE_CHARS = 200000;
+  let fieldTooLong = false;
   const normalizeField = (value) => {
-    const capped = String(value || '').slice(0, 2000);
-    const stripped = stripZeroWidth(capped);
+    const raw = value === undefined || value === null ? '' : String(value);
+    if (raw.length > MAX_FIELD_SOURCE_CHARS) {
+      fieldTooLong = true;
+      return '';
+    }
+    const stripped = stripZeroWidth(raw);
     const normalized = typeof stripped.normalize === 'function' ? stripped.normalize('NFKC') : stripped;
     const compacted = normalized.replace(
       /([\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF])[\s\u00B7\u2022\u30FB]+(?=[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF])/g,
@@ -164,12 +171,97 @@ _JS_CLICK_INSPECT_TEMPLATE = r"""
     try { walk(root); } catch (error) { return ''; }
     return parts.join('');
   };
+  // 第八轮 A1：跳过视觉上看不见的子元素后的文字
+  // （font-size < 1px、opacity 0、visibility hidden、display none、颜色 alpha 0）。
+  const isVisuallyHidden = (node) => {
+    if (typeof getComputedStyle !== 'function') return false;
+    try {
+      const style = getComputedStyle(node);
+      if (!style) return false;
+      if (style.fontSize !== undefined && style.fontSize !== '' && parseFloat(style.fontSize) < 1) return true;
+      if (style.opacity !== undefined && style.opacity !== '' && parseFloat(style.opacity) === 0) return true;
+      const visibility = style.visibility !== undefined ? String(style.visibility) : '';
+      if (visibility === 'hidden' || visibility === 'collapse') return true;
+      if (String(style.display || '') === 'none') return true;
+      const color = String(style.color || '');
+      const alphaMatch = /rgba?\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)/i.exec(color);
+      if (alphaMatch && parseFloat(alphaMatch[1]) === 0) return true;
+      if (/^color\([^)]*\/\s*0\s*\)/i.test(color)) return true;
+    } catch (error) {}
+    return false;
+  };
+  const collectNonVisualFilteredText = (root) => {
+    const parts = [];
+    let visited = 0;
+    const walk = (node) => {
+      if (!node || visited >= 200) return;
+      visited += 1;
+      const nodeType = node.nodeType;
+      if (nodeType === 3 || (nodeType === undefined && typeof node.tagName !== 'string')) {
+        const value = typeof node.nodeValue === 'string' && node.nodeValue !== ''
+          ? node.nodeValue
+          : (typeof node.textContent === 'string' ? node.textContent : '');
+        if (value) parts.push(value);
+        return;
+      }
+      const nodeTag = String(node.tagName || '').toLowerCase();
+      if (nodeTag === 'rt' || nodeTag === 'rp') return;
+      if (node !== root && isVisuallyHidden(node)) return;
+      let children = null;
+      try { children = node.childNodes; } catch (error) { children = null; }
+      if (children && typeof children.length === 'number') {
+        for (let i = 0; i < children.length; i += 1) walk(children[i]);
+        return;
+      }
+      const fallback = typeof node.textContent === 'string' ? node.textContent : '';
+      if (fallback) parts.push(fallback);
+    };
+    try { walk(root); } catch (error) { return ''; }
+    return parts.join('');
+  };
+  // 第八轮 A1：元素自身及子元素（最多 200 个节点）里最多 20 个 <img> 的 alt。
+  const collectImgAltText = (root) => {
+    const alts = [];
+    const queue = [root];
+    let index = 0;
+    while (index < queue.length && index < 200 && alts.length < 20) {
+      const node = queue[index];
+      index += 1;
+      if (!node) continue;
+      try {
+        const nodeTag = String(node.tagName || '').toLowerCase();
+        if (nodeTag === 'img') {
+          const alt = node.getAttribute('alt');
+          if (typeof alt === 'string' && alt) alts.push(alt);
+          if (alts.length >= 20) break;
+        }
+        const children = node.childNodes;
+        if (children && typeof children.length === 'number') {
+          for (let i = 0; i < children.length && queue.length < 200; i += 1) {
+            queue.push(children[i]);
+          }
+        }
+      } catch (error) {}
+    }
+    return alts.join(' ');
+  };
+  // 第八轮 A1：open shadow root 的 textContent（没有 innerText；含 <style> 文本偏严可接受）。
+  const collectShadowText = (root) => {
+    try {
+      const shadow = root && root.shadowRoot;
+      if (!shadow) return '';
+      const value = shadow.textContent;
+      return typeof value === 'string' ? value : '';
+    } catch (error) { return ''; }
+  };
   const textFields = [
     element.innerText, element.textContent, element.value, attr('aria-label'), attr('title'),
-    collectLabelledByText(), collectPseudoContent(element), collectVisibleText(element)
+    collectLabelledByText(), collectPseudoContent(element), collectVisibleText(element),
+    collectNonVisualFilteredText(element), collectImgAltText(element), collectShadowText(element)
   ].map((part) => normalizeField(part)).filter((part) => part !== '');
   // 第六轮 A7：五个原有字段各自匹配（各截 2000 字），任一命中即拦，不再拼接后截断；
-  // 第七轮 A7：新增 aria-labelledby、伪元素 content、跳过 font-size:0/<rt>/<rp> 的文字三个字段。
+  // 第七轮 A7：新增 aria-labelledby、伪元素 content、跳过 font-size:0/<rt>/<rp> 的文字三个字段；
+  // 第八轮 A1：新增视觉不可见过滤文字、img alt、open shadow textContent 三个字段，超长 fail closed。
   const matchesSubmitLike = (value) => {
     const text = value;
     const submitLike = /(提交|支付|付款|下单|下單|购买|購買|结账|結賬|結帳|结算|立即支付|去支付|确认支付|確認支付|确认下单|確認下單|发送|發送|确认|確認|保存|儲存|确定|確定|发布|發布|發佈|删除|刪除|转账|轉賬|轉帳|submit|\bsend\b|\bconfirm\b|\bsave\b|\bdelete\b|\bpublish\b|\btransfer\b|\bpay\b|purchase|\bbuy\b|\border\b|checkout|place order)/i.test(text);
@@ -196,9 +288,9 @@ _JS_CLICK_INSPECT_TEMPLATE = r"""
       if (paymentPattern.test(blob)) { formHasPaymentFields = true; break; }
     }
   }
-  const needsHuman = Boolean(submitLike || (isSubmit && (formHasPaymentFields || !text)));
+  const needsHuman = Boolean(fieldTooLong || submitLike || (isSubmit && (formHasPaymentFields || !text)));
   const reason = needsHuman
-    ? (submitLike ? 'submit_like_text' : 'submit_with_payment_fields')
+    ? (fieldTooLong ? 'field_too_long' : (submitLike ? 'submit_like_text' : 'submit_with_payment_fields'))
     : '';
   return {
     ok: true,

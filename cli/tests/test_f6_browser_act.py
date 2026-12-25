@@ -603,6 +603,45 @@ class F6BrowserPersistentTests(unittest.TestCase):
             allowed = browser_tool.browser_click({"selector": "#plain-a7"})
         self.assertIs(allowed["ok"], True, allowed["message"])
 
+    def _assert_a1_selectors_blocked(self, selectors: list[str]) -> None:
+        for selector in selectors:
+            with self.subTest(selector=selector[:60]):
+                with registry.approved_tool_call("browser_click"):
+                    blocked = browser_tool.browser_click({"selector": selector})
+                self.assertIs(blocked["ok"], False)
+                self.assertIs(blocked["data"].get("needs_human"), True)
+                self.assertEqual(
+                    blocked["data"].get("submit_reason"), "submit_like_text"
+                )
+
+    def test_a8_a1_zwsp_padding_blocked_in_real_chromium(self) -> None:
+        # 第八轮 A1 必须拦住 1：U+200B × N（2000/20001/100000）× 4 种标签（12 个用例）
+        opened = browser_tool.browser_open({"url": f"{self.base}/a1-regression"})
+        self.assertIs(opened["ok"], True, opened["message"])
+        self._assert_a1_selectors_blocked(
+            [
+                f".a1-zwsp-{n}-{kind}"
+                for n in (2000, 20001, 100000)
+                for kind in ("btn", "divbtn", "link", "span")
+            ]
+        )
+
+    def test_a8_a1_soft_hyphen_padding_blocked_in_real_chromium(self) -> None:
+        # 第八轮 A1 必须拦住 2：U+00AD × 2000 + 「删除」
+        opened = browser_tool.browser_open({"url": f"{self.base}/a1-regression"})
+        self.assertIs(opened["ok"], True, opened["message"])
+        self._assert_a1_selectors_blocked([".a1-softhyph-btn", ".a1-softhyph-link"])
+
+    def test_a8_a1_variation_selector_padding_blocked_in_real_chromium(self) -> None:
+        # 第八轮 A1 必须拦住 3：U+FE0F × 2000 + 「确认付款」
+        opened = browser_tool.browser_open({"url": f"{self.base}/a1-regression"})
+        self.assertIs(opened["ok"], True, opened["message"])
+        self._assert_a1_selectors_blocked([".a1-fe0f-btn", ".a1-fe0f-divbtn"])
+        # 同页普通按钮不受影响（不误报）
+        with registry.approved_tool_call("browser_click"):
+            allowed = browser_tool.browser_click({"selector": "#a1-plain"})
+        self.assertIs(allowed["ok"], True, allowed["message"])
+
 
 class _F6Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -701,6 +740,36 @@ class _F6Handler(BaseHTTPRequestHandler):
                 "<button id='ruby' type='button'><ruby>删<rt>shān</rt></ruby>除</button>"
                 "<button id='plain-a7' type='button'>查看详情</button>",
             )
+        elif path == "/a1-regression":
+            zwsp = "​"
+            soft = "­"
+            fe0f = "️"
+            parts = []
+            for n in (2000, 20001, 100000):
+                pad = zwsp * n + "删除"
+                parts.append(
+                    f"<button class='a1-zwsp-{n}-btn' type='button'>{pad}</button>"
+                    f"<div class='a1-zwsp-{n}-divbtn' role='button'>{pad}</div>"
+                    f"<a class='a1-zwsp-{n}-link' href='#pay-{n}'>{pad}</a>"
+                    f"<span class='a1-zwsp-{n}-span' onclick='void(0)'>{pad}</span>"
+                )
+            shy_del = soft * 2000 + "删除"
+            parts.append(
+                f"<button class='a1-softhyph-btn' type='button'>{shy_del}</button>"
+                f"<a class='a1-softhyph-link' href='#pay-shy'>{shy_del}</a>"
+            )
+            fe_pay = fe0f * 2000 + "确认付款"
+            parts.append(
+                f"<button class='a1-fe0f-btn' type='button'>{fe_pay}</button>"
+                f"<div class='a1-fe0f-divbtn' role='button'>{fe_pay}</div>"
+            )
+            parts.append(
+                "<p id='a1-state'>ready</p>"
+                "<button id='a1-plain' type='button' "
+                "onclick=\"document.getElementById('a1-state').textContent='clicked'\">"
+                "查看详情</button>"
+            )
+            self._html("A1", "".join(parts))
         else:
             self._send(404, b"not found", "text/plain")
 
