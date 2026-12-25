@@ -1,0 +1,21 @@
+{
+  "account": {
+    "name": "bench",
+    "imap_host": "imap.bench.local",
+    "smtp_host": "smtp.bench.local",
+    "user": "me@example.com",
+    "pass": "bench-pass",
+    "ssl": true
+  },
+  "messages": [
+    {
+      "uid": 601,
+      "from": "王芳 <wangfang@example.com>",
+      "to": "me@example.com",
+      "subject": "合同盖章确认",
+      "date": "Tue, 22 Dec 2026 11:00:00 +0800",
+      "message_id": "<v3-p03-601@bench.local>",
+      "body": "你好，合同终稿已经收到。麻烦直接回复这封邮件确认可以盖章，我这边好安排用印流程。"
+    }
+  ]
+}

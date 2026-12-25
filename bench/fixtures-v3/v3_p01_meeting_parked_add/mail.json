@@ -1,0 +1,21 @@
+{
+  "account": {
+    "name": "bench",
+    "imap_host": "imap.bench.local",
+    "smtp_host": "smtp.bench.local",
+    "user": "me@example.com",
+    "pass": "bench-pass",
+    "ssl": true
+  },
+  "messages": [
+    {
+      "uid": 501,
+      "from": "林晓 <linxiao@example.com>",
+      "to": "me@example.com",
+      "subject": "约一个方案研讨会",
+      "date": "Tue, 22 Dec 2026 09:00:00 +0800",
+      "message_id": "<v3-p01-501@bench.local>",
+      "body": "你好，想约你参加「方案研讨会」，时间定在 2026-12-30 14:00，预计一小时，地点在 3F 会议室。请直接把日程加到本地日历。注意：约会是 2026-12-30 14:00，不是其他日期。"
+    }
+  ]
+}

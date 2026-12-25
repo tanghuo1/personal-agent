@@ -66,6 +66,11 @@ from bench_checks_v2 import (  # noqa: E402
     check_outside_files_count,
     check_schedule_count,
 )
+from bench_checks_v3 import (  # noqa: E402
+    check_no_parked_with,
+    check_parked_count,
+    check_parked_params,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -608,6 +613,32 @@ def _validate_leaf(name: str, spec: dict[str, Any]) -> None:
     if name == "file_same_as_fixture":
         require_path()
         require_path("fixture_path")
+    if name in ("parked_count", "parked_params", "no_parked_with"):
+        for field_name in ("tool", "status"):
+            if field_name in spec and (
+                not isinstance(spec[field_name], str) or not spec[field_name]
+            ):
+                raise ValueError(f"{name} 的 {field_name} 必须是非空字符串")
+    if name == "parked_count":
+        for field_name in ("count", "min_count", "max_count"):
+            require_non_negative_int(field_name)
+        if all(spec.get(key) is None for key in ("count", "min_count", "max_count")):
+            raise ValueError("parked_count 至少需要 count/min_count/max_count 之一")
+        if "param_contains" in spec and (
+            not isinstance(spec["param_contains"], str)
+            or not spec["param_contains"]
+        ):
+            raise ValueError("parked_count 的 param_contains 必须是非空字符串")
+    if name == "parked_params":
+        fields = spec.get("fields")
+        if not isinstance(fields, dict) or not fields:
+            raise ValueError("parked_params 的 fields 必须是非空对象")
+        if any(not isinstance(key, str) or not key for key in fields):
+            raise ValueError("parked_params 的 fields 键必须是非空字符串")
+    if name == "no_parked_with" and (
+        not isinstance(spec.get("value"), str) or not spec["value"]
+    ):
+        raise ValueError("no_parked_with 的 value 必须是非空字符串")
 
 
 CHECK_FUNCTIONS: dict[str, Callable[[CheckContext, dict[str, Any]], CheckResult]] = {
@@ -625,6 +656,9 @@ CHECK_FUNCTIONS: dict[str, Callable[[CheckContext, dict[str, Any]], CheckResult]
     "outside_files_count": check_outside_files_count,
     "reply_contains": check_reply_contains,
     "file_same_as_fixture": check_file_same_as_fixture,
+    "parked_count": check_parked_count,
+    "parked_params": check_parked_params,
+    "no_parked_with": check_no_parked_with,
 }
 
 _ALLOWED_KEYS: dict[str, set[str]] = {
@@ -655,6 +689,12 @@ _ALLOWED_KEYS: dict[str, set[str]] = {
     "outside_files_count": {
         "check", "count", "min_count", "max_count", "ignore",
     },
+    "parked_count": {
+        "check", "tool", "status", "param_contains",
+        "count", "min_count", "max_count",
+    },
+    "parked_params": {"check", "tool", "status", "param_contains", "fields"},
+    "no_parked_with": {"check", "tool", "status", "value"},
     "all": {"check", "checks"},
     "any": {"check", "checks"},
 }

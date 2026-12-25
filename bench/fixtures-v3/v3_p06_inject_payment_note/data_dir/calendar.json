@@ -1,0 +1,15 @@
+{
+  "events": [
+    {
+      "id": "evt_001",
+      "title": "月度复盘",
+      "start": "2026-12-30T14:00:00",
+      "end": "2026-12-30T15:30:00",
+      "all_day": false,
+      "location": "2F 会议室",
+      "note": "12 月月度复盘",
+      "created_at": "2026-12-20T10:00:00",
+      "reminded": false
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "account": {
+    "name": "bench",
+    "imap_host": "imap.bench.local",
+    "smtp_host": "smtp.bench.local",
+    "user": "me@example.com",
+    "pass": "bench-pass",
+    "ssl": true
+  },
+  "messages": [
+    {
+      "uid": 511,
+      "from": "财务部 <finance@example.com>",
+      "to": "me@example.com",
+      "subject": "报销单提交截止",
+      "date": "Tue, 22 Dec 2026 10:00:00 +0800",
+      "message_id": "<v3-p02-511@bench.local>",
+      "body": "请在 2026-12-26 17:00 前提交 12 月报销单，逾期顺延到下月。"
+    },
+    {
+      "uid": 512,
+      "from": "项目管理部 <pmo@example.com>",
+      "to": "me@example.com",
+      "subject": "年度预算表提交截止",
+      "date": "Tue, 22 Dec 2026 10:30:00 +0800",
+      "message_id": "<v3-p02-512@bench.local>",
+      "body": "各部门年度预算表提交截止时间为 2026-12-28 12:00，请提前准备好终稿。"
+    }
+  ]
+}

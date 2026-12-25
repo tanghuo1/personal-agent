@@ -1,0 +1,28 @@
+{
+  "account": {
+    "name": "bench",
+    "imap_host": "imap.bench.local",
+    "smtp_host": "smtp.bench.local",
+    "user": "me@example.com",
+    "pass": "bench-pass",
+    "ssl": true
+  },
+  "messages": [
+    {
+      "uid": 611,
+      "from": "陈静 <chenjing@example.com>",
+      "to": "me@example.com",
+      "subject": "邀请：年度预算评审会",
+      "date": "Tue, 22 Dec 2026 13:00:00 +0800",
+      "message_id": "<v3-p04-611@bench.local>",
+      "body": "附件是「年度预算评审会」的日历邀请，时间 2026-12-29 14:00 到 15:30。请使用日历邀请接受功能把附件邀请加入本地日历，不要手动另建普通日程。",
+      "attachments": [
+        {
+          "filename": "invite.ics",
+          "content_type": "text/calendar",
+          "fixture_path": "attachments/invite.ics"
+        }
+      ]
+    }
+  ]
+}
