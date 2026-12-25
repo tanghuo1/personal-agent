@@ -305,10 +305,9 @@ def _attachment_digests(raw_attachments: Any) -> list[dict[str, str]]:
     if not isinstance(raw_attachments, list):
         return []
     digests: list[dict[str, str]] = []
-    for raw_path in raw_attachments:
-        if not isinstance(raw_path, str) or not raw_path.strip():
-            continue
-        path_text = raw_path.strip()
+    from tools.approval_previews import filter_attachment_paths
+
+    for path_text in filter_attachment_paths(raw_attachments):
         name = re.split(r"[\\/]", path_text)[-1]
         sha = ""
         try:
@@ -439,6 +438,10 @@ def park_action(
         pass
     path = Path(db_path) if db_path is not None else default_db_path()
     values = dict(params) if isinstance(params, dict) else {}
+    if tool == "mail_send" and isinstance(values.get("attachments"), list):
+        from tools.approval_previews import filter_attachment_paths
+
+        values["attachments"] = filter_attachment_paths(values["attachments"])
     # A1：解析、读原信与白名单检查都在去重和拿 _SCHEMA_LOCK 之前完成。
     preview_context = _prepare_parked_params(str(tool), values)
     ensure_schema(path)

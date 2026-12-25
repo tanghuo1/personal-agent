@@ -46,6 +46,17 @@ _WEEKDAY_LABELS = {
 }
 
 
+def filter_attachment_paths(raw_attachments: Any) -> list[str]:
+    """附件过滤统一口径：跳过非字符串与空白项，返回去首尾空白的字符串路径列表。"""
+    if not isinstance(raw_attachments, list):
+        return []
+    return [
+        item.strip()
+        for item in raw_attachments
+        if isinstance(item, str) and item.strip()
+    ]
+
+
 def _redact(value: Any) -> str:
     """把文本交给全局脱敏规则；非字符串按空串处理。"""
     if not isinstance(value, str) or not value:
@@ -320,6 +331,7 @@ def _mail_send_preview(
 
     html_body = params.get("html_body")
     if isinstance(html_body, str) and html_body:
+        preview["htmlPresent"] = True
         from ._html_hidden import analyze_html
         from ._mail_consistency import evaluate_html_consistency
 
@@ -360,14 +372,10 @@ def _mail_send_preview(
             if not matched and reason:
                 preview["htmlMismatchReason"] = _redact(reason)
 
-    raw_attachments = params.get("attachments")
-    attachments: list[str] = []
-    if isinstance(raw_attachments, list):
-        for item in raw_attachments:
-            if not isinstance(item, str) or not item.strip():
-                continue
-            name = re.split(r"[\\/]", item.strip())[-1]
-            attachments.append(_redact(name))
+    attachments = [
+        _redact(re.split(r"[\\/]", item)[-1])
+        for item in filter_attachment_paths(params.get("attachments"))
+    ]
     preview["attachments"] = attachments
     preview["persist"] = _persist_for("mail_send", params)
     return preview
@@ -419,14 +427,8 @@ def _mail_body_text(params: dict[str, Any]) -> str:
 
 def _attachment_details(params: dict[str, Any]) -> list[dict[str, Any]]:
     """附件名与大小（待批准列表展示用；不返回完整路径）。"""
-    raw_attachments = params.get("attachments")
-    if not isinstance(raw_attachments, list):
-        return []
     details: list[dict[str, Any]] = []
-    for item in raw_attachments:
-        if not isinstance(item, str) or not item.strip():
-            continue
-        raw = item.strip()
+    for raw in filter_attachment_paths(params.get("attachments")):
         name = re.split(r"[\\/]", raw)[-1]
         size: int | None = None
         try:

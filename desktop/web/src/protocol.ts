@@ -197,6 +197,7 @@ export interface ApprovalPreview extends MailHtmlAnalysisExtra {
   replyToUid?: number;
   replyFrom?: string;
   replySubject?: string;
+  htmlPresent?: boolean;
   htmlText?: string;
   htmlTruncated?: boolean;
   htmlLinks?: string[];

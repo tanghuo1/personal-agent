@@ -875,5 +875,143 @@ class SchemaMigrationEditColumnsTests(_ParkedEditBase):
         self.assertEqual(resp.json()["parked"]["preview"]["title"], "升级后改标题")
 
 
+class A4ParkedEditFixTests(_ParkedEditBase):
+    def test_blank_attachments_stripped_at_park_and_filtered_index_removal(self) -> None:
+        (self.workspace / "docs").mkdir(parents=True, exist_ok=True)
+        (self.workspace / "docs" / "a.txt").write_bytes(b"content-A")
+        (self.workspace / "docs" / "b.txt").write_bytes(b"content-B")
+
+        # 新停放：空白项不存进 params
+        fresh = self._park_mail(attachments=["  ", "docs/a.txt", "docs/b.txt"])
+        self.assertEqual(fresh["params"]["attachments"], ["docs/a.txt", "docs/b.txt"])
+
+        # 旧停放行（params 已存了空白项）：下标仍按过滤后列表解释
+        raw = json.loads(self._raw_row(fresh["id"])["params"])
+        raw["attachments"] = ["  ", "docs/a.txt", "docs/b.txt"]
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE parked_actions SET params = ? WHERE id = ?",
+                    (json.dumps(raw, ensure_ascii=False), fresh["id"]),
+                )
+        finally:
+            conn.close()
+        _app, client, headers = self._client()
+        listed = parked_store.get_parked(fresh["id"], db_path=self.db_path, public=True)
+        self.assertEqual(
+            [d["name"] for d in listed["preview"]["attachmentDetails"]],
+            ["a.txt", "b.txt"],
+        )
+
+        # 删下标 0（界面第一个附件 a.txt），发出的只有 b.txt
+        ok = self._edit(
+            client, headers, fresh["id"],
+            {"editCount": 0, "remove": {"attachments": [0]}},
+        )
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertEqual(
+            [d["name"] for d in ok.json()["parked"]["preview"]["attachmentDetails"]],
+            ["b.txt"],
+        )
+        stored_params = json.loads(self._raw_row(fresh["id"])["params"])
+        self.assertEqual(stored_params["attachments"], ["docs/b.txt"])
+        smtp = _FakeSMTP()
+        with mock.patch.object(mail_tools, "_open_smtp", return_value=smtp):
+            approved = client.post(f"/api/parked/{fresh['id']}/approve", headers=headers)
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.assertTrue(approved.json()["ok"], approved.text)
+        self.assertEqual(len(smtp.sent), 1)
+        parts = [
+            part.get_filename()
+            for part in smtp.sent[0].walk()
+            if part.get_content_disposition() == "attachment"
+        ]
+        self.assertEqual(parts, ["b.txt"], parts)
+
+    def test_crlf_and_length_limits_and_to_newline_guard(self) -> None:
+        _app, client, headers = self._client()
+        mail_row = self._park_mail()
+        # 防回归：to 含换行返回 400
+        for bad_to in ("a@example.com\nb@example.com", "a@example.com\r\nb@example.com"):
+            resp = self._edit(
+                client, headers, mail_row["id"], {"editCount": 0, "set": {"to": bad_to}}
+            )
+            self.assertEqual(resp.status_code, 400, resp.text)
+        for bad_subject in ("主题\n第二行", "主题\r第二行"):
+            resp = self._edit(
+                client, headers, mail_row["id"], {"editCount": 0, "set": {"subject": bad_subject}}
+            )
+            self.assertEqual(resp.status_code, 400, resp.text)
+
+        for key, limit in (("subject", 998), ("to", 2000), ("body", 200000)):
+            bad = self._edit(
+                client, headers, mail_row["id"],
+                {"editCount": 0, "set": {key: "x" * (limit + 1)}},
+            )
+            self.assertEqual(bad.status_code, 400, (key, bad.text[:200]))
+
+        cal_row = self._park_calendar()
+        for key in ("title", "location"):
+            for bad_val in ("第一行\n第二行", "第一行\r第二行"):
+                resp = self._edit(
+                    client, headers, cal_row["id"], {"editCount": 0, "set": {key: bad_val}}
+                )
+                self.assertEqual(resp.status_code, 400, (key, resp.text))
+            too_long = self._edit(
+                client, headers, cal_row["id"], {"editCount": 0, "set": {key: "地" * 501}}
+            )
+            self.assertEqual(too_long.status_code, 400, key)
+        too_note = self._edit(
+            client, headers, cal_row["id"], {"editCount": 0, "set": {"note": "n" * 10001}}
+        )
+        self.assertEqual(too_note.status_code, 400, too_note.text)
+
+        self.assertEqual(int(self._raw_row(mail_row["id"])["edit_count"]), 0)
+        self.assertEqual(int(self._raw_row(cal_row["id"])["edit_count"]), 0)
+
+        # 上限内允许修改（subject 998 字）
+        ok = self._edit(
+            client, headers, mail_row["id"], {"editCount": 0, "set": {"subject": "题" * 998}}
+        )
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertEqual(int(self._raw_row(mail_row["id"])["edit_count"]), 1)
+
+    def test_empty_changes_return_400_and_keep_edit_count(self) -> None:
+        _app, client, headers = self._client()
+        mail_row = self._park_mail(html_body="<p>hi</p>", attachments=["docs/a.txt"])
+        cal_row = self._park_calendar()
+        for row, remove_spec in (
+            (mail_row, {}),
+            (mail_row, {"attachments": []}),
+            (mail_row, {"attachments": [], "html_body": False}),
+            (cal_row, {}),
+            (cal_row, {"rrule": False}),
+        ):
+            with self.subTest(tool=row["tool"], remove=remove_spec):
+                resp = self._edit(
+                    client, headers, row["id"],
+                    {"editCount": 0, "set": {}, "remove": remove_spec},
+                )
+                self.assertEqual(resp.status_code, 400, resp.text)
+                self.assertIn("没有改动", resp.json()["error"], resp.text)
+        self.assertEqual(int(self._raw_row(mail_row["id"])["edit_count"]), 0)
+        self.assertEqual(int(self._raw_row(cal_row["id"])["edit_count"]), 0)
+        # 真实的删除仍然成功，editCount 正常递增
+        ok = self._edit(
+            client, headers, cal_row["id"], {"editCount": 0, "remove": {"rrule": True}}
+        )
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertEqual(int(self._raw_row(cal_row["id"])["edit_count"]), 1)
+
+    def test_preview_html_present_flag_for_img_only_and_br_only(self) -> None:
+        for html in ('<img src="https://example.test/pic.png">', "<br>"):
+            with self.subTest(html=html):
+                row = self._park_mail(html_body=html)
+                preview = row["preview"]
+                self.assertIs(preview.get("htmlPresent"), True, preview)
+                self.assertEqual(preview.get("htmlText"), "")
+
+
 if __name__ == "__main__":
     unittest.main()

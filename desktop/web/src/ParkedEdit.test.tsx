@@ -289,4 +289,70 @@ describe("C1 待批准改完再批", () => {
     expect(modal.querySelectorAll("[data-field]")).toHaveLength(0);
     expect(modal.textContent).toContain("没有可修改的字段");
   });
+
+  it("htmlText 为空串时（仅 <img> 或仅 <br>）仍显示删除 HTML 正文勾选框", async () => {
+    const makeItem = (id: string, previewExtra: Record<string, unknown>) => ({
+      id,
+      sessionId: "s-html",
+      scheduleId: null,
+      tool: "mail_send",
+      preview: {
+        kind: "mail_send",
+        version: 4,
+        recipients: [{ address: "a@example.com", firstTime: false }],
+        subject: "HTML 邮件",
+        body: "",
+        editable: ["subject", "body"],
+        persist: false,
+        ...previewExtra,
+      },
+      capabilities: [],
+      taintSources: [],
+      trigger: "guard",
+      createdAt: 1797292800,
+      decidedAt: null,
+      expiresAt: 4102444800,
+      status: "pending",
+      result: "",
+      sessionDeleted: false,
+    });
+    const items = [
+      makeItem("p-img-only", {
+        htmlPresent: true,
+        htmlText: "",
+        htmlResources: [{ url: "https://example.test/x.png", kind: "图片" }],
+        htmlOnly: true,
+      }),
+      makeItem("p-br-only", {
+        htmlPresent: true,
+        htmlText: "",
+        htmlResources: [],
+        htmlOnly: true,
+      }),
+      // 旧预览兼容：没有 htmlPresent 字段，但 htmlText / htmlResources 已定义
+      makeItem("p-br-legacy", {
+        htmlText: "",
+        htmlResources: [],
+        htmlLinks: [],
+        htmlOnly: true,
+      }),
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input).replace(/^https?:\/\/[^/]+/, "");
+        if (path === "/api/parked") return json({ parked: items });
+        if (path === "/api/tasks") return json({ tasks: [], active: 0 });
+        return json({});
+      })
+    );
+    const scope = await renderDrawer();
+    for (const id of ["p-img-only", "p-br-only", "p-br-legacy"]) {
+      await click(buttonByLabel(scope, `修改 ${id}`));
+      const modal = scope.querySelector("[data-testid='parked-edit-modal']") as HTMLElement;
+      expect(modal, `${id} 弹窗未打开`).toBeTruthy();
+      expect(modal.textContent, `${id} 缺少删除 HTML 勾选框`).toContain("删除 HTML 正文");
+      await click(buttonByLabel(modal, "取消"));
+    }
+  });
 });

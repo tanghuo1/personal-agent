@@ -20,6 +20,7 @@ export function parseMailHtmlPreview(
   raw: Record<string, unknown>,
 ): Pick<
   ApprovalPreview,
+  | "htmlPresent"
   | "htmlText"
   | "htmlTruncated"
   | "htmlLinks"
@@ -49,6 +50,7 @@ export function parseMailHtmlPreview(
     }
   }
   return {
+    htmlPresent: raw.htmlPresent === true ? true : undefined,
     htmlText: typeof raw.htmlText === "string" ? raw.htmlText : undefined,
     htmlTruncated: raw.htmlTruncated === true,
     htmlLinks: Array.isArray(raw.htmlLinks) ? htmlLinks : undefined,

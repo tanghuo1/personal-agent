@@ -31,6 +31,15 @@ TOOL_REMOVABLE: dict[str, frozenset[str]] = {
 }
 TOP_KEYS = frozenset({"editCount", "set", "remove"})
 MAX_ATTACHMENTS_TO_REMOVE = 100
+MAX_SET_LENGTHS: dict[str, int] = {
+    "subject": 998,
+    "to": 2000,
+    "body": 200000,
+    "title": 500,
+    "location": 500,
+    "note": 10000,
+}
+NO_NEWLINE_FIELDS = frozenset({"subject", "to", "title", "location"})
 
 
 def _redact(value: Any) -> str:
@@ -162,6 +171,12 @@ def _validate_request_shape(
             **_fail("bad_request", "set 与 remove 必须是对象"),
             "http_status": 400,
         }
+    # false 表示不删除；全部只是 false / 空数组时按「没有改动」拒绝（与 set 为空合并判断）。
+    remove_spec = {
+        key: value
+        for key, value in remove_spec.items()
+        if not (key in ("html_body", "rrule") and value is False)
+    }
     if "attachments" in remove_spec:
         indices = remove_spec.get("attachments")
         if not isinstance(indices, list) or len(indices) > MAX_ATTACHMENTS_TO_REMOVE or any(
@@ -195,6 +210,28 @@ def _validate_request_shape(
     if "all_day" in set_values and not isinstance(set_values["all_day"], bool):
         return {}, {}, 0, {
             **_fail("bad_request", "all_day 必须是布尔值"),
+            "http_status": 400,
+        }
+    for key, value in set_values.items():
+        if not isinstance(value, str):
+            continue
+        if key in NO_NEWLINE_FIELDS and ("\r" in value or "\n" in value):
+            return {}, {}, 0, {
+                **_fail("bad_request", f"{key} 不能包含换行符"),
+                "http_status": 400,
+            }
+        limit = MAX_SET_LENGTHS.get(key)
+        if limit is not None and len(value) > limit:
+            return {}, {}, 0, {
+                **_fail("bad_request", f"{key} 长度超过上限（最多 {limit} 字）"),
+                "http_status": 400,
+            }
+    if not set_values and (
+        not remove_spec or set(remove_spec) == {"attachments"}
+        and remove_spec.get("attachments") == []
+    ):
+        return {}, {}, 0, {
+            **_fail("bad_request", "没有改动"),
             "http_status": 400,
         }
     return set_values, remove_spec, edit_count, None
@@ -267,9 +304,10 @@ def _prepare_mail_edit(
         params.pop("html_body", None)
     new_attachments: list[dict[str, str]] | None = None
     if "attachments" in remove_spec:
+        from tools.approval_previews import filter_attachment_paths
+
         drop = set(remove_spec["attachments"])
-        raw_attachments = params.get("attachments")
-        old_list = list(raw_attachments) if isinstance(raw_attachments, list) else []
+        old_list = filter_attachment_paths(params.get("attachments"))
         bad = [i for i in drop if i >= len(old_list)]
         if bad:
             return None, None, f"附件下标超出范围：{sorted(bad)}"
@@ -415,7 +453,7 @@ def edit_parked(
                 "http_status": 400,
             }
     if not set_values and not remove_spec:
-        return {**_fail("bad_request", "没有可修改的字段"), "http_status": 400}
+        return {**_fail("bad_request", "没有改动"), "http_status": 400}
 
     if tool not in ("mail_send", "calendar_add"):
         return {

@@ -89,7 +89,11 @@ export function ParkedEditModal({
 
   const isMail = item.tool === "mail_send";
   const isCalendar = item.tool === "calendar_add";
-  const htmlPresent = Boolean(preview?.htmlText);
+  const htmlPresent =
+    preview?.htmlPresent === true ||
+    preview?.htmlText !== undefined ||
+    preview?.htmlResources !== undefined ||
+    preview?.htmlLinks !== undefined;
   const rrulePresent = Boolean(preview?.rrule);
   const attachments = preview?.attachmentDetails ?? [];
   // 有 html_body 时改 body 必须同时删 html_body；前端勾选提示联动。
