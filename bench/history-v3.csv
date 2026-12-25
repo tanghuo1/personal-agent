@@ -1,1 +1,2 @@
 timestamp,ok,total,success_rate,failed,avg_duration_seconds,needs_manual_continue,timeouts,tasks_file,permission,report_path,model
+2026-12-25T11:29:13,6,6,1.0000,0,12.732,0,0,scripts\bench-tasks-v3.json,auto,C:\Users\aaa\AppData\Local\Temp\r7-bench-reports\bench-report-20261225-112751.json,workbuddy-ai/deepseek-v4.1-flash
