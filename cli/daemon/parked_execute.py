@@ -14,6 +14,7 @@ from .parked import (
     _connection,
 )
 from .schedule import default_db_path
+from agent.logging_setup import redact_text
 
 logger = logging.getLogger("daemon.parked")
 
@@ -28,7 +29,7 @@ def _update_result(
     with _SCHEMA_LOCK, _connection(db_path) as connection:
         connection.execute(
             "UPDATE parked_actions SET status = ?, result = ? WHERE id = ?",
-            (status, result_text, str(parked_id)),
+            (status, redact_text(result_text), str(parked_id)),
         )
 
 
@@ -38,7 +39,7 @@ def _notify_result(row: dict[str, Any], ok: bool, text: str, *, db_path: Path) -
 
         notifications_store.add_notification(
             "待批准操作已执行" if ok else "待批准操作失败",
-            f"{row['tool']}：{text}",
+            redact_text(f"{row['tool']}：{text}"),
             "parked",
             row.get("sessionId"),
             schedule_id=row.get("scheduleId"),

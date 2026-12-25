@@ -49,12 +49,13 @@ from .runtime_helpers import (  # noqa: F401
     request_fingerprint,
     validate_session_id,
 )
+from .runtime_approval import RuntimeApprovalMixin
 from .runtime_turn import RuntimeTurnMixin
 
 logger = logging.getLogger("daemon.runtime")
 
 
-class Runtime(RuntimeTurnMixin):
+class Runtime(RuntimeApprovalMixin, RuntimeTurnMixin):
     def __init__(
         self,
         store: Store,

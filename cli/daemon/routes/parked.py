@@ -38,7 +38,7 @@ def build_routes(daemon: Any) -> list[Route]:
         except Exception as exc:  # noqa: BLE001 - 读取失败不拖垮 daemon
             logger.exception("读取待批准列表失败")
             return JSONResponse({"error": str(exc)}, status_code=502)
-        return JSONResponse({"parked": items})
+        return JSONResponse(redact_params({"parked": items}))
 
     async def approve_parked_endpoint(request: Request) -> JSONResponse:
         """POST /api/parked/{id}/approve：原子批准并在工作线程里执行。"""
