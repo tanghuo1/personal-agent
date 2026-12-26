@@ -48,6 +48,7 @@ _ORDER = (
     "mail_read",
     "mail_save_attachment",
     "mail_send",
+    "mail_draft",
     "mail_mark",
     "mail_move",
     "mail_archive",

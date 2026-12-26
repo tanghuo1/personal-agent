@@ -278,10 +278,11 @@ def build_action_summary(
     if tool == "run_shell":
         command = _param_text(values, "command").strip()
         return (f"执行命令：{command}" if command else "执行命令"), command
-    if tool == "mail_send":
+    if tool in ("mail_send", "mail_draft"):
         recipients = _param_text(values, "to").strip()
         subject = _param_text(values, "subject").strip()
-        summary = f"发送邮件给 {recipients}：主题 {subject}" if subject else f"发送邮件给 {recipients}"
+        verb = "起草邮件给" if tool == "mail_draft" else "发送邮件给"
+        summary = f"{verb} {recipients}：主题 {subject}" if subject else f"{verb} {recipients}"
         return summary.strip(), recipients
     if tool == "calendar_add":
         title = _first_param(values, "title", "summary", "name")

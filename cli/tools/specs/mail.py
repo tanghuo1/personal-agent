@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from ..contact_tools import contact_lookup
+from ..mail_draft import mail_draft
 from ..mail_tools import (
     mail_accounts,
     mail_archive,
@@ -228,6 +229,56 @@ def build_specs() -> dict[str, ToolSpec]:
         handler=mail_send,
         mutating=True,
         confirm_required=True,
+    ),
+    "mail_draft": ToolSpec(
+        name="mail_draft",
+        capabilities=frozenset({"write_workspace"}),
+        description=(
+            "把一封邮件草稿存为桌面端「待批准」草稿，从不直接发信"
+            "（用户批准后才发出）。参数与 mail_send 相同：account、to、subject、"
+            "body、reply_to_uid、attachments、html_body。"
+            "桌面端会话里用户要你准备一封回复、且没有要求写进文件时优先用它；"
+            "无停放回调（CLI/裸内核）时返回不可用，请改用聊天给出草稿文字。"
+        ),
+        parameters=_object_schema(
+            {
+                "account": {
+                    "type": "string",
+                    "description": "可选：MAIL_ACCOUNTS 中的账号 name；省略时用第一个账号",
+                },
+                "to": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "收件人地址，多个地址用英文逗号分隔",
+                },
+                "subject": {
+                    "type": "string",
+                    "description": "邮件主题（可为空字符串）",
+                },
+                "body": {
+                    "type": "string",
+                    "description": "纯文本正文（可为空字符串）",
+                },
+                "reply_to_uid": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "可选：要回复的原邮件 uid；自动带 In-Reply-To / References 并补 Re: 主题",
+                },
+                "attachments": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选：工作区内附件路径列表（单个 ≤20MB，总计 ≤25MB）",
+                },
+                "html_body": {
+                    "type": "string",
+                    "description": "可选：HTML 正文（同时生成纯文本替代版本）",
+                },
+            },
+            ["to"],
+        ),
+        handler=mail_draft,
+        mutating=True,
+        confirm_required=False,
     ),
     "mail_mark": ToolSpec(
         name="mail_mark",

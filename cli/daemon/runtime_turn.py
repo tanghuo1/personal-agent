@@ -150,10 +150,15 @@ class RuntimeTurnMixin:
                     agent_extra["force_approval_tools"] = list(resume_force_tools)
                 from tools import registry as registry_module
 
-                park_callback = lambda tool, params, denial, reason: self._park_guard(  # noqa: E731
-                    active, tool, params, denial, reason
+                park_callback = (  # noqa: E731
+                    lambda tool, params, denial, reason, **kw: self._park_guard(
+                        active, tool, params, denial, reason, **kw
+                    )
                 )
-                with registry_module.park_unconfirmed_scope(park_callback):
+                with (
+                    registry_module.park_unconfirmed_scope(park_callback),
+                    registry_module.park_schedule_scope(active.schedule_id),
+                ):
                     reply = _runtime_module().run_agent(
                         round_text,
                         context=context,
@@ -546,37 +551,14 @@ class RuntimeTurnMixin:
         params: dict[str, Any],
         denial: dict[str, Any],
         reason: str,
+        *,
+        trigger: str | None = None,
+        honor_toggle: bool = True,
     ) -> dict[str, Any] | None:
-        """C1：auto 守卫 needs_confirmation（tainted/unknown_recipient）时停放。"""
-        self._check_cancel(active)
-        from tools import registry as registry_module
+        """C1：守卫停放 / 草稿停放回调（实现抽到 parked_draft 控制行数）。"""
+        from .parked_draft import park_guard_callback
 
-        if name not in registry_module.PARKABLE_TOOLS:
-            return None
-        if not registry_module.park_unconfirmed_enabled():
-            return None
-        try:
-            from . import parked as parked_store
-
-            row = parked_store.park_action(
-                name,
-                params,
-                session_id=active.session_id,
-                turn_id=active.id,
-                schedule_id=active.schedule_id,
-                trigger=parked_store.TRIGGER_GUARD,
-                denial=denial,
-                db_path=self.store.db_path,
-                agent_schedule=bool(active.agent_schedule),
-            )
-        except Exception as exc:  # noqa: BLE001 - 停放失败回退原守卫拒绝
-            logger.warning(
-                "守卫拦截转存待批准失败 name=%s reason=%s：%s",
-                name,
-                reason,
-                exc,
-            )
-            if active.agent_schedule and registry_module.park_unconfirmed_enabled():
-                self._notify_agent_schedule_unparked(active, name, timed_out=False)
-            return None
-        return parked_store.parked_result(row)
+        return park_guard_callback(
+            self, active, name, params, denial, reason,
+            trigger=trigger, honor_toggle=honor_toggle,
+        )

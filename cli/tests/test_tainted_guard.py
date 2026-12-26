@@ -585,7 +585,7 @@ class CapabilitySpecTest(unittest.TestCase):
     def test_registry_tools_labelled_and_counts(self) -> None:
         from tools.specs import base as specs_base
 
-        self.assertEqual(len(registry.TOOL_REGISTRY), 71)
+        self.assertEqual(len(registry.TOOL_REGISTRY), 72)
         mutating = 0
         for name, spec in registry.TOOL_REGISTRY.items():
             with self.subTest(tool=name):
@@ -598,7 +598,7 @@ class CapabilitySpecTest(unittest.TestCase):
                 if spec.mutating:
                     mutating += 1
                     self.assertTrue(caps)
-        self.assertEqual(mutating, 31)
+        self.assertEqual(mutating, 32)
 
     def test_docs_match_registry(self) -> None:
         path = Path(__file__).resolve().parents[2] / "docs" / "tool-capabilities.md"
@@ -607,13 +607,14 @@ class CapabilitySpecTest(unittest.TestCase):
         actual = path.read_text(encoding="utf-8")
         self.assertEqual(actual, expected, "docs/tool-capabilities.md 与 TOOL_REGISTRY 不一致")
         table_rows = [line for line in actual.splitlines() if line.startswith("| `")]
-        self.assertEqual(len(table_rows), 71)
+        self.assertEqual(len(table_rows), 72)
 
     def test_path_based_write_tools_declare_capabilities_for(self) -> None:
         """A1：静态能力含写标签的工具必须按路径判定；豁免清单写死并写明理由。"""
         exempt = {
             "add_todo": "只写 agent 自己的待办存储（DATA_DIR），没有目标路径参数",
             "complete_todo": "只写 agent 自己的待办存储（DATA_DIR），没有目标路径参数",
+            "mail_draft": "只写 DATA_DIR 下的待批准存储",
             "browser_screenshot": "文件名只允许简单字符且固定写入工作区 artifacts/，没有目标路径参数",
         }
         missing: set[str] = set()

@@ -109,6 +109,25 @@ def _permission_prompt(permission_mode: str | None) -> str | None:
     return _PERMISSION_MODE_PROMPTS.get(str(resolved).strip().lower())
 
 
+MAIL_DRAFT_PROMPT = (
+    "邮件草稿与发信规则："
+    "用户要你准备一封要发给对方的回复、且没有说要保存到文件时，用 mail_draft 存为待批准草稿；"
+    "如果用户要求写进文件（例如「起草回复并保存到 replies/」），照做用写文件工具（write_file），"
+    "不要调用 mail_draft；"
+    "只有用户明确说「发出去」「直接发」时才用 mail_send。"
+)
+
+
+def _mail_draft_prompt_available() -> bool:
+    """仅在 daemon 停放回调作用域内为 True（CLI / 裸内核不注入草稿工具提示）。"""
+    try:
+        from tools.parked_scope import _PARK_CALLBACK
+
+        return _PARK_CALLBACK.get() is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _build_system_prompt(
     preferences: dict[str, Any],
     todos: list[dict[str, Any]],
@@ -116,6 +135,7 @@ def _build_system_prompt(
     mode: str | None = None,
     permission_mode: str | None = None,
     query: str | None = None,
+    park_callback_available: bool | None = None,
 ) -> str:
     """组装系统提示（规格 CLI v2 5.5 / v4 P0 #6）。
 
@@ -258,6 +278,12 @@ def _build_system_prompt(
 
     if _is_plan_mode(mode):
         lines.append(_PLAN_MODE_PROMPT)
+    elif (
+        park_callback_available
+        if park_callback_available is not None
+        else _mail_draft_prompt_available()
+    ):
+        lines.append(MAIL_DRAFT_PROMPT)
 
     pending_todos = [
         item
@@ -353,6 +379,7 @@ def _build_messages(state: AgentState) -> list[dict[str, Any]]:
                 mode=state.get("mode"),
                 permission_mode=getattr(state.get("context"), "permission_mode", None),
                 query=_last_user_query(state),
+                park_callback_available=_mail_draft_prompt_available(),
             ),
         }
     ]

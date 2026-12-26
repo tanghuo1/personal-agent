@@ -48,7 +48,8 @@ STATUS_FAILED = "failed"
 
 TRIGGER_TIMEOUT = "timeout"
 TRIGGER_GUARD = "guard"
-TRIGGERS = frozenset({TRIGGER_TIMEOUT, TRIGGER_GUARD})
+TRIGGER_DRAFT = "draft"
+TRIGGERS = frozenset({TRIGGER_TIMEOUT, TRIGGER_GUARD, TRIGGER_DRAFT})
 
 EXPIRY_DAYS = 7
 EXPIRY_SECONDS = EXPIRY_DAYS * 86400
@@ -422,6 +423,8 @@ def park_action(
     now: float | None = None,
     agent_schedule: bool = False,
     notify: bool = True,
+    draft_limit: bool = False,
+    taint_sources: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """写一条待批准行（去重：同工具+同参数+同会话/同定时任务已有 pending）。
 
@@ -497,6 +500,10 @@ def park_action(
                 and isinstance(preview_context.get("snapshot"), dict)
                 else {}
             )
+        trigger_value = trigger if trigger in TRIGGERS else TRIGGER_GUARD
+        taint_sources = (
+            taint_sources if taint_sources is not None else _taint_sources_from(denial)
+        )
         preview_dict = build_edit_preview(
             {
                 "tool": str(tool),
@@ -508,7 +515,6 @@ def park_action(
             },
             preview_dict,
         )
-        trigger_value = trigger if trigger in TRIGGERS else TRIGGER_GUARD
         parked_id = uuid.uuid4().hex
         expires_at = current + EXPIRY_SECONDS
         attachments = (
@@ -517,7 +523,15 @@ def park_action(
             else []
         )
         capabilities = _capabilities_for(tool, values)
-        taint_sources = _taint_sources_from(denial)
+        if draft_limit or trigger_value == TRIGGER_DRAFT:
+            from .parked_draft import enforce_draft_limits
+
+            enforce_draft_limits(
+                connection,
+                schedule_id=schedule_id,
+                session_id=session_id,
+                current=current,
+            )
         connection.execute(
             """
             INSERT INTO parked_actions(
@@ -691,6 +705,7 @@ __all__ = [
     "STATUS_REJECTED",
     "TRIGGER_GUARD",
     "TRIGGER_TIMEOUT",
+    "TRIGGER_DRAFT",
     "approve_parked",
     "count_pending_readonly",
     "ensure_schema",

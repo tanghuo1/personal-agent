@@ -93,7 +93,7 @@ tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_exter
 「等你批准的 N 件事」「昨天 agent 做了什么」两节只含工具名、打码后的邮箱、
 条数与计数，不含邮件主题/正文、日程标题或操作记录 summary 等外部文本。
 
-## 全部内置工具（71 个）
+## 全部内置工具（72 个）
 
 | 工具 | mutating | confirm_required | capabilities | 按调用判定 |
 |---|---|---|---|---|
@@ -122,6 +122,7 @@ tainted 守卫：当前会话读过外部内容后，带 `execute` / `send_exter
 | `mail_read` | 否 | 否 | `read_external` | 否 |
 | `mail_save_attachment` | 是 | 否 | `write_workspace` | 是 |
 | `mail_send` | 是 | 是 | `send_external` | 否 |
+| `mail_draft` | 是 | 否 | `write_workspace` | 否 |
 | `mail_mark` | 是 | 是 | `delete` | 否 |
 | `mail_move` | 是 | 是 | `delete` | 否 |
 | `mail_archive` | 是 | 是 | `delete` | 否 |

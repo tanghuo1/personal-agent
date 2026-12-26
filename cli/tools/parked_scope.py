@@ -26,6 +26,27 @@ _PARKED_EXECUTION: contextvars.ContextVar[bool] = contextvars.ContextVar(
 _PARKED_EDITED: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "parked_edited", default=False
 )
+_PARKED_TRIGGER: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "parked_trigger", default=""
+)
+# C1 草稿限额：定时任务里起草时「同一会话」按同一定时任务计（由 Runtime 轮次作用域写入）。
+_PARK_SCHEDULE_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "park_schedule_id", default=None
+)
+
+
+@contextlib.contextmanager
+def park_schedule_scope(schedule_id: str | None):
+    """在 ``with`` 作用域内记录当前定时任务 id（用于 mail_draft 限额口径）。"""
+    token = _PARK_SCHEDULE_ID.set(str(schedule_id) if schedule_id else None)
+    try:
+        yield
+    finally:
+        _PARK_SCHEDULE_ID.reset(token)
+
+
+def current_park_schedule_id() -> str | None:
+    return _PARK_SCHEDULE_ID.get()
 
 
 @contextlib.contextmanager
@@ -44,13 +65,15 @@ def park_unconfirmed_scope(callback: Callable[..., Any] | None):
 
 
 @contextlib.contextmanager
-def parked_execution_scope(edited: bool = False):
+def parked_execution_scope(edited: bool = False, trigger: str = ""):
     """在 ``with`` 作用域内标记正在执行待批准操作（``edited`` 表示改过再批）。"""
     token = _PARKED_EXECUTION.set(True)
     edited_token = _PARKED_EDITED.set(bool(edited))
+    trigger_token = _PARKED_TRIGGER.set(str(trigger or ""))
     try:
         yield
     finally:
+        _PARKED_TRIGGER.reset(trigger_token)
         _PARKED_EDITED.reset(edited_token)
         _PARKED_EXECUTION.reset(token)
 
@@ -102,16 +125,28 @@ def maybe_park_guard_denial(
 def parked_summary_kwargs(
     name: str, values: dict[str, Any], result: Any, capabilities: frozenset[str]
 ) -> dict[str, Any]:
-    """待批准执行时给操作记录 summary 加「[待批准]」或「[待批准·已修改]」前缀。"""
-    if not is_parked_execution():
+    """待批准执行时给操作记录 summary 加「[待批准]」或「[待批准·已修改]」前缀。
+
+    草稿（``mail_draft`` 工具调用、或 ``trigger='draft'`` 草稿行批准后执行）写明「草稿」。
+    """
+    is_draft = name == "mail_draft" or _PARKED_TRIGGER.get() == "draft"
+    if not is_draft and not is_parked_execution():
         return {}
     from daemon.actions import build_action_summary
 
+    lookup_name = "mail_draft" if (name == "mail_draft" or is_draft) else name
     result_dict = result if isinstance(result, dict) else {"ok": False}
     base_summary, _base_target = build_action_summary(
-        name, values, result_dict, capabilities
+        lookup_name, values, result_dict, capabilities
     )
-    prefix = "[待批准·已修改]" if _PARKED_EDITED.get() else "[待批准]"
+    if _PARKED_TRIGGER.get() == "draft" and _PARKED_EDITED.get():
+        prefix = "[待批准·草稿·已修改]"
+    elif _PARKED_TRIGGER.get() == "draft":
+        prefix = "[待批准·草稿]"
+    elif name == "mail_draft":
+        prefix = "[待批准·草稿]"
+    else:
+        prefix = "[待批准·已修改]" if _PARKED_EDITED.get() else "[待批准]"
     if not base_summary.startswith("[待批准"):
         base_summary = f"{prefix} {base_summary}"
     return {"summary": base_summary}

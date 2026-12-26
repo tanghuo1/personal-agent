@@ -32,8 +32,8 @@ from .shell_tool import dangerous_command_reason
 from .specs import CAPABILITIES, ToolSpec, build_tool_specs
 from .parked_scope import (
     PARKABLE_TOOLS, is_parked_execution, maybe_park_guard_denial,
-    park_unconfirmed_enabled, park_unconfirmed_scope, parked_execution_scope,
-    parked_summary_kwargs, release_approval_token,
+    park_schedule_scope, park_unconfirmed_enabled, park_unconfirmed_scope,
+    parked_execution_scope, parked_summary_kwargs, release_approval_token,
 )
 from .untrusted import source_for_tool, wrap_untrusted
 

@@ -160,7 +160,10 @@ def _run_calendar_accept_invite(
     with (
         registry.action_context(row.get("sessionId"), row.get("turnId")),
         registry.approved_tool_call(tool),
-        registry.parked_execution_scope(edited=bool(row.get("editCount") or 0)),
+        registry.parked_execution_scope(
+                edited=bool(row.get("editCount") or 0),
+                trigger=str(row.get("trigger") or ""),
+            ),
     ):
         result = _calendar_external.apply_invite_events(events, uid=uid)
         spec = registry.TOOL_REGISTRY.get(tool)
@@ -212,7 +215,10 @@ def _run_handler(
     with (
         registry.action_context(row.get("sessionId"), row.get("turnId")),
         registry.approved_tool_call(tool),
-        registry.parked_execution_scope(edited=bool(row.get("editCount") or 0)),
+        registry.parked_execution_scope(
+                edited=bool(row.get("editCount") or 0),
+                trigger=str(row.get("trigger") or ""),
+            ),
     ):
         result = handler(dict(params))
     if not isinstance(result, dict) or "ok" not in result:
