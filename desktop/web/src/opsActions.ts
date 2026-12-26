@@ -49,6 +49,13 @@ export const ACTION_CAPABILITY_LABELS: Record<string, string> = {
   read_external: "读取外部",
 };
 
+export function actionCapabilityLabels(action: Pick<ActionItem, "tool" | "capabilities">): string[] {
+  // C1 mail_draft：按工具名显示「起草邮件」，不显示成 write_workspace 的「写文件」。
+  if (action.tool === "mail_draft") return ["起草邮件"];
+  const caps = Array.from(new Set(action.capabilities.map((cap) => ACTION_CAPABILITY_LABELS[cap] ?? cap)));
+  return caps;
+}
+
 export function actionMatchesFilter(action: ActionItem, filter: ActionFilter): boolean {
   if (filter === "all") return true;
   if (filter === "write") {

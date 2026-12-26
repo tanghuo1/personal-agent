@@ -89,6 +89,7 @@ export const PARKED_STATUS_LABELS: Record<string, string> = {
 export const PARKED_TRIGGER_LABELS: Record<string, string> = {
   timeout: "审批超时",
   guard: "污染守卫",
+  draft: "助手起草",
 };
 
 export const RUN_STATUS_LABELS: Record<string, string> = {

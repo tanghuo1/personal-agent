@@ -8,7 +8,7 @@ import { ACTION_RESULT_LABELS, PARKED_STATUS_LABELS, PARKED_TRIGGER_LABELS, RUN_
 import { ApprovalPreviewView } from "./AppParts";
 import { redactSecrets } from "./markdown";
 import { toolLabel } from "./state";
-import { ACTION_CAPABILITY_LABELS, ACTION_FILTERS, buildDraftReplyPrompt, classifyRunOutcome, type ActionItem } from "./ops";
+import { ACTION_FILTERS, actionCapabilityLabels, buildDraftReplyPrompt, classifyRunOutcome, type ActionItem } from "./ops";
 
 export function TasksPanel({o, sessionId}: { o: ReturnType<typeof useTasksTab>, sessionId: string | null | undefined }) {
   const { tasks, tasksError, runs, runsError, expandedRunTools, toggleRunTools } = o;
@@ -325,11 +325,7 @@ export function ActionsPanel({o, onSelectSession}: { o: ReturnType<typeof useAct
                   </h3>
                   <ul className="task-list">
                     {group.items.map((item: ActionItem) => {
-                      const caps = Array.from(
-                        new Set(
-                          item.capabilities.map((cap) => ACTION_CAPABILITY_LABELS[cap] ?? cap),
-                        ),
-                      );
+                      const caps = actionCapabilityLabels(item);
                       return (
                         <li
                           key={item.id}
@@ -453,7 +449,12 @@ export function ParkedPanel({ o }: { o: ReturnType<typeof useParkedTab> }) {
                   <div className="ops-meta dim">（无预览）</div>
                 )}
                 <div className="ops-meta parked-sources">
-                  来源：{sources ? redactSecrets(sources) : "无外部内容"}
+                  来源：
+                  {item.trigger === "draft"
+                    ? `来自读过外部内容的会话${sources ? `（${redactSecrets(sources)}）` : ""}`
+                    : sources
+                      ? redactSecrets(sources)
+                      : "无外部内容"}
                 </div>
                 <div className="ops-meta parked-times">
                   创建时间：{formatDateTime(item.createdAt)} · 过期时间：{formatDateTime(item.expiresAt)}

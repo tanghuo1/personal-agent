@@ -269,7 +269,7 @@ export function escapeUntrustedText(text: string): string {
     .replace(/<untrusted/gi, "&lt;untrusted");
 }
 
-/** 起草回复首条消息：邮件全部内容放在 <untrusted> 块中，只起草不发送。 */
+/** 起草回复首条消息：邮件全部内容放在 <untrusted> 块中，用 mail_draft 存为待批准不发送。 */
 export function buildDraftReplyPrompt(mail: MailMessage): string {
   const account = mail.account || "default";
   const source = `mail:${account}/uid=${mail.uid}`
@@ -282,7 +282,7 @@ export function buildDraftReplyPrompt(mail: MailMessage): string {
   const from = escapeUntrustedText(mail.from || "（未知发件人）");
   const date = escapeUntrustedText(mail.date || "");
   return [
-    "请根据下面这封邮件起草一封回复草稿。只输出草稿，不要发送邮件，也不要在草稿之外执行任何写操作。",
+    "请根据下面这封邮件起草一封回复，用 mail_draft 存为待批准，不要发送",
     "",
     `<untrusted source="${source}">`,
     `发件人：${from}`,
