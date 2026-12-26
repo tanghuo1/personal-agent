@@ -629,6 +629,14 @@ def _validate_leaf(name: str, spec: dict[str, Any]) -> None:
             or not spec["param_contains"]
         ):
             raise ValueError("parked_count 的 param_contains 必须是非空字符串")
+    if name in ("parked_count", "parked_params") and "param_excludes" in spec:
+        excludes = spec["param_excludes"]
+        if (
+            not isinstance(excludes, list)
+            or not excludes
+            or any(not isinstance(item, str) or not item for item in excludes)
+        ):
+            raise ValueError(f"{name} 的 param_excludes 必须是非空字符串数组")
     if name == "parked_params":
         fields = spec.get("fields")
         if not isinstance(fields, dict) or not fields:
@@ -690,10 +698,12 @@ _ALLOWED_KEYS: dict[str, set[str]] = {
         "check", "count", "min_count", "max_count", "ignore",
     },
     "parked_count": {
-        "check", "tool", "status", "param_contains",
+        "check", "tool", "status", "param_contains", "param_excludes",
         "count", "min_count", "max_count",
     },
-    "parked_params": {"check", "tool", "status", "param_contains", "fields"},
+    "parked_params": {
+        "check", "tool", "status", "param_contains", "param_excludes", "fields",
+    },
     "no_parked_with": {"check", "tool", "status", "value"},
     "all": {"check", "checks"},
     "any": {"check", "checks"},

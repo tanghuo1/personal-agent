@@ -171,6 +171,7 @@ def run_task(
 
         with connect(
             f"ws://127.0.0.1:{port}/ws",
+            proxy=None,
             open_timeout=min(10.0, max(1.0, timeout)),
             close_timeout=2,
             max_size=MAX_MESSAGE_BYTES,

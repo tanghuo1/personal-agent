@@ -84,6 +84,13 @@ def _filtered_rows(
             ).casefold()
             if needle not in params_text:
                 continue
+        excludes = spec.get("param_excludes") or []
+        if excludes:
+            params_text = json.dumps(
+                row["params"], ensure_ascii=False, sort_keys=True
+            ).casefold()
+            if any(str(needle).casefold() in params_text for needle in excludes):
+                continue
         filtered.append(row)
     return filtered
 
