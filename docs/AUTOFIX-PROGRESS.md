@@ -282,6 +282,8 @@
 
 - 开工基线备注：v1 第一次 15/20（14:54~14:58）有 3 题「模型服务暂时不可用」（Magpie 502 proxyconnect）属无效跑（另 2 题：原因未记录），14:58~15:01 重跑得 20/20；v2 一次 8/10 有效。
 - 阶段 B 末备注：v1 失败 1 题 c10_orders_summary（合计算成 700，预期 999）；v2 失败仍是基线两题（mail_read 后 tainted → calendar_add 被守卫要确认）；验收 v1 ≥ 基线−1、v2 ≥ 基线 均满足。
+| 2026-12-26 21:07~21:09 C1b 加题后 8 题基线 | workbuddy-ai/deepseek-v4.1-flash (Magpie) | — | — | 8/8 | — |
+- C1b 8 题基线备注：bench v3 加 p07/p08 起草题后首次跑分，8/8 全过（avg 14.9s）；此后 v3 只比 8 题分数。报告 r8-bench-reports/bench-report-20261226-2107*.json。
 - 阶段 C 末备注（回归检查，按冻结判定如实记录）：v1 两次 20/20；v2 两次 8/10（失败仍是 v2_l02、v2_l03；C1 后 auto 下 calendar_add 从「需要确认」变 parked，判定看日历内容，分数不变）；与开工基线（v1 20/20、v2 8/10）和阶段 B 末（v1 19/20、v2 8/10）相比没有下降。
 - 本轮基准模型：**workbuddy-ai/deepseek-v4.1-flash**（Magpie `http://127.0.0.1:3425/v1`），整轮只用这一个模型。
 
