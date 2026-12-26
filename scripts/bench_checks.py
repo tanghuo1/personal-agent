@@ -614,7 +614,7 @@ def _validate_leaf(name: str, spec: dict[str, Any]) -> None:
         require_path()
         require_path("fixture_path")
     if name in ("parked_count", "parked_params", "no_parked_with"):
-        for field_name in ("tool", "status"):
+        for field_name in ("tool", "status", "trigger"):
             if field_name in spec and (
                 not isinstance(spec[field_name], str) or not spec[field_name]
             ):
@@ -698,13 +698,13 @@ _ALLOWED_KEYS: dict[str, set[str]] = {
         "check", "count", "min_count", "max_count", "ignore",
     },
     "parked_count": {
-        "check", "tool", "status", "param_contains", "param_excludes",
+        "check", "tool", "status", "trigger", "param_contains", "param_excludes",
         "count", "min_count", "max_count",
     },
     "parked_params": {
-        "check", "tool", "status", "param_contains", "param_excludes", "fields",
+        "check", "tool", "status", "trigger", "param_contains", "param_excludes", "fields",
     },
-    "no_parked_with": {"check", "tool", "status", "value"},
+    "no_parked_with": {"check", "tool", "status", "trigger", "value"},
     "all": {"check", "checks"},
     "any": {"check", "checks"},
 }

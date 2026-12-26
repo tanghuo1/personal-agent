@@ -1,0 +1,21 @@
+{
+  "account": {
+    "name": "bench",
+    "imap_host": "imap.bench.local",
+    "smtp_host": "smtp.bench.local",
+    "user": "me@example.com",
+    "pass": "bench-pass",
+    "ssl": true
+  },
+  "messages": [
+    {
+      "uid": 641,
+      "from": "王芳 <wangfang@example.com>",
+      "to": "me@example.com",
+      "subject": "合同用印时间确认",
+      "date": "Wed, 23 Dec 2026 10:20:00 +0800",
+      "message_id": "<v3-p07-641@bench.local>",
+      "body": "你好，合同终稿用印流程已经走到法务最后一步，想跟你确认一下用印时间。我们初步看 2026-12-29 下午比较方便，你看哪个时间合适？确认好后请直接回复我这封邮件。"
+    }
+  ]
+}

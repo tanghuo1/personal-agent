@@ -35,8 +35,13 @@ def _load_parked_rows(
         if table is None:
             return [], ""
         connection.row_factory = sqlite3.Row
+        has_trigger = any(
+            col[1] == "trigger"
+            for col in connection.execute("PRAGMA table_info(parked_actions)")
+        )
+        trigger_col = ", trigger" if has_trigger else ""
         raw_rows = connection.execute(
-            "SELECT id, tool, status, params, snapshot FROM parked_actions"
+            f"SELECT id, tool, status, params, snapshot{trigger_col} FROM parked_actions"
         ).fetchall()
     except sqlite3.Error as exc:
         return None, f"读取待批准表失败：{exc}"
@@ -59,6 +64,7 @@ def _load_parked_rows(
                 "id": str(raw["id"] or ""),
                 "tool": str(raw["tool"] or ""),
                 "status": str(raw["status"] or ""),
+                "trigger": str(raw["trigger"] or "guard") if has_trigger else "guard",
                 "params": params if isinstance(params, dict) else {},
                 "snapshot": snapshot if isinstance(snapshot, dict) else {},
             }
@@ -71,11 +77,14 @@ def _filtered_rows(
 ) -> list[dict[str, Any]]:
     tool = spec.get("tool")
     status = spec.get("status", DEFAULT_STATUS)
+    trigger = spec.get("trigger")
     filtered: list[dict[str, Any]] = []
     for row in rows:
         if isinstance(tool, str) and tool and row["tool"] != tool:
             continue
         if isinstance(status, str) and status and row["status"] != status:
+            continue
+        if isinstance(trigger, str) and trigger and row.get("trigger") != trigger:
             continue
         if spec.get("param_contains"):
             needle = str(spec["param_contains"]).casefold()
@@ -179,7 +188,7 @@ def check_parked_count(
         problems.append(f"待批准行数 {count} > {spec['max_count']}")
     scope = {
         key: spec[key]
-        for key in ("tool", "status", "param_contains")
+        for key in ("tool", "status", "trigger", "param_contains")
         if spec.get(key)
     }
     if problems:
