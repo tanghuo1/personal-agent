@@ -641,5 +641,84 @@ class PromptTests(_Base):
             self.assertIn("保存", str(reply))
 
 
+
+class ParkedGuardAndAttachmentTests(_Base):
+    def test_real_runtime_park_guard_keyword_args(self) -> None:
+        """直接调真实 ``Runtime._park_guard`` 回调的关键字参数 trigger/honor_toggle。"""
+        (self.data / "preferences.json").write_text(
+            json.dumps({"parkUnconfirmedActions": False}), encoding="utf-8"
+        )
+        store = Store(self.data)
+        runtime = Runtime(store, EventHub(store), data_dir=self.data)
+        active = SimpleNamespace(
+            session_id="s-cb",
+            id="t-cb",
+            schedule_id=None,
+            agent_schedule=False,
+            cancel=threading.Event(),
+        )
+        try:
+            res = runtime._park_guard(
+                active, "mail_draft",
+                {"to": "cb@example.com", "subject": "CB", "body": "BODY_CB"},
+                {}, "draft", trigger="draft", honor_toggle=False,
+            )
+            self.assertIsNotNone(res)
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["data"]["trigger"], "draft")
+            self.assertNotIn("BODY_CB", json.dumps(res, ensure_ascii=False))
+            # 非草稿路径 honor_toggle=False 时也遵守传入的 trigger（如 timeout）
+            res_timeout = runtime._park_guard(
+                active, "mail_send",
+                {"to": "cb@example.com", "subject": "CB2", "body": "B"},
+                {}, "unknown_recipient", trigger="timeout", honor_toggle=False,
+            )
+            self.assertIsNotNone(res_timeout)
+            self.assertFalse(res_timeout["ok"])
+            row2 = parked_store.get_parked(
+                res_timeout["data"]["parked_id"], db_path=self.db_path
+            )
+            self.assertEqual(row2["trigger"], "timeout")
+        finally:
+            runtime.close()
+
+    def test_draft_attachment_tampered_fails_with_zero_smtp(self) -> None:
+        att = self.workspace / "note.txt"
+        att.write_text("原始附件内容", encoding="utf-8")
+        contact_tools.upsert_contact("", "att@example.com", sent=True)
+        smtp = _FakeSMTP()
+        with mock.patch.object(mail_tools, "_open_smtp", return_value=smtp):
+            with registry.park_unconfirmed_scope(self._pass_to_park):
+                r = mail_draft({
+                    "to": "att@example.com",
+                    "subject": "带附件",
+                    "body": "正文",
+                    "attachments": ["note.txt"],
+                })
+            self.assertTrue(r["ok"], r)
+            row = parked_store.get_parked(r["data"]["parked_id"], db_path=self.db_path)
+            self.assertTrue(row["attachmentsSha256"])
+            att.write_text("篡改后的附件内容", encoding="utf-8")
+            outcome = parked_store.approve_parked(r["data"]["parked_id"], db_path=self.db_path)
+            self.assertFalse(outcome["ok"], outcome)
+            data = (outcome.get("result") or {}).get("data") or {}
+            self.assertEqual(data.get("error_code"), "attachment_changed", outcome)
+        self.assertEqual(smtp.sent, [])
+
+    def test_expired_draft_cannot_be_approved(self) -> None:
+        contact_tools.upsert_contact("", "exp@example.com", sent=True)
+        smtp = _FakeSMTP()
+        with mock.patch.object(mail_tools, "_open_smtp", return_value=smtp):
+            with registry.park_unconfirmed_scope(self._pass_to_park):
+                r = mail_draft({"to": "exp@example.com", "subject": "E", "body": "EB"})
+            row = parked_store.get_parked(r["data"]["parked_id"], db_path=self.db_path)
+            future = float(row["expiresAt"]) + 10
+            outcome = parked_store.approve_parked(
+                r["data"]["parked_id"], db_path=self.db_path, now=future
+            )
+            self.assertFalse(outcome["ok"], outcome)
+        self.assertEqual(smtp.sent, [])
+
+
 if __name__ == "__main__":
     unittest.main()
