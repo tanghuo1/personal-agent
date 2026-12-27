@@ -449,6 +449,8 @@
 ### CI 首次失败记录
 | 提交 | job | 用例 | 原因判断 | 处理 |
 |---|---|---|---|---|
+| 第八轮 C2（`1e75e38`，run f57cb27） | Python tests 与 Python tests (Linux) FAILED (errors=5)：test_c2_notify_direct 5 条（标题 3 + action_ref 2）在 CI 干净环境报「邮箱未配置」——测试 setUp 只 patch 了 DATA_DIR；本机环境变量带 MAIL_ACCOUNTS 所以本地过、CI 没有该变量 | 修根因 `5be97df`+`b054cc0`：两个测试类 setUp 显式注入与 test_c1_parked_actions 相同的假 MAIL_ACCOUNTS（imap.example.com 假值）+ NOTIFY_DESKTOP=0 + PUSH_CHANNELS=""，并用 `MAIL_ACCOUNTS=`（空）环境验证 7/7 过；本机此前通过是环境变量泄漏掩盖缺陷，未放宽任何断言；修复后定向 8 条 + redteam 152 + daily 21 全过 |
+
 
 ### 基准对比（同一模型）
 | 时间 | 模型 | bench v1 | bench v2 | bench v3 | v2/v3 失败题号 |
