@@ -483,6 +483,14 @@
 
 ### 各阶段发版核对
 - 阶段 C（desktop-v0.1.38 / CLI 0.1.34，`a388976`）：发版前用 `gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=<sha>&per_page=50"` 核对 4c1db98..226aba0：有单独 run 的提交 `1dea2e8`、`e05519c`、`226aba0` 全部 attempt=1 success（`607afc1` 与 C1 五个功能提交共享 push run；`f57cb27` 有 2 run（1 success + 1 failure=阶段 C 首次 CI 失败，C2 测试环境缺 MAIL_ACCOUNTS，已修根因 `5be97df`+`b054cc0` 重推全绿）；`18b686a`、`d042cde`、`4a35cf9` 与 docs 一起的 push 共享 run）；`run_attempt>1`：0 个（失败用修复提交重推，未重跑同一提交）。tag CI 两个 run 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
+
+### 第八轮完成标准核对
+- 标准 1（13 项全完成）：A1–A6、B0、B1、B2、C1、C1b、C2、C3 全部完成，0 部分、0 阻塞；
+- 标准 2（CI 五 job 全绿 + Releases 最新 0.1.38 资产齐全）：最后一次 push（`1f42a59`）CI 五 job 全绿；desktop-v0.1.38 Latest，资产 latest.yml / PersonalAgent-Portable-0.1.38.exe / PersonalAgent-Setup-0.1.38.exe / blockmap 齐全（CLI 0.1.34）；
+- 标准 3（测试 >2732 且 0 失败 + 断网代理全量一次 0 失败）：测试 2732 → 2859(+127)；`HTTP_PROXY=http://127.0.0.1:9` 全量 `Ran 2859 tests ... OK (skipped=5)`（`1f42a59` 修复 GBK 解码 TypeError 后，2026-12-27 16:12）；
+- 标准 4（红队 ≥74 全拦）：70 → 74 样本（rt-73/74 mail_draft 起草、rt-75/76 taint 续做通知标题），152/152 全拦；
+- 标准 5（阶段 C 各 push CI 首次全过）：✗ 记录一次——C2 `f57cb27` Python tests (Linux) 与 Python tests 首次失败（测试环境缺 MAIL_ACCOUNTS），修根因 `5be97df`+`b054cc0` 后全绿；其余阶段 C push（`607afc1`、`1dea2e8`、`e05519c`、`226aba0`）首次全过；
+- 已知限制补记：A2 test_08 在本机处于 300 ms 预算临界（312–313 ms，偶见 94 ms），CI runner 全过；A3 不比基线差用例子进程输出改 UTF-8 解码（GBK 控制台会崩读线程 → stderr=None → TypeError）。
 - 阶段 B（desktop-v0.1.37 / CLI 0.1.33，`55ccfda`）：发版前用 `gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=<sha>&per_page=50"` 核对 5237efa..e8682a3：有单独 run 的提交 `c8a0629`、`9eb9664`、`e8682a3` 全部 attempt=1 success（`32a2418`、`a35cddf`、`073484a` 与随后的提交同 push 共享 run，API 无单独 run）；`run_attempt>1`：0 个；阶段 B 无 CI 首次失败。tag CI 两个 run 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 - 阶段 A（desktop-v0.1.36 / CLI 0.1.32，`5237efa`）：发版前用 `gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=<sha>&per_page=50"` 核对 24e41bb..4931f1f：有单独 run 的提交 `7b5d941`、`15a4d3f`、`0e81e23`、`6fc2013`、`570c873`、`8b00f1d`、`4931f1f` 全部 attempt=1 success（`7ba001a`、`6d936c7`、`9784d5c`、`edbbc0f`、`c71a7b5`、`2584b7d` 与随后的提交同 push 共享 run，API 无单独 run）；`run_attempt>1`：0 个；阶段 A 无 CI 首次失败。tag CI 两个 run 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 ### 待人工验证
