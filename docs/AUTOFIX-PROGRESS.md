@@ -482,6 +482,7 @@
 | A2-5 | ICS 导出每日规则 366 天窗口 | <50 ms，366 条 | 366 条 |
 
 ### 各阶段发版核对
+- 阶段 C（desktop-v0.1.38 / CLI 0.1.34，`a388976`）：发版前用 `gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=<sha>&per_page=50"` 核对 4c1db98..226aba0：有单独 run 的提交 `1dea2e8`、`e05519c`、`226aba0` 全部 attempt=1 success（`607afc1` 与 C1 五个功能提交共享 push run；`f57cb27` 有 2 run（1 success + 1 failure=阶段 C 首次 CI 失败，C2 测试环境缺 MAIL_ACCOUNTS，已修根因 `5be97df`+`b054cc0` 重推全绿）；`18b686a`、`d042cde`、`4a35cf9` 与 docs 一起的 push 共享 run）；`run_attempt>1`：0 个（失败用修复提交重推，未重跑同一提交）。tag CI 两个 run 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 - 阶段 B（desktop-v0.1.37 / CLI 0.1.33，`55ccfda`）：发版前用 `gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=<sha>&per_page=50"` 核对 5237efa..e8682a3：有单独 run 的提交 `c8a0629`、`9eb9664`、`e8682a3` 全部 attempt=1 success（`32a2418`、`a35cddf`、`073484a` 与随后的提交同 push 共享 run，API 无单独 run）；`run_attempt>1`：0 个；阶段 B 无 CI 首次失败。tag CI 两个 run 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 - 阶段 A（desktop-v0.1.36 / CLI 0.1.32，`5237efa`）：发版前用 `gh api "repos/tanghuo1/personal-agent/actions/runs?head_sha=<sha>&per_page=50"` 核对 24e41bb..4931f1f：有单独 run 的提交 `7b5d941`、`15a4d3f`、`0e81e23`、`6fc2013`、`570c873`、`8b00f1d`、`4931f1f` 全部 attempt=1 success（`7ba001a`、`6d936c7`、`9784d5c`、`edbbc0f`、`c71a7b5`、`2584b7d` 与随后的提交同 push 共享 run，API 无单独 run）；`run_attempt>1`：0 个；阶段 A 无 CI 首次失败。tag CI 两个 run 全绿，Latest，资产 latest.yml / Portable / Setup / blockmap 齐全。
 ### 待人工验证
