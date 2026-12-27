@@ -478,9 +478,15 @@ class NotWorseThanBaselineTests(unittest.TestCase):
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=120,
             )
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(
+            proc.returncode,
+            0,
+            ((proc.stdout or "") + (proc.stderr or ""))[-2000:],
+        )
 
 
 if __name__ == "__main__":  # pragma: no cover
