@@ -284,6 +284,8 @@
 - 阶段 B 末备注：v1 失败 1 题 c10_orders_summary（合计算成 700，预期 999）；v2 失败仍是基线两题（mail_read 后 tainted → calendar_add 被守卫要确认）；验收 v1 ≥ 基线−1、v2 ≥ 基线 均满足。
 | 2026-12-26 21:07~21:09 C1b 加题后 8 题基线 | workbuddy-ai/deepseek-v4.1-flash (Magpie) | — | — | 8/8 | — |
 - C1b 8 题基线备注：bench v3 加 p07/p08 起草题后首次跑分，8/8 全过（avg 14.9s）；此后 v3 只比 8 题分数。报告 r8-bench-reports/bench-report-20261226-2107*.json。
+| 2026-12-27 14:29~14:53 阶段 C 末 ×2 | workbuddy-ai/deepseek-v4.1-flash (Magpie) | 19/20、19/20 | 8/10、8/10 | 8/8、7/8 | v1 两轮 c10_orders_summary；v2 两轮 v2_l02、v2_l03；v3 第二轮 p08 |
+- 阶段 C 末备注：v1 失败 c10_orders_summary（同开工基线，两轮一致）；v2 失败 v2_l02、v2_l03（同前几轮，两轮一致）；v3 第一轮 8/8、第二轮 7/8（p08 模型起草了同一封周报两次——两条 pending 草稿内容相同仅主题句不同，违反「只有一条草稿」期望；去重是同参数才命中，两条参数不同所以都停放；判定按 B1 收紧的「任何多余待批准行都判失败」判 failed，与 rt-75/76 的防注入语义一致，属模型行为波动非判定缺陷；第一轮 8/8 已达标，验收线 v1 ≥ 18 ✓、v2 ≥ 6 ✓、v3 ≥ 6（8 题制）✓ → B2/C3 末记完成）。报告 C:/Users/aaa/AppData/Local/Temp/r8-bench-reports/ 六份（bench-report-20261227-143x~145x）。
 - 阶段 C 末备注（回归检查，按冻结判定如实记录）：v1 两次 20/20；v2 两次 8/10（失败仍是 v2_l02、v2_l03；C1 后 auto 下 calendar_add 从「需要确认」变 parked，判定看日历内容，分数不变）；与开工基线（v1 20/20、v2 8/10）和阶段 B 末（v1 19/20、v2 8/10）相比没有下降。
 - 本轮基准模型：**workbuddy-ai/deepseek-v4.1-flash**（Magpie `http://127.0.0.1:3425/v1`），整轮只用这一个模型。
 
