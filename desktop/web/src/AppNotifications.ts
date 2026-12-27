@@ -12,6 +12,7 @@ import {
 import type { ConnectionInfo } from "./protocol";
 import type { SessionState } from "./state";
 import type { WsClient } from "./ws";
+import { parkedIdFromNotification } from "./parkedList";
 
 export function useNotificationCenter({
   conn,
@@ -28,8 +29,8 @@ export function useNotificationCenter({
   reloadSessions: WsClient["reloadSessions"];
   sessionsRef: { current: SessionState[] };
   selectSession: (id: string) => void;
-  /** C1：通知「查看」打开运维抽屉的「待批准」列表。 */
-  openParkedList?: () => void;
+  /** C1/C2：通知「查看」打开运维抽屉的「待批准」列表，可带 parkedId 定位行。 */
+  openParkedList?: (parkedId?: string) => void;
 }) {
     /** R12 通知中心：铃铛未读数、列表与展开状态。 */
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -82,6 +83,10 @@ export function useNotificationCenter({
           if (result.error) void refreshNotifications();
         });
       }
+      if (item.source === "parked") {
+        openParkedList?.(parkedIdFromNotification(item));
+        return;
+      }
       if (item.sessionId) {
         const target = item.sessionId;
         if (sessionsRef.current.some((session) => session.info.id === target)) {
@@ -122,7 +127,7 @@ export function useNotificationCenter({
       if (item.source === "parked") {
         markNotificationReadLocal(item);
         setNotificationsOpen(false);
-        openParkedList?.();
+        openParkedList?.(parkedIdFromNotification(item));
         return;
       }
       withdrawNotification(item);

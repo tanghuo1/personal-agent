@@ -37,12 +37,15 @@ def _notify_result(row: dict[str, Any], ok: bool, text: str, *, db_path: Path) -
     try:
         from . import notifications as notifications_store
 
+        parked_id = str(row.get("id") or "").strip() or None
         notifications_store.add_notification(
             "待批准操作已执行" if ok else "待批准操作失败",
             redact_text(f"{row['tool']}：{text}"),
             "parked",
             row.get("sessionId"),
             schedule_id=row.get("scheduleId"),
+            action_label="查看" if parked_id else "",
+            action_ref=parked_id,
             db_path=db_path,
         )
     except Exception as exc:  # noqa: BLE001

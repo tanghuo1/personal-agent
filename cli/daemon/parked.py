@@ -358,6 +358,9 @@ def _capabilities_for(tool: str, params: dict[str, Any]) -> list[str]:
 
 
 def _action_label(tool: str, params: dict[str, Any]) -> str:
+    """C2：停放通知标题用短动作文案，不含日程标题，收件人过 ``redact_text``。"""
+    from agent.logging_setup import redact_text
+
     if tool == "mail_send":
         raw = params.get("to")
         recipients: list[str] = []
@@ -366,14 +369,14 @@ def _action_label(tool: str, params: dict[str, Any]) -> str:
         elif isinstance(raw, (list, tuple)):
             recipients = [str(item).strip() for item in raw if str(item).strip()]
         if recipients:
-            return f"给 {', '.join(recipients)} 发邮件"
-        return "发送邮件"
+            redacted = redact_text(", ".join(recipients))
+            return f"发邮件给 {redacted}"
+        return "发邮件"
     if tool == "calendar_add":
-        title = params.get("title")
-        if isinstance(title, str) and title.strip():
-            return f"添加日程「{title.strip()}」"
-        return "添加日程"
-    return f"执行 {tool}"
+        return "加日程"
+    if tool == "calendar_accept_invite":
+        return "接受邀请"
+    return redact_text(f"执行 {tool}")
 
 
 def _notify_parked(
@@ -386,15 +389,15 @@ def _notify_parked(
     try:
         from . import notifications as notifications_store
 
-        label = _action_label(row["tool"], row["params"])
-        title = f"有 {count} 件事等你批准：{label}"
+        title = _action_label(row["tool"], row["params"])
+        prefix = f"当前有 {count} 件待批准操作。" if count > 1 else ""
         if agent_schedule:
             body = (
-                f"定时任务需要确认：由助手创建的定时任务请求执行 {row['tool']}，"
+                f"{prefix}定时任务需要确认：由助手创建的定时任务请求执行 {row['tool']}，"
                 "已存为待批准操作，点击查看并批准或拒绝。"
             )
         else:
-            body = "已存为待批准操作，点击查看完整预览并批准或拒绝。"
+            body = f"{prefix}已存为待批准操作，点击查看完整预览并批准或拒绝。"
         notifications_store.add_notification(
             title,
             body,

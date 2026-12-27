@@ -1,6 +1,6 @@
 // 运维面板 API：操作记录、用量面板与浏览器持久资料（从 ops.ts 拆出）。
 
-import { parseApprovalPreview, parseTaintSources, type ApprovalPreview, type ConnectionInfo, type TaintSource } from "./protocol";
+import { httpOrigin, parseApprovalPreview, parseTaintSources, type ApprovalPreview, type ConnectionInfo, type TaintSource } from "./protocol";
 import { asNumber, asString, asStringArray, pickNumber, request, requestWithDetail } from "./opsShared";
 import type { Fetched } from "./opsShared";
 
@@ -236,6 +236,30 @@ export function fetchParked(
   signal?: AbortSignal,
 ): Promise<Fetched<ParkedPayload>> {
   return request(conn, "/api/parked", { method: "GET", signal }, normalizeParked, "待批准列表获取");
+}
+
+/** C2：按通知 action_ref 查询单条待批准行最新状态；404 返回「不存在」错误。 */
+export async function fetchParkedItem(
+  conn: ConnectionInfo,
+  parkedId: string,
+  signal?: AbortSignal,
+): Promise<Fetched<ParkedAction>> {
+  try {
+    const response = await fetch(
+      `${httpOrigin(conn.wsUrl)}/api/parked/${encodeURIComponent(parkedId)}`,
+      { method: "GET", headers: { "X-PA-Token": conn.token }, signal },
+    );
+    if (response.status === 404) return { error: "该事项已处理（待批准操作不存在）" };
+    if (!response.ok) return { error: `待批准操作查询失败（HTTP ${response.status}）` };
+    const raw = (await response.json()) as { parked?: unknown } | null;
+    const item = normalizeParkedAction(raw?.parked);
+    if (!item) return { error: "待批准操作返回格式异常" };
+    return { data: item };
+  } catch (err) {
+    if (signal?.aborted) return { aborted: true };
+    const detail = err instanceof Error ? err.message : String(err);
+    return { error: `待批准操作查询失败（${detail}）` };
+  }
 }
 
 export interface ParkedDecisionResult {

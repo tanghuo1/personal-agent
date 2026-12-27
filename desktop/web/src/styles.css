@@ -2202,3 +2202,10 @@ button {
   margin-top: 4px;
   white-space: pre-wrap;
 }
+
+/* C2：通知「查看」直达时高亮目标待批准行 3 秒 */
+.parked-item.parked-highlight {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+  background: var(--custom-message-bg);
+}

@@ -745,7 +745,7 @@ declare global {
       setNotificationPrefs?: (prefs: unknown) => unknown;
       /** F1：点击系统通知后主进程发来跳转事件；返回取消订阅函数。 */
       onNotificationJump?: (
-        callback: (payload: { sessionId?: string | null; notificationId?: string | null }) => void,
+        callback: (payload: { sessionId?: string | null; notificationId?: string | null; parkedId?: string | null }) => void,
       ) => (() => void) | void;
     };
   }

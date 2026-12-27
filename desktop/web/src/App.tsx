@@ -28,7 +28,8 @@ import {
   recallUp,
   type HistoryNavigation,
 } from "./inputHistory";
-import OpsDrawer, { type OpsTab } from "./OpsDrawer";
+import OpsDrawer from "./OpsDrawer";
+import { notificationJumpParkedId, useParkedListNavigation } from "./parkedList";
 import { fetchSessionEvents, useWsClient } from "./ws";
 import { fetchCommands, runCommand, type CommandInfo } from "./ops";
 import { newSessionId } from "./AppParts";
@@ -83,8 +84,9 @@ export default function App() {
   const [retryNotice, setRetryNotice] = useState<string | null>(null);
   /** 运维抽屉：关闭即卸载，任务轮询随组件清理停止。 */
   const [opsOpen, setOpsOpen] = useState(false);
-  /** C1：从通知「查看」打开时可直接定位到「待批准」页签。 */
-  const [opsInitialTab, setOpsInitialTab] = useState<OpsTab>("tasks");
+  /** C1/C2：运维抽屉初始页签与「查看」直达定位（拆在 parkedList.ts）。 */
+  const { opsInitialTab, setOpsInitialTab, parkedFocus, openParkedList } =
+    useParkedListNavigation(setOpsOpen);
 
   const selectSession = (id: string) => {
     setRetryNotice(null);
@@ -107,10 +109,7 @@ export default function App() {
     reloadSessions: ws.reloadSessions,
     sessionsRef,
     selectSession,
-    openParkedList: () => {
-      setOpsInitialTab("parked");
-      setOpsOpen(true);
-    },
+    openParkedList,
   });
   const {
     ruleProposals,
@@ -364,11 +363,13 @@ export default function App() {
           : "";
       const target =
         payload && typeof payload.sessionId === "string" ? payload.sessionId.trim() : "";
-      if (notificationId) {
-        focusNotification(notificationId);
-      } else {
-        setNotificationsOpen(false);
+      const jumpParkedId = notificationJumpParkedId(payload);
+      if (jumpParkedId) {
+        openParkedList(jumpParkedId);
+        return;
       }
+      if (notificationId) focusNotification(notificationId);
+      else setNotificationsOpen(false);
       if (!target) return;
       setRetryNotice(null);
       if (sessionsRef.current.some((session) => session.info.id === target)) {
@@ -380,7 +381,7 @@ export default function App() {
       }
     });
     return typeof unsubscribe === "function" ? unsubscribe : undefined;
-  }, [ws.reloadSessions, focusNotification]);
+  }, [ws.reloadSessions, focusNotification, openParkedList]);
 
 
   /** 执行斜杠命令：不发送 prompt 帧，改走 POST /api/command。 */
@@ -510,7 +511,6 @@ export default function App() {
     ws.sendAbort(requestId, active.info.id);
     dispatch({ type: "abort-intent", sessionId: active.info.id });
   };
-
 
   const {
     dictationState,
@@ -768,7 +768,7 @@ export default function App() {
           sessionId={state.activeId}
           onDraftReply={startDraftReply}
           onSelectSession={openSessionFromOps}
-          initialTab={opsInitialTab}
+          initialTab={opsInitialTab} parkedFocus={parkedFocus}
         />
       )}
     </div>

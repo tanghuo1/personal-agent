@@ -1,6 +1,9 @@
 // 运维抽屉基础页签组件：任务 / 定时任务 / 操作记录 / 今日 / 收件箱（从 OpsDrawer.tsx 拆出）。
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import type { ConnectionInfo } from "./protocol";
+import type { ParkedFocusRequest } from "./parkedList";
+import { useParkedFocusHighlight } from "./parkedList";
 import { useActionsTab, useInboxTab, useParkedTab, useSchedulesTab, useTasksTab, useTodayTab } from "./OpsDrawerPanelsHooks";
 import type { ParkedAction } from "./ops";
 import { ParkedEditHistory, ParkedEditModal } from "./ParkedEditForm";
@@ -384,16 +387,20 @@ export function ActionsPanel({o, onSelectSession}: { o: ReturnType<typeof useAct
 }
 
 /** C1 待批准列表：预览、来源、时间、修改与批准/拒绝。 */
-export function ParkedPanel({ o }: { o: ReturnType<typeof useParkedTab> }) {
+export function ParkedPanel({ o, conn, focusRequest }: { o: ReturnType<typeof useParkedTab>; conn?: ConnectionInfo; focusRequest?: ParkedFocusRequest | null }) {
   const { parked, parkedError, parkedLoading, parkedBusyId, parkedNotice, loadParked, handleApproveParked, handleRejectParked, handleEditParked } = o;
   const [editingItem, setEditingItem] = useState<ParkedAction | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const highlight = useParkedFocusHighlight({ conn: conn ?? { wsUrl: "", token: "", source: "env", configured: false }, listRef, parked, focusRequest: conn ? focusRequest : null });
   return (
     <>
       <div className="ops-section">
         <div className="ops-toolbar">
           <span className="ops-meta">
             {parked
-              ? `${parked.parked.length} 条待批准操作`
+              ? focusRequest
+                ? `${parked.parked.filter((item) => item.status === "pending").length} 条待批准操作`
+                : `${parked.parked.length} 条待批准操作`
               : parkedLoading
                 ? "加载中…"
                 : ""}
@@ -412,6 +419,11 @@ export function ParkedPanel({ o }: { o: ReturnType<typeof useParkedTab> }) {
             {redactSecrets(parkedError)}
           </div>
         )}
+        {highlight.handledNotice && (
+          <div className="pref-status parked-handled-notice" role="status">
+            {highlight.handledNotice}
+          </div>
+        )}
         {parkedNotice && (
           <div className="pref-status" role="status">
             {redactSecrets(parkedNotice)}
@@ -420,18 +432,20 @@ export function ParkedPanel({ o }: { o: ReturnType<typeof useParkedTab> }) {
         {parked && parked.parked.length === 0 && (
           <div className="ops-empty">暂无待批准操作。</div>
         )}
-        <ul className="task-list parked-list">
+        <ul className="task-list parked-list" ref={listRef}>
           {parked?.parked.map((item) => {
             const sources = item.taintSources
               .map((source) => (source.tool ? `${source.tool}：${source.source}` : source.source))
               .join("、");
             const pending = item.status === "pending";
+            const isHighlighted = highlight.highlightedId === item.id;
             return (
               <li
                 key={item.id}
-                className="task-item parked-item"
+                className={`task-item parked-item${isHighlighted ? " parked-highlight" : ""}`}
                 data-parked-id={item.id}
                 data-status={item.status}
+                data-highlighted={isHighlighted ? "true" : undefined}
               >
                 <div className="task-head">
                   <span className="tool-name">{toolLabel(item.tool)}</span>

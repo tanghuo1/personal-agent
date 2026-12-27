@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import type { ConnectionInfo } from "./protocol";
 import type { ContextSnapshot } from "./state";
 import { TABS, type OpsTab } from "./OpsDrawerParts";
+import type { ParkedFocusRequest } from "./parkedList";
 import {
   useActionsTab,
   useCalendarTab,
@@ -38,6 +39,7 @@ export default function OpsDrawer({
   onDraftReply,
   onSelectSession,
   initialTab,
+  parkedFocus,
 }: {
   conn: ConnectionInfo;
   onClose: () => void;
@@ -51,6 +53,8 @@ export default function OpsDrawer({
   onSelectSession?: (sessionId: string) => void;
   /** C1：通知中心「查看」可直接打开「待批准」页签。 */
   initialTab?: OpsTab;
+  /** C2：通知「查看」定位到的待批准行与高亮请求。 */
+  parkedFocus?: ParkedFocusRequest | null;
 }) {
   const [tab, setTab] = useState<OpsTab>(initialTab ?? "tasks");
   const tasks = useTasksTab({ conn, sessionId, tab });
@@ -111,7 +115,7 @@ export default function OpsDrawer({
         <div className="ops-body">
           {tab === "tasks" && <TasksPanel o={tasks} sessionId={sessionId} />}
           {tab === "schedules" && <SchedulesPanel o={schedules} />}
-          {tab === "parked" && <ParkedPanel o={parked} />}
+          {tab === "parked" && <ParkedPanel o={parked} conn={conn} focusRequest={parkedFocus} />}
           {tab === "actions" && (
             <ActionsPanel o={actions} onSelectSession={onSelectSession} />
           )}

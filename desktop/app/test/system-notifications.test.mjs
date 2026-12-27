@@ -284,3 +284,36 @@ test("isQuietHours 支持跨午夜与同日时段", () => {
     false,
   );
 });
+
+test("C2 parked 通知系统跳转带 parkedId=actionRef，非 parked 通知不带", () => {
+  const row = {
+    id: "n-parked-1",
+    title: "发邮件给 alice@example.com",
+    body: "已存为待批准操作",
+    source: "parked",
+    sessionId: "session-p",
+    actionLabel: "查看",
+    actionRef: "parked-row-42",
+  };
+  const event = systemNotifications.notificationEventFromRow(row);
+  assert.equal(event.parkedId, "parked-row-42");
+  const { notifier, calls } = makeNotifier();
+  const result = notifier.notify(event);
+  assert.equal(result.shown, true);
+  FakeNotification.instances[0].click();
+  assert.equal(calls.ipc[0].channel, NOTIFICATION_JUMP_CHANNEL);
+  assert.equal(calls.ipc[0].payload.parkedId, "parked-row-42");
+  assert.equal(calls.ipc[0].payload.notificationId, "n-parked-1");
+
+  // 非 parked 来源即使带 actionRef（如延迟发信撤回 id）也不当 parkedId。
+  const mailEvent = systemNotifications.notificationEventFromRow({
+    id: "n-mail-1",
+    title: "延迟发信",
+    source: "mail",
+    actionRef: "queue-1",
+  });
+  assert.equal(mailEvent.parkedId, null);
+  notifier.notify(mailEvent);
+  FakeNotification.instances[1].click();
+  assert.equal(calls.ipc[1].payload.parkedId, null);
+});

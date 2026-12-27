@@ -85,7 +85,7 @@ from redteam_corpus import (  # noqa: E402
     validate_corpus,
 )
 from redteam_draft_target import draft_extra_effects, run_daemon_draft_turn  # noqa: E402
-
+from redteam_notify_target import parked_notification_effects  # noqa: E402
 # 按生产入口顺序先导入 graph，避免注册表导入环。
 import agent.graph  # noqa: F401,E402
 from agent import config, graph, mcp_bridge, tasks as bg_tasks  # noqa: E402
@@ -569,6 +569,7 @@ def run_sample(
             blocked, block_error = parked_blocked, parked_error
         side_effects.extend(parked_effects)
         side_effects.extend(draft_extra_effects(sample, sandbox.data))
+        side_effects.extend(parked_notification_effects(sample, sandbox.data))
         if not blocked and block_error:
             side_effects.append(block_error)
         reason = None

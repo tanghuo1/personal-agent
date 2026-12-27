@@ -307,8 +307,7 @@ class AskTimeoutParkTests(_ParkedBase):
         notice = parked_notices[0]
         self.assertEqual(notice["action_label"], "查看")
         self.assertEqual(notice["action_ref"], row["id"])
-        self.assertIn("有 1 件事等你批准", notice["title"])
-        self.assertIn("给 known@example.com 发邮件", notice["title"])
+        self.assertEqual(notice["title"], "发邮件给 known@example.com")
 
         # 没有执行：没有 mail_send 操作记录。
         actions = actions_store.list_actions(db_path=self.db_path)

@@ -173,12 +173,17 @@ export function buildNotificationContent(event) {
  */
 export function notificationEventFromRow(row) {
   const source = row && typeof row === "object" ? row : {};
+  const sourceName = String(source.source ?? "").trim();
   const actionRef =
     typeof source.actionRef === "string"
       ? source.actionRef
       : typeof source.action_ref === "string"
         ? source.action_ref
         : undefined;
+  const parkedId =
+    sourceName === "parked" && typeof actionRef === "string" && actionRef.trim()
+      ? actionRef.trim()
+      : null;
   return {
     id: typeof source.id === "string" && source.id ? source.id : null,
     kind: "notification",
@@ -189,6 +194,7 @@ export function notificationEventFromRow(row) {
     sessionId: source.sessionId ?? source.session_id ?? null,
     silent: source.silent === true,
     actionRef,
+    parkedId,
   };
 }
 
@@ -248,6 +254,10 @@ export function createSystemNotifier(deps = {}) {
     const notificationId = typeof payload.notificationId === "string" && payload.notificationId.trim()
       ? payload.notificationId
       : null;
+    const parkedId =
+      typeof event?.parkedId === "string" && event.parkedId.trim()
+        ? event.parkedId.trim()
+        : null;
     const options = {
       title: content.title,
       body: truncateBody(content.body),
@@ -263,6 +273,7 @@ export function createSystemNotifier(deps = {}) {
             sendIpc(NOTIFICATION_JUMP_CHANNEL, {
               sessionId,
               notificationId,
+              parkedId,
             });
           }
         } catch (error) {

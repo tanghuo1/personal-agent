@@ -40,6 +40,23 @@ def build_routes(daemon: Any) -> list[Route]:
             return JSONResponse({"error": str(exc)}, status_code=502)
         return JSONResponse(redact_params({"parked": items}))
 
+    async def get_parked_endpoint(request: Request) -> JSONResponse:
+        """GET /api/parked/{parked_id}：单条待批准行（公开字段，用于通知直达定位）。"""
+        parked_id = str(request.path_params["parked_id"])
+        try:
+            item = await asyncio.to_thread(
+                parked_store.get_parked,
+                parked_id,
+                db_path=daemon.store.db_path,
+                public=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("读取待批准操作失败 id=%s", parked_id)
+            return JSONResponse({"error": redact_params(str(exc))}, status_code=502)
+        if item is None:
+            return JSONResponse({"error": "待批准操作不存在"}, status_code=404)
+        return JSONResponse(redact_params({"parked": item}))
+
     async def approve_parked_endpoint(request: Request) -> JSONResponse:
         """POST /api/parked/{id}/approve：原子批准并在工作线程里执行。"""
         parked_id = str(request.path_params["parked_id"])
@@ -101,6 +118,7 @@ def build_routes(daemon: Any) -> list[Route]:
 
     return [
         Route("/api/parked", list_parked_endpoint, methods=["GET"]),
+        Route("/api/parked/{parked_id}", get_parked_endpoint, methods=["GET"]),
         Route(
             "/api/parked/{parked_id}/approve",
             approve_parked_endpoint,

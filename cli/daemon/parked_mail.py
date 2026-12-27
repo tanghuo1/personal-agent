@@ -95,11 +95,14 @@ def notify_outdated_mail_previews(rows: list[dict[str, Any]], path: Path) -> Non
         title = f"有 {count} 件待批准邮件需要重新发起"
         body = "预览规则已更新，请让助手重新发起。"
         first = rows[0]
+        first_id = str(first.get("id") or "").strip() or None
         notifications_store.add_notification(
             title,
             body,
             "parked",
             first.get("sessionId"),
+            action_label="查看" if first_id else "",
+            action_ref=first_id,
             db_path=path,
         )
     except Exception as exc:  # noqa: BLE001 - 通知失败不影响启动恢复
