@@ -476,7 +476,7 @@
 | A3-补 | <style>+url(×30000 旧实现 | 21.78 s（新实现 <0.08 s） | — |
 | A2-6 | DTSTART 一年前的 FREQ=SECONDLY 新日程 | 0–16 ms（中位 0 ms）truncated | <0.5 s（断言 1.5 s） |
 | A2-7 | FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30（新+旧） | 0 ms truncated | <0.5 s（1.5 s） |
-| A2-8 | 30 个三年前每日旧 + 1 新每日 | 62/63 ms，结果与逐个计算相同 | <0.5 s（1.5 s） |
+| A2-8 | 30 个三年前每日旧 + 1 新每日 | 62/63 ms（A2 合入时）；2026-12-27 复测 312–313 ms 且曾测得 94 ms（结果与逐个计算相同需 <300 ms 预算内展开完成，本机处于预算临界，CI runner 仍 <300 ms 全过） | <0.5 s（1.5 s） |
 | A2-9 | 30 个三年前 MINUTELY 旧日程 | 328/329 ms truncated（300 ms 总预算截断） | <0.5 s（1.5 s） |
 | A2-10 | WEEKLY;BYMONTH=2;BYMONTHDAY=30 / DAILY;BYSETPOS=2 / DAILY;BYMONTHDAY=31;BYMONTH=4,6,9,11 | 0–16 ms truncated | <0.5 s（1.5 s） |
 | A2-5 | ICS 导出每日规则 366 天窗口 | <50 ms，366 条 | 366 条 |
