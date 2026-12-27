@@ -160,7 +160,27 @@ class ParkedActionRefTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.data = Path(self._tmp.name)
         self.db_path = self.data / "daemon" / "events.db"
-        env_patch = mock.patch.dict(os.environ, {"DATA_DIR": str(self.data)})
+        env_patch = mock.patch.dict(
+            os.environ,
+            {
+                "DATA_DIR": str(self.data),
+                "MAIL_ACCOUNTS": json.dumps(
+                    [
+                        {
+                            "name": "tester",
+                            "imap_host": "imap.example.com",
+                            "smtp_host": "smtp.example.com",
+                            "user": "me@example.com",
+                            "pass": "secret",
+                            "ssl": True,
+                        }
+                    ],
+                    ensure_ascii=False,
+                ),
+                "NOTIFY_DESKTOP": "0",
+                "PUSH_CHANNELS": "",
+            },
+        )
         env_patch.start()
         self.addCleanup(env_patch.stop)
         parked_store.ensure_schema(self.db_path)
